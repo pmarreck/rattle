@@ -1,5 +1,86 @@
 # ARM and determinism estimates
 
+## One-agent forecast, 2026-12-19
+
+**Budget 12–36 elapsed hours for a first compiler restriction.** That
+includes 4–12 hours of agent work. For another simple result proof with
+an exact contract and a matching library lemma, budget **20–45 minutes**
+including verification. The [timed glyph proof](#timed-glyph-proof)
+took 24m23s. Only that row has a directly comparable completed task.
+
+Assume one continuously available agent with this checkout, the existing
+tools and access to the required hardware. **Work** covers design, edits,
+review, short development trials and interpreting failures. **Wait**
+covers longer builds, verification and hardware runs. **Elapsed** adds
+both with no credit for overlapping work. Each row starts from the same
+baseline and includes the acceptance checks in the original estimates
+below. Do not sum rows. Hardware procurement, queues, human sign-off and
+production support are outside these ranges.
+
+### Determinism with one agent
+
+| Outcome | Work | Wait | Elapsed |
+| --- | ---: | ---: | ---: |
+| Simple pure result, exact contract already proved | 2–15 min | 18–30 min | 20–45 min |
+| Comparable pure pilot from scratch, including specification | 1–6 h | 1–3 h | 2–9 h |
+| Reject unknown effects in a small MIR subset | 4–12 h | 8–24 h | 12–36 h |
+| Usable opt-in restriction for larger crates | 24–96 h | 16–72 h | 40–168 h |
+| Prove the small restriction sound at MIR | 80–400 h | 40–200 h | 120–600 h |
+| Prove one synchronized two-worker reduction | 24–120 h | 8–48 h | 32–168 h |
+| Reusable restricted concurrent trace and outcome theorem | 300–1,500+ h | 100–900+ h | 400–2,400+ h |
+
+The first restriction gets 1–2 hours to inventory effects, 1–4 to
+resolve direct calls transitively, 1–3 to integrate diagnostics and
+1–3 to exercise positive and negative cases and review. Allow one to
+three full compiler builds with checks. A separate syntax filter would
+not satisfy this milestone. Measure the first rejected indirect effect
+and the first clean build before widening the subset. Soundness adds
+proofs about every admitted instruction and how calls compose. Concurrency
+also requires a memory model, an observation policy and progress arguments.
+
+### ARM with one agent
+
+Assume AArch64 Linux. The workstation option needs a ready x86 builder.
+Native testing needs access to an ARM host. Neither has been timed here.
+
+| Outcome | Work | Wait | Elapsed |
+| --- | ---: | ---: | ---: |
+| Use an existing x86 builder from ARM, still emitting x86 | 1–4 h | 0.5–2 h | 1.5–6 h |
+| Run standalone AnTT natively on ARM | 3–12 h | 1–4 h | 4–16 h |
+| First unverified scalar AArch64 executable from MIR | 24–80 h | 16–64 h | 40–144 h |
+| Native self-hosting, no machine proof | 200–800 h | 100–400 h | 300–1,200 h |
+| Verified scalar subset | 400–1,600 h | 200–800 h | 600–2,400 h |
+| Verified parity including threads and optimization | 2,000–10,000+ h | 1,000–5,000+ h | 3,000–15,000+ h |
+
+For first scalar code, allow 2–6 work hours to trace a constant return
+and inspect reusable semantics, 8–28 for integer operations and branches,
+8–28 for calls, stack, ABI and ELF startup, and 6–18 for unsupported
+cases and hardware comparisons. Allow roughly two to eight compiler
+builds with checks. Re-estimate after the first native exit and again
+after a call crosses the ABI. A verified scalar backend and native
+self-hosting have different acceptance tests. Either can come first.
+
+### How to interpret the ranges
+
+* The [two full local runs](../results.md) took 18m33s and 22m31s
+  with tools already built. The agent reached the first development
+  proof in 77 seconds. That interval includes a cached proof check.
+  The 2–15 minute work allowance leaves room for a few revisions.
+* The [Nix source filter](../../nix/bootstrap.nix) includes the compiler
+  in every stage. The [five stage times](../results.md#compiler-bootstrap)
+  summed to 6h11m and 6h33m on x86. With AnTT, local tests and overhead,
+  allow about 8 hours for a full rebuild and check here. This assumes
+  quick experiments can use the built tools between full builds.
+  ARM build times and the compiler's own full proof suite are unmeasured.
+* The two short implementation budgets above are engineering estimates.
+  The longer research ranges are rough scenarios with very low confidence.
+  They assume usable semantics and that the required lemmas can be proved.
+  Missing semantics or a failed proof strategy could exceed even the
+  upper end. Revisit after a checked scalar lowering or the first
+  preservation lemma. No universal human-to-agent conversion is assumed.
+
+## Original human effort estimates
+
 Planning estimates for the initial release, 2026-12-18. Each range is
 **cumulative effort for the stated outcome**. Do not add rows. One
 person-week means five focused engineering days by someone familiar with
@@ -9,7 +90,7 @@ learning the toolchain, upstream changes and production support. The
 long ranges have low confidence. They are engineering judgments, not
 measurements of agent throughput or commitments to implement these options.
 
-## ARM
+### ARM
 
 Assume little-endian AArch64 Linux, native hardware available for testing,
 and the current Linux x86-64 host for cross-development. macOS, iOS,
@@ -38,7 +119,7 @@ emission and the theorem statement. Check which ARM semantics can be
 used in AnTT before committing to the verified path. If the goal is
 editing and checking proofs on ARM, start with the checker alone.
 
-## Determinism
+### Determinism
 
 Freeze the executable, inputs, environment response function and initial
 logical state. Vary all admitted choices. Compare the complete returned
