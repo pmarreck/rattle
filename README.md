@@ -1,5 +1,7 @@
 # Rattle
 
+> **Research fork.** On x86-64 Linux with AVX2 and Nix, run `./build` to bootstrap the compiler and `./test` for the fork experiments. Allow several hours. See the [build guide](docs/experiments.md), [results](docs/results.md), [determinism report](docs/determinism.html) (open locally) and [ARM and determinism estimates](docs/plan_context/estimates.md). The original release description follows.
+
 Research preview. Not maintained and not accepting contributions.
 
 > [!WARNING]

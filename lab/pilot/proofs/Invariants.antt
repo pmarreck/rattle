@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pilot.crate.given use encode-given, lookup-given, decode-given
+from Rattle.pilot.specs use codes, consume, seek
+use Rattle.pilot.specs as specs
+from RattleGenerated.Prelude use [], drop, ◌-◌, ◌++◌, ◌<◌, ◌≡◌
+
+abbrev pub encode {𝓁} : encode-given {𝓁, _}
+encode = record {
+  loop-source = λ now. now.out ++ specs.encode now.source-iterator ≡ specs.encode now.input.now;
+}
+
+abbrev pub lookup {𝓁} : lookup-given {𝓁, _}
+lookup = record {
+  loop-i = λ now. seek now.word now.i (drop now.i codes) ≡ seek now.word 0 codes;
+  loop-i-measure = λ now. 256 - now.i;
+}
+
+abbrev pub decode {𝓁} : decode-given {𝓁, _}
+decode = record {
+  loop-octet = λ now. (now.pending < 65536) ×
+    (consume now.octet-iterator now.pending now.out ≡ consume now.wire.now 0 []);
+}

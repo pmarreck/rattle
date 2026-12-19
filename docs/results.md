@@ -1,0 +1,77 @@
+# Local qualification record
+
+The inputs are the preserved upstream release r1-3237c1, the Nix pins
+in flake.lock and the fork's experimental sources. The target is Linux
+x86-64 with AVX2. The following are separate checks.
+
+* AnTT stage 0 built in release mode for musl with the pinned allocator
+  replacement. SHA-256 was
+  `a1d9be4a450361c1fa0f6385043427e91fa6a8fbb375661a8f3712cb57d1e727`.
+  Build phase CPU was 982.293 seconds user and 50.328 seconds system.
+  Elapsed build time was 14m33s, excluding input fetches.
+  A fresh Nix rebuild reproduced the output. It used 1009.900 seconds
+  user and 35.121 seconds system CPU, 14m41s elapsed.
+* The standalone checker with `--no-cache` accepted five modules and
+  60 declarations with zero holes, using native naturals. The tests
+  rejected a lost update and a map collision. See [scope](experiments.md).
+* The Lua codec passed the frozen differential, finite input tests and
+  both measured growth and absolute operation budgets. A changed
+  implementation with additional probes failed as expected.
+* The two-order example is schedule-independent for final sums only.
+  [The bounded experiment](determinism.html#relational-alternative) also detected order-sensitive
+  assignment and a buffered outcome absent with immediate stores.
+* The [trusted x86 example](determinism.html#local-observations) passed both input variations
+  under the native runner and the model. The model build used 1113.853
+  seconds user and 650.419 seconds system CPU, 10m43s elapsed.
+* Bazel 9.3.1 fetched the pilot's dependencies under the upstream
+  module lock. The stage 2 development trial accepted the codec
+  and rejected a changed entry at `glyph-returns-goal`. This trial
+  checks a single crate and does not link the program proof.
+
+## Compiler bootstrap
+
+Stage 5 matched the entire stage 4 output directory recursively.
+The installed compiler SHA-256 was
+`d1f3a4fe775e090cf5aea9930d5a35e694679372661772f3e90e0321d9f6937f`.
+This is a fixed point for these inputs. The bootstrap does not check
+the compiler's own full proof suite.
+
+The five stage functions ran for about 6h11m combined on a shared
+host with two build jobs or fewer per derivation. Times below come
+from Bash `time` in the build log, rounded to seconds. They exclude
+AnTT, fetches, source preparation, installation and the proof suite.
+Do not use these times as performance thresholds.
+
+| Compiler stage | Elapsed | User CPU | System CPU |
+| --- | ---: | ---: | ---: |
+| 1, reference bootstrap | 291m10s | 471m22s | 130m42s |
+| 2, linked prover | 50m54s | 56m00s | 3m44s |
+| 3, development | 13m52s | 13m15s | 2m21s |
+| 4, optimized | 8m39s | 7m04s | 1m51s |
+| 5, fixed point | 6m51s | 4m11s | 2m55s |
+
+## Whole-program result
+
+`./test` passed locally in 18m33s with the compiler and model already
+built. The positive Bazel build ran 59 actions in 993 seconds. Its log
+shows `rattle verdict --crate-name pilot` with no `--axiom` argument.
+The binary rule lists no foreign code or additional logic axioms and
+produced no axiom manifest. Release proof reuse was off. The SHA-256
+of both the verdict and the published executable was
+`e6fab53ed5b5f3c55db445342a725d6d8cd56a8ee48cd27d6cf0556b903004cd`.
+The [caller](../lab/pilot/src/main.rt) returned zero. It checks the
+recovered bytes 0, 32 and 65, three known spellings and rejection of
+a valid byte followed by an incomplete two-byte character.
+
+Changing just entry zero from 0xc2b7 to 0xc2b6 in the implementation
+made the second build fail the theorem for `glyph` at
+`at specs.codes byte ≡ Some result`. The proof harness checks this
+specific failure. A tool error would fail the experiment.
+
+The verdict covers the contracts against the packed-word specification,
+including total functions under the upstream semantics. Two misses in
+the decoder needed an explicit tactic budget after case splitting.
+See the [proof terms](../lab/pilot/proofs/Lib.antt). This result still
+depends on the upstream trust assumptions and permits resource aborts.
+The standalone sequence theorems use separate imports. They are not
+linked into the program verdict.

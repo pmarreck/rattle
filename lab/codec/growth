@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Check all counts against the exact independent budget before accepting any
+# disposable fixture baseline. Never write to the user's profile store.
+set -uo pipefail
+set +f
+work=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$work"' EXIT
+export PERFORMANCE_HISTORY_URL="file://$work/history"
+mkdir -p "$work/history" "$work/subject/lab" || exit 1
+cp -r lab/codec "$work/subject/lab/" && cp profiling.json "$work/subject/" || exit 1
+cd "$work/subject" || exit 1
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git init -q && git add lab profiling.json &&
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture || exit 1
+performance-profile declarations > "$work/inventory" || exit 1
+performance-profile run --mode cg --seed 17 > "$work/base"
+[[ $? == 3 ]] && jq -e '
+  length==4 and all(.[]; .verdict=="UNBASELINED" and
+  all(.candidate.raw.rows[]; .size as $n | .samples.operations==[$n,$n,$n]))' "$work/base" >/dev/null || exit 1
+while read -r id; do
+  performance-profile accept --run "$id" --reason "Isolated one-probe-per-byte fixture" >/dev/null || exit 1
+done < <(jq -r '.[].id' "$work/base")
+performance-profile run --mode cg --seed 17 > "$work/valid" || exit 1
+jq -e 'length==4 and all(.[]; .verdict=="PASS")' "$work/valid" >/dev/null || exit 1
+cp lab/codec/bytewise.lua "$work/original" || exit 1
+for fault in double quadratic; do
+  extra=1
+  if [[ $fault == quadratic ]]; then extra='#raw'; fi
+  sed "s/then probe(index) end/then probe(index); for j=1,$extra do probe(index) end end/" \
+    "$work/original" > lab/codec/bytewise.lua || exit 1
+  performance-profile run --mode cg --seed 17 > "$work/failure" 2>"$work/stderr"
+  status=$?
+  if [[ $status != 1 ]] || ! jq -e --arg fault "$fault" '
+    map({key:.case,value:.verdict}) | from_entries |
+    (.encode_fixed=="FAIL" or .encode_fixed=="SHAPE_FAIL") and
+    .decode_growth=="PASS" and .decode_fixed=="PASS" and
+    .encode_growth==(if $fault=="double" then "PASS" else "SHAPE_FAIL" end)' "$work/failure" >/dev/null; then
+    cat "$work/stderr" >&2
+    jq -c '.[]|[.case,.verdict,.candidate.reason]' "$work/failure" >&2
+    exit 1
+  fi
+done
+echo "Probe budgets passed, extra and quadratic work detected"

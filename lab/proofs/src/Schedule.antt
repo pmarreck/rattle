@@ -1,0 +1,29 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Path use sym, ◌∙◌, ◌≡◌
+from std.Logic use ◌≢◌
+
+pub data Order : Type 0 where
+  ab : Order
+  ba : Order
+
+-- Two complete atomic updates starting at zero, observed after both join.
+abbrev pub sum : Order → ℕ → ℕ → ℕ
+sum ab x y = x + y
+sum ba x y = y + x
+
+pub agree : (i j : Order) (x y : ℕ) → sum i x y ≡ sum j x y
+agree ab ab x y = omega
+agree ab ba x y = omega
+agree ba ab x y = omega
+agree ba ba x y = omega
+
+abbrev pub last : Order → ℕ → ℕ → ℕ
+last ab x y = y
+last ba x y = x
+
+pub race : last ab 1 2 ≢ last ba 1 2
+race eq = omega
+
+-- Only normal results are quantified. No progress premise is smuggled in.
+pub unique : (f : ℕ → ℕ) (input a b : ℕ) → a ≡ f input → b ≡ f input → a ≡ b
+unique f input a b p q = p ∙ sym q

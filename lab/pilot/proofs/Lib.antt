@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pilot.crate.needs use decode-returns-then-word-ge65536-goal, decode-loop-octet-preserved-goal
+from std.Logic use inl, inr
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from native.List use drop_of_length-le
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (with_elements, drop_next, drop_of_length-le, append-nil, append_assoc)
+
+pub decode-returns-then-word-ge65536 {𝓁} : decode-returns-then-word-ge65536-goal {𝓁}
+decode-returns-then-word-ge65536 known = grind_qf steps 12000000
+
+pub decode-loop-octet-preserved {𝓁} : decode-loop-octet-preserved-goal {𝓁}
+decode-loop-octet-preserved known = elim known.match-lookup.branch [
+  | inl way ↦ grind_qf
+  | inr way ↦ grind_qf steps 12000000 ]

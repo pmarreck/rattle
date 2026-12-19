@@ -1,0 +1,98 @@
+#![targets("x86_64-linux")]
+
+mod table;
+
+ghost { from native.List use get_elem? as at };
+
+// One to three UTF-8 bytes packed most significant byte first.
+// @big_o {"function":"pilot::glyph","id":"glyph","n":"input byte","work":"table lookups","model":"O(1)"}
+#[total]
+fn glyph(byte: u8) -> u32
+    ensures { at specs.codes byte ≡ Some result }
+{
+    table::CODES[byte as usize]
+}
+
+#[total]
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    let raw = [0, 32, 65];
+    let wire = encode(&raw);
+    let recovered = match decode(&wire) {
+        Some(bytes) => bytes,
+        None => return 1,
+    };
+    if recovered.len() != 3 || recovered[0] != 0 || recovered[1] != 32 || recovered[2] != 65 {
+        return 1;
+    }
+    if decode(&[65, 194]).is_some() { return 1; }
+    if glyph(0) == 0xc2b7 && glyph(32) == 0xe290a3 && glyph(65) == 65 {
+        0
+    } else {
+        1
+    }
+}
+
+// @big_o {"function":"pilot::encode","id":"wire","n":"source bytes","work":"glyph lookups","model":"O(n)"}
+#[total]
+pub fn encode(input: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.encode input.now }
+{
+    let mut out = Vec::new();
+    for &source in input {
+        let word = glyph(source);
+        if word >= 65536 {
+            out.push(((word / 65536) % 256) as u8);
+        }
+        if word >= 256 {
+            out.push(((word / 256) % 256) as u8);
+        }
+        out.push((word % 256) as u8);
+    }
+    out
+}
+
+// @big_o {"function":"pilot::lookup","id":"reverse","n":"one packed token","work":"at most 256 comparisons","model":"O(1)"}
+#[total]
+fn lookup(word: u32) -> Option<u8>
+    ensures { result ≡ specs.seek word 0 specs.codes }
+{
+    let mut i: usize = 0;
+    while i < 256 {
+        if glyph(i as u8) == word {
+            return Some(i as u8);
+        }
+        i += 1;
+    }
+    None
+}
+
+// Nonzero big-endian prefixes have unique lengths. No glyph contains NUL.
+// @big_o {"function":"pilot::decode","id":"strict","n":"wire bytes","work":"lookup calls","model":"O(n)"}
+#[total]
+pub fn decode(wire: &[u8]) -> Option<Vec<u8>>
+    ensures { result ≡ specs.consume wire.now 0 [] }
+{
+    let mut out = Vec::new();
+    let mut pending: u32 = 0;
+    for &octet in wire {
+        if octet == 0 {
+            return None;
+        }
+        let word = pending * 256 + octet as u32;
+        match lookup(word) {
+            Some(source) => {
+                out.push(source);
+                pending = 0;
+            }
+            None => {
+                if word >= 65536 {
+                    return None;
+                }
+                pending = word;
+            }
+        }
+    }
+    if pending == 0 { Some(out) } else { None }
+}

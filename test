@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+mkdir -p .work .nix-out || exit 1
+./big_o && ./build || exit 1
+nix build --no-update-lock-file --max-jobs 1 --cores 2 -L \
+  .#checks.x86_64-linux.test .#suite -o .nix-out/check || exit 1
+exec .nix-out/check-1/bin/suite "$PWD/.work"

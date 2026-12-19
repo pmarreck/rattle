@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Bazel gets an immutable source snapshot and a fresh, private output base.
+set -uo pipefail
+set +f
+# Proof actions request at least 12 threads even with --jobs=2. Restrict
+# the whole process tree to the first two CPUs available to this task.
+allowed=$(grep '^Cpus_allowed_list:' /proc/self/status) || exit 1
+[[ $allowed =~ ^Cpus_allowed_list:[[:space:]]+([0-9]+)(-([0-9]+)|,([0-9]+))? ]] || exit 1
+first=${BASH_REMATCH[1]}
+second=${BASH_REMATCH[4]:-$first}
+if [[ -n ${BASH_REMATCH[3]:-} ]]; then second=$((first+1)); fi
+taskset -pc "$first,$second" "$$" || exit 1
+work=$(mktemp -d "$1/verdict.XXXXXXXX") || exit 1
+printf 'Verdict workspace %s\n' "$work"
+mkdir -p "$work/rattle/build" || exit 1
+ln -s "$PWD/antt" "$PWD/x86-model" "$work/" || exit 1
+for src in rattle/* rattle/.bazelrc rattle/.bazelversion; do
+  ln -s "$PWD/$src" "$work/rattle/" || exit 1
+done
+ln -s "$(command -v rattle)" "$work/rattle/build/rattle" || exit 1
+mkdir -p "$work/rattle/pilot/src" && ln -s "$PWD"/lab/pilot/{BUILD.bazel,proofs,specs} "$work/rattle/pilot/" &&
+  ln -s "$PWD"/lab/pilot/src/*.rt "$work/rattle/pilot/src/" || exit 1
+cd "$work/rattle" || exit 1
+export ANTT_CACHE_DIR="$work/cache"
+opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
+flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
+bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot >"$work/verdict.log" 2>&1 ||
+  { tail -80 "$work/verdict.log" >&2; exit 1; }
+# A normal binary with no requested axioms writes no .verdict.axioms file.
+# Require the actual verdict action as well as an empty allowance.
+grep -F 'rattle verdict ' "$work/verdict.log" | grep -F -- '--crate-name pilot ' >"$work/action" ||
+  { echo 'Missing pilot verdict command' >&2; exit 1; }
+if grep -qw -- '--axiom' "$work/action"; then
+  echo 'Unexpected axiom on the verdict command' >&2
+  exit 1
+fi
+[[ ! -s bazel-bin/pilot/pilot.verdict.axioms ]] && bazel-bin/pilot/pilot || exit 1
+# The same contract must reject a real one-entry corruption.
+sed -i 's/0xc2b7/0xc2b6/' pilot/src/table.rt || exit 1
+bazel "${opts[@]}" build "${flags[@]}" //pilot >"$work/negative.log" 2>&1
+status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'glyph-returns-goal' "$work/negative.log" ||
+   ! grep -Fq 'at specs.codes byte ≡ Some result' "$work/negative.log"; then
+  tail -60 "$work/negative.log" >&2
+  exit 1
+fi
+echo 'Verified program returned zero and mutation failed proof'

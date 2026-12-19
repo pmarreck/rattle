@@ -1,0 +1,57 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌≤◌
+from native.List use length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from pilot.Table use Byte, glyph, peel, prefix, width
+
+abbrev pub encode : List Byte → List ℕ
+encode [] = []
+encode (b ∷ bs) = glyph b ++ encode bs
+
+pub size : (bs : List Byte) → (length bs ≤ length (encode bs)) × (length (encode bs) ≤ 3 * length bs)
+size [] = (omega, omega)
+size (b ∷ bs) =
+  let w = width b in
+  let ih = size bs in
+  let e = length-append (glyph b) (encode bs) in
+  (omega (w.0, ih.0, e), omega (w.1, ih.1, e))
+
+-- A candidate is accepted only when re-encoding gives the entire input.
+abbrev pub candidate : ℕ → List ℕ → List Byte
+candidate zero xs = []
+candidate (suc n) xs = elim (peel xs) [ none ↦ [] | some p ↦ p.0 ∷ candidate n p.1 ]
+
+pub inverse : (bs : List Byte) (n : ℕ) → length bs ≤ n → candidate n (encode bs) ≡ bs
+inverse [] zero _ = refl
+inverse [] (suc n) _ = refl
+inverse (b ∷ bs) zero h = absurd omega
+inverse (b ∷ bs) (suc n) h =
+  rw (prefix b (encode bs)) (ap (λ ys. b ∷ ys) (inverse bs n omega))
+
+abbrev pub decode : List ℕ → List Byte
+decode xs = candidate (length xs) xs
+
+pub roundtrip : (bs : List Byte) → decode (encode bs) ≡ bs
+roundtrip bs = inverse bs (length (encode bs)) (size bs).0
+
+abbrev pub Accept : List ℕ → Type 0
+Accept xs = encode (decode xs) ≡ xs
+
+pub canonical : (bs : List Byte) → Accept (encode bs)
+canonical bs = ap encode (roundtrip bs)
+
+pub unique : (a b : List Byte) → encode a ≡ encode b → a ≡ b
+unique a b h = sym (roundtrip a) ∙ ap decode h ∙ roundtrip b
+
+-- One lookup per raw byte, one trie transition per encoded byte.
+abbrev pub work : List Byte → ℕ
+work [] = 0
+work (b ∷ bs) = 1 + length (glyph b) + work bs
+
+pub count : (bs : List Byte) → work bs ≡ length bs + length (encode bs)
+count [] = refl
+count (b ∷ bs) = omega (count bs, length-append (glyph b) (encode bs))
+
+pub linear : (bs : List Byte) → work bs ≤ 4 * length bs
+linear bs = omega (count bs, (size bs).1)

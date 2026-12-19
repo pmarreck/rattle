@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+mkdir -p .nix-out || exit 1
+nix build --no-update-lock-file --max-jobs 1 --cores 2 .#growth -o .nix-out/growth || exit 1
+exec .nix-out/growth/bin/growth

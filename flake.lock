@@ -1,0 +1,117 @@
+{
+  "nodes": {
+    "dotfiles": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791990986,
+        "narHash": "sha256-GbBwcXyveAqPi8EtFqqOwj1UJ2xT1ZgMUbPMZ36rTWU=",
+        "owner": "pmarreck",
+        "repo": "dotfiles",
+        "rev": "20184a1fba9cc3fba49fa0ab6ff94431d1842ecc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pmarreck",
+        "repo": "dotfiles",
+        "rev": "20184a1fba9cc3fba49fa0ab6ff94431d1842ecc",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1780243769,
+        "narHash": "sha256-x5UQuRsH3MqI0U9afaXSNqzTPSeZlRLvFAav2Ux1pNw=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "331800de5053fcebacf6813adb5db9c9dca22a0c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1792488032,
+        "narHash": "sha256-RkAXQ3+a5rHMiP97Er7AawR1kvEXX9tK1mhiWedOPTc=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e513db7b0a65def6f6e17bb55195dfe510871944",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e513db7b0a65def6f6e17bb55195dfe510871944",
+        "type": "github"
+      }
+    },
+    "printable-binary": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1791825923,
+        "narHash": "sha256-oYMEwcN0+S4DeAAySJNB3SiDITCiKmQWzO2HOGGvZLM=",
+        "owner": "pmarreck",
+        "repo": "printable_binary",
+        "rev": "cdefa95e4590fa016967e0e6ccb3b96c19c44c7e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pmarreck",
+        "repo": "printable_binary",
+        "rev": "cdefa95e4590fa016967e0e6ccb3b96c19c44c7e",
+        "type": "github"
+      }
+    },
+    "profiling": {
+      "inputs": {
+        "dotfiles": "dotfiles",
+        "nixpkgs": "nixpkgs_2",
+        "printable-binary": "printable-binary",
+        "roc-grammar": "roc-grammar"
+      },
+      "locked": {
+        "lastModified": 1797629768,
+        "narHash": "sha256-LVCO3NJg2hujhZCOeDr5jTp8R/nDv4e1czbq9kW+joc=",
+        "owner": "pmarreck",
+        "repo": "performance_profiling",
+        "rev": "0558030ff4686c9fd7d54799ad260899736989df",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pmarreck",
+        "repo": "performance_profiling",
+        "rev": "0558030ff4686c9fd7d54799ad260899736989df",
+        "type": "github"
+      }
+    },
+    "roc-grammar": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797629469,
+        "narHash": "sha256-ugns/UZwUFdxeBsAXHfhNORgvVipS7AlHUVStKuayCg=",
+        "owner": "pmarreck",
+        "repo": "tree-sitter-roc",
+        "rev": "d50ea9dcebb5410ef990f1e5339590f38d37478e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pmarreck",
+        "repo": "tree-sitter-roc",
+        "rev": "d50ea9dcebb5410ef990f1e5339590f38d37478e",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "profiling": "profiling"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

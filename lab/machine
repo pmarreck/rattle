@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Only run the two internally generated tiny arithmetic programs.
+set -uo pipefail
+work=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$work"' EXIT
+for i in 1 2; do
+  compile "$i" 2 add 7 mul neg > "$work/elf" || exit 1
+  install -m755 "$work/elf" "$work/expr" || exit 1
+  printf '%s\n' "$((-(i+2)*7))" > "$work/want"
+  "$work/expr" >"$work/native" && cmp "$work/want" "$work/native" || exit 1
+  for seed in 1 1 42; do
+    time x86-run --threads 1 --seed "$seed" "$work/expr" >"$work/observed" || exit 1
+    cmp "$work/want" "$work/observed" || exit 1
+  done
+done
+echo 'Trusted demo agreed on both expressions natively and under x86-run'

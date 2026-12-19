@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deterministic execution in Rattle | Experimental report</title>
+<meta name="description" content="A bounded schedule experiment, a proof of agreement and a decision about the x86 runner.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23055655'/%3E%3Cpath d='M3 5h10M3 11h10' stroke='white' stroke-width='2'/%3E%3C/svg%3E">
+<script type="application/json" id="frontmatter">
+{"schema":1,"kind":"decision","status":"experimental","created":"2026-12-18T17:26:00-05:00","tags":["determinism","x86","rattle"]}
+</script>
+<style>
+body{font:1.08rem/1.58 system-ui,sans-serif;color:#1c2c30;background:#fafaf6;margin:auto;max-width:47rem;padding:1rem 5vw 4rem;overflow-wrap:anywhere}
+a{color:#055655;text-underline-offset:.18em}
+h1,h2,h3{line-height:1.18;text-wrap:balance;margin-top:1.8em}
+h1{font:700 clamp(2rem,6vw,3.1rem)/1.08 Georgia,serif;margin-top:.45em}
+.intro{border-top:4px solid #055655}
+.intro>p:first-child{font:bold .8rem system-ui;color:#055655;letter-spacing:.12em}
+nav{display:flex;flex-wrap:wrap;gap:.5rem 1.2rem;padding:1rem 0;border-bottom:1px solid #97adac}
+li{margin-bottom:.65rem} table{border-collapse:collapse;margin:1rem 0;font-size:.9em;width:100%;table-layout:fixed}
+th,td{padding:.5rem;text-align:left;vertical-align:top;border-bottom:1px solid #97adac}
+th{background:#dfecea}code{font-size:.9em} :target{outline:2px solid #a46d11;outline-offset:.3rem}
+@media(max-width:34rem){th,td{padding:.2rem;font-size:.88rem}}
+</style>
+</head>
+<body>
+<main>
+<div class="intro">
+<p>RATTLE &nbsp; / &nbsp; EXECUTION SEMANTICS</p>
+<h1>What can a fixed seed guarantee?</h1>
+<p>Use the stock x86 runner for trusted examples. It cannot explore every
+legal memory ordering or reproduce uncontrolled host events. For deterministic
+testing, start with a cooperative scheduler and virtual I/O.</p>
+<p>Run <code>./test</code> on x86-64 Linux with AVX2 and Nix.
+Use only trusted programs. The runner can read host files.</p>
+<nav aria-label="Contents"><a href="#observations">Observations</a>
+<a href="#restriction">Restriction</a> <a href="#relational-alternative">Two-run argument</a>
+<a href="#runner">Runner</a> <a href="#local-observations">Demo</a></nav>
+</div>
+<h2 id="observations">Which observations stay fixed?</h2>
+<p>Compare pairs of runs of one executable on one target. Fix argument bytes, initial logical state, locale, versioned tables, environment, open descriptors and file contents. Specify a deterministic reply function of the request history, including failures, short reads and EOF. Holding a list of replies fixed while changing which thread gets them is insufficient. Vary legal schedules, interrupt points, unspecified values, allocator layouts and memory orders within the chosen model.</p>
+<p>For an input x and allowed environment e, require for all runs r and s in Runs(x,e) that obs(r) = obs(s). Separate the following claims.</p>
+<ul>
+<li><strong>Returning values</strong> compare complete return data, errors and visible final state. An exact contract against one pure function implies this for normal returns by symmetry and transitivity. A bound or a membership predicate can leave many answers. A vacuous precondition proves nothing about real inputs.</li>
+<li><strong>Outcome</strong> includes success, panic, resource abort and divergence as distinct cases. Show existence and progress separately. For total code assume fair scheduling, no external kill, runtime calls answered and sufficient stack, heap, threads and type limits for every run. A stack abort at a call is allowed by the backend. Totality does not determine a unique answer. Blocking I/O needs a separate liveness argument.</li>
+<li><strong>Trace</strong> compares ordered visible events including partial writes, errors and effects before an abort. Identical final files can hide different calls. Compare infinite traces by all finite prefixes.</li>
+<li><strong>Replay</strong> fixes extra choices to reproduce one run. Record the program and model digests, seed, ready sets, selected threads, slice boundaries, memory choices, clock and signal events, requests and complete responses. Refuse the first mismatch or unused event. This cannot establish agreement across choices. Matching compiler builds concerns different inputs and a different observation again.</li>
+</ul>
+<h3 id="restriction">Restriction</h3>
+<p>The executable admission experiment in lab/determinism/admit.lua parses a complete tiny grammar. The entry takes one byte. A body can return it, XOR it with a byte literal, or call one named function on it. Validate every definition and resolve the whole chain before execution. Reject cycles, duplicate or dead definitions, missing targets, unsupported text and operations. The resulting executable closure uses only the normalized mask. This deliberately small interpreter says nothing about arbitrary Rattle syntax, macros, name resolution or compiler output.</p>
+<p>A compiler implementation should attach a policy to a program verdict. After lowering and before optimization walk every reachable <a href="../rattle/compiler/mir/src/body.rt">Statement</a>, including nested bodies, destructors, initializers, dispatch witnesses, runtime hooks and generic instantiations. Require closed summaries from dependencies keyed to their interface and body hashes. Compute the union to a fixed point over cycles. Require a termination proof for any loop or recursion. Reject unknown targets. Match every <a href="../rattle/compiler/mir/src/rvalue.rt">Rvalue</a> and intrinsic exhaustively and repeat the check after specialization. Include reachability and the policy version in cache keys.</p>
+<p>Allow value construction, deterministic integer operations with proved bounds or explicit wrapping, and reads from initialized immutable data. Require evidence for aliasing and mutation. Reject ChooseBits, pointer observations and casts, unspecified bytes, TLS, clocks, randomness, iteration in unspecified order, shared state, atomics, threads, assembly, foreign calls, system calls and I/O by default. Reject floats until rounding, NaN payloads, signed zero and contraction are specified at the observation boundary. An explicit input stream can replace a clock or RNG. An effect handler needs its own deterministic contract. Keep these restrictions opt-in and preserve all executions of the general model.</p>
+<h3 id="relational-alternative">Relational alternative</h3>
+<p>For two atomic additions followed by a join, the final sum is independent of which goes first, although their traces differ. Replacing addition with assignment distinguishes the orders on unequal inputs. This is a statement about two indivisible operations over mathematical naturals. Applying it to a machine requires a refinement from actual atomic steps, visibility at join, an overflow policy and progress. It cannot justify splitting an operation into a load and store. For larger programs use a two-run invariant relating states at observation points or show that independent steps commute and all maximal executions terminate.</p>
+<p>The <a href="../lab/determinism/schedules.lua">schedule tests</a> vary order, input and resource budget independently. The store-buffering example starts both locations at zero. Each thread writes one then reads the other location. Of six immediate-store interleavings none permits both reads to return zero. Of 80 interleavings with a separate flush per store, some do. For example B issues, B reads, A issues, A flushes, A reads, B flushes. This is an independent bounded model, with one store per thread. It does not emulate the entire x86 memory model.</p>
+<h2 id="runner">Deterministic testing with the x86 model</h2>
+<h3 id="scope">Scope</h3>
+<p>The <a href="../x86-model/x86/docs/COVERAGE.md">model coverage</a> includes paging, interrupts, SIMD and virtual machines. Write-back RAM is assumed. Device registers, transactions and some instructions are outside coverage. A stuck execution stops exploration. The <a href="../x86-model/x86-run/README.md">runner’s reachability argument</a> concerns model states. It does not establish what the shim sends to the host, what comes back, output, status, or one execution connecting all child processes. The x86 and Linux correspondence to hardware and to AnTT remains trusted.</p>
+<p><a href="../x86-model/x86-run/X86Run/Run/Main.lean">Main.loop</a> samples a ready thread and a slice length from the seed, subject to special cases such as parent preference. The <a href="../x86-model/x86-run/X86Run/Run/Engine/Turn.lean">engine</a> advances to a deadline or yield. Host reply readiness can change the candidate set. The seed also feeds random instructions, mappings and choices for unspecified results. RDTSC counts model steps. Host calls can still observe real clocks and signals. See the <a href="../x86-model/x86-run/docs/DETAILS.md">run details</a>.</p>
+<p>The runner selects one processor and immediate stores. The <a href="#relational-alternative">bounded litmus</a> explains what this misses. Increasing the thread limit or varying seeds cannot add a delayed flush. Never remove legal behaviors from the underlying semantics to make a replay property hold.</p>
+<h3 id="what-to-try-instead">What to try instead</h3>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>Method</th>
+<th>Useful for</th>
+<th>Limitation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Explicit cooperative scheduler with virtual I/O</td>
+<td>Exhaustive small schedules, injected faults, log validation</td>
+<td>Needs instrumented tasks or adapters</td>
+</tr>
+<tr>
+<td>Native record and replay</td>
+<td>Debugging an observed failure</td>
+<td>One history gives little counterfactual coverage</td>
+</tr>
+<tr>
+<td>System VM with controlled devices</td>
+<td>Unmodified processes and isolation</td>
+<td>Still needs a choice log, memory policy and a bounded search</td>
+</tr>
+<tr>
+<td>Model interpreter</td>
+<td>Checking a small trusted trace against an instruction semantics</td>
+<td>High cost and incomplete control of external choices</td>
+</tr>
+</tbody>
+</table>
+<p>For a future runner experiment insert a policy at ready-thread selection, slice length, external requests and completion delivery. Drive time and signals from virtual events. Reject uncontrolled effects and check replay against logged runnable sets and input hashes. A separate weak-memory explorer would need pending store queues and explicit flush transitions with a refinement check. Even exact replay of the selected trace would leave the all-runs property open.</p>
+<p>The arithmetic smoke test generates small ELFs using the bundled compiler and runs only these locally, without network or a writable box. Use a single thread, two seeds and a repeated run. No customer binaries. Even with no box, the shim can read host files. The runner is unsuitable as a security boundary. Its documented address-space and shared-memory needs also make per-test process isolation expensive. CPU samples for these tiny programs include startup and cannot predict application throughput.</p>
+<h3 id="local-observations">Local observations</h3>
+<p>Lean 4.33.1 built 1,103 jobs. On Linux x86-64 the bundled compiler’s postfix inputs <code>1 2 add 7 mul neg</code> and <code>2 2 add 7 mul neg</code> produced native outputs -21 and -28. For each input, x86-run with one thread and seeds 1, 1, 42 matched stdout and returned success. User CPU across the six runs was 0.091 to 0.098 seconds per invocation. System CPU was 0.103 to 0.769 seconds. These measurements include the host shim. This experiment does not exercise a multithreaded guest, compare traces or establish any performance threshold.</p>
+</main></body></html>

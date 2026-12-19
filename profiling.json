@@ -1,0 +1,12 @@
+{
+  "schema":"performance-project/v1", "project":"rattle",
+  "history_url":"file:///var/lib/performance-profiling",
+  "identity":{"runtime":"LuaJIT","build_mode":"optimized","concurrency":1},
+  "big_o":{"sources":[{"path":"lab/codec/bytewise.lua","module":"bytewise"}]},
+  "cases":[
+    {"name":"encode_growth","big_o":"pb_encode","comparison":"growth","definition":"v1","mode":"cg","cores":1,"metric":"operations","sizes":[256,512,1024,2048],"bounds":[2,2],"command":["luajit","lab/codec/measure.lua","encode","{sizes}"]},
+    {"name":"encode_fixed","big_o":"pb_encode","comparison":"absolute","definition":"v1","mode":"cg","cores":1,"metric":"operations","sizes":[1024],"bounds":[1024,1024],"command":["luajit","lab/codec/measure.lua","encode","{sizes}"]},
+    {"name":"decode_growth","big_o":"pb_decode","comparison":"growth","definition":"v1","mode":"cg","cores":1,"metric":"operations","sizes":[256,512,1024,2048],"bounds":[2,2],"command":["luajit","lab/codec/measure.lua","decode","{sizes}"]},
+    {"name":"decode_fixed","big_o":"pb_decode","comparison":"absolute","definition":"v1","mode":"cg","cores":1,"metric":"operations","sizes":[1024],"bounds":[1024,1024],"command":["luajit","lab/codec/measure.lua","decode","{sizes}"]}
+  ]
+}
