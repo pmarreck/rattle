@@ -50,6 +50,30 @@ Do not use these times as performance thresholds.
 | 4, optimized | 8m39s | 7m04s | 1m51s |
 | 5, fixed point | 6m51s | 4m11s | 2m55s |
 
+## Clean rebuild comparison
+
+On December 18–19, 2026, Nix `--rebuild` reproduced AnTT and all five
+compiler stage outputs on the same host. Each stage had a fresh build
+directory and proof cache, with its pinned inputs and previously realized
+predecessor. The stage 5 compiler had the same SHA-256 shown above.
+The default `nix build` also selected that output. The five stage times
+sum to 6h33m. Some rebuilds overlapped, so this sum does not measure
+time from launch to completion.
+
+| Rebuilt stage | Elapsed | User CPU | System CPU |
+| --- | ---: | ---: | ---: |
+| 1 | 304m58s | 490m18s | 144m00s |
+| 2 | 53m54s | 58m41s | 4m05s |
+| 3 | 16m08s | 13m59s | 4m04s |
+| 4 | 11m04s | 7m15s | 4m11s |
+| 5 | 7m18s | 4m08s | 3m26s |
+
+This comparison covers the outputs installed by each derivation.
+It does not compare discarded intermediates, rebuild the Rust distribution,
+Lean model or Bazel launcher, or establish reproducibility on another
+machine. Build reproducibility and [execution determinism](determinism.html)
+are separate questions.
+
 ## Whole-program result
 
 `./test` passed locally in 18m33s with the compiler and model already

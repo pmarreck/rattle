@@ -1,11 +1,11 @@
 # PLAN
 
-The fork maintainer owns these experiments in priority order. See [intent](INTENT.md).
+The fork maintainer owns these experiments in priority order. See [intent](INTENT.md) and the [qualification record for e08e7b451](docs/results.md).
 
 ## Verification and determinism
 
 - [x] Record clean upstream 3237c1496bb7566637d2bacf51c67d8c984d4e56 (tree 9493ee9075eac51400db09d3dbdb5c37357a0a0f) and verify fork remotes and notices. (impact: 10, exposure: 10, upfront: 1, carrying: 1, id: 01a28b24c2df7a4b9ec3564f4796a133, done: 2026-12-18T16:53:05.576446489-05:00)
-- [ ] Bootstrap from pinned Nix inputs with bounded parallelism and isolated caches. Check AnTT, Bazel, model inputs, stage equality, clean rebuild cost and one complete test entry point. (impact: 10, exposure: 10, upfront: 9, carrying: 6, id: 01a28b24c31c7b6fa4c3d6e83c5d252f)
+- [x] Bootstrap from pinned Nix inputs with bounded parallelism and isolated caches. Check AnTT, Bazel, model inputs, stage equality, clean rebuild cost and one complete test entry point. (impact: 10, exposure: 10, upfront: 9, carrying: 6, id: 01a28b24c31c7b6fa4c3d6e83c5d252f, done: 2026-12-19T03:14:58.784775145-05:00)
 - [x] Define observations and progress conditions. Prototype transitive effect rejection and relational proof with input, schedule and abort controls. (impact: 10, exposure: 10, upfront: 7, carrying: 3, id: 01a28b24c34c7877961f06c43a84fa0f, done: 2026-12-18T17:13:47.969254494-05:00)
 - [x] Pin the licensed PrintableBinary map, implement independent strict decoding and encoding, and test all bytes, boundaries, malformed sequences and deliberate mutations against real codecs. (impact: 10, exposure: 10, upfront: 5, carrying: 2, id: 01a28b24f6fc77c4979387020fb3dfca, done: 2026-12-18T17:13:48.044879967-05:00)
 - [x] Check AnTT sequence inversion, canonicality and size. Obtain a proof-enabled Rattle program verdict, inspect axioms, run the caller and falsify a broken implementation. (impact: 10, exposure: 10, upfront: 9, carrying: 4, id: 01a28b24f73d7ed79e1fc9fa90747d93, done: 2026-12-18T23:42:07.774424041-05:00)
