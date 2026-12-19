@@ -72,6 +72,8 @@ self-hosting have different acceptance tests. Either can come first.
   allow about 8 hours for a full rebuild and check here. This assumes
   quick experiments can use the built tools between full builds.
   ARM build times and the compiler's own full proof suite are unmeasured.
+  The [rebuild experiments](rebuilds.md) measured faster development
+  paths. Only stage 1 was timed with a previous compiler as the seed.
 * The two short implementation budgets above are engineering estimates.
   The longer research ranges are rough scenarios with very low confidence.
   They assume usable semantics and that the required lemmas can be proved.

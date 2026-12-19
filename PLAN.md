@@ -23,3 +23,7 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 - [x] Proved deterministic normal returns for glyph. Estimate 2–5 person-days. On 2026-12-19 EST the agent started at 10:59:52, passed the trial at 11:01:09 and finished the full suite at 11:24:15, taking 24m23s. (impact: 10, exposure: 5, upfront: 2, carrying: 1, id: 01a28f08404a73b38a45aecf79b78322, context: docs/plan_context/estimates.md, done: 2026-12-19T11:25:03.461120337-05:00)
 - [x] How long would one agent take? Answer: Allow 20–45 minutes for another simple exact-contract proof, 12–36 hours for a small MIR restriction, 120–600 hours for its soundness proof, 4–16 hours for native ARM AnTT and 40–144 hours for initial ARM scalar code. Elapsed ranges include checks. Only the simple proof has a comparable measurement. (context: docs/plan_context/estimates.md, impact: 5, exposure: 5, upfront: 1, carrying: 1, id: 01a28f90ada0733ab25c6ef328e85eb7, done: 2026-12-19T13:29:53.421792986-05:00)
+
+## Rebuild isolation
+
+- [x] How can localized changes avoid broad rebuilds? Answer: The edited pilot reused 52 of 59 Bazel actions, isolated lab checks took 3–4 seconds with tools ready, and a trusted seed built stage 1 in 74 seconds. Start with component checks, then qualify narrower inputs and the separate development compiler. The default build remains unchanged. (impact: 10, exposure: 10, upfront: 3, carrying: 2, id: 01a28f949a3b7c4ea11390d9ff1e6916, context: docs/plan_context/rebuilds.md, done: 2026-12-19T13:40:43.106129419-05:00)
