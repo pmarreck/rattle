@@ -7,8 +7,19 @@ from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from native.List use drop_of_length-le
 from std.List use append-nil, append_assoc
+from native.List use get_elem? as at
+from Rattle.pilot.specs use codes
+from RattleGenerated.Prelude use ℕ, Some, ◌≡◌
+from std.Option use some-injective
+from std.Path use sym, ◌∙◌
 
-pub ruleset default_tactic = (with_elements, drop_next, drop_of_length-le, append-nil, append_assoc)
+-- The two results can come from any two normal returns satisfying glyph's
+-- contract. Only the byte and the immutable table must be shared.
+pub glyph-deterministic : (byte left right : ℕ) →
+  at codes byte ≡ Some left → at codes byte ≡ Some right → left ≡ right
+glyph-deterministic byte left right p q = some-injective left right (sym p ∙ q)
+
+pub ruleset default_tactic = (with_elements, drop_next, drop_of_length-le, append-nil, append_assoc, glyph-deterministic)
 
 pub decode-returns-then-word-ge65536 {𝓁} : decode-returns-then-word-ge65536-goal {𝓁}
 decode-returns-then-word-ge65536 known = grind_qf steps 12000000

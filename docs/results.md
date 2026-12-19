@@ -74,7 +74,7 @@ Lean model or Bazel launcher, or establish reproducibility on another
 machine. Build reproducibility and [execution determinism](determinism.html)
 are separate questions.
 
-## Whole-program result
+## Whole-program result at e08e7b451
 
 `./test` passed locally in 18m33s with the compiler and model already
 built. The positive Bazel build ran 59 actions in 993 seconds. Its log
@@ -99,3 +99,35 @@ See the [proof terms](../lab/pilot/proofs/Lib.antt). This result still
 depends on the upstream trust assumptions and permits resource aborts.
 The standalone sequence theorems use separate imports. They are not
 linked into the program verdict.
+
+## Deterministic return value of glyph
+
+The [timed follow-up](plan_context/estimates.md#timed-glyph-proof)
+uses the original `glyph` contract. For input byte `b`, each normal
+return `r` satisfies `at codes b ≡ Some r`. The table is immutable.
+If two runs return `left` and `right`, both options equal the same
+lookup. Reversing the first equality and composing it with the second
+gives `Some left ≡ Some right`. Injectivity of `Some` gives
+`left ≡ right`. The [AnTT proof](../lab/pilot/proofs/Lib.antt)
+quantifies over both results independently, so it also covers returns
+from separate executions.
+
+The [Rattle caller](../lab/pilot/src/main.rt) checks a pair of calls for
+an arbitrary byte. The wrapper's postcondition requires equal results.
+The executable exercises it on byte 255. The [negative test](../lab/verdict)
+flips the low bit only for the second call and requires a failure of
+the pair's equality goal. The development checker gave byte 0 as a
+counterexample. Its glyph is 49847 and byte 1's glyph is 49839.
+The original table corruption control runs separately.
+
+The full suite passed on December 19, 2026. Bazel executed the pilot
+verdict with a fresh output root and no additional axiom allowance.
+The caller returned zero. Both the published binary and its verdict had
+SHA-256 `547cad10c6375499b1b8b27fe7a851dc916a8c62c8ef30cecf05af1c54dd6f9e`.
+The changed input failed at `glyph_pair-returns-goal` and the corrupted
+table failed at `glyph-returns-goal`.
+
+The observation is the full returned `u32`. This does not assert equal
+execution traces, timing or resource outcomes. The original `#[total]`
+contract and [upstream assumptions](../rattle/docs/THREAT_MODEL.md)
+still apply.

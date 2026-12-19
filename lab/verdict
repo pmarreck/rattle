@@ -35,6 +35,19 @@ if grep -qw -- '--axiom' "$work/action"; then
   exit 1
 fi
 [[ ! -s bazel-bin/pilot/pilot.verdict.axioms ]] && bazel-bin/pilot/pilot || exit 1
+# Remove the shared-input premise in the second call only. The real
+# table distinguishes byte 0 from byte 1, so agreement must fail.
+mv pilot/src/main.rt "$work/original.rt" || exit 1
+sed 's/let right = glyph(byte);/let right = glyph(byte ^ 1);/' "$work/original.rt" >pilot/src/main.rt || exit 1
+bazel "${opts[@]}" build "${flags[@]}" //pilot >"$work/different-input.log" 2>&1
+status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'glyph_pair-returns-goal' "$work/different-input.log" ||
+   ! grep -Fq 'result.0 ≡ result.1' "$work/different-input.log"; then
+  tail -60 "$work/different-input.log" >&2
+  exit 1
+fi
+mv pilot/src/main.rt "$work/different-input.rt" && mv "$work/original.rt" pilot/src/main.rt || exit 1
+echo 'Proved same-byte glyph agreement and rejected the changed-input claim'
 # The same contract must reject a real one-entry corruption.
 sed -i 's/0xc2b7/0xc2b6/' pilot/src/table.rt || exit 1
 bazel "${opts[@]}" build "${flags[@]}" //pilot >"$work/negative.log" 2>&1

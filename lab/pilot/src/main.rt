@@ -13,10 +13,22 @@ fn glyph(byte: u8) -> u32
     table::CODES[byte as usize]
 }
 
+// @big_o {"function":"pilot::glyph_pair","id":"pair","n":"input byte","work":"two table lookups","model":"O(1)"}
+#[total]
+fn glyph_pair(byte: u8) -> (u32, u32)
+    ensures { result.0 ≡ result.1 }
+{
+    let left = glyph(byte);
+    let right = glyph(byte);
+    (left, right)
+}
+
 #[total]
 fn main() -> u8
     ensures { result ≡ 0 }
 {
+    let pair = glyph_pair(255);
+    if pair.0 != pair.1 { return 1; }
     let raw = [0, 32, 65];
     let wire = encode(&raw);
     let recovered = match decode(&wire) {

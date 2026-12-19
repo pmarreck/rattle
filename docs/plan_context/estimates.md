@@ -80,3 +80,37 @@ already describe fair runs and observations, but allow resource aborts,
 exclude foreign code and distinguish system calls from external effects.
 A stronger machine-level guarantee needs a new scope estimate after the
 MIR proof and resource model are established.
+
+## Timed glyph proof
+
+The original estimate was **2–5 person-days** for a pure function with
+an exact contract. The [experiment](../results.md#deterministic-return-value-of-glyph)
+started from `bc053b859` with a built compiler, a working development
+cache, the verified `glyph` implementation and a test harness. The new
+work was to prove that two normal returns agree, add a caller, and
+make the verifier reject a change to just one call.
+
+All times are local on 2026-12-19 (EST, UTC−05:00). The start and
+finish use the same host clock. The finish is the successful exit of
+the full local suite, before recording the result and publishing it.
+
+| Milestone | Time | Elapsed from start |
+| --- | --- | ---: |
+| Start | 10:59:52 | 0 |
+| Development proof accepted | 11:01:09 | 1m17s |
+| Changed-input counterexample confirmed | 11:01:27 | 1m35s |
+| Full `./test` started | 11:01:43 | 1m51s |
+| Full suite passed, including verdict and both negative controls | 11:24:15 | **24m23s** |
+
+The suite itself took 22m31.408s, about 92% of total elapsed time.
+This includes a fresh Bazel proof build, the executable run, the
+changed-input and corrupted-table builds, and unrelated regression
+checks. The development trial reused a cache and gave no program verdict.
+
+For planning a similar agent task on this host, use **about 25 minutes**
+as a first observation with the tools already built. The original
+2–5 person-days substantially overestimated elapsed time for this case.
+It was a human effort estimate, and this run measured no human control
+group. The exact specification and a library lemma made the proof short.
+One run gives no general speed multiplier for new specifications, MIR
+soundness, concurrent programs or ARM support.
