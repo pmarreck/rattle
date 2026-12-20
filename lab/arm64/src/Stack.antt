@@ -1,0 +1,154 @@
+from Deterministic.Entry use flip
+from Deterministic.Scalar use byte
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleIntegers.Integer use pos
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+-- The driver compares these little-endian words with the complete text
+-- of shared.s on both targets and with the native linked entry.
+abbrev pub words : List ℕ
+words = [ 4043341855, 1409286371, 2847898621, 2432697341, 1384121664, 2483027973, 2831252477, 3596551104, 1384128512, 3596551104, 2847898621, 2432697341, 2483027972, 2483027971, 2831252477, 3596551104, 2432697322, 1375731712, 3596551104 ]
+
+pub data Op : Type 0 where
+  cmp : ℕ → Op
+  below : ℕ → Op
+  save : Op
+  set_fp : Op
+  imm : ℕ → Op
+  jump_link : ℕ → Op
+  restore : Op
+  ret : Op
+  sample : Op
+  toggle : Op
+  invalid : Op
+
+-- Only unsigned comparisons against X0, forward B.LO and BL, MOVZ W0
+-- without a shift, and the exact remaining register forms used here.
+abbrev pub decode : ℕ → Op
+decode w =
+    cond (eqb (w / 4194304) 964 && eqb (w % 1024) 31) (cmp (w / 1024 % 4096))
+    (cond (eqb (w / 8388608) 168 && eqb (w % 32) 3) (below (w / 32 % 524288))
+    (cond (eqb (w / 33554432) 74) (jump_link (w % 67108864))
+    (cond (eqb (w / 2097152) 660 && eqb (w % 32) 0) (imm (w / 32 % 65536))
+    (cond (eqb w 2847898621) save
+    (cond (eqb w 2432697341) set_fp
+    (cond (eqb w 2831252477) restore
+    (cond (eqb w 3596551104) ret
+    (cond (eqb w 2432697322) sample
+    (cond (eqb w 1375731712) toggle invalid)))))))))
+
+-- PC and internal links are word indices. None represents the external
+-- caller's FP or LR. X10 and internal frame pointers are depths in bytes
+-- below the incoming SP. Only STP/LDP here change the stack.
+abbrev pub Frames : Type 0
+Frames = List (Option ℕ × Option ℕ)
+
+pub record State : Type 0 where
+  pub pc : ℕ
+  pub x0 : ℕ
+  pub lo : Bool
+  pub fp : Option ℕ
+  pub lr : Option ℕ
+  pub frames : Frames
+  pub peak : ℕ
+  pub x10 : ℕ
+  pub inputs : List ℕ
+
+abbrev pub start : ℕ → State
+start budget = record {
+  pc = 0; x0 = budget; lo = false; fp = none; lr = none;
+  frames = []; peak = 0; x10 = 0; inputs = []
+}
+
+abbrev depth : State → ℕ
+depth s = length s.frames * 16
+
+abbrev pop : Frames → State → (State → Option State) → Option State
+pop [] s next = none
+pop ((f, l) ∷ fs) s next = next (record s { pc = suc s.pc; frames = fs; fp = f; lr = l })
+
+abbrev branch : Option ℕ → State → (State → Option State) → Option State
+branch none s next = some s
+branch (some p) s next = next (record s { pc = p })
+
+abbrev step : Op → State → (State → Option State) → Option State
+step (cmp n) s next = next (record s { pc = suc s.pc; lo = ltb s.x0 n })
+step (below n) s next =
+    cond s.lo (next (record s { pc = s.pc + n })) (next (record s { pc = suc s.pc }))
+step save s next =
+    let d = depth s + 16
+    in next (record s { pc = suc s.pc; frames = (s.fp, s.lr) ∷ s.frames;
+                        peak = cond (ltb s.peak d) d s.peak })
+step set_fp s next = next (record s { pc = suc s.pc; fp = some (depth s) })
+step (imm n) s next = next (record s { pc = suc s.pc; x0 = n })
+step (jump_link n) s next = next (record s { pc = s.pc + n; lr = some (suc s.pc) })
+step restore s next = pop s.frames s next
+step ret s next = branch s.lr s next
+step sample s next = next (record s { pc = suc s.pc; x10 = depth s })
+step toggle s next =
+    next (record s { pc = suc s.pc; x0 = Nat.bit_xor (s.x0 % 4294967296) 1;
+                     inputs = s.x0 ∷ s.inputs })
+step invalid s next = none
+
+abbrev pub run : ℕ → State → Option State
+run zero s = none
+run (suc fuel) s = step (decode (get_or words s.pc 0)) s (run fuel)
+
+-- External RET leaves the PC at the returning instruction for inspection.
+-- Inputs to EOR are recorded in reverse chronological order.
+abbrev pub accepted : State
+accepted = record (start 42) { pc = 7; peak = 32; x10 = 32; inputs = [ 43, 42 ] }
+
+abbrev pub refused : State
+refused = record (start 256) { pc = 9; lo = true }
+
+pub at_limit : run 20 (start 32) ≡ some accepted
+at_limit = refl
+
+pub one_short : run 4 (start 31) ≡ some refused
+one_short = refl
+
+pub enough : (budget : ℕ) → 32 ≤ budget → run 20 (start budget) ≡ some accepted
+enough budget ok =
+    let h : ltb budget 32 ≡ false = grind
+    in rw h refl
+
+pub short : (budget : ℕ) → budget < 32 → run 20 (start budget) ≡ some refused
+short budget low =
+    let h : ltb budget 32 ≡ true = grind
+    in rw h refl
+
+-- Both EOR inputs and the final return agree with the two MIR flip
+-- evaluations in the shared scalar example.
+pub agrees : (c : Context) (budget : ℕ) → 32 ≤ budget
+    → (s : State) × (run 20 (start budget) ≡ some s) × (s.peak ≤ budget)
+      × (mid : ℕ) × (s.inputs ≡ [ mid, 42 ])
+      × (run_function c flip [ byte (pos 42) ] ≡ pure (byte (pos mid)))
+      × (run_function c flip [ byte (pos mid) ] ≡ pure (byte (pos s.x0)))
+agrees c budget ok =
+    (accepted, enough budget ok, ok, 43, refl, simp (pure-bind), simp (pure-bind))
+
+-- A single fuel limit suffices regardless of the budget. Every execution
+-- returns within budget and restores both caller registers and SP.
+pub bounded : (budget : ℕ)
+    → (s : State) × (run 20 (start budget) ≡ some s) × (s.peak ≤ budget)
+      × (s.x0 ≡ cond (ltb budget 32) 256 42)
+      × (s.frames ≡ []) × (s.fp ≡ none) × (s.lr ≡ none)
+bounded budget = split (ltb budget 32) refl
+  where
+    split : (low : Bool) → ltb budget 32 ≡ low
+        → (s : State) × (run 20 (start budget) ≡ some s) × (s.peak ≤ budget)
+          × (s.x0 ≡ cond low 256 42)
+          × (s.frames ≡ []) × (s.fp ≡ none) × (s.lr ≡ none)
+    split true h = (refused, short budget grind, omega, refl, refl, refl, refl)
+    split false h = (accepted, enough budget grind, grind, refl, refl, refl, refl)

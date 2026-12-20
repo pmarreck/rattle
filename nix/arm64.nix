@@ -11,7 +11,9 @@ in stdenv.mkDerivation {
   name = "arm64-leaf-proof";
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [ ../lab/arm64 ../lab/simd/arm/check.c domainFiles ];
+    fileset = lib.fileset.unions [
+      ../lab/arm64 ../lab/determinism/mir/shared.rt ../lab/simd/arm/check.c domainFiles
+    ];
   };
   nativeBuildInputs = with pkgs; [ antt llvmPackages.llvm gawk gnused gnugrep diffutils ];
   dontConfigure = true;
