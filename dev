@@ -12,9 +12,9 @@ case $command in
     nix build --no-update-lock-file --max-jobs 1 --cores 2 -L .#devKit -o .nix-out/dev-kit
     touch .nix-out/dev-kit.ready
     exit 0 ;;
-  codec|effects|schedules|proofs|growth|machine|policy) tool=$command ;;
+  codec|effects|schedules|proofs|growth|machine|mir|policy) tool=$command ;;
   pilot|trial) tool=bazel ;;
-  *) echo 'Usage: ./dev prepare | ./dev [--refresh] codec|effects|schedules|proofs|growth|machine|policy|pilot|trial [--only PREFIX]' >&2; exit 2 ;;
+  *) echo 'Usage: ./dev prepare | ./dev [--refresh] codec|effects|schedules|proofs|growth|machine|mir|policy|pilot|trial [--only PREFIX]' >&2; exit 2 ;;
 esac
 shift
 if (( $# )) && [[ $command != trial || $# != 2 || $1 != --only ]]; then

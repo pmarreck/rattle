@@ -6,7 +6,6 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 - [x] Bootstrap from pinned Nix inputs with bounded parallelism and isolated caches. Check AnTT, Bazel, model inputs, stage equality, clean rebuild cost and one complete test entry point. (impact: 10, exposure: 10, upfront: 9, carrying: 6, id: 01a28b24c31c7b6fa4c3d6e83c5d252f, done: 2026-12-19T03:14:58.784775145-05:00)
 - [x] Check AnTT sequence inversion, canonicality and size. Obtain a proof-enabled Rattle program verdict, inspect axioms, run the caller and falsify a broken implementation. (impact: 10, exposure: 10, upfront: 9, carrying: 4, id: 01a28b24f73d7ed79e1fc9fa90747d93, done: 2026-12-18T23:42:07.774424041-05:00)
-- [x] Document transferable proof, optimization and independent control practices with tested toolchain corrections. (impact: 5, exposure: 10, upfront: 3, carrying: 1, id: 01a28b24f7d47a79870d9a41c257113e, done: 2026-12-18T17:13:48.285921570-05:00)
 - [x] Review fork documentation and data formats, preserve external schemas and verify the offline report. (impact: 5, exposure: 5, upfront: 2, carrying: 1, id: 01a28b4465217de3b89d3354c7fb25fb, done: 2026-12-18T17:28:22.132440017-05:00)
 
 ## Portability and determinism estimates
@@ -26,4 +25,4 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 ## Determinism milestones
 
-- [ ] Start [MIR determinism](docs/plan_context/mir/PLAN.md) with the restricted direct-call subset after build qualification. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa6695273508800e9fdf7f35d2f)
+- [x] Implemented the opt-in [MIR restriction](docs/plan_context/mir/PLAN.md) for the restricted direct-call subset. [Measured 45m12s](docs/plan_context/mir/results.md) including full acceptance. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa6695273508800e9fdf7f35d2f, done: 2026-12-19T23:28:59.703989099-05:00)

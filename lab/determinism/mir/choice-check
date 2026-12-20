@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Add an entry to a private core module. It alone can use the private
+# choose_bits intrinsic. No application gets the core privilege.
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/src"
+for part in "$MIR_CORE"/src/*; do
+  if [[ ${part##*/} != lib.rt ]]; then ln -s "$part" "$work/src/"; fi
+done
+cat "$MIR_CORE/src/lib.rt" lab/determinism/mir/choice.rt > "$work/src/lib.rt"
+tar --format=ustar --dereference --hard-dereference -cf - -C "$work" src |
+  "$MIR_FILTER" mir --library-crates core core=src/lib.rt >"$work/input"
+refuse() {
+  local want=$1 status=0
+  shift
+  "$MIR_FILTER" compile --unproved "$@" <"$work/input" >"$work/out" 2>"$work/log" || status=$?
+  if [[ $status != 1 || -s $work/out ]] || ! grep -F "$want" "$work/log"; then
+    cat "$work/log" >&2
+    exit 1
+  fi
+}
+refuse 'restriction rejected core::main: ChooseBits' --baseline
+refuse 'restriction requires --baseline' -O3

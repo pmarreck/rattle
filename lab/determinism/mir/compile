@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# One trusted Rattle source file on stdin, one unproved ELF on stdout.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cat >"$work/main.rt"
+tar --format=ustar --dereference --hard-dereference -cf - -C "$MIR_CORE" src -C "$work" main.rt |
+  "$MIR_FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core >"$work/input.mir"
+"$MIR_FILTER" compile --unproved --baseline <"$work/input.mir"

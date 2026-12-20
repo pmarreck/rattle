@@ -4,7 +4,20 @@ Track the [build measurements](cadence/results.md) and the
 [first MIR milestone](mir/PLAN.md) alongside this initial forecast.
 Retain the initial numbers when recording a revision.
 
-## One-agent forecast, 2026-12-19
+## Revision after the first restriction, 2026-12-19
+
+The [typed restriction](mir/results.md) took **45m12s** through the
+complete suite. It used an existing compiler interface and a separate
+filter. For comparable work on that path, allow **45–100 minutes** with
+the compiler ready. Budget 5–15 minutes to check the admitted operations,
+10–25 for rules and counterexamples, 5–15 for incremental integration and
+25–45 for acceptance. Add [bootstrap time](cadence/results.md) only for
+changes to the compiler itself or a cold build. A [generic identity
+trial](mir/results.md#possible-next-experiment) would test the next
+assumption. This result gives no direct calibration for formal soundness,
+concurrency or ARM work. Keep those provisional ranges until measured.
+
+## Initial one-agent forecast, 2026-12-19
 
 **Budget 12–36 elapsed hours for a first compiler restriction.** That
 includes 4–12 hours of agent work. For another simple result proof with

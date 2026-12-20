@@ -1,0 +1,4 @@
+#![targets("x86_64-linux")]
+
+fn identity<T: Copy>(x: T) -> T { x }
+fn main() -> u8 { identity::<u8>(42) }

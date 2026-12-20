@@ -1,0 +1,161 @@
+// Check the same borrowed units that baseline code generation will read.
+// Trust the frontend's typing, local initialization and item identities.
+use backend::Generator;
+use base::ItemId;
+use codegen::Unit;
+use mir::{
+    AllStatements, BinaryOp, Entry, Function, FunctionRef, IntTy, Operand, Rvalue, Statement, Ty, UnaryOp,
+};
+
+fn scalar(ty: Ty) -> bool {
+    matches!(ty, Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Usize | Ty::Isize)
+}
+
+fn local(types: &[Ty], id: u32) -> bool {
+    matches!(types.get(id as usize), Some(ty) if scalar(*ty))
+}
+
+fn operand(types: &[Ty], value: Operand) -> bool {
+    match value {
+        Operand::Copy(id) => local(types, id),
+        Operand::Constant(ty, _) => scalar(ty),
+        Operand::WideConstant(ty, _) => scalar(ty),
+    }
+}
+
+fn expression(types: &[Ty], value: Rvalue<'_>) -> Result<(), &'static str> {
+    let allowed = match value {
+        Rvalue::Operand(x) => operand(types, x),
+        Rvalue::Unary(UnaryOp::Not, ty, x) => scalar(ty) && operand(types, x),
+        Rvalue::Binary(op, ty, x, y) => {
+            let known = matches!(
+                op,
+                BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor
+                | BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt
+                | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+            );
+            known && scalar(ty) && operand(types, x) && operand(types, y)
+        }
+        Rvalue::FunctionPointer(_) => return Err("function pointer"),
+        Rvalue::Intrinsic(_, _) => return Err("intrinsic"),
+        _ => false,
+    };
+    if allowed { Ok(()) } else { Err("unsupported expression") }
+}
+
+fn inspect(function: &Function<'_>, stack: &mut Vec<(ItemId, bool)>) -> Result<(), &'static str> {
+    if function.generics.parameter_count != 0 || !matches!(function.entry, Entry::Start) {
+        return Err("generic or resumable function");
+    }
+    // Report the explicit choice even when its inputs also use rejected
+    // floating point operations. The expression allowlist excludes it too.
+    for statement in AllStatements::new(function.body.clone()) {
+        if let Statement::Assign(_, Rvalue::ChooseBits(_, _)) = statement {
+            return Err("ChooseBits");
+        }
+    }
+    let mut locals = Vec::new();
+    for ty in function.parameters.clone() {
+        if !scalar(ty) {
+            return Err("non-scalar parameter");
+        }
+        locals.push(ty);
+    }
+    // The frontend reserves unused pointer slots even in a scalar main.
+    // Check every referenced slot on both reads and writes.
+    for ty in function.variables.clone() {
+        locals.push(ty);
+    }
+    let types = locals.as_slice();
+    for statement in AllStatements::new(function.body.clone()) {
+        match statement {
+            Statement::Assign(id, value) => {
+                expression(types, value)?;
+                if !local(types, id) {
+                    return Err("non-scalar assignment");
+                }
+            }
+            Statement::Call(dest, target, args) => {
+                if !local(types, dest) {
+                    return Err("non-scalar call result");
+                }
+                let FunctionRef::Function(id, terms) = target else {
+                    return Err("indirect or method call");
+                };
+                if terms.len() != 0 {
+                    return Err("generic call");
+                }
+                for arg in args {
+                    if !operand(types, arg) {
+                        return Err("non-scalar argument");
+                    }
+                }
+                stack.push((id, false));
+            }
+            Statement::Return(x) | Statement::Cond(x, _, _) => {
+                if !operand(types, x) {
+                    return Err("non-scalar operand");
+                }
+            }
+            Statement::Block(_) | Statement::Exit(_) => {}
+            Statement::Loop(_) => return Err("loop"),
+            _ => return Err("unsupported statement"),
+        }
+    }
+    if !scalar(function.result) {
+        return Err("non-scalar result");
+    }
+    Ok(())
+}
+
+pub fn check(generator: Generator, crates: &[Unit], main: ItemId) -> Result<(), String> {
+    if !matches!(generator, Generator::Baseline) {
+        return Err(String::from("restriction requires --baseline"));
+    }
+    // An exit marker follows all children. Only a back edge to an active
+    // ancestor is a cycle. Shared, already checked children are harmless.
+    let mut active: Vec<ItemId> = Vec::new();
+    let mut done: Vec<ItemId> = Vec::new();
+    let mut stack = Vec::new();
+    stack.push((main, false));
+    while let Some((id, leaving)) = stack.pop() {
+        if leaving {
+            if active.pop() != Some(id) {
+                return Err(String::from("restriction traversal failed"));
+            }
+            done.push(id);
+            continue;
+        }
+        if done.as_slice().contains(&id) {
+            continue;
+        }
+        let mut found = None;
+        for unit in crates {
+            for item in unit.functions() {
+                if item.id() == id {
+                    if found.is_some() {
+                        return Err(String::from("restriction rejected ambiguous function"));
+                    }
+                    found = Some(item);
+                }
+            }
+        }
+        let Some(item) = found else {
+            return Err(String::from("restriction rejected unresolved call"));
+        };
+        let name = item.name().as_str();
+        if active.as_slice().contains(&id) {
+            return Err(format!("restriction rejected {name}: recursive call"));
+        }
+        active.push(id);
+        stack.push((id, true));
+        let function = item.item().get();
+        if id == main && (function.parameters.len() != 0 || function.result != Ty::Int(IntTy::U8)) {
+            return Err(String::from("restriction requires main() -> u8"));
+        }
+        if let Err(reason) = inspect(&function, &mut stack) {
+            return Err(format!("restriction rejected {name}: {reason}"));
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Overlay the policy on the upstream stream filter in a disposable directory.
+set -euo pipefail
+set +f
+target=$1
+base=$MIR_BASE
+source=$PWD/rattle/compiler/cli/verified/src
+mkdir -p "$target/src"
+ln -s "$source"/{front,options,streams}.rt "$PWD/lab/determinism/mir/restrict.rt" "$target/src/"
+sed '/^mod back;$/a mod restrict;' "$source/main.rt" >"$target/src/main.rt"
+sed '/^    let ((limits, main), (crates, hints)) = file;$/a\    crate::restrict::check(config.generator(), crates.as_slice(), main)?;' \
+  "$source/back.rt" >"$target/src/back.rt"
+grep -Fxq 'mod restrict;' "$target/src/main.rt"
+grep -Fxq '    crate::restrict::check(config.generator(), crates.as_slice(), main)?;' "$target/src/back.rt"
+args=()
+while read -r dep; do
+  args+=(--interface "$base/$dep.interface" --codegen-interface "$base/$dep.codegen-interface")
+done <"$base/dependencies"
+rattle object --baseline --crate-name verified "${args[@]}" --output "$target/filter.object" "$target/src/main.rt"
+rattle link --unproved --crate-name verified --output "$target/filter" "$target/filter.object" "$base"/*.object
+chmod +x "$target/filter"

@@ -1,0 +1,8 @@
+#![targets("x86_64-linux")]
+
+fn left(x: u8) -> u8 {
+    if x == 0 { 1 } else { right(x) }
+}
+
+fn right(x: u8) -> u8 { left(x) }
+fn main() -> u8 { left(0) }

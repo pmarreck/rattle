@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Programs are trusted test inputs. Check diagnostics and empty stdout on refusal.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+if [[ -z ${MIR_FILTER:-} ]]; then
+  bash lab/determinism/mir/build "$work"
+  export MIR_FILTER="$work/filter"
+fi
+export MIR_CORE="${MIR_CORE:-$PWD/rattle/library/core}"
+compile() {
+  bash lab/determinism/mir/compile >"$work/program"
+}
+allow() {
+  local status=0
+  compile <"$1"
+  test -s "$work/program"
+  chmod +x "$work/program"
+  "$work/program" || status=$?
+  [[ $status == "$2" ]] || { echo "$1 returned $status" >&2; exit 1; }
+  echo "Accepted $1, returned $status"
+}
+deny() {
+  local status=0
+  compile <"$1" 2>"$work/message" || status=$?
+  if [[ $status != 1 || -s $work/program ]] || ! grep -Fx "restriction rejected $2" "$work/message"; then
+    echo "Expected refusal of $1 for $2" >&2
+    cat "$work/message" >&2
+    exit 1
+  fi
+}
+cases=lab/determinism/mir
+bash "$cases/choice-check"
+deny "$cases/storage.rt" 'app::main: unsupported statement'
+deny "$cases/generic.rt" 'app::main: generic call'
+allow "$cases/shared.rt" 42
+allow "$cases/branch.rt" 13
+deny "$cases/cycle.rt" 'app::left: recursive call'
+deny "$cases/nested.rt" 'app::spin: loop'
+deny "$cases/indirect.rt" 'app::main: function pointer'
+deny "$cases/missing.rt" 'unresolved call'

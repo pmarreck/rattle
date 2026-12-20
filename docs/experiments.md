@@ -14,8 +14,9 @@ Run `./dev effects` for the standalone effect policy, for example. The first
 run provisions only the required tools. Later invocations reuse the links
 in `.nix-out` and read live files, including edits outside the Git index.
 Use `./dev --refresh effects` after a change to those tools or the Nix
-configuration. To provision or refresh all lab tools together, run
-`./dev prepare`. The Rattle compiler is selected separately by `./build`.
+configuration. To provision the common tools together, run
+`./dev prepare`. The MIR filter provisions compiler libraries separately.
+The pilot uses the Rattle compiler selected by `./build`.
 
 | Command | Scope |
 | --- | --- |
@@ -25,12 +26,13 @@ configuration. To provision or refresh all lab tools together, run
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
+| `./dev mir` | Typed restriction, emitted programs and refusal controls |
 | `./dev trial --only glyph` | Quick pilot proof trial, optional prefix |
 | `./dev pilot` | Incremental Bazel build and execution |
 
 For an immutable component check use e.g.
 `nix build --no-update-lock-file --max-jobs 1 --cores 2 --no-link .#checks.x86_64-linux.codec`.
-The first five rows have matching Nix check names. Stage new files in
+The first seven rows have matching Nix check names. Stage new files in
 Git before asking Nix to include them. The `boundaries` check tests input
 membership and `locks` exercises both upstream model checks on a mutation.
 
@@ -40,6 +42,29 @@ by checkout, compiler path, Bazel launcher and workspace script. Run
 printed compiler path. Avoid simultaneous source edits during verification.
 Use `./test` for acceptance. It has a fresh output root, separate proof
 cache, an explicit verdict action check and two failing pilot controls.
+
+## Opt-in MIR restriction
+
+Use this experimental compiler only with trusted examples. It takes one
+Rattle file on stdin, links against core, and writes an **unproved**
+x86-64 Linux executable to stdout on success. Check the exit status
+before using the output. The ordinary compiler retains its full language.
+
+```sh
+mkdir -p .work .nix-out
+nix build --no-update-lock-file --max-jobs 1 --cores 2 .#deterministic -o .nix-out/deterministic
+work=$(mktemp -d "$PWD/.work/example.XXXXXXXX")
+.nix-out/deterministic/bin/deterministic <lab/determinism/mir/shared.rt >"$work/example" &&
+  chmod +x "$work/example" && "$work/example"
+echo "$?"   # The example returns 42
+```
+
+The filter requires `main() -> u8`. It checks both arms of conditionals
+and follows direct calls before baseline generation. See the
+[scope, refusal cases and timings](plan_context/mir/results.md).
+Use `./dev mir` to test an edit to the rule or the fixtures, or
+`./dev --refresh mir` when its compiler dependencies have changed.
+This tool uses the reference compiler. The release snapshot remains intact.
 
 ## Bootstrapping
 

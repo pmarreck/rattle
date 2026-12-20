@@ -1,0 +1,8 @@
+#![targets("x86_64-linux")]
+
+fn main() -> u8 {
+    let mut x: u8 = 2;
+    let p = &mut x;
+    *p = 3;
+    x
+}

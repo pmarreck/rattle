@@ -1,0 +1,7 @@
+#![targets("x86_64-linux")]
+
+fn select(x: u8) -> u8 {
+    if x == 7 { 13 } else { 31 }
+}
+
+fn main() -> u8 { select(7) }

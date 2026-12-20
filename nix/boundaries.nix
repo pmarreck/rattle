@@ -1,6 +1,6 @@
 # Compare source membership, independent of the current Nix store cache.
 # These are direct inputs. A changed compiler also invalidates its consumers.
-{ pkgs, sources, units }:
+{ pkgs, sources, units, restriction }:
 let
   inherit (pkgs) lib;
   inputs = units.files // {
@@ -9,6 +9,8 @@ let
     late = sources.stageFiles 4;
     lean = sources.leanFiles;
     pilot = sources.pilotFiles;
+    filter = restriction.filterFiles;
+    corpus = restriction.lab;
   };
   select = path: lib.attrNames (lib.filterAttrs (_: files:
     lib.fileset.toList (lib.fileset.intersection files (../. + "/${path}")) != []
@@ -21,6 +23,8 @@ let
     "lab/codec/measure.lua" = [ "growth" ];
     "lab/determinism/admit.lua" = [ "effects" ];
     "lab/determinism/schedules.lua" = [ "schedules" ];
+    "lab/determinism/mir/restrict.rt" = [ "corpus" "filter" ];
+    "lab/determinism/mir/choice.rt" = [ "corpus" ];
     "lab/proofs/src/Codec.antt" = [ "proofs" ];
     "lab/machine" = [ "machine" ];
     "lab/pilot/src/main.rt" = [ "pilot" ];

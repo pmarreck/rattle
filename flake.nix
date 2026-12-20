@@ -15,12 +15,16 @@
       profiler = profiling.packages.${system}.default;
       lua = pkgs.luajit.withPackages (p: [ p.lua-cjson ]);
       units = import ./nix/units.nix { inherit pkgs lua profiler bootstrap experiments; };
-      boundaries = import ./nix/boundaries.nix { inherit pkgs sources units; };
+      boundaries = import ./nix/boundaries.nix { inherit pkgs sources units restriction; };
       locks = import ./nix/locks.nix { inherit pkgs sources; };
+      restriction = import ./nix/restriction.nix { inherit pkgs sources bootstrap; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];
       snapshot = pkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = pkgs.lib.fileset.unions [ ./lab (sources.stageFiles 5) ];
+        fileset = pkgs.lib.fileset.unions [
+          (pkgs.lib.fileset.difference ./lab ./lab/determinism/mir)
+          (sources.stageFiles 5)
+        ];
       };
       runner = name: deps: commands: pkgs.writeShellScriptBin name ''
         set -uo pipefail
@@ -44,13 +48,18 @@
           paths = builtins.attrValues units.launchers;
         };
         seeded = development.rattle;
+        mirDependencies = restriction.base;
+        dev-mir = restriction.launcher;
+        inherit (restriction) deterministic;
         default = bootstrap.rattle;
       };
       checks.${system} = units.checks // {
         inherit boundaries locks;
+        mir = restriction.check;
         test = pkgs.runCommand "rattle-check" {} ''
           test -s ${boundaries}
           test -e ${locks}
+          test -e ${restriction.check}
           for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues units.checks)}; do
             test -e "$check"
           done

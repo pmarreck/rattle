@@ -1,0 +1,5 @@
+#![targets("x86_64-linux")]
+
+fn flip(x: u8) -> u8 { x ^ 1 }
+fn twice(x: u8) -> u8 { flip(flip(x)) }
+fn main() -> u8 { twice(42) }
