@@ -21,10 +21,13 @@ let
     "lab/codec/bytewise.lua" = [ "codec" "growth" ];
     "lab/codec/character_map.txt" = [ "codec" "growth" "proofs" ];
     "lab/codec/measure.lua" = [ "growth" ];
-    "lab/determinism/domain/src/Entry.antt" = [ "domain" ];
-    "lab/determinism/domain/src/Packed.antt" = [ "domain" ];
-    "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "domain" ] ++ compiler;
-    "rattle/third_party/lean4/logic/semantics/integers/src/Integer.antt" = [ "domain" ] ++ compiler;
+    "lab/determinism/domain/src/Entry.antt" = [ "domain" "runs" ];
+    "lab/determinism/domain/src/Packed.antt" = [ "domain" "runs" ];
+    "lab/determinism/runs/src/Budget.antt" = [ "runs" ];
+    "rattle/logic/semantics/machine/src/Machine.antt" = compiler ++ [ "runs" ];
+    "rattle/third_party/minirust/logic/semantics/memory/src/Memory.antt" = compiler ++ [ "runs" ];
+    "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "domain" "early" "late" "runs" ];
+    "rattle/third_party/lean4/logic/semantics/integers/src/Integer.antt" = [ "domain" "early" "late" "runs" ];
     "lab/determinism/admit.lua" = [ "effects" ];
     "lab/determinism/schedules.lua" = [ "schedules" ];
     "lab/determinism/mir/restrict.rt" = [ "corpus" "filter" ];

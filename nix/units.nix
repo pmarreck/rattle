@@ -20,6 +20,13 @@ let
       tools = [ bootstrap.antt ];
       run = "bash lab/determinism/domain/check";
     };
+    runs = {
+      paths = components.domain.paths ++ [ "lab/determinism/runs"
+        "rattle/third_party/minirust/logic/semantics/memory"
+        "rattle/logic/semantics/machine" "rattle/logic/semantics/memory" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/determinism/runs/check";
+    };
     effects = {
       paths = [ "lab/determinism/admit.lua" "lab/determinism/check.lua" ];
       tools = [ lua ];

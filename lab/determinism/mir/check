@@ -33,6 +33,8 @@ cases=lab/determinism/mir
 bash "$cases/choice-check"
 deny "$cases/storage.rt" 'app::main: unsupported statement'
 deny "$cases/generic.rt" 'app::main: generic call'
+allow "$cases/answer.rt" 42
+bash "$cases/frame" "$work/program"
 allow "$cases/shared.rt" 42
 allow "$cases/branch.rt" 13
 deny "$cases/cycle.rt" 'app::left: recursive call'

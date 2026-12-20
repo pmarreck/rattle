@@ -29,6 +29,7 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
+| `./dev runs` | [Read and assignment proofs, two possible endings and five controls](plan_context/domain/results.md#one-program-two-endings) |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
@@ -39,7 +40,7 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 
 For an immutable component check use e.g.
 `nix build --no-update-lock-file --max-jobs 1 --cores 2 --no-link .#checks.x86_64-linux.codec`.
-The commands through `./dev mir` have matching Nix check names. Stage new files in
+The commands through `./dev mir` except `./dev metal` have matching Nix check names. Stage new files in
 Git before asking Nix to include them. The `boundaries` check tests input
 membership and `locks` exercises both upstream model checks on a mutation.
 
@@ -84,6 +85,8 @@ and follows direct calls before baseline generation. See the
 Use `./dev mir` to test an edit to the rule or the fixtures, or
 `./dev --refresh mir` when its compiler dependencies have changed.
 This tool uses the reference compiler. The release snapshot remains intact.
+The standalone `answer.rt` case also checks the linked main, stack guard,
+trap and exit sequence, then rejects a changed conditional branch.
 
 ## Bootstrapping
 

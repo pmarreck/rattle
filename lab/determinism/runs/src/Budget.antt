@@ -1,0 +1,123 @@
+from Prim.Native.Nat use suc, zero
+from Deterministic.Closure use Admitted, Graph, Units, unique
+from Deterministic.Entry use amd64, flip
+from Execution.Link use Linked, entry
+from Execution.Observe use Reaches, Room, Unconditional
+from Deterministic.Scalar use byte
+from RattleDenotation.Operations use Invocation, for_frame, reserve
+from RattleDenotation.Program use Program, enter, no_foreign_code
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Function, Ty, constant, return, skip, stack_overflow, u8, ◌⨾◌
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use
+    MayEnd, State, Step, aborted, exhausts, first_step, halted, halts, moves, no_steps,
+    returned, running, schedules
+from RattleMachine.Statics use Placement
+from RattleMachine.Thread use Thread, at_node, calls, new_thread, reserves, returns
+from RattleMachine.World use World
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use pure-bind, root-node
+from RattleTrees.Tree use node, pure, root
+from std.Bool use false, false≢true, true
+from std.List use [], ◌∷◌
+from std.Logic use inl, ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub answer : Function
+answer = record flip {
+  parameters = []; variables = [];
+  body = return (constant (Ty.int u8) 42) ⨾ skip;
+}
+
+abbrev pub units : Units
+units = [ [ (0, answer) ] ]
+abbrev pub graph : Graph
+graph = record { marked = elim [ zero ↦ true | suc _ ↦ false ]; rank = λ _. 0 }
+
+pub accepted : Admitted units 0
+accepted = record {
+  main = answer; graph = graph; start = refl; inputs = refl; output = refl; found = refl;
+  closed = elim [ zero ↦ λ _. (answer, refl, (refl, tt, refl, (refl, tt)))
+                | suc _ ↦ λ h. absurd (false≢true h) ];
+}
+
+abbrev pub program : Program
+program = record {
+  declarations = amd64.declarations;
+  functions = elim [ zero ↦ some answer | suc _ ↦ none ];
+  statics = []; system_calls = λ _. none; foreign = no_foreign_code;
+}
+
+abbrev pub main : Invocation
+main = entry 0
+
+abbrev placement : Placement program.declarations.target
+placement = record {
+  of_static = λ _. 0; of_nans = λ _. 0;
+  of_function = λ _ _. (0, omega); of_table = λ _ _. (0, omega);
+}
+
+abbrev world : World
+world = record { memory = []; history = empty_history; sleepers = []; trace = [] }
+
+abbrev single : Thread → State
+single thread = running [ thread ] world
+
+abbrev initial : State
+initial = single (new_thread main)
+
+abbrev frame : Thread
+frame = at_node (op (inl (reserve for_frame)) (λ _. pure (byte (pos 42)))) [ pure ]
+
+pub enters : enter program main ≡ node (op (inl (reserve for_frame)) (λ _. pure (byte (pos 42))))
+enters = simp (pure-bind)
+
+pub first : Step program initial (single frame)
+first = subst (λ n. Step program initial (single (at_node n [ pure ]))) (ap root enters ∙ root-node _)
+    (schedules _ world 0 (new_thread main) refl refl (moves (calls main pure [])))
+
+pub low : MayEnd program main (aborted stack_overflow) []
+low = (initial, (placement, refl), first_step first
+    (first_step (schedules _ world 0 frame refl refl (exhausts frame refl)) (no_steps _)))
+
+abbrev pending : Thread
+pending = at_node (ret (byte (pos 42))) [ pure ]
+abbrev done : Thread
+done = at_node (ret (byte (pos 42))) []
+
+pub enough : Step program (single frame) (single pending)
+enough = subst (λ n. Step program (single frame) (single (at_node n [ pure ])))
+    (root-node (ret (byte (pos 42)))) (schedules [ frame ] world 0 frame refl refl
+    (moves (reserves for_frame (λ _. pure (byte (pos 42))) [ pure ])))
+
+pub restore : Step program (single pending) (single done)
+restore = subst (λ n. Step program (single pending) (single (at_node n [])))
+    (root-node (ret (byte (pos 42))))
+    (schedules _ world 0 pending refl refl (moves (returns (byte (pos 42)) pure [])))
+
+pub normal : MayEnd program main (returned (byte (pos 42))) []
+normal = (initial, (placement, refl), first_step first (first_step enough (first_step restore
+    (first_step (schedules _ world 0 done refl refl (halts done _ refl)) (no_steps _)))))
+
+pub different : returned (byte (pos 42)) ≢ aborted stack_overflow
+different h = grind_qf
+
+pub counterexample : Unconditional program main → ⊥
+counterexample h = different (h _ _ [] [] normal low).0
+
+pub constrained : Reaches program main (halted (returned (byte (pos 42))) [])
+unfolding first enough restore
+constrained = (initial, (placement, refl),
+    (first_step first (first_step enough (first_step restore
+      (first_step (schedules _ world 0 done refl refl (halts done _ refl)) (no_steps _)))),
+     (tt, (tt, (tt, (tt, tt))))))
+
+pub no_room : Room {p = program} (schedules [ frame ] world 0 frame refl refl
+    (exhausts frame refl)) → ⊥
+no_room h = h
+
+pub linked : Linked units 0 accepted program
+unfolding accepted
+linked zero _ f h = ap some (unique units 0 answer f refl h)
+linked (suc _) impossible _ _ = absurd (false≢true impossible)

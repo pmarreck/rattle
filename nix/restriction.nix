@@ -27,7 +27,7 @@ let
     exec bash ${lab + "/compile"}
   '';
   check = pkgs.runCommand "rattle-restriction-check" {
-    nativeBuildInputs = tools;
+    nativeBuildInputs = tools ++ [ pkgs.binutils-unwrapped pkgs.diffutils ];
     MIR_CORE = "${core}/rattle/library/core";
     MIR_FILTER = "${filter}/bin/filter";
     src = src [ lab ];
@@ -42,7 +42,7 @@ let
     touch "$out"
   '';
   launcher = pkgs.writeShellScriptBin "mir" ''
-    export PATH=${lib.makeBinPath (tools ++ [ bootstrap.rattle ])}
+    export PATH=${lib.makeBinPath (tools ++ [ bootstrap.rattle pkgs.binutils-unwrapped pkgs.diffutils ])}
     export MIR_BASE=${base}
     unset MIR_CORE MIR_FILTER
     exec bash lab/determinism/mir/check

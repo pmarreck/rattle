@@ -1,0 +1,85 @@
+from Deterministic.Admission use Expression
+from Execution.Live use Agree, Writable, completes, preserved, reads, typed
+from RattleDenotation.Context use Action, Context, gives
+from RattleDenotation.Denotation use run_action, normally, or_fault, run_rvalue, run_statement
+from RattleDenotation.Expressions use Locals, evaluate, read, read_as, update
+from RattleLanguage.Operators use binary_value, unary_value
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Local, Rvalue, Ty, assign, binary, operand, unary
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A single optional result. Missing operands and invalid operations
+-- can fault. No constructor here can express a choice or external action.
+abbrev pub compute : Context → Locals → Rvalue → Option Value
+compute c s (operand x) = read c s x
+compute c s (unary op ty x) = bind (read_as c s ty x) (unary_value op)
+compute c s (binary op ty x y) = bind (read_as c s ty x)
+    (λ a. bind (read c s y) (binary_value op a))
+compute _ _ _ = none
+
+pub flatten : (x : Option Value) (f : Value → Option Value)
+    → bind x (λ a. bind (f a) gives) ≡ bind (bind x f) gives
+flatten none f = refl
+flatten (some _) f = refl
+
+pub twice : (x y : Option Value) (f : Value → Value → Option Value)
+    → bind x (λ a. bind y (λ b. bind (f a b) gives)) ≡ bind (bind x (λ a. bind y (f a))) gives
+twice none y f = refl
+twice (some a) y f = flatten y (f a)
+
+abbrev pub Law : Context → Locals → Locals → Rvalue → Type 0
+Law c s t e = (compute c s e ≡ compute c t e)
+    × (evaluate c s e ≡ bind (compute c s e) gives)
+    × ((a : Option Action) → run_rvalue c.declarations.target e a ≡ run_action a)
+
+pub law : (c : Context) (types : List Ty) (s t : Locals) (e : Rvalue)
+    → Agree types s t → Expression types e → Law c s t e
+law c types s t (operand x) same ok = (reads c types s t x same ok, refl, λ _. refl)
+law c types s t (unary op ty x) same ok =
+    (rw (typed c types s t x ty same ok.2) refl, rw ok.0 refl, λ _. refl)
+law c types s t (binary op ty x y) same ok =
+    (rw (typed c types s t x ty same ok.3, reads c types s t y same ok.4) refl,
+     rw ok.1 (twice (read_as c s ty x) (read c s y) (binary_value op)), λ _. refl)
+law _ _ _ _ _ _ impossible = absurd impossible
+
+pub agree : (c : Context) (types : List Ty) (s t : Locals) (e : Rvalue)
+    → Agree types s t → Expression types e → evaluate c s e ≡ evaluate c t e
+agree c types s t e same ok = a.1 ∙ ap (λ x. bind x gives) a.0 ∙ sym b.1
+  where
+    a : Law c s t e
+    a = law c types s t e same ok
+    b : Law c t t e
+    b = law c types t t e (λ _ _. refl) ok
+
+pub clean : (v : Option Value) → run_action (bind v gives) ≡ or_fault v
+clean none = refl
+clean (some v) = refl
+
+pub executes : (c : Context) (types : List Ty) (s : Locals) (e : Rvalue)
+    → Expression types e
+    → run_rvalue c.declarations.target e (evaluate c s e) ≡ or_fault (compute c s e)
+executes c types s e ok = h.2 _ ∙ ap run_action h.1 ∙ clean (compute c s e)
+  where
+    h : Law c s s e
+    h = law c types s s e (λ _ _. refl) ok
+
+pub assignment : (c : Context) (types : List Ty) (s : Locals) (i : Local) (e : Rvalue) (v : Value)
+    → Expression types e → compute c s e ≡ some v → Writable c types i v
+    → run_statement c types (assign i e) s ≡ pure (normally (update s i v))
+assignment c types s i e v ok result valid =
+    rw (executes c types s e ok, result, pure-bind) (completes c types s i v valid)
+
+pub simulation : (c : Context) (types : List Ty) (s t : Locals) (i : Local) (e : Rvalue) (v : Value)
+    → Agree types s t → Expression types e → compute c s e ≡ some v → Writable c types i v
+    → (run_statement c types (assign i e) s ≡ pure (normally (update s i v)))
+      × (run_statement c types (assign i e) t ≡ pure (normally (update t i v)))
+      × Agree types (update s i v) (update t i v)
+simulation c types s t i e v same ok result valid =
+    (assignment c types s i e v ok result valid,
+     assignment c types t i e v ok (sym (law c types s t e same ok).0 ∙ result) valid,
+     preserved types s t i v same)

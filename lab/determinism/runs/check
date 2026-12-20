@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/determinism/runs
+mkdir -p "$work/$project/src"
+ln -s "$PWD/lab/determinism/domain" "$work/$project/../domain"
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src
+
+# Change only the private copy. Check the failed theorem, not just the status.
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" "$work/$module.antt"
+  sed "$change" "$work/$module.antt" >"src/$module.antt"
+  antt check -j 2 --no-cache src >"$work/error" 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "in \`$theorem\`" "$work/error"; then
+    cat "$work/error" >&2
+    exit 1
+  fi
+  echo "AnTT refused the changed $theorem claim"
+  mv "$work/$module.antt" "src/$module.antt"
+}
+# Make the first scalar differ, pretend the loaded program returned 43,
+# allow resource exhaustion, then forbid every step (vacuous agreement).
+refuse Live '/^b = /s/pos 42/pos 43/' ignored
+refuse Budget '/^pub enters : /s/pos 42/pos 43/' enters
+refuse Observe '/^Room (schedules/s/= ⊥/= Unit/' no_room
+refuse Observe '/^Room _ = /s/= Unit/= ⊥/' constrained
+# A binary operator must use its right operand.
+refuse Rule '/^    (λ a. bind (read c s y)/s/read c s y/read c s x/' law

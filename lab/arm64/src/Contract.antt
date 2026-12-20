@@ -3,7 +3,7 @@ use Prim.Native.Nat as Nat
 from Deterministic.Packed use Inputs, results, tabulate
 from Deterministic.Scalar use byte
 from Deterministic.Vector use bytes, pack, kernel, contract
-from Leaf.Word use Block, Bytes
+from Leaf.Word use Bytes
 from Leaf.Machine use State, read, left, right, finish, run, code, executes, written
 from RattleDenotation.Context use Context, has_type
 from RattleDenotation.Denotation use run_function

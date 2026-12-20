@@ -1,6 +1,7 @@
 # PLAN
 
 Scope the missing machine proofs first. The estimates below cover the investigation only.
+The [MIR counterexample and linked stack guard](../domain/results.md#one-program-two-endings) supply the first evidence for the overflow investigation. Proving the resource premises for a verified executable and its startup remains open.
 
 ## Verified executables
 - Match admitted MIR observations to the existing verified backend theorem and identify missing preconditions. (ETC: 2, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937aa69d78fe8046397b0e0826a6)

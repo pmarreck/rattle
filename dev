@@ -12,10 +12,10 @@ case $command in
     nix build --no-update-lock-file --max-jobs 1 --cores 2 -L .#devKit -o .nix-out/dev-kit
     touch .nix-out/dev-kit.ready
     exit 0 ;;
-  codec|domain|effects|schedules|proofs|growth|machine|mir|policy) tool=$command ;;
+  codec|domain|runs|effects|schedules|proofs|growth|machine|mir|policy) tool=$command ;;
   metal) [[ $# == 2 ]] || { echo "Usage: ./dev metal PACKED_ELF" >&2; exit 2; }; tool=metal ;;
   simd|pilot|trial) tool=bazel ;;
-  *) echo 'Usage: ./dev prepare | ./dev [--refresh] codec|domain|effects|schedules|proofs|growth|machine|mir|policy|simd|pilot|trial [--only PREFIX] | ./dev metal PACKED_ELF' >&2; exit 2 ;;
+  *) echo 'Usage: ./dev prepare | ./dev [--refresh] codec|domain|runs|effects|schedules|proofs|growth|machine|mir|policy|simd|pilot|trial [--only PREFIX] | ./dev metal PACKED_ELF' >&2; exit 2 ;;
 esac
 shift
 if [[ $command != metal ]] && (( $# )) && [[ $command != trial || $# != 2 || $1 != --only ]]; then

@@ -1,0 +1,43 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from Deterministic.Scalar use byte
+from RattleIntegers.Integer use pos
+from Deterministic.Closure use Admitted, Child, Units, matches
+from Deterministic.Admission use FunctionOK
+from Execution.Observe use Agreement, Reaches, Safe
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
+from RattleLanguage.Types use scalar
+from RattleMachine.Machine use Outcome, halted, returned
+from std.Bool use true
+from RattleDenotation.Platform use Event
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub entry : FunctionId → Invocation
+entry id = call (record { id = id; generic_args = [] }) [] (scalar (Ty.int u8))
+
+abbrev pub Linked : (units : Units) (id : FunctionId) → Admitted units id → Program → Type 0
+Linked units id a p = (i : FunctionId) → a.graph.marked i ≡ true →
+    (f : Function) → matches i units ≡ [ f ] → p.functions i ≡ some f
+
+pub resolves : (units : Units) (id : FunctionId) (a : Admitted units id) (p : Program)
+    → Linked units id a p → (i : FunctionId) → a.graph.marked i ≡ true →
+      (f : Function) × (p.functions i ≡ some f) × FunctionOK (Child a.graph i) f
+resolves units id a p link i marked =
+    ((a.closed i marked).0, link i marked _ (a.closed i marked).1, (a.closed i marked).2)
+
+-- An inhabited, successful execution is required in addition to agreement.
+-- Establishing this goal needs separate typing and initialization evidence.
+pub record Goal (p : Program) (id : FunctionId) : Type 0 where
+  pub agreement : Agreement p (entry id)
+  pub safety : Safe p (entry id)
+  pub result : ℕ
+  pub bound : result < 256
+  pub witness : Reaches p (entry id) (halted (returned (byte (pos result))) [])
+
+pub consequence : (p : Program) (id : FunctionId) (g : Goal p id) (o : Outcome) (events : List Event)
+    → Reaches p (entry id) (halted o events)
+    → (o ≡ returned (byte (pos g.result))) × (events ≡ [])
+consequence p id g o events reaches = g.agreement.finite o _ events [] reaches g.witness

@@ -45,6 +45,12 @@ and an [experimental filter](docs/experiments.md#opt-in-mir-restriction)
 for Rattle's intermediate representation (MIR). We still need to prove
 the guarantee for every program the filter accepts.
 
+For example, [the checker proved two possible endings](docs/plan_context/domain/results.md#one-program-two-endings)
+for a program that simply returns 42. It can return 42, or the machine
+model can report a stack overflow before the first instruction of the
+function body. Any stronger promise has to explain why there is enough
+stack space.
+
 The AnTT proof checker runs natively on [ARM64 Linux and macOS](docs/plan_context/arm/results.md).
 The [first SIMD experiments](docs/plan_context/simd/results.md) process 16
 bytes at once on ARM and up to 32 on x86-64. Rattle itself still targets

@@ -1,0 +1,65 @@
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program
+from RattleMachine.Fairness use IsFair, NeverHalts, Run
+from RattleMachine.Machine use
+    Deadlocked, MayEnd, Outcome, Starts, State, Step, Steps, exhausts, faulted, first_step,
+    halted, no_steps, schedules, trace_of
+from RattleMachine.Thread use Caller
+from std.Bool use false
+from std.List use List, ◌++◌
+from std.Logic use ◌≢◌
+from std.Path use ◌≡◌
+
+-- The program (including platform definitions), invocation, arguments
+-- and target are shared. Quantify over placements, replies and schedules.
+-- The closed fragment must prove that it never asks for a reply.
+abbrev pub SameCall : Invocation → Invocation → List Caller → List Caller → Type 0
+SameCall a b k l = (a ≡ b) × (k ≡ l)
+
+-- Sufficient resources excludes exactly the machine's discretionary
+-- exhaustion step. An explicit abort by the program remains observable.
+abbrev pub Room : {p : Program} {a b : State} → Step p a b → Type 0
+Room (schedules _ _ _ _ _ _ (exhausts _ _)) = ⊥
+Room _ = Unit
+
+abbrev pub Enough : {p : Program} {a b : State} → Steps p a b → Type 0
+Enough (no_steps _) = Unit
+Enough (first_step step rest) = Room step × Enough rest
+
+abbrev pub Reaches : Program → Invocation → State → Type 0
+Reaches p main last = (s : State) × Starts p main s × ((path : Steps p s last) × Enough path)
+
+abbrev pub Unconditional : Program → Invocation → Type 0
+Unconditional p main =
+    (a b : Outcome) (x y : List Event) → MayEnd p main a x → MayEnd p main b y
+    → (a ≡ b) × (x ≡ y)
+
+-- For nontermination, compare events in order independently of pauses.
+-- Every finite prefix seen in either execution must occur in the other.
+abbrev pub Included : {p : Program} → Run p → Run p → Type 0
+Included a b = (i : ℕ) → (j : ℕ) × (suffix : List Event)
+    × (trace_of (a.state i) ++ suffix ≡ trace_of (b.state j))
+
+abbrev pub Endless : (p : Program) → Invocation → Run p → Type 0
+Endless p main a = Starts p main (a.state 0) × IsFair (λ _. false) a
+    × ((i : ℕ) → Room (a.step i)) × NeverHalts a × ((i : ℕ) → Deadlocked (a.state i) → ⊥)
+
+-- A deterministic execution may still fail. Require safety separately.
+pub record Agreement (p : Program) (main : Invocation) : Type 0 where
+  pub finite : (a b : Outcome) (x y : List Event)
+      → Reaches p main (halted a x) → Reaches p main (halted b y) → (a ≡ b) × (x ≡ y)
+  pub deadlocks : (a b : State) → Reaches p main a → Deadlocked a
+      → Reaches p main b → Deadlocked b → trace_of a ≡ trace_of b
+  pub divergent : (a b : Run p) → Endless p main a → Endless p main b
+      → Included a b × Included b a
+  pub no_halt_and_lock : (a : Outcome) (x : List Event) (b : State)
+      → Reaches p main (halted a x) → Reaches p main b → Deadlocked b → ⊥
+  pub no_halt_and_run : (a : Outcome) (x : List Event) (b : Run p)
+      → Reaches p main (halted a x) → Endless p main b → ⊥
+  pub no_lock_and_run : (a : State) (b : Run p)
+      → Reaches p main a → Deadlocked a → Endless p main b → ⊥
+
+abbrev pub Safe : Program → Invocation → Type 0
+Safe p main = (a : Outcome) (x : List Event) → Reaches p main (halted a x) → a ≢ faulted

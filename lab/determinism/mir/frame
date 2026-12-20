@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Compare the full restricted answer function, including the guard and UD2.
+set -euo pipefail
+export LC_ALL=C
+binary=$1
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+code() {
+  objdump --no-show-raw-insn -d -M intel --disassemble="$2" "$1" |
+    sed -nE 's/^[[:space:]]*[0-9a-f]+:[[:space:]]*//p' |
+    sed -E 's/[[:space:]]+/ /g; s/^(jl|jge|jmp|call) [0-9a-f]+ /\1 /'
+}
+cat >"$work/main" <<'ASM'
+mov QWORD PTR [rsp-0x8],rbp
+lea rbp,[rsp-0x8]
+lea rax,[rbp-0x50]
+cmp rax,r15
+jl <_overflow>
+mov rsp,rax
+mov eax,0x2a
+mov QWORD PTR [rbp-0x18],rax
+mov rax,QWORD PTR [rbp-0x18]
+lea rsp,[rbp+0x8]
+mov rbp,QWORD PTR [rbp+0x0]
+ret
+ud2
+ASM
+code "$binary" app::main >"$work/actual"
+diff -u "$work/main" "$work/actual"
+[[ $(code "$binary" _overflow) == $'int3\nud2' ]]
+code "$binary" _start >"$work/start"
+grep -Fxq 'lea r15,[rbx+0x1010]' "$work/start"
+[[ $(tail -5 "$work/start") == $'call <app::main>\nmov rdi,rax\nmov eax,0xe7\nsyscall\njmp <_overflow>' ]]
+
+# Invert only the signed conditional branch in an unexecuted copy.
+# Resolve its file offset through .text instead of assuming VMA == offset.
+objdump -h "$binary" >"$work/sections"
+read -r base file < <(sed -nE 's/^ +[0-9]+ +\.text +[0-9a-f]+ +([0-9a-f]+) +[0-9a-f]+ +([0-9a-f]+) .*/\1 \2/p' "$work/sections")
+objdump -d -M intel --disassemble=app::main "$binary" >"$work/raw"
+address=$(sed -nE 's/^ *([0-9a-f]+):[[:space:]]+0f 8c .*<_overflow>$/\1/p' "$work/raw")
+[[ $address =~ ^[0-9a-f]+$ ]]
+at=$((16#$file + 16#$address - 16#$base + 1))
+[[ $(od -An -tx1 -j "$at" -N 1 "$binary") == ' 8c' ]]
+{ head -c "$at" "$binary"; printf '\215'; tail -c "+$((at + 2))" "$binary"; } >"$work/changed"
+code "$work/changed" app::main >"$work/bad"
+if cmp -s "$work/main" "$work/bad"; then exit 1; fi
+sed 's/^jl /jge /' "$work/main" >"$work/inverted"
+diff -u "$work/inverted" "$work/bad"
+echo 'Checked main, the overflow guard, trap and exit path. Detected an inverted branch with the same literal 42.'

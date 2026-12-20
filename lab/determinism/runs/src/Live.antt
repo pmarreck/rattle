@@ -1,0 +1,70 @@
+from Deterministic.Admission use Arg, Slot, scalar
+from Deterministic.Entry use amd64
+from Deterministic.Scalar use byte
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use finish_with, normally, write
+from RattleDenotation.Expressions use Locals, read, read_as, update
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Local, Operand, Ty, constant, copy, raw_pointer, u8
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- Every scalar location may be observed. Its initialization status counts too.
+abbrev pub Agree : List Ty → Locals → Locals → Type 0
+Agree types s t = (i : Local) → Slot types i → s i ≡ t i
+
+-- An obligation at the point of use, not an assumption that every reserved
+-- slot contains a value from the start of the call.
+abbrev pub Ready : Context → List Ty → Locals → Operand → Ty → Type 0
+Ready c types s x ty = Arg types x × (scalar ty ≡ true)
+    × ((v : Value) × (read_as c s ty x ≡ some v))
+
+abbrev pub Writable : Context → List Ty → Local → Value → Type 0
+Writable c types i v = (ty : Ty) × (get_elem? types i ≡ some ty)
+    × (scalar ty ≡ true) × (has_type c v ty ≡ true)
+
+pub reads : (c : Context) (types : List Ty) (s t : Locals) (x : Operand)
+    → Agree types s t → Arg types x → read c s x ≡ read c t x
+reads c types s t (copy i) same ok = same i ok
+reads c types s t (constant _ _) _ _ = refl
+
+pub typed : (c : Context) (types : List Ty) (s t : Locals) (x : Operand) (ty : Ty)
+    → Agree types s t → Arg types x → read_as c s ty x ≡ read_as c t ty x
+typed c types s t x ty same ok = rw (reads c types s t x same ok) refl
+
+pub ready : (c : Context) (types : List Ty) (s t : Locals) (x : Operand) (ty : Ty)
+    → Agree types s t → Ready c types s x ty → Ready c types t x ty
+ready c types s t x ty same h = (h.0, h.1, (h.2.0, rw (← typed c types s t x ty same h.0) h.2.1))
+
+pub writes : (c : Context) (types : List Ty) (s : Locals) (i : Local) (v : Value)
+    → Writable c types i v → write c types s i v ≡ some (update s i v)
+writes c types s i v valid = rw (valid.1, valid.3) refl
+
+pub completes : (c : Context) (types : List Ty) (s : Locals) (i : Local) (v : Value)
+    → Writable c types i v → finish_with c types s i v ≡ pure (normally (update s i v))
+completes c types s i v valid = rw (writes c types s i v valid) refl
+
+pub preserved : (types : List Ty) (s t : Locals) (i : Local) (v : Value)
+    → Agree types s t → Agree types (update s i v) (update t i v)
+preserved types s t i v same j ok = rw (same j ok) refl
+
+abbrev example : List Ty
+example = [ Ty.int u8, raw_pointer ]
+abbrev a : Locals
+a = get_elem? [ byte (pos 42) ]
+abbrev b : Locals
+b = get_elem? [ byte (pos 42), byte (pos 7) ]
+
+pub ignored : Agree example a b
+ignored i ok = grind_qf (ok.1, ok.2)
+pub first : Ready amd64 example a (copy 0) (Ty.int u8)
+first = ((Ty.int u8, refl, refl), refl, (byte (pos 42), refl))
+pub uninitialized : Ready amd64 example (λ _. none) (copy 0) (Ty.int u8) → ⊥
+uninitialized h = grind_qf h.2.1
+pub wrong_slot : Writable amd64 example 1 (byte (pos 42)) → ⊥
+wrong_slot h = grind_qf (h.1, h.2)

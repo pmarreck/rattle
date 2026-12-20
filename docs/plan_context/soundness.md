@@ -98,3 +98,24 @@ about 32–34 hours of the original domain scenario including 30 hours for
 typing, resolution, equivalence, outcomes and nonvacuity. Revisit those
 items as evidence arrives. The [SIMD experiment](simd/results.md) tests
 one operation outside the scalar admission boundary.
+
+## First machine counterexample
+
+On December 20, 2026 we [proved both endings](domain/results.md#one-program-two-endings)
+of a closed admitted program with the same entry and initial state.
+Unconditional agreement fails for the upstream machine. Excluding its
+discretionary exhaustion transition gives a precise conditional target.
+For each executable we must still justify actual resource bounds and
+the correspondence between guards, machine outcomes and operating system
+events. [Whole linked functions](metal/results.md) are now checked for
+two amd64 SIMD kernels and one ARM assembly leaf. Those checks cover
+restricted data paths. The [remaining machine work](metal/PLAN.md)
+includes fetch, full state transitions and Apple-specific behavior.
+
+The domain definitions now cover scalar syntax, ranked calls, local
+reads and writes, invocation equality and finite and infinite observations.
+The first assignment proof establishes agreement conditional on successful
+computation and a valid destination. The [actual timings](domain/results.md#further-measurements)
+replace the remaining domain allowance above. The next comparable local
+rules have estimates in minutes. Keep the larger induction and compiler
+estimates provisional until the first composed call and checker link.

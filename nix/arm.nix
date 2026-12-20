@@ -94,7 +94,7 @@ let
 in {
   packages = { inherit antt; default = antt; };
   checks = {
-    inherit (units.checks) proofs domain;
+    inherit (units.checks) proofs domain runs;
     simd = import ./arm-simd.nix { inherit pkgs; };
     arm64 = import ./arm64.nix { inherit pkgs antt; domainFiles = units.files.domain; };
   };
