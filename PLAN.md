@@ -4,13 +4,8 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 ## Verification and determinism
 
-- [x] Record clean upstream 3237c1496bb7566637d2bacf51c67d8c984d4e56 (tree 9493ee9075eac51400db09d3dbdb5c37357a0a0f) and verify fork remotes and notices. (impact: 10, exposure: 10, upfront: 1, carrying: 1, id: 01a28b24c2df7a4b9ec3564f4796a133, done: 2026-12-18T16:53:05.576446489-05:00)
 - [x] Bootstrap from pinned Nix inputs with bounded parallelism and isolated caches. Check AnTT, Bazel, model inputs, stage equality, clean rebuild cost and one complete test entry point. (impact: 10, exposure: 10, upfront: 9, carrying: 6, id: 01a28b24c31c7b6fa4c3d6e83c5d252f, done: 2026-12-19T03:14:58.784775145-05:00)
-- [x] Define observations and progress conditions. Prototype transitive effect rejection and relational proof with input, schedule and abort controls. (impact: 10, exposure: 10, upfront: 7, carrying: 3, id: 01a28b24c34c7877961f06c43a84fa0f, done: 2026-12-18T17:13:47.969254494-05:00)
-- [x] Pin the licensed PrintableBinary map, implement independent strict decoding and encoding, and test all bytes, boundaries, malformed sequences and deliberate mutations against real codecs. (impact: 10, exposure: 10, upfront: 5, carrying: 2, id: 01a28b24f6fc77c4979387020fb3dfca, done: 2026-12-18T17:13:48.044879967-05:00)
 - [x] Check AnTT sequence inversion, canonicality and size. Obtain a proof-enabled Rattle program verdict, inspect axioms, run the caller and falsify a broken implementation. (impact: 10, exposure: 10, upfront: 9, carrying: 4, id: 01a28b24f73d7ed79e1fc9fa90747d93, done: 2026-12-18T23:42:07.774424041-05:00)
-- [x] Relate measured operation counts and per-function complexity to a proved linear bound with explicit units and omissions. (impact: 5, exposure: 10, upfront: 6, carrying: 3, id: 01a28b24f76f7628b7d92786ea539b16, done: 2026-12-18T17:13:48.135622399-05:00)
-- [x] Reproduce a trusted x86 demo and evaluate bounded scheduling, weak memory, effects, replay and cost for deterministic testing. (impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a28b24f7a178f8a305faeb38c56938, done: 2026-12-18T17:13:48.216602837-05:00)
 - [x] Document transferable proof, optimization and independent control practices with tested toolchain corrections. (impact: 5, exposure: 10, upfront: 3, carrying: 1, id: 01a28b24f7d47a79870d9a41c257113e, done: 2026-12-18T17:13:48.285921570-05:00)
 - [x] Review fork documentation and data formats, preserve external schemas and verify the offline report. (impact: 5, exposure: 5, upfront: 2, carrying: 1, id: 01a28b4465217de3b89d3354c7fb25fb, done: 2026-12-18T17:28:22.132440017-05:00)
 
@@ -26,4 +21,9 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 ## Rebuild isolation
 
-- [x] How can localized changes avoid broad rebuilds? Answer: The edited pilot reused 52 of 59 Bazel actions, isolated lab checks took 3–4 seconds with tools ready, and a trusted seed built stage 1 in 74 seconds. Start with component checks, then qualify narrower inputs and the separate development compiler. The default build remains unchanged. (impact: 10, exposure: 10, upfront: 3, carrying: 2, id: 01a28f949a3b7c4ea11390d9ff1e6916, context: docs/plan_context/rebuilds.md, done: 2026-12-19T13:40:43.106129419-05:00)
+- [x] How can localized changes avoid broad rebuilds? Answer: The edited pilot reused 52 of 59 Bazel actions, isolated lab checks took 3–4 seconds with tools ready, and a trusted seed built stage 1 in 74 seconds. Start with component checks, then qualify narrower inputs and the separate development compiler. The follow-up implementation and [results](docs/plan_context/cadence/results.md) supersede this investigation. (impact: 10, exposure: 10, upfront: 3, carrying: 2, id: 01a28f949a3b7c4ea11390d9ff1e6916, context: docs/plan_context/rebuilds.md, done: 2026-12-19T13:40:43.106129419-05:00)
+- [x] Implement [build isolation](docs/plan_context/cadence/PLAN.md) with component checks and a trusted development bootstrap backed by a clean reference path. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa669147ceb97104cf3d79e3fe0, done: 2026-12-19T22:43:16.046352379-05:00)
+
+## Determinism milestones
+
+- [ ] Start [MIR determinism](docs/plan_context/mir/PLAN.md) with the restricted direct-call subset after build qualification. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa6695273508800e9fdf7f35d2f)

@@ -7,14 +7,20 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      bootstrap = import ./nix/bootstrap.nix { inherit pkgs; };
-      experiments = import ./nix/experiments.nix { inherit pkgs; };
+      sources = import ./nix/sources.nix { inherit (pkgs) lib; };
+      bootstrap = import ./nix/bootstrap.nix { inherit pkgs sources; };
+      seed = import ./nix/seed.nix { inherit pkgs; };
+      development = import ./nix/bootstrap.nix { inherit pkgs sources seed; };
+      experiments = import ./nix/experiments.nix { inherit pkgs sources; };
       profiler = profiling.packages.${system}.default;
       lua = pkgs.luajit.withPackages (p: [ p.lua-cjson ]);
+      units = import ./nix/units.nix { inherit pkgs lua profiler bootstrap experiments; };
+      boundaries = import ./nix/boundaries.nix { inherit pkgs sources units; };
+      locks = import ./nix/locks.nix { inherit pkgs sources; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];
       snapshot = pkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = pkgs.lib.fileset.unions [ ./lab ./profiling.json ./antt ./rattle ./x86-model ];
+        fileset = pkgs.lib.fileset.unions [ ./lab (sources.stageFiles 5) ];
       };
       runner = name: deps: commands: pkgs.writeShellScriptBin name ''
         set -uo pipefail
@@ -27,22 +33,33 @@
         exec bash lab/codec/growth
       '';
       suite = runner "suite" [ bootstrap.antt bootstrap.rattle experiments.bazel experiments.x86 pkgs.util-linux ] ''
-        bash lab/check && bash lab/machine && bash lab/verdict "$1"
+        bash lab/check &&
+          bash lab/machine && bash lab/verdict "$1"
       '';
     in {
-      packages.${system} = bootstrap // experiments // {
+      packages.${system} = bootstrap // experiments // units.launchers // {
         inherit profiler lua growth suite;
+        devKit = pkgs.symlinkJoin {
+          name = "rattle-dev-tools";
+          paths = builtins.attrValues units.launchers;
+        };
+        seeded = development.rattle;
         default = bootstrap.rattle;
       };
-      checks.${system}.test = pkgs.runCommand "rattle-check" {
-        nativeBuildInputs = tools ++ [ bootstrap.antt ];
-      } ''
-        cd ${snapshot}
-        bash lab/check
-        test -x ${bootstrap.rattle}/bin/rattle
-        test -x ${experiments.bazel}/bin/bazel
-        test -x ${experiments.x86}/bin/x86-run
-        touch "$out"
-      '';
+      checks.${system} = units.checks // {
+        inherit boundaries locks;
+        test = pkgs.runCommand "rattle-check" {} ''
+          test -s ${boundaries}
+          test -e ${locks}
+          for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues units.checks)}; do
+            test -e "$check"
+          done
+          test -x ${bootstrap.rattle}/bin/rattle
+          test -x ${experiments.bazel}/bin/bazel
+          test -x ${experiments.x86}/bin/x86-run
+          test -x ${suite}/bin/suite
+          touch "$out"
+        '';
+      };
     };
 }

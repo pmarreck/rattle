@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-set -uo pipefail
-echo '47fc27044b11e3db9f915f6686d27bd42f3ed80d28fb06647b5736e840637094  lab/codec/character_map.txt' | sha256sum -c - || exit 1
-# Frozen differential from Zig, Rust and C. Both order and spelling matter.
-out=$(luajit lab/codec/check.lua | sha256sum) || exit 1
-[[ ${out%% *} == aae4926999eb642033763383ac6481e0952503f6ad09dfe605bcc78f38f56745 ]] || exit 1
-luajit lab/determinism/check.lua && luajit lab/determinism/schedules.lua &&
-  bash lab/proofs/check
+set -euo pipefail
+bash lab/codec/check
+luajit lab/determinism/check.lua
+luajit lab/determinism/schedules.lua
+bash lab/proofs/check

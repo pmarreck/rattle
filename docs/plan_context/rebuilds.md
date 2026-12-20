@@ -1,5 +1,7 @@
 # Which changes should trigger a rebuild?
 
+See the [implemented commands](../experiments.md#editing-one-component) and [measurements](cadence/results.md). The investigation below describes the original baseline.
+
 Investigation on 2026-12-19 against `4e7f67e1c`, Linux x86-64. The
 experiments used disposable inputs and existing Nix tools. The default
 build, full test entry point and push checks are unchanged.

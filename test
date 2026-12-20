@@ -2,7 +2,10 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 mkdir -p .work .nix-out || exit 1
-./big_o && ./build || exit 1
+[[ $(uname -sm) == 'Linux x86_64' ]] && grep -qw avx2 /proc/cpuinfo ||
+  { echo 'Requires x86-64 Linux with AVX2' >&2; exit 1; }
 nix build --no-update-lock-file --max-jobs 1 --cores 2 -L \
-  .#checks.x86_64-linux.test .#suite -o .nix-out/check || exit 1
+  .#checks.x86_64-linux.test .#suite .#growth .#dev-policy -o .nix-out/check || exit 1
+# Mutable fixtures run on the checkout. The isolated checks above use immutable inputs.
+.nix-out/check-2/bin/growth && .nix-out/check-3/bin/policy || exit 1
 exec .nix-out/check-1/bin/suite "$PWD/.work"

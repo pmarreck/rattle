@@ -1,0 +1,68 @@
+# Each component has both a cacheable isolated check and a tool launcher
+# for uncached checks against live edits. Launchers contain no lab sources.
+{ pkgs, lua, profiler, bootstrap, experiments, root ? ../. }:
+let
+  inherit (pkgs) lib;
+  shell = with pkgs; [ bash coreutils diffutils gnugrep gnused ];
+  components = {
+    codec = {
+      paths = [ "lab/codec/check" "lab/codec/check.lua" "lab/codec/bytewise.lua"
+        "lab/codec/character_map.txt" "lab/pilot/specs/Lib.antt" "lab/pilot/src/table.rt" ];
+      tools = [ lua ];
+      run = "bash lab/codec/check";
+    };
+    effects = {
+      paths = [ "lab/determinism/admit.lua" "lab/determinism/check.lua" ];
+      tools = [ lua ];
+      run = "luajit lab/determinism/check.lua";
+    };
+    schedules = {
+      paths = [ "lab/determinism/schedules.lua" ];
+      tools = [ lua ];
+      run = "luajit lab/determinism/schedules.lua";
+    };
+    proofs = {
+      paths = [ "lab/proofs" "lab/codec/character_map.txt" "lab/pilot/specs/Lib.antt"
+        "antt/lib" "antt/third_party" ];
+      tools = [ lua bootstrap.antt ];
+      run = "bash lab/proofs/check";
+    };
+    growth = {
+      paths = [ "profiling.json" "lab/codec/growth" "lab/codec/measure.lua"
+        "lab/codec/bytewise.lua" "lab/codec/character_map.txt" ];
+      tools = [ lua profiler pkgs.gitMinimal pkgs.jq ];
+      run = "bash lab/codec/growth";
+    };
+    policy = {
+      paths = [ "build" "dev" "lab/build-policy" ];
+      tools = [];
+      run = "bash lab/build-policy";
+    };
+    machine = {
+      paths = [ "lab/machine" ];
+      tools = [ experiments.x86 ];
+      run = "bash lab/machine";
+    };
+  };
+  files = lib.mapAttrs (_: unit: lib.fileset.unions (map (p: root + "/${p}") unit.paths)) components;
+  makeCheck = name: unit: pkgs.runCommand "rattle-${name}" {
+    nativeBuildInputs = shell ++ unit.tools;
+    src = lib.fileset.toSource { inherit root; fileset = files.${name}; };
+  } ''
+    export HOME="$TMPDIR/home"
+    mkdir -p "$HOME"
+    cd "$src"
+    ${unit.run}
+    touch "$out"
+  '';
+  launch = name: unit: pkgs.writeShellScriptBin name ''
+    export PATH=${lib.makeBinPath (shell ++ unit.tools)}
+    exec ${unit.run} "$@"
+  '';
+in {
+  inherit files;
+  checks = lib.mapAttrs makeCheck components;
+  launchers = lib.mapAttrs' (name: unit: lib.nameValuePair "dev-${name}" (launch name unit)) (components // {
+    bazel = { tools = [ experiments.bazel pkgs.util-linux ]; run = "bash lab/develop"; };
+  });
+}

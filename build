@@ -4,4 +4,40 @@ cd "$(dirname "$0")" || exit 1
 [[ $(uname -sm) == 'Linux x86_64' ]] && grep -qw avx2 /proc/cpuinfo ||
   { echo 'Requires x86-64 Linux with AVX2' >&2; exit 1; }
 mkdir -p .nix-out || exit 1
-exec nix build --no-update-lock-file --max-jobs 1 --cores 2 -L -o .nix-out/rattle .#rattle
+mode=${1:---auto}
+if (( $# > 1 )) || [[ $mode != --auto && $mode != --reference && $mode != --seeded ]]; then
+  echo 'Usage: ./build [--auto|--reference|--seeded]' >&2
+  exit 2
+fi
+read -r expected <nix/seed.sha256 || exit 1
+matches_seed() {
+  [[ -x $1 && -f $1 && $expected =~ ^[0-9a-f]{64}$ ]] &&
+    [[ $(sha256sum < "$1") == "$expected  -" ]]
+}
+pin_seed() {
+  local candidate=.nix-out/rattle/bin/rattle path
+  matches_seed .nix-out/seed && return 0
+  matches_seed "$candidate" || return 1
+  path=$(nix-store --add-fixed --recursive sha256 "$candidate") || return 1
+  matches_seed "$path" || return 1
+  nix-store --realise "$path" --add-root "$PWD/.nix-out/seed" --indirect >/dev/null
+}
+build_compiler() {
+  nix build --no-update-lock-file --max-jobs 1 --cores 2 -L -o .nix-out/rattle ".#$1"
+}
+if [[ $mode != --reference ]]; then
+  if pin_seed; then
+    echo 'Using the pinned previous compiler for development' >&2
+    build_compiler seeded && exit 0
+    echo 'Seeded bootstrap failed' >&2
+  else
+    echo 'No matching previous compiler available locally' >&2
+  fi
+  [[ $mode != --seeded ]] || exit 1
+  echo 'Falling back to the reference bootstrap' >&2
+fi
+build_compiler rattle || exit 1
+# Only the recorded baseline can become the initial seed.
+if matches_seed .nix-out/rattle/bin/rattle; then
+  pin_seed || { echo 'Could not retain the seed. The reference build succeeded.' >&2; }
+fi

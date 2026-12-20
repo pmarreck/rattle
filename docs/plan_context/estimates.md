@@ -1,5 +1,9 @@
 # ARM and determinism estimates
 
+Track the [build measurements](cadence/results.md) and the
+[first MIR milestone](mir/PLAN.md) alongside this initial forecast.
+Retain the initial numbers when recording a revision.
+
 ## One-agent forecast, 2026-12-19
 
 **Budget 12–36 elapsed hours for a first compiler restriction.** That
@@ -60,14 +64,37 @@ builds with checks. Re-estimate after the first native exit and again
 after a call crosses the ABI. A verified scalar backend and native
 self-hosting have different acceptance tests. Either can come first.
 
+### How the longer estimates break down
+
+These are possible paths, in agent work hours. The wait ranges in the
+tables above apply separately. Use the planning scenarios below to
+choose a first experiment. They are provisional until the preceding
+step has an accepted result. The [MIR plan](mir/PLAN.md) breaks out
+the small restriction and the longer determinism scenarios.
+
+| Experiment | Work allocation in hours | Re-estimate when |
+| --- | --- | --- |
+| Another pure pilot, 4 h | 1 for observation and examples, 1 for the contract, 1 for the lemma and caller, 1 for counterexamples and review | First checked contract |
+| Existing x86 builder from ARM, 3 h | 1 for access and feature checks, 1 to select the builder, 1 to reproduce the pilot | First successful remote build |
+| Native AnTT, 8 h | 2 for host and toolchain, 2 for allocator and platform calls, 2 for proof and failure controls, 2 for independent reruns and review | First native proof |
+| First scalar executable, 50 h | 4 for one exit, 8 for integers, 8 for branches, 6 for stack layout, 6 for the call ABI, 6 for ELF startup, 6 for refusals, 6 for hardware comparisons | Exit, then first cross-function result |
+| Native self-hosting, 500 h | 60 for host runtime, 100 for remaining operations, 100 for linking and ABI coverage, 80 for compiler bring-up, 100 for convergence, 60 for regression checks | First native compiler crate |
+| Verified scalar subset, 1,000 h | 180 for machine and Linux semantics, 120 for the process theorem, 180 for instruction lemmas, 200 for calls and memory, 160 for layout and loading, 160 for end-to-end composition and controls | First proved return from a loaded executable |
+| Verified parity, 6,000 h scenario | 1,000 for scalar verification, 1,200 for broader instruction coverage, 1,200 for concurrency, 1,000 for optimizations, 800 for runtime and linking, 800 for composition and independent validation | First verified scalar subset and first weak-memory example |
+
+Split a research allocation into short trials before committing to it.
+Record start, finish, tool waits, observed outcome and the next estimate.
+An unsupported premise can end a line of work. Avoid treating these
+allocations as a queue of tasks.
+
 ### How to interpret the ranges
 
 * The [two full local runs](../results.md) took 18m33s and 22m31s
   with tools already built. The agent reached the first development
   proof in 77 seconds. That interval includes a cached proof check.
   The 2–15 minute work allowance leaves room for a few revisions.
-* The [Nix source filter](../../nix/bootstrap.nix) includes the compiler
-  in every stage. The [five stage times](../results.md#compiler-bootstrap)
+* In the original forecast every stage included the compiler.
+  The [five stage times](../results.md#compiler-bootstrap)
   summed to 6h11m and 6h33m on x86. With AnTT, local tests and overhead,
   allow about 8 hours for a full rebuild and check here. This assumes
   quick experiments can use the built tools between full builds.

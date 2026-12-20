@@ -1,0 +1,51 @@
+# Compare source membership, independent of the current Nix store cache.
+# These are direct inputs. A changed compiler also invalidates its consumers.
+{ pkgs, sources, units }:
+let
+  inherit (pkgs) lib;
+  inputs = units.files // {
+    checker = sources.checkerFiles;
+    early = sources.stageFiles 1;
+    late = sources.stageFiles 4;
+    lean = sources.leanFiles;
+    pilot = sources.pilotFiles;
+  };
+  select = path: lib.attrNames (lib.filterAttrs (_: files:
+    lib.fileset.toList (lib.fileset.intersection files (../. + "/${path}")) != []
+  ) inputs);
+  compiler = [ "early" "late" ];
+  checker = [ "checker" ] ++ compiler;
+  cases = {
+    "lab/codec/bytewise.lua" = [ "codec" "growth" ];
+    "lab/codec/character_map.txt" = [ "codec" "growth" "proofs" ];
+    "lab/codec/measure.lua" = [ "growth" ];
+    "lab/determinism/admit.lua" = [ "effects" ];
+    "lab/determinism/schedules.lua" = [ "schedules" ];
+    "lab/proofs/src/Codec.antt" = [ "proofs" ];
+    "lab/machine" = [ "machine" ];
+    "lab/pilot/src/main.rt" = [ "pilot" ];
+    "lab/pilot/src/table.rt" = [ "codec" "pilot" ];
+    "lab/pilot/proofs/Lib.antt" = [ "pilot" ];
+    "lab/pilot/specs/Lib.antt" = [ "codec" "pilot" "proofs" ];
+    "lab/verdict" = [ "pilot" ];
+    "rattle/compiler/cli/rattle/profile.txt" = [ "late" ];
+    "rattle/compiler/mir/src/body.rt" = compiler;
+    "rattle/tests" = [];
+    "rattle/examples" = [];
+    "rattle/docs" = [];
+    "antt/fixtures" = [];
+    "antt/mathlib" = [];
+    "antt/crates/antt-elab/build.rs" = checker;
+    "rattle/bootstrap/image/allocator.rs" = checker;
+    "rattle/bootstrap/image/memory.rs" = checker;
+    "rattle/third_party/llvm-libc/bootstrap/image/memory.rs" = checker;
+    "x86-model/x86/antt" = compiler;
+    "x86-model/x86-run" = [ "lean" ];
+    "x86-model/x86/example" = [ "lean" ];
+  };
+  results = lib.mapAttrs (path: wanted:
+    let found = select path; in
+    if found == wanted then found else
+    throw "unexpected build inputs for ${path}: expected ${builtins.toJSON wanted}, got ${builtins.toJSON found}"
+  ) cases;
+in pkgs.writeText "rattle-source-boundaries.json" (builtins.toJSON results)

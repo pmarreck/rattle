@@ -1,0 +1,8 @@
+# Proof actions request at least 12 threads even with --jobs=2. Restrict
+# the whole process tree to the first two CPUs available to this task.
+allowed=$(grep '^Cpus_allowed_list:' /proc/self/status) || exit 1
+[[ $allowed =~ ^Cpus_allowed_list:[[:space:]]+([0-9]+)(-([0-9]+)|,([0-9]+))? ]] || exit 1
+first=${BASH_REMATCH[1]}
+second=${BASH_REMATCH[4]:-$first}
+if [[ -n ${BASH_REMATCH[3]:-} ]]; then second=$((first+1)); fi
+taskset -pc "$first,$second" "$$" || exit 1

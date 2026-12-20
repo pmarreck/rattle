@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Serialize changes to this checkout's live development workspace. The
+# release verifier uses a different, fresh workspace for every invocation.
+set -euo pipefail
+umask 077
+source lab/limit-cpus
+mode=$1
+shift
+compiler=$(realpath .nix-out/rattle/bin/rattle)
+launcher=$(command -v bazel)
+# Compiler, tool, checkout and workspace layout changes get new caches.
+key=$(printf '%s\0' "$PWD" "$compiler" "$launcher" "$(sha256sum lab/develop)" | sha256sum)
+work="$PWD/.work/develop-${key%% *}"
+mkdir -p "$work"
+exec 8>"$work/lock"
+flock 8
+if [[ ! -d $work/rattle ]]; then
+  scratch=$(mktemp -d "$work/init.XXXXXXXX")
+  mkdir "$scratch/build"
+  ln -s "$compiler" "$scratch/build/rattle"
+  for src in .bazelrc .bazelversion BUILD.bazel MODULE.bazel MODULE.bazel.lock REPO.bazel \
+    antt bazel bootstrap compiler library logic reference tests third_party tools; do
+    ln -s "$PWD/rattle/$src" "$scratch/"
+  done
+  ln -s "$PWD/lab/pilot" "$scratch/pilot"
+  ln -sfn "$PWD/antt" "$PWD/x86-model" "$work/"
+  mv "$scratch" "$work/rattle"
+fi
+cd "$work/rattle"
+export ANTT_CACHE_DIR="$work/cache" RATTLE_DEV_STATE="$work/trial"
+opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
+flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
+echo "Development compiler $compiler"
+case "$mode" in
+  trial) bazel "${opts[@]}" run "${flags[@]}" //pilot:pilot.dev -- "$@" ;;
+  pilot)
+    bazel "${opts[@]}" build "${flags[@]}" //pilot
+    [[ ! -s bazel-bin/pilot/pilot.verdict.axioms ]]
+    bazel-bin/pilot/pilot
+    echo 'Development pilot returned zero'
+    ;;
+  *) exit 2 ;;
+esac

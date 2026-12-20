@@ -3,16 +3,69 @@
 Start with a full clone on x86-64-v3 Linux with Nix flakes, user namespaces
 for the Bazel FHS wrapper and a kernel suitable for the runner (Linux 6.7
 or later). Use only these trusted examples. Run `./build` for the
-compiler and `./test` for the fork checks. A bare `nix build` builds the
-same compiler. The build and checks require substantial RAM and disk.
+compiler and `./test` for the fork checks. A bare `nix build` selects the
+reference bootstrap. The build and checks require substantial RAM and disk.
 Allow network access for pinned fetches and Bazel repository resolution.
 Use a disposable machine for code you do not trust.
+
+## Editing one component
+
+Run `./dev effects` for the standalone effect policy, for example. The first
+run provisions only the required tools. Later invocations reuse the links
+in `.nix-out` and read live files, including edits outside the Git index.
+Use `./dev --refresh effects` after a change to those tools or the Nix
+configuration. To provision or refresh all lab tools together, run
+`./dev prepare`. The Rattle compiler is selected separately by `./build`.
+
+| Command | Scope |
+| --- | --- |
+| `./dev codec` | Map, differential checks, Rattle table and specification |
+| `./dev growth` | Isolated profile, exact work and scaling controls |
+| `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
+| `./dev proofs` | Standalone AnTT checks and negative controls |
+| `./dev machine` | Two trusted arithmetic examples, native and modeled |
+| `./dev policy` | Build fallback and tool selection tests |
+| `./dev trial --only glyph` | Quick pilot proof trial, optional prefix |
+| `./dev pilot` | Incremental Bazel build and execution |
+
+For an immutable component check use e.g.
+`nix build --no-update-lock-file --max-jobs 1 --cores 2 --no-link .#checks.x86_64-linux.codec`.
+The first five rows have matching Nix check names. Stage new files in
+Git before asking Nix to include them. The `boundaries` check tests input
+membership and `locks` exercises both upstream model checks on a mutation.
+
+The last two commands serialize access to a private Bazel workspace keyed
+by checkout, compiler path, Bazel launcher and workspace script. Run
+`./build` after compiler edits to switch to a new toolchain. Check the
+printed compiler path. Avoid simultaneous source edits during verification.
+Use `./test` for acceptance. It has a fresh output root, separate proof
+cache, an explicit verdict action check and two failing pilot controls.
+
+## Bootstrapping
+
+`./build` tries a locally retained stage 5 compiler from the original
+release. It verifies [the binary digest](../nix/seed.sha256) before
+importing it and again inside the stage 1 sandbox. The
+[fixed Nix input](../nix/seed.nix) also pins its executable mode. This
+path trusts that compiler to compile the new bootstrap executable.
+Stages 2 through 5 still run, including the full directory comparison.
+There is no download of a previous compiler from a project URL.
+
+If the seed is missing, differs or the seeded path fails, the driver
+uses the reference path. Use `./build --seeded` to require the shortcut
+or `./build --reference` for a suspect result, a new checkout or a change
+that the old compiler cannot handle. A matching reference result can
+supply the initial seed. A newly edited compiler cannot silently replace
+the pin. Compare `.nix-out/rattle/bin/rattle` with a separately linked
+`nix build .#rattle -o .nix-out/reference` before trusting a changed
+toolchain. A fixed point alone cannot detect a consistently wrong seed.
+`./test` always selects the reference derivation.
 
 ## Source and cache boundaries
 
 The original release is r1-3237c1. Verify its identity with
 `git rev-parse 3237c1496bb7566637d2bacf51c67d8c984d4e56^{tree}`
-and compare with the tree recorded in PLAN.md. Use `git diff --exit-code
+and compare with the tree recorded in the [plan archive](PLAN_LOG.md). Use `git diff --exit-code
 3237c1496bb7 HEAD -- antt rattle skills x86-model LICENSE NOTICE` to
 check the preserved paths. Never bootstrap over a working tree. Upstream
 bootstrap.sh clears old stage folders.
@@ -44,9 +97,11 @@ missing crates. All six are under `antt/crates` in the checkout.
 | rattle | Stage 5 executable only after recursive equality with stage 4 |
 | bazel, x86 | Separate Bazel 9.3.1 environment and Lean 4.33.1 build |
 
-These are input-addressed builds. The shared source filter excludes lab
-edits but conservatively invalidates all compiler stages for a change to
-any of the three upstream code trees. A new stage starts with a fresh
+These are input-addressed builds. The [source filters](../nix/sources.nix)
+separate the checker, Lean model, early compiler and optimized compiler.
+Rattle examples, tests and documentation bypass all four. MIR edits
+affect every compiler stage because of the compiler source hash. The
+optimization profile enters at stage 4. A new stage starts with a fresh
 cache and regenerates its small inputs. Store substitution trusts its
 producer. A repeated cache hit is no rebuild. To force independent work
 on a previously realized stage use `nix build --rebuild .#antt --cores 2
@@ -80,7 +135,7 @@ returns a decoded prefix on failure. The suite covers all raw inputs and
 wire inputs through length two, all glyph prefixes, selected longer
 malformed inputs, and the sequence of all byte pairs in lexicographic
 order. The latter has 131072 source and 242688 wire bytes. Independent
-Zig, C and Rust CLIs agreed on the frozen SHA-256 in lab/check and
+Zig, C and Rust CLIs agreed on the frozen SHA-256 in lab/codec/check and
 decoded that stream exactly. The table is shared, so agreement cannot
 establish the correctness of the format itself. The command-line tools'
 permissive decoding policies are outside this strict contract.

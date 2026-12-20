@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, sources ? import ./sources.nix { inherit (pkgs) lib; } }:
 let
   lean = pkgs.stdenv.mkDerivation {
     name = "lean-4.33.1";
@@ -16,9 +16,9 @@ let
       mv bin lib include share src "$out/"
     '';
   };
-  x86 = pkgs.stdenv.mkDerivation {
+  lakeBuild = pkgs.stdenv.mkDerivation {
     name = "x86-model-demo";
-    src = ../x86-model;
+    src = sources.lean;
     nativeBuildInputs = [ lean ];
     LEAN_NUM_THREADS = "2";
     preferLocalBuild = true;
@@ -32,6 +32,14 @@ let
       install -D x86-demo/.lake/build/bin/compile "$out/bin/compile"
     '';
   };
+  # Lake emits an FHS interpreter. Keep packaging separate so changes here
+  # can be checked without recompiling the model.
+  x86 = pkgs.runCommand "x86-model-tools" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
+    for tool in compile x86-run; do
+      install -Dm755 "${lakeBuild}/bin/$tool" "$out/bin/$tool"
+      patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker} "$out/bin/$tool"
+    done
+  '';
   # The launcher contains a ZIP, a JDK and Linux helpers with fixed ELF paths.
   launcher = pkgs.fetchurl {
     url = "https://releases.bazel.build/9.3.1/release/bazel-9.3.1-linux-x86_64";

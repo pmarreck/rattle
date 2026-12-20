@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Exercise the real driver with a recording Nix command, in a disposable tree.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/nix" "$work/.nix-out"
+cp build dev "$work/"
+cd "$work"
+printf '#!/bin/sh\nexit 0\n' > .nix-out/seed
+chmod +x .nix-out/seed
+sha256sum < .nix-out/seed | cut -d' ' -f1 >nix/seed.sha256
+printf '#!%s\n' "$(command -v bash)" >nix/nix
+cat >>nix/nix <<'STUB'
+set -eu
+echo "${!#}" >> calls
+if [[ ${!#} == ".nix-out/dev-effects" ]]; then exit 0; fi
+if [[ ${!#} == ".#seeded" ]]; then exit "${SEED_STATUS:-0}"; fi
+[[ ${!#} == ".#rattle" ]] && exit "${REFERENCE_STATUS:-0}"
+exit 2
+STUB
+chmod +x nix/nix
+export PATH="$work/nix:$PATH"
+exercise() {
+  local actual=0 status=$1 expected=$2
+  shift 2
+  : >calls
+  bash build "$@" >log 2>&1 || actual=$?
+  if [[ $actual != "$status" || $(paste -sd, calls) != "$expected" ]]; then
+    cat log calls >&2
+    exit 1
+  fi
+}
+exercise 0 '.#seeded'
+exercise 0 '.#rattle' --reference
+SEED_STATUS=1 exercise 0 '.#seeded,.#rattle'
+SEED_STATUS=1 exercise 1 '.#seeded' --seeded
+SEED_STATUS=1 REFERENCE_STATUS=1 exercise 1 '.#seeded,.#rattle'
+printf '\n' >>.nix-out/seed
+exercise 0 '.#rattle'
+exercise 1 '' --seeded
+mv .nix-out/seed absent
+exercise 0 '.#rattle'
+exercise 2 '' --typo
+echo 'Seed selection, mismatch, fallback and failure propagation passed'
+
+# Simulate the two kinds of provisioned tools. A warm invocation must not
+# contact Nix. An explicit refresh takes precedence over an older kit.
+mkdir -p .nix-out/{dev-kit,dev-effects,rattle}/bin
+cp absent .nix-out/rattle/bin/rattle
+for tool in dev-kit/bin/{effects,bazel} dev-effects/bin/effects; do
+  printf '#!%s\necho "%s $*"\n' "$(command -v bash)" "$tool" >".nix-out/$tool"
+  chmod +x ".nix-out/$tool"
+done
+touch -t 202001010000 .nix-out/dev-kit.ready
+[[ $(bash dev effects) == 'dev-kit/bin/effects ' ]]
+[[ $(bash dev trial --only glyph) == 'dev-kit/bin/bazel trial --only glyph' ]]
+if bash dev pilot --only glyph 2>/dev/null; then exit 1; fi
+if bash dev trial --only 2>/dev/null; then exit 1; fi
+[[ ! -s calls ]]
+[[ $(bash dev --refresh effects) == 'dev-effects/bin/effects ' ]]
+[[ $(bash dev effects) == 'dev-effects/bin/effects ' ]]
+[[ $(paste -sd, calls) == '.nix-out/dev-effects' ]]
+echo 'Development tool reuse, refresh and argument handling passed'

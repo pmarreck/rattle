@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, sources ? import ./sources.nix { inherit (pkgs) lib; }, seed ? null }:
 let
   inherit (pkgs) lib;
   # Use upstream's dated Rust distribution, including its own musl linker.
@@ -30,13 +30,8 @@ let
       done
     '';
   };
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [ ../antt ../rattle ../x86-model ];
-  };
   vendor = pkgs.rustPlatform.importCargoLock { lockFile = ../antt/Cargo.lock; };
   common = {
-    inherit src;
     nativeBuildInputs = [ rust pkgs.time ];
     dontConfigure = true;
     dontStrip = true;
@@ -56,13 +51,15 @@ let
       jobs = 2
       CONFIG
       cd rattle
-      patchShebangs bootstrap reference bazel compiler
+      patchShebangs bootstrap bazel
+      if [[ -d compiler ]]; then patchShebangs reference compiler; fi
       source bootstrap/steps.sh
       export ANTT_CACHE_DIR=$PWD/build/proof-cache
     '';
   };
   antt = pkgs.stdenv.mkDerivation (common // {
     name = "antt-rattle";
+    src = sources.checker;
     buildPhase = ''
       runHook preBuild
       time build_antt
@@ -71,7 +68,8 @@ let
   });
   # Regenerate small sources in each sandbox. Never export a mutable proof cache.
   stage = number: previous: commands: install: pkgs.stdenv.mkDerivation (common // {
-    name = "rattle-stage${toString number}";
+    name = "rattle-${lib.optionalString (seed != null) "dev-"}stage${toString number}";
+    src = sources.stage number;
     buildPhase = ''
       runHook preBuild
       set -euo pipefail
@@ -99,7 +97,11 @@ let
   });
   stage1 = stage 1 antt ''
     bootstrap/mounts/generate.sh
-    compile_with_antt "$dest/bootstrap"
+    ${if seed == null then ''compile_with_antt "$dest/bootstrap"'' else ''
+      echo "${seed.hash}  ${seed.binary}" | sha256sum -c -
+      compile "${seed.binary}" "$dest" compiler/cli/bootstrap
+      link "${seed.binary}" "$dest" bootstrap
+    ''}
   '' ''install "$dest/bootstrap" "$out/bootstrap"'';
   stage2 = stage 2 stage1 ''
     compile_with_prover "$prev/bootstrap" "$dest"
