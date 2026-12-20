@@ -1,7 +1,7 @@
 # What the byte proofs cover
 
 Run `./dev domain` on amd64 Linux. The [harness](../../../lab/determinism/domain/check)
-checks the AnTT declarations and three false statements without a cache.
+checks the AnTT declarations and five false statements without a cache.
 The checker and MIR semantics come from the upstream tree at
 `3237c1496bb7566637d2bacf51c67d8c984d4e56`. The project enables AnTT's
 native natural number, character and string extensions.
@@ -48,7 +48,7 @@ uncached checks and refusals, including overlapping SIMD work.
 | Equal reads, complete scalar function and changed-input witness | 3 h | 07:50:38 | 08:01:21 | 10m43s |
 | Strengthen to all bytes and connect to the packed contract | Additional | 08:06:16 | 08:07:24 | 1m08s |
 
-The last check admitted 40 declarations across five modules with 92
+The first integrated check admitted 40 declarations across five modules with 92
 dependency modules. It refused a wrong result, an OR reference and a
 swapped pair of lanes. The full release check is timed separately.
 For another straight-line helper with an existing arithmetic lemma,
@@ -56,3 +56,45 @@ allow 10–30 minutes with a warm checker. For the next syntax inventory
 allow 30–90 minutes for operands and expressions and 1–2 hours for
 statements and calls, down from two and three hours. Revisit at the first
 proof about a resolved call. The all-program estimate still lacks that data.
+
+## Which programs can enter the proof?
+
+[Admission](../../../lab/determinism/domain/src/Admission.antt) expresses
+the scalar restrictions independently in AnTT. It covers copies, constants,
+complement, bitwise operators and comparisons, and requires strict mode for
+binary expressions. It checks writes, returns, conditions, both branch
+bodies, block exits, direct calls and the entire remaining statement list.
+Unsupported variants require evidence of falsehood. An unused pointer slot
+is legal. Accessing it is outside the subset.
+
+[Closure](../../../lab/determinism/domain/src/Closure.antt) keeps duplicate
+definitions when looking across units. The selected entry must have no
+parameters and return a byte. Every marked function has exactly one
+definition. Every call from it must go to a marked function of lower rank.
+A certificate may mark more than the reachable set. Shared callees are
+legal. Cycles cannot descend in natural numbers forever.
+
+[Witness](../../../lab/determinism/domain/src/Witness.antt) gives a
+certificate for a hand-written version of the three functions in
+[shared.rt](../../../lab/determinism/mir/shared.rt) across two units. It
+also admits a block with two possible exits and rules out a hidden loop,
+a nondeterministic choice, an indirect call, a generic call, a pointer
+read, duplicate definitions and a missing definition. Flattening all
+ranks or writing to the pointer slot must break the certificate.
+
+The compiler has distinctions that these semantic types omit. For example,
+the filter checks both constant encodings and requires a start entry.
+The domain has one constant form and no resumable entry tag. Correspondence
+to the compiler, initialization and typing still need separate evidence.
+
+All times below are EST on December 20, 2026. The original expression
+and statement estimate was 5 h, revised to 1.5–3.5 h. The first syntax
+and graph definitions shared a check from 09:32:53 to 09:33:33 (40 s).
+The original resolution, closure and ranking budget was 2 h each.
+The inhabited and rejected cases passed at 09:37:06, 4m13s from the
+first definition, including integration work. An independent uncached
+check ending before 09:44:06 took 16.34 s, accepted 82 declarations and
+refused all five mutations. The [ARM reruns](../arm64/results.md#integrated-checks)
+confirmed those results. Budget 5–15 minutes for another syntax case
+with a comparable witness. The work to prove a call executes correctly
+has yet to be measured.

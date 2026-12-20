@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Only read the ELF. Never execute a file supplied for inspection.
+set -euo pipefail
+set +f
+export LC_ALL=C
+binary=$(realpath "${1:?supply the packed ELF from the proved build}")
+root=$PWD
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export ANTT_CACHE_DIR="$work/cache"
+project=lab/metal/amd64
+mkdir -p "$work/$project/src" "$work/x86-model/x86/antt"
+ln -s "$root/antt" "$root/rattle" "$work/"
+ln -s "$root/antt/lib" "$work/x86-model/antt.lib"
+ln -s "$root/x86-model/x86/antt/"{X86,antt-project.json} "$work/x86-model/x86/antt/"
+ln -s "$root/lab/determinism" "$work/lab/"
+ln -s "$root/$project/antt-project.json" "$work/$project/"
+ln -s "$root/$project"/src/*.antt "$work/$project/src/"
+cd "$work/$project"
+cat "$root/$project/src/Lib.antt" >"$work/index"
+mv "$work/index" src/Lib.antt
+echo 'pub mod Emitted' >>src/Lib.antt
+
+# Resolve each symbol through the executable LOAD segment. A file offset
+# need not be equal to a virtual address. Restrict this to our linked PIE.
+extract() {
+  local elf=$1 name=$2 label=$3
+  local num addr size kind binding visibility section symbol offset base length file bytes
+  local -a matches segments
+  readelf -Wh "$elf" >"$work/header"
+  grep -q 'Class:.*ELF64' "$work/header"
+  grep -q 'Data:.*little endian' "$work/header"
+  grep -q 'Machine:.*X86-64' "$work/header"
+  grep -q 'Type:.*DYN' "$work/header"
+  readelf -Ws "$elf" >"$work/symbols"
+  mapfile -t matches < <(grep -E "[[:space:]]packed::$name$" "$work/symbols")
+  [[ ${#matches[@]} == 1 ]] || { echo "Expected one packed::$name function" >&2; exit 1; }
+  read -r num addr size kind binding visibility section symbol <<<"${matches[0]}"
+  [[ $kind == FUNC && $binding == GLOBAL && $section =~ ^[0-9]+$ && $size =~ ^[1-9][0-9]*$ ]]
+  [[ $addr =~ ^[0-9a-f]{16}$ && $size -le 4096 ]]
+  addr=$((16#$addr))
+  readelf -Wl "$elf" >"$work/segments"
+  mapfile -t segments < <(grep -E '^[[:space:]]*LOAD .* R E ' "$work/segments")
+  [[ ${#segments[@]} == 1 ]] || { echo 'Expected one read-only executable segment' >&2; exit 1; }
+  read -r _ offset base _ length _ <<<"${segments[0]}"
+  (( addr >= base && addr - base + size <= length ))
+  file=$((offset + addr - base))
+  (( file >= 0 && file + size <= $(stat -c %s "$elf") ))
+  printf '%s\n' "$file" >"$work/$label.offset"
+  printf 'packed::%s at %#x, %d bytes\n' "$name" "$addr" "$size" >&2
+  bytes=$(od -An -v -t u1 -j "$file" -N "$size" "$elf")
+  printf '\npub %s_match : image %s ≡ [ ' "$label" "$label"
+  local sep='' n
+  for n in $bytes; do
+    printf '%s%s # 8' "$sep" "$n"
+    sep=', '
+  done
+  printf ' ]\nunfolding X86.Proofs.Unfold.all\n%s_match = refl\n' "$label"
+}
+
+observe() {
+  {
+    echo 'from Metal.Decode use image, narrow, wide'
+    echo 'use X86.Proofs.Unfold'
+    echo 'use X86.Init.{[], refl, ◌#◌, ◌∷◌, ◌≡◌}'
+    extract "$1" packed_xor narrow
+    extract "$1" wide_xor wide
+  } >src/Emitted.antt
+}
+
+observe "$binary"
+antt check -j 2 --no-cache src
+echo 'Both complete amd64 function images matched the decoded proofs'
+
+# Break the second XOR and the high-half load independently, preserving
+# the ELF sizes, symbols and the first XOR in each kernel.
+change_byte() {
+  local input=$1 at=$2 byte=$3 output=$4
+  {
+    head -c "$at" "$input"
+    printf '%b' "$byte"
+    tail -c "+$((at + 2))" "$input"
+  } >"$output"
+}
+change_byte "$binary" "$(( $(cat "$work/narrow.offset") + 26 ))" '\x56' "$work/a"
+change_byte "$work/a" "$(( $(cat "$work/wide.offset") + 8 ))" '\x00' "$work/b"
+observe "$work/b"
+status=0
+antt check -j 2 --no-cache src/Emitted.antt >"$work/errors" 2>&1 || status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'TypeMismatch: in `narrow_match`' "$work/errors" ||
+    ! grep -Fq 'TypeMismatch: in `wide_match`' "$work/errors"; then
+  head -30 "$work/errors" >&2
+  exit 1
+fi
+echo 'AnTT rejected the changed XOR and the wrong load offset'
+
+# Keep the original bytes, but read the return value from the wrong register.
+sed '/^returned (some s)/s/s.gp rdx/s.gp rcx/' "$root/$project/src/Run.antt" >"$work/bad-run"
+mv "$work/bad-run" src/Run.antt
+status=0
+antt check -j 2 --no-cache src/Run.antt >"$work/errors" 2>&1 || status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'TypeMismatch: in `via_registers`' "$work/errors"; then
+  head -30 "$work/errors" >&2
+  exit 1
+fi
+echo 'AnTT rejected the wrong amd64 return register'

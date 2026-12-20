@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Nix gives this test a writable, private copy of the inputs.
+set -uo pipefail
+cd lab/arm64 || exit 1
+export ANTT_CACHE_DIR="$TMPDIR/leaf-cache"
+llvm-mc -triple=aarch64-linux-musl -filetype=obj xor.s -o linux.o || exit 1
+llvm-mc -triple=arm64-apple-macos14.0 -filetype=obj xor.s -o darwin.o || exit 1
+llvm-objcopy --dump-section=.text=linux.bin linux.o linux-copy.o || exit 1
+llvm-objcopy --dump-section=__TEXT,__text=darwin.bin darwin.o darwin-copy.o || exit 1
+cmp linux.bin darwin.bin && test "$(wc -c <linux.bin)" -eq 20 || exit 1
+llvm-objdump -d linux.o darwin.o || exit 1
+
+# The proof sees precisely the two text sections, including RET.
+bytes=$(od -An -v -tu1 -w20 linux.bin | awk '{$1=$1; print}' OFS=', ') || exit 1
+grep -Fx "code = [ $bytes ]" src/Machine.antt || exit 1
+antt check -j 2 --no-cache src || exit 1
+
+# Recover the function by its native C symbol, independently for each
+# executable. Translate its VMA through the text section to a file offset.
+extract() {
+  local exe=$1 addr fields section offset size pos
+  addr=$(llvm-nm --defined-only "$exe" |
+    awk -v symbol="$symbol" '$2=="T" && $3==symbol {print "0x" $1; n++} END {exit n!=1}') || return 1
+  fields=$(llvm-readobj --sections "$exe" |
+    awk -v text="$text" '
+      $1=="Name:" {wanted=($2==text)}
+      wanted && $1=="Address:" {addr=$2}
+      wanted && $1=="Offset:" {off=$2}
+      wanted && $1=="Size:" {size=$2}
+      wanted && $1=="}" {print addr,off,size; n++; wanted=0}
+      END {exit n!=1}
+    ') || return 1
+  read -r section offset size <<<"$fields" || return 1
+  [[ -n $section && -n $offset && -n $size ]] || return 1
+  (( addr % 4 == 0 && addr >= section && addr + 20 <= section + size )) || return 1
+  pos=$((offset + addr - section))
+  dd if="$exe" of="$exe.bin" bs=1 skip="$pos" count=20 status=none || return 1
+  test "$(wc -c <"$exe.bin")" -eq 20 || return 1
+  echo "$pos"
+}
+
+linked() {
+  local exe=$1 pos changed difference status=0
+  pos=$(extract "$exe") && cmp linux.bin "$exe.bin" || return 1
+  echo "$exe $symbol at file offset $pos agrees with all 20 checked bytes"
+
+  # Change EOR's Vm from V1 to V0 in an unexecuted copy of the binary.
+  cp "$exe" "$exe.bad" || return 1
+  printf '\040' | dd of="$exe.bad" bs=1 seek="$((pos + 10))" conv=notrunc status=none || return 1
+  changed=$(extract "$exe.bad") && test "$changed" = "$pos" || return 1
+  difference=$(cmp -l linux.bin "$exe.bad.bin") || status=$?
+  [[ $status == 1 ]] || return 1
+  # cmp numbers bytes from one and reports both values in octal.
+  [[ $difference =~ ^[[:space:]]*11[[:space:]]+41[[:space:]]+40$ ]] || return 1
+  echo "Rejected mutated $exe at file offset $((pos + 10))"
+}
+
+
+case "$1" in
+  linux|darwin)
+    if [[ $1 == linux ]]; then symbol=xor_neon text=.text
+    else symbol=_xor_neon text=__text
+    fi
+    # Use the very same object that supplied the checked bytes.
+    "$CC" -std=c11 -Wall -Werror -O0 -mgeneral-regs-only ../simd/arm/check.c "$1.o" -o compare &&
+      linked compare && ./compare || exit 1
+    "$CC" -std=c11 -Wall -Werror -O0 -mgeneral-regs-only overlap.c "$1.o" -o overlap &&
+      linked overlap && ./overlap || exit 1
+    ;;
+  cross) echo "Assembly and proof only. Native execution requires ARM64." ;;
+  *) exit 2 ;;
+esac
+
+# Each mutation keeps the source well formed. Require the named theorem
+# to fail, so a parser rejection or a resource limit cannot pass.
+cp src/Machine.antt original || exit 1
+refuse() {
+  local change=$1 theorem=$2 status=0
+  sed "$change" original >src/Machine.antt || return 1
+  antt check -j 2 --no-cache src/Machine.antt >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "in \`$theorem\`" error; then
+    cat error >&2
+    return 1
+  fi
+  echo "Refused $change at $theorem"
+}
+# Read operand one twice, store to X1, use RET X29, or model XOR as OR.
+refuse '/^code = /s/28, 33, 110/28, 32, 110/' executes || exit 1
+refuse '/^code = /s/64, 0, 128/32, 0, 128/' executes || exit 1
+refuse '/^code = /s/192, 3, 95/160, 3, 95/' executes || exit 1
+refuse '/^xor a b = /s/Nat.bit_xor/Nat.bit_or/' written || exit 1

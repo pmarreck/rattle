@@ -32,7 +32,9 @@ let
     "lab/proofs/src/Codec.antt" = [ "proofs" ];
     "lab/machine" = [ "machine" ];
     "lab/simd/amd64/src/main.rt" = [ "pilot" ];
+    "lab/metal/amd64/src/Decode.antt" = [ "pilot" ];
     "lab/simd/arm/neon.c" = [];
+    "lab/arm64/xor.s" = [];
     "lab/pilot/src/main.rt" = [ "pilot" ];
     "lab/pilot/src/table.rt" = [ "codec" "pilot" ];
     "lab/pilot/proofs/Lib.antt" = [ "pilot" ];

@@ -1,0 +1,83 @@
+from RattleLanguage.Operators use binary_mode
+from RattleLanguage.Syntax use
+    BinaryOp, Body, Function, FunctionId, FunctionRef, Local, Operand, Rvalue, Statement,
+    Ty, UnaryOp, assign, binary, bit_and, bit_or, bit_xor, block, bool, call, constant,
+    copy, eq, exit, function, ge, gt, isize, le, local_types, lt, ne, operand, return,
+    skip, strict, unary, unit, usize, ◌⨾◌
+from native.List use get_elem?
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The filter checks accesses, not every slot reserved by the frontend.
+abbrev pub scalar : Ty → Bool
+scalar (Ty.int _) = true
+scalar bool = true
+scalar unit = true
+scalar usize = true
+scalar isize = true
+scalar _ = false
+
+abbrev pub Slot : List Ty → Local → Type 0
+Slot types i = (ty : Ty) × (get_elem? types i ≡ some ty) × (scalar ty ≡ true)
+
+abbrev pub Arg : List Ty → Operand → Type 0
+Arg types (copy i) = Slot types i
+Arg _ (constant ty _) = scalar ty ≡ true
+
+abbrev pub Args : List Ty → List Operand → Type 0
+Args _ [] = Unit
+Args types (x ∷ xs) = Arg types x × Args types xs
+
+abbrev pub allowed : BinaryOp → Bool
+allowed bit_and = true
+allowed bit_or = true
+allowed bit_xor = true
+allowed eq = true
+allowed ne = true
+allowed lt = true
+allowed le = true
+allowed gt = true
+allowed ge = true
+allowed _ = false
+
+abbrev pub Expression : List Ty → Rvalue → Type 0
+Expression types (operand x) = Arg types x
+Expression types (unary op ty x) =
+    (op ≡ UnaryOp.not) × (scalar ty ≡ true) × Arg types x
+Expression types (binary op ty x y) =
+    (allowed op ≡ true) × (binary_mode op ≡ strict) × (scalar ty ≡ true)
+    × Arg types x × Arg types y
+Expression _ _ = ⊥
+
+-- Both arms and the syntactic tail count, even after a return.
+abbrev pub Edge : Type 1
+Edge = FunctionId → Type 0
+
+abbrev pub Direct : Edge → FunctionRef → Type 0
+Direct edge (function id []) = edge id
+Direct _ _ = ⊥
+
+abbrev mutual
+  pub Check : Edge → List Ty → Statement → Type 0
+  Check _ types (assign dest e) = Slot types dest × Expression types e
+  Check edge types (call dest name args) = Slot types dest × Direct edge name × Args types args
+  Check edge types (Statement.cond x on_true on_false) =
+      Arg types x × BodyOK edge types on_true × BodyOK edge types on_false
+  Check edge types (block body) = BodyOK edge types body
+  Check _ _ (exit _) = Unit
+  Check _ types (return x) = Arg types x
+  Check _ _ _ = ⊥
+
+  pub BodyOK : Edge → List Ty → Body → Type 0
+  BodyOK _ _ skip = Unit
+  BodyOK edge types (stmt ⨾ tail) = Check edge types stmt × BodyOK edge types tail
+
+abbrev pub Parameters : List Ty → Type 0
+Parameters [] = Unit
+Parameters (ty ∷ rest) = (scalar ty ≡ true) × Parameters rest
+
+abbrev pub FunctionOK : Edge → Function → Type 0
+FunctionOK edge f = (f.generics.parameter_count ≡ 0) × Parameters f.parameters
+    × (scalar f.result ≡ true) × BodyOK edge (local_types f) f.body

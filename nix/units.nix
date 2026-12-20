@@ -72,6 +72,7 @@ in {
   inherit files;
   checks = lib.mapAttrs makeCheck components;
   launchers = lib.mapAttrs' (name: unit: lib.nameValuePair "dev-${name}" (launch name unit)) (components // {
+    metal = { tools = [ bootstrap.antt pkgs.binutils-unwrapped ]; run = "bash lab/simd/amd64/instructions"; };
     bazel = { tools = [ experiments.bazel pkgs.util-linux ]; run = "bash lab/develop"; };
   });
 }

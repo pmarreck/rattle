@@ -4,6 +4,7 @@
 
 We aim for **100% formally proved determinism** and **ARM64 compatibility
 on both Linux and macOS**, including Apple Silicon.
+Read [why we are building this fork](INTENT.md) and how to challenge its claims.
 
 ### Why go all the way to the hardware?
 
@@ -47,7 +48,9 @@ the guarantee for every program the filter accepts.
 The AnTT proof checker runs natively on [ARM64 Linux and macOS](docs/plan_context/arm/results.md).
 The [first SIMD experiments](docs/plan_context/simd/results.md) process 16
 bytes at once on ARM and up to 32 on x86-64. Rattle itself still targets
-x86-64 Linux. The ARM tests use C for the vector instructions.
+x86-64 Linux. We [check the linked bytes](docs/plan_context/metal/results.md)
+of both Rattle XOR routines on amd64 and a [hand-written ARM routine](docs/plan_context/arm64/results.md)
+on Linux and macOS. The ARM tests also exercise C intrinsics.
 
 On ARM64 Linux or macOS with Nix, run `nix build .#antt` for the checker
 and `./test` for the proof and SIMD tests.

@@ -28,3 +28,5 @@ refuse() {
 refuse Entry '/^pub run_42 /s/pos 43/pos 42/' run_42
 refuse Packed '/^reference a b i /s/Nat.bit_xor/Nat.bit_or/' scalar_lanes
 refuse Vector '/≡ pure (lanes /s/7, 6/6, 7/' example
+refuse Witness '/^  rank = /s/λ i. i/λ _. 0/' functions
+refuse Witness '/^  body = call 1 /s/call 1 (function 0/call 2 (function 0/' functions

@@ -1,0 +1,77 @@
+from Prim.Native.Nat use suc, zero, ℕ
+from Deterministic.Admission use Arg, BodyOK, Check, Direct, Expression, FunctionOK
+from Deterministic.Closure use Admitted, Child, Graph, Units, matches
+from Deterministic.Entry use flip
+from RattleIeee.Float use binary32
+from RattleLanguage.Syntax use
+    Function, Statement, Ty, block, bool, call, choose_bits,
+    constant, copy, exit, function, indirect, known, loop, raw_pointer, return, skip, u8, ◌⨾◌
+from std.Bool use false, false≢true, true
+from std.List use [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub byte : Ty
+byte = Ty.int u8
+
+-- IDs 2 (main), 1 (twice), 0 (flip), across two units. The pointer
+-- slot has no value. Neither side of a branch is allowed to read it.
+abbrev pub twice : Function
+twice = record flip {
+  variables = [ byte, raw_pointer ];
+  body = call 1 (function 0 []) [ copy 0 ] ⨾ call 1 (function 0 []) [ copy 1 ] ⨾ return (copy 1) ⨾ skip;
+}
+
+abbrev pub start : Function
+start = record flip {
+  parameters = [];
+  body = call 0 (function 1 []) [ constant byte 42 ] ⨾ return (copy 0) ⨾ skip;
+}
+
+abbrev pub units : Units
+units = [ [ (2, start), (1, twice) ], [ (0, flip) ] ]
+
+abbrev pub graph : Graph
+graph = record {
+  marked = elim [ zero ↦ true | suc zero ↦ true | suc (suc zero) ↦ true | _ ↦ false ];
+  rank = λ i. i;
+}
+
+pub functions : (i : ℕ) → graph.marked i ≡ true →
+    (f : Function) × (matches i units ≡ [ f ]) × FunctionOK (Child graph i) f
+functions zero _ = (flip, refl, (refl, (refl, tt), refl,
+    (((byte, refl, refl), (refl, refl, refl, (byte, refl, refl), refl)), ((byte, refl, refl), tt))))
+functions (suc zero) _ = (twice, refl, (refl, (refl, tt), refl,
+    (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)),
+     (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)), ((byte, refl, refl), tt)))))
+functions (suc (suc zero)) _ = (start, refl, (refl, tt, refl,
+    (((byte, refl, refl), (refl, omega), (refl, tt)), ((byte, refl, refl), tt))))
+functions (suc (suc (suc _))) impossible = absurd (false≢true impossible)
+
+pub shared : Admitted units 2
+shared = record {
+  graph = graph; start = refl; main = start; found = refl;
+  inputs = refl; output = refl; closed = functions;
+}
+
+pub branch : BodyOK (Child graph 2) [ byte, raw_pointer ]
+    (block (Statement.cond (constant bool 1) (exit 0 ⨾ skip) (return (copy 0) ⨾ skip) ⨾ skip)
+     ⨾ return (constant byte 13) ⨾ skip)
+branch = (((refl, (tt, tt), ((byte, refl, refl), tt)), tt), (refl, tt))
+
+pub no_choice : (i : ℕ) → Expression [ byte ] (choose_bits binary32 (copy i)) → ⊥
+no_choice i e = e
+
+pub no_indirect : Direct (Child graph 2) (indirect (copy 0)) → ⊥
+no_indirect h = h
+pub no_generic : Direct (Child graph 2) (function 1 [ known 0 ]) → ⊥
+no_generic h = h
+pub hidden_loop : Check (Child graph 2) []
+    (Statement.cond (constant bool 1) skip (loop skip ⨾ skip)) → ⊥
+hidden_loop h = h.2.0
+pub no_pointer : Arg [ byte, raw_pointer ] (copy 1) → ⊥
+no_pointer h = grind_qf
+pub duplicate : (f : Function) → matches 0 [ [ (0, flip) ], [ (0, flip) ] ] ≢ [ f ]
+duplicate f h = grind_qf
+pub missing : (f : Function) → matches 3 units ≢ [ f ]
+missing f h = grind_qf

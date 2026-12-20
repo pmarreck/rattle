@@ -2,3 +2,7 @@ pub mod Scalar
 pub mod Packed
 pub mod Entry
 pub mod Vector
+pub mod Refine
+pub mod Admission
+pub mod Closure
+pub mod Witness

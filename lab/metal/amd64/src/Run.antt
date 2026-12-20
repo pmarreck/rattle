@@ -1,0 +1,119 @@
+from Prim.Native.Nat use ℕ
+from Metal.Decode use narrow, program, wide
+from Metal.Lanes use Word, combine
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+from X86.Base.Size use Size16Up
+from X86.Init use ◌#◌, ◌==◌
+from X86.State.Regs use Gpr, Seg, VReg, eqGpr
+from X86.State.Regs.Gpr use rax, rcx, rdi, rdx, rsi
+from X86.Std.BitVec use toNat
+from X86.Syntax.General use Branch
+from X86.Syntax.Instr use Instr
+from X86.Syntax.Operand use AddrOrigin, Alignment, Encoding, GprMem, Packed, VecForm, VecMem, VexLength
+from X86.Syntax.Simd use Lane, Lane32Up, LogicOp, SimdInt, SimdMove, SsePrecision
+from X86.Syntax.System use StateInstr
+
+-- A projection of the straight-line data path. Low halves come first.
+abbrev pub Qword : Type 0
+Qword = Word × Word
+abbrev pub Xmm : Type 0
+Xmm = Qword × Qword
+abbrev pub Ymm : Type 0
+Ymm = Xmm × Xmm
+
+abbrev blank : Qword
+blank = (0 # 32, 0 # 32)
+abbrev clear : Xmm
+clear = (blank, blank)
+
+abbrev pub pair : LogicOp → Qword → Qword → Qword
+pair op a b = (combine op a.0 b.0, combine op a.1 b.1)
+abbrev pub four : LogicOp → Xmm → Xmm → Xmm
+four op a b = (pair op a.0 b.0, pair op a.1 b.1)
+abbrev pub eight : LogicOp → Ymm → Ymm → Ymm
+eight op a b = (four op a.0 b.0, four op a.1 b.1)
+
+-- Readable input blocks at RDI and RSI, writable block at RDX.
+-- The input views are snapshots. Reject loads after a store.
+pub record State : Type 0 where
+  pub gp : Gpr → Qword
+  pub vec : ℕ → Ymm
+  pub inputs : Gpr → Ymm
+  pub written : Option Ymm
+
+abbrev pub read : State → VReg → Ymm
+read s r = s.vec (toNat r)
+
+abbrev put : State → VReg → Ymm → State
+put s dst v = record s { vec = λ i. cond (eqb i (toNat dst)) v (s.vec i) }
+
+abbrev logic : VexLength → LogicOp → Ymm → Ymm → Ymm
+logic VexLength.v128 op a b = (four op a.0 b.0, clear)
+logic VexLength.v256 op a b = eight op a b
+
+abbrev load_block : State → Gpr → ℕ → VReg → Option State
+load_block s base offset dst = elim s.written [
+  | none ↦ cond (base == rdi) (part (s.inputs rdi)) (cond (base == rsi) (part (s.inputs rsi)) none)
+  | some _ ↦ none
+]
+  where
+    part : Ymm → Option State
+    part block = cond (eqb offset 0) (some (put s dst (block.0, clear)))
+                (cond (eqb offset 16) (some (put s dst (block.1, clear))) none)
+
+abbrev pub step : State → Instr → Option State
+step s (Instr.simdMove (SimdMove.movFromInt Encoding.vex Size16Up.b64 dst (GprMem.reg src))) =
+    some (put s dst ((s.gp src, blank), clear))
+step s (Instr.simdMove (SimdMove.movToInt Encoding.vex Size16Up.b64 (GprMem.reg dst) src)) =
+    some (record s { gp = λ r. cond (r == dst) (read s src).0.0 (s.gp r) })
+step s (Instr.simdMove (SimdMove.mov Alignment.unaligned Lane.single (VecForm.vex VexLength.v128)
+        dst (VecMem.mem record { seg = Seg.ds; origin = AddrOrigin.regs (some base) none;
+                                disp = d; addressSize = Size16Up.b64 }))) =
+    load_block s base (toNat d) dst
+step s (Instr.simdMove (SimdMove.vinsert Lane32Up.b64 VexLength.v128
+        (Packed.vex VexLength.v256 dst lo (VecMem.reg hi)) index)) =
+    cond (eqb (toNat index) 1) (some (put s dst ((read s lo).0, (read s hi).0))) none
+step s (Instr.simdInt (SimdInt.floatLogic op SsePrecision.single
+        (Packed.vex width dst left (VecMem.reg right)))) =
+    some (put s dst (logic width op (read s left) (read s right)))
+step s (Instr.simdMove (SimdMove.movStore Alignment.unaligned Lane.single (VecForm.vex VexLength.v256)
+        record { seg = Seg.ds; origin = AddrOrigin.regs (some rdx) none;
+                 disp = d; addressSize = Size16Up.b64 } src)) =
+    cond (eqb (toNat d) 0) (some (record s { written = some (read s src) })) none
+step s (Instr.state StateInstr.vzeroupper) =
+    some (record s { vec = λ i. ((s.vec i).0, clear) })
+step _ _ = none
+
+-- Stop at a final near return. The caller and return address are assumed valid.
+abbrev pub run : List Instr → State → Option State
+run [] _ = none
+run (Instr.branch (Branch.ret Size16Up.b64 pop) ∷ []) s =
+    cond (eqb (toNat pop) 0) (some s) none
+run (i ∷ rest) s = elim (step s i) [
+  | none ↦ none
+  | some t ↦ run rest t
+]
+
+abbrev pub returned : Option State → Option Xmm
+returned none = none
+returned (some s) = some (s.gp rax, s.gp rdx)
+
+abbrev pub stored : Option State → Option Ymm
+stored none = none
+stored (some s) = s.written
+
+pub via_registers : (s : State)
+    → returned (run (program narrow) s)
+      ≡ some (four LogicOp.xor (s.gp rdi, s.gp rsi) (s.gp rdx, s.gp rcx))
+unfolding X86.Proofs.Unfold.all
+via_registers s = refl
+
+pub via_memory : (s : State)
+    → stored (run (program wide) (record s { written = none }))
+      ≡ some (eight LogicOp.xor (s.inputs rdi) (s.inputs rsi))
+unfolding X86.Proofs.Unfold.all
+via_memory s = refl

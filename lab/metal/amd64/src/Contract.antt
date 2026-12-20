@@ -1,0 +1,76 @@
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌
+from Deterministic.Refine use Block, Typed, agrees, converted
+from Deterministic.Vector use kernel
+from Metal.Decode use narrow, program, wide
+from Metal.Lanes use byte_xor, octet
+from Metal.Run use Qword, State, Xmm, Ymm, eight, four, pair, returned, run, stored, via_memory, via_registers
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from X86.State.Regs.Gpr use rcx, rdi, rdx, rsi
+from X86.Syntax.Simd use LogicOp
+from native.Bool use ltb
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev lane8 : Qword → Block
+lane8 x i = octet (cond (ltb (i % 8) 4) x.0 x.1) (i % 4)
+abbrev pub lane16 : Xmm → Block
+lane16 x i = lane8 (cond (ltb (i % 16) 8) x.0 x.1) i
+abbrev pub lane32 : Ymm → Block
+lane32 x i = lane16 (cond (ltb (i % 32) 16) x.0 x.1) i
+
+pub law8 : (a b : Qword) (i : ℕ)
+    → lane8 (pair LogicOp.xor a b) i ≡ bit_xor (lane8 a i) (lane8 b i)
+law8 a b i = both (ltb (i % 8) 4)
+  where
+    both : (p : Bool) → octet (cond p (pair LogicOp.xor a b).0 (pair LogicOp.xor a b).1) (i % 4)
+        ≡ bit_xor (octet (cond p a.0 a.1) (i % 4)) (octet (cond p b.0 b.1) (i % 4))
+    both true = byte_xor a.0 b.0 (i % 4)
+    both false = byte_xor a.1 b.1 (i % 4)
+
+pub law16 : (a b : Xmm) (i : ℕ)
+    → lane16 (four LogicOp.xor a b) i ≡ bit_xor (lane16 a i) (lane16 b i)
+law16 a b i = both (ltb (i % 16) 8)
+  where
+    both : (p : Bool) → lane8 (cond p (four LogicOp.xor a b).0 (four LogicOp.xor a b).1) i
+        ≡ bit_xor (lane8 (cond p a.0 a.1) i) (lane8 (cond p b.0 b.1) i)
+    both true = law8 a.0 b.0 i
+    both false = law8 a.1 b.1 i
+
+pub law32 : (a b : Ymm) (i : ℕ)
+    → lane32 (eight LogicOp.xor a b) i ≡ bit_xor (lane32 a i) (lane32 b i)
+law32 a b i = both (ltb (i % 32) 16)
+  where
+    both : (p : Bool) → lane16 (cond p (eight LogicOp.xor a b).0 (eight LogicOp.xor a b).1) i
+        ≡ bit_xor (lane16 (cond p a.0 a.1) i) (lane16 (cond p b.0 b.1) i)
+    both true = law16 a.0 b.0 i
+    both false = law16 a.1 b.1 i
+
+abbrev pub left : State → Xmm
+left s = (s.gp rdi, s.gp rsi)
+abbrev pub right : State → Xmm
+right s = (s.gp rdx, s.gp rcx)
+
+pub narrow_agrees : (s : State) (c : Context) (x y : Value)
+    → Typed c 16 x y (lane16 (left s)) (lane16 (right s))
+    → (r : Xmm) × (returned (run (program narrow) s) ≡ some r)
+      × (run_function c (kernel 16) [ x, y ] ≡ pure (converted 16 (lane16 r)))
+narrow_agrees s c x y typed =
+    (four LogicOp.xor (left s) (right s), via_registers s,
+     agrees c 16 x y (lane16 (left s)) (lane16 (right s)) (lane16 (four LogicOp.xor (left s) (right s)))
+         typed (λ i _. mod-lt _ omega) (λ i _. mod-lt _ omega) (λ i _. law16 (left s) (right s) i))
+
+pub wide_agrees : (s : State) (c : Context) (x y : Value)
+    → Typed c 32 x y (lane32 (s.inputs rdi)) (lane32 (s.inputs rsi))
+    → (r : Ymm) × (stored (run (program wide) (record s { written = none })) ≡ some r)
+      × (run_function c (kernel 32) [ x, y ] ≡ pure (converted 32 (lane32 r)))
+wide_agrees s c x y typed =
+    (eight LogicOp.xor (s.inputs rdi) (s.inputs rsi), via_memory s,
+     agrees c 32 x y (lane32 (s.inputs rdi)) (lane32 (s.inputs rsi))
+         (lane32 (eight LogicOp.xor (s.inputs rdi) (s.inputs rsi)))
+         typed (λ i _. mod-lt _ omega) (λ i _. mod-lt _ omega) (λ i _. law32 (s.inputs rdi) (s.inputs rsi) i))

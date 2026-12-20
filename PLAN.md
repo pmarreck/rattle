@@ -9,7 +9,6 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 ## Portability and determinism estimates
 
-- [x] What would determinism cost? Answer: Estimate 2–4 person-weeks to reject effects in a small MIR subset, 2–5 person-days to prove one already specified pure result unique, 3–6 person-months to prove the subset sound and 9–24+ person-months for restricted concurrent trace guarantees. (context: docs/plan_context/estimates.md, impact: 10, exposure: 10, upfront: 1, carrying: 1, id: 01a28b816cbc75da8311d380f5365f29, done: 2026-12-18T18:34:05.072644677-05:00)
 
 ## Agent timing
 
@@ -24,7 +23,7 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 ## Determinism milestones
 
 - [x] Implemented the opt-in [MIR restriction](docs/plan_context/mir/PLAN.md) for the restricted direct-call subset. [Measured 45m12s](docs/plan_context/mir/results.md) including full acceptance. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa6695273508800e9fdf7f35d2f, done: 2026-12-19T23:28:59.703989099-05:00)
-- Define [admitted MIR and equivalent inputs](docs/plan_context/domain/PLAN.md). State exactly which outcomes count as equal, including the assumptions on resources and the environment. (ETC: 40, impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a28fad750f7493865be797a104cb86)
+- [ ] Define [admitted MIR and equivalent inputs](docs/plan_context/domain/PLAN.md). State exactly which outcomes count as equal, including the assumptions on resources and the environment. (ETC: 40, impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a28fad750f7493865be797a104cb86)
 - Prove [preservation for each admitted rule](docs/plan_context/rules/PLAN.md) in AnTT, including both branches and transitively resolved calls. (ETC: 80, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a28fad75447730bad921eaf1e732c5)
 - Lift the rule proofs to [whole MIR executions](docs/plan_context/runs/PLAN.md). Prove agreement on normal returns, then establish progress and account for faults and resource aborts. (ETC: 80, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a28fad75797a55abd513aabd1ddaa6)
 - Establish [formal soundness of the implemented restriction](docs/plan_context/admission/PLAN.md). Connect acceptance of the exact MIR to the proved domain and check the composed theorem independently. (ETC: 40, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a28fad75ae7a78a79949e40bead0e4)
@@ -42,3 +41,5 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 ## SIMD
 
 - [x] Qualify [packed byte XOR](docs/plan_context/simd/PLAN.md) on amd64 Linux and ARM64 Linux and macOS. Compare with scalar semantics and check the instructions on each. (ETC: 5, impact: 10, exposure: 5, upfront: 5, carrying: 3, id: 01a2938aaef57a79b1539ed19b32f493, done: 2026-12-20T09:00:51.580002094-05:00)
+- [x] Check the [linked amd64 XOR functions](docs/plan_context/metal/results.md) and the [ARM assembly leaf](docs/plan_context/arm64/results.md) against their decoded models. Reject changes missed by instruction searches. (ETC: 5, impact: 10, exposure: 10, upfront: 6, carrying: 3, id: 01a293ea904a70a2a94739a2be3c6454, done: 2026-12-20T10:16:22.856276479-05:00)
+- Complete the [machine proofs](docs/plan_context/metal/PLAN.md) for scalar and SIMD paths on amd64 and ARM64, including documented Apple Silicon features and fallback dispatch. (impact: 10, exposure: 10, upfront: 10, carrying: 7, id: 01a293ea90d47de4ae53a4cc31708bf0)

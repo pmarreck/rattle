@@ -13,6 +13,7 @@ done
 ln -s "$(command -v rattle)" "$work/rattle/build/rattle" || exit 1
 mkdir -p "$work/rattle/pilot/src" && ln -s "$PWD"/lab/pilot/{BUILD.bazel,proofs,specs} "$work/rattle/pilot/" &&
   ln -s "$PWD"/lab/pilot/src/*.rt "$work/rattle/pilot/src/" || exit 1
+root=$PWD
 packed="$PWD/lab/simd/amd64"
 mkdir -p "$work/rattle/packed/src" &&
   ln -s "$packed"/{BUILD.bazel,proofs} "$work/rattle/packed/" &&
@@ -34,7 +35,8 @@ for crate in pilot packed; do
   fi
   [[ ! -s bazel-bin/$crate/$crate.verdict.axioms ]] && "bazel-bin/$crate/$crate" || exit 1
 done
-bash "$packed/instructions" bazel-bin/packed/packed || exit 1
+binary="$PWD/bazel-bin/packed/packed"
+(cd "$root" && bash "$packed/instructions" "$binary") || exit 1
 mv packed/src/main.rt "$work/packed.rt" || exit 1
 sed '0,/^    a \^ b$/s//    a | b/' "$work/packed.rt" >packed/src/main.rt || exit 1
 bazel "${opts[@]}" build "${flags[@]}" //packed >"$work/or.log" 2>&1

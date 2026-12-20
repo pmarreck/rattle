@@ -17,6 +17,7 @@
       lua = pkgs.luajit.withPackages (p: [ p.lua-cjson ]);
       units = import ./nix/units.nix { inherit pkgs lua profiler bootstrap experiments; };
       boundaries = import ./nix/boundaries.nix { inherit pkgs sources units restriction; };
+      arm64 = import ./nix/arm64.nix { inherit pkgs; antt = bootstrap.antt; domainFiles = units.files.domain; };
       locks = import ./nix/locks.nix { inherit pkgs sources; };
       restriction = import ./nix/restriction.nix { inherit pkgs sources bootstrap; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];
@@ -24,7 +25,7 @@
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
           (pkgs.lib.fileset.difference ./lab (pkgs.lib.fileset.unions [
-            ./lab/determinism/mir ./lab/simd/arm
+            ./lab/determinism/mir ./lab/simd/arm ./lab/arm64
           ]))
           (sources.stageFiles 5)
         ];
@@ -64,11 +65,12 @@
         default = bootstrap.rattle;
       };
       checks.${system} = units.checks // {
-        inherit boundaries locks;
+        inherit boundaries locks arm64;
         mir = restriction.check;
         test = pkgs.runCommand "rattle-check" {} ''
           test -s ${boundaries}
           test -e ${locks}
+          test -e ${arm64}
           test -e ${restriction.check}
           for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues units.checks)}; do
             test -e "$check"

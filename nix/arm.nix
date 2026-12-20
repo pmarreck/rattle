@@ -96,5 +96,6 @@ in {
   checks = {
     inherit (units.checks) proofs domain;
     simd = import ./arm-simd.nix { inherit pkgs; };
+    arm64 = import ./arm64.nix { inherit pkgs antt; domainFiles = units.files.domain; };
   };
 }

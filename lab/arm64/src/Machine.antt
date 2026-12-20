@@ -1,0 +1,116 @@
+from Leaf.Word use Block, Bytes, word, lane, lane_xor, roundtrip
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌, ◌∙◌
+
+-- A64, little-endian bytes. The code check compares these literals with
+-- each assembler's complete text section before checking the theorem.
+abbrev pub code : List ℕ
+code = [ 0, 0, 192, 61, 33, 0, 192, 61, 0, 28, 33, 110, 64, 0, 128, 61, 192, 3, 95, 214 ]
+
+pub data Op : Type 0 where
+  load : ℕ → ℕ → Op
+  store : ℕ → ℕ → Op
+  eor : ℕ → ℕ → ℕ → Op
+  ret : Op
+  invalid : Op
+
+-- LDR/STR Qt, [Xn,#0], with no SP base. EOR Vd.16B,Vn.16B,Vm.16B.
+-- Only the usual RET X30. All other patterns are outside this decoder.
+abbrev pub decode : ℕ → Op
+decode w =
+    let d = w % 32
+    in let n = w / 32 % 32
+    in let m = w / 65536 % 32
+    in cond (eqb (w / 1024) 1011712 && ltb n 31) (load d n)
+       (cond (eqb (w / 1024) 1007616 && ltb n 31) (store d n)
+       (cond (eqb (w / 2097152) 881 && eqb (w / 1024 % 64) 7) (eor d n m)
+       (cond (eqb w 3596551104) ret invalid)))
+
+-- Observe only the first 16 lanes. Addresses denote individual bytes.
+pub record State : Type 0 where
+  pub pc : ℕ
+  pub x : ℕ → ℕ
+  pub q : ℕ → ℕ
+  pub mem : ℕ → ℕ
+
+abbrev pub read : (ℕ → ℕ) → ℕ → Block
+read m base i = m (base + i)
+
+abbrev pub write : (ℕ → ℕ) → ℕ → Block → ℕ → ℕ
+write m base v p = cond (leb base p && ltb p (base + 16)) (v (p - base)) (m p)
+
+abbrev pub set : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+set q d v k = cond (eqb k d) v (q k)
+
+abbrev pub xor : ℕ → ℕ → ℕ
+xor a b = Nat.bit_xor a b
+
+abbrev step : Op → State → (State → Option State) → Option State
+step (load d n) s next =
+    next (record s { pc = s.pc + 4; q = set s.q d (word 16 (read s.mem (s.x n))) })
+step (store d n) s next =
+    next (record s { pc = s.pc + 4; mem = write s.mem (s.x n) (lane (s.q d)) })
+step (eor d n m) s next =
+    next (record s { pc = s.pc + 4; q = set s.q d (xor (s.q n) (s.q m)) })
+step ret s next = some (record s { pc = s.x 30 })
+step invalid s next = none
+
+-- A separate immutable instruction stream starts at the initial pc.
+-- Falling through, unsupported encodings and partial words all fail.
+abbrev pub run : List ℕ → State → Option State
+run (a ∷ b ∷ c ∷ d ∷ rest) s =
+    step (decode (a + b * 256 + c * 65536 + d * 16777216)) s (run rest)
+run _ s = none
+
+abbrev pub left : State → Block
+left s = read s.mem (s.x 0)
+
+abbrev pub right : State → Block
+right s = read s.mem (s.x 1)
+
+abbrev pub answer : State → ℕ
+answer s = xor (word 16 (left s)) (word 16 (right s))
+
+abbrev pub finish : State → State
+finish s = record s {
+  pc = s.x 30;
+  q = set (set (set s.q 0 (word 16 (left s))) 1 (word 16 (right s))) 0 (answer s);
+  mem = write s.mem (s.x 2) (lane (answer s))
+}
+
+pub executes : (s : State) → run code s ≡ some (finish s)
+executes s = refl
+
+pub stored : (s : State) (i : ℕ) → i < 16
+    → read (finish s).mem (s.x 2) i ≡ lane (answer s) i
+stored s i bound =
+    let base = s.x 2
+    in let lo : leb base (base + i) ≡ true = grind
+    in let hi : ltb (base + i) (base + 16) ≡ true = grind
+    in let off : base + i - base ≡ i = omega
+    in rw (lo, hi, off) refl
+
+pub preserved : (s : State) (p : ℕ) → (s.x 2 ≤ p → s.x 2 + 16 ≤ p)
+    → (finish s).mem p ≡ s.mem p
+preserved s p outside =
+    let off : leb (s.x 2) p && ltb p (s.x 2 + 16) ≡ false = grind
+    in rw off refl
+
+pub written : (s : State) → Bytes 16 (left s) → Bytes 16 (right s)
+    → (i : ℕ) → i < 16
+    → read (finish s).mem (s.x 2) i ≡ Nat.bit_xor (left s i) (right s i)
+written s p q i bound =
+    stored s i bound
+    ∙ lane_xor (word 16 (left s)) (word 16 (right s)) i
+    ∙ rw (roundtrip 16 (left s) i p bound, roundtrip 16 (right s) i q bound) refl
+
+pub preserved_q : (s : State) (k : ℕ) → 2 ≤ k → (finish s).q k ≡ s.q k
+preserved_q s k high =
+    let a : eqb k 0 ≡ false = grind
+    in let b : eqb k 1 ≡ false = grind
+    in rw (a, b) refl

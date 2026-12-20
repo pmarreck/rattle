@@ -1,0 +1,47 @@
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌<◌
+from Deterministic.Packed use Inputs, results, tabulate
+from Deterministic.Scalar use byte
+from Deterministic.Vector use bytes, contract, kernel, pack
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use copy
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from std.Bool use true
+from std.List use map, zip_with, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Block : Type 0
+Block = ℕ → ℕ
+
+pub flatten : (n : ℕ) (f a b : Block)
+    → ((i : ℕ) → i < n → f i ≡ bit_xor (a i) (b i))
+    → tabulate n f ≡ zip_with bit_xor (tabulate n a) (tabulate n b)
+unfolding zip_with
+flatten zero f a b same = refl
+flatten (suc n) f a b same =
+    rw (same 0 omega,
+        flatten n (λ i. f (suc i)) (λ i. a (suc i)) (λ i. b (suc i))
+          (λ i bound. same (suc i) omega)) refl
+
+pub record Typed (c : Context) (n : ℕ) (x y : Value) (a b : Block) : Type 0 where
+  pub left : has_type c x (bytes n) ≡ true
+  pub right : has_type c y (bytes n) ≡ true
+  pub lanes : Inputs c (get_elem? [ x, y ]) (bytes n) n (copy 0) (copy 1)
+      (λ i. pos (a i)) (λ i. pos (b i))
+  pub output : has_type c (pack n (results n (λ i. pos (a i)) (λ i. pos (b i)))) (bytes n) ≡ true
+
+abbrev pub converted : ℕ → Block → Value
+converted n f = pack n (map (λ v. byte (pos v)) (tabulate n f))
+
+pub agrees : (c : Context) (n : ℕ) (x y : Value) (a b f : Block)
+    → Typed c n x y a b
+    → ((i : ℕ) → i < n → a i < 256)
+    → ((i : ℕ) → i < n → b i < 256)
+    → ((i : ℕ) → i < n → f i ≡ bit_xor (a i) (b i))
+    → run_function c (kernel n) [ x, y ] ≡ pure (converted n f)
+agrees c n x y a b f typed small_a small_b same =
+    contract c n x y a b typed.left typed.right typed.lanes small_a small_b typed.output
+    ∙ ap (λ lanes. pure (pack n (map (λ v. byte (pos v)) lanes))) (sym (flatten n f a b same))

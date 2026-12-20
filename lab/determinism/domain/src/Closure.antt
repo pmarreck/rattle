@@ -1,0 +1,55 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from Deterministic.Admission use FunctionOK
+from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
+from native.Bool use eqb
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Keep duplicate definitions, including identical ones in distinct units.
+abbrev pub Items : Type 0
+Items = List (FunctionId × Function)
+abbrev pub Units : Type 0
+Units = List Items
+
+abbrev pub collect : FunctionId → Items → List Function
+collect id [] = []
+collect id (item ∷ rest) =
+    cond (eqb id item.0) (item.1 ∷ collect id rest) (collect id rest)
+
+abbrev pub matches : FunctionId → Units → List Function
+matches id [] = []
+matches id (items ∷ units) = collect id items ++ matches id units
+
+pub unique : (units : Units) (id : FunctionId) (f g : Function)
+    → matches id units ≡ [ f ] → matches id units ≡ [ g ] → f ≡ g
+unique units id f g p q = ap first (sym p ∙ q)
+  where
+    first : List Function → Function
+    first [] = f
+    first (h ∷ _) = h
+
+-- A certificate can include a superset of the reachable graph. Every
+-- marked node must resolve uniquely and every outgoing edge must descend.
+pub record Graph : Type 0 where
+  pub marked : FunctionId → Bool
+  pub rank : FunctionId → ℕ
+
+abbrev pub Child : Graph → FunctionId → FunctionId → Type 0
+Child graph parent target = (graph.marked target ≡ true) × (graph.rank target < graph.rank parent)
+
+pub record Admitted (units : Units) (entry : FunctionId) : Type 0 where
+  pub graph : Graph
+  pub start : graph.marked entry ≡ true
+  pub main : Function
+  pub found : matches entry units ≡ [ main ]
+  pub inputs : main.parameters ≡ []
+  pub output : main.result ≡ Ty.int u8
+  pub closed : (id : FunctionId) → graph.marked id ≡ true →
+      (f : Function) × (matches id units ≡ [ f ]) × FunctionOK (Child graph id) f
+
+pub no_self : (g : Graph) (i : FunctionId) → Child g i i → ⊥
+no_self g i edge = omega edge.1
+
+pub no_cycle_pair : (g : Graph) (i j : FunctionId) → Child g i j → Child g j i → ⊥
+no_cycle_pair g i j a b = omega (a.1, b.1)

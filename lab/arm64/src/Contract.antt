@@ -1,0 +1,44 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+use Prim.Native.Nat as Nat
+from Deterministic.Packed use Inputs, results, tabulate
+from Deterministic.Scalar use byte
+from Deterministic.Vector use bytes, pack, kernel, contract
+from Leaf.Word use Block, Bytes
+from Leaf.Machine use State, read, left, right, finish, run, code, executes, written
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use copy
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, map, zip_with, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+from Deterministic.Refine use flatten
+
+abbrev pub output : State → List ℕ
+output t = tabulate 16 (read t.mem (t.x 2))
+
+pub scalar : (s : State) → Bytes 16 (left s) → Bytes 16 (right s)
+    → output (finish s) ≡ zip_with Nat.bit_xor (tabulate 16 (left s)) (tabulate 16 (right s))
+scalar s p q = flatten 16 (read (finish s).mem (s.x 2)) (left s) (right s) (written s p q)
+
+-- The Rattle side consumes two values whose lane reads agree with the
+-- two input regions. The common witness t is the final machine state.
+pub agrees : (s : State) (c : Context) (x y : Value)
+    → has_type c x (bytes 16) ≡ true
+    → has_type c y (bytes 16) ≡ true
+    → Inputs c (get_elem? [ x, y ]) (bytes 16) 16 (copy 0) (copy 1)
+         (λ i. pos (left s i)) (λ i. pos (right s i))
+    → ((i : ℕ) → i < 16 → left s i < 256)
+    → ((i : ℕ) → i < 16 → right s i < 256)
+    → has_type c (pack 16 (results 16 (λ i. pos (left s i)) (λ i. pos (right s i)))) (bytes 16) ≡ true
+    → (t : State) × (run code s ≡ some t) × (t.pc ≡ s.x 30)
+      × (run_function c (kernel 16) [ x, y ] ≡ pure (pack 16 (map (λ v. byte (pos v)) (output t))))
+agrees s c x y tx ty inputs small_a small_b tout =
+    (finish s, executes s, refl,
+      contract c 16 x y (left s) (right s) tx ty inputs small_a small_b tout
+      ∙ ap (λ lanes. pure (pack 16 (map (λ v. byte (pos v)) lanes))) (sym (scalar s small_a small_b)))

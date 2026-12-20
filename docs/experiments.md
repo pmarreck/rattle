@@ -28,7 +28,8 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev growth` | Isolated profile, exact work and scaling controls |
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
-| `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and three negative controls |
+| `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
+| `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
 | `./dev mir` | Typed restriction, emitted programs and refusal controls |
@@ -49,6 +50,17 @@ printed compiler path. Avoid simultaneous source edits during verification.
 Use `./test` for acceptance. It has a fresh output root, separate proof
 cache, verdict action checks for both binaries, a packed instruction check,
 two failing pilot controls and a false SIMD implementation.
+
+## Inspecting a linked binary
+
+Use the directory printed after `Verdict workspace` by `./test` as `WORK`.
+Run `./dev metal "$WORK/rattle/bazel-bin/packed/packed"` from the repository
+root. This checks both complete functions and requires the checker to
+reject two changes to the machine code and one to the modeled return
+register. It reads the ELF without invoking the program. See the
+[false positive and proof boundary](plan_context/metal/results.md).
+The [ARM check](plan_context/arm64/results.md) compares both object formats
+on amd64 and inspects linked executables on the corresponding ARM hosts.
 
 ## Opt-in MIR restriction
 

@@ -1,0 +1,31 @@
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌^◌
+from native.Bits use bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-mod-two-pow
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, ◌∙◌, ◌≡◌
+from X86.Arith.Packed use PackedOp-apply, LogicOp-packedOp
+from X86.Base.Bits use Bits
+from X86.Std.BitVec use toNat, toNat_lt, toNat_ofNat, ◌^^^◌
+from X86.Syntax.Simd use LogicOp
+
+-- VXORPS applies the x86 model's integer operation to successive 32-bit lanes.
+abbrev pub Word : Type 0
+Word = Bits 32
+
+abbrev pub combine : LogicOp → Word → Word → Word
+combine op x y = PackedOp-apply x y (LogicOp-packedOp op)
+
+pub word_xor : (x y : Word)
+    → toNat (combine LogicOp.xor x y) ≡ bit_xor (toNat x) (toNat y)
+unfolding PackedOp-apply LogicOp-packedOp ◌^^^◌
+word_xor x y = toNat_ofNat 32 (bit_xor (toNat x) (toNat y))
+    ∙ mod-eq_of_lt (bit_xor-lt-two-pow 32 (toNat x) (toNat y) (toNat_lt x) (toNat_lt y))
+
+abbrev pub octet : Word → ℕ → ℕ
+octet x i = toNat x / 2 ^ (8 * i) % 256
+
+pub byte_xor : (x y : Word) (i : ℕ)
+    → octet (combine LogicOp.xor x y) i ≡ bit_xor (octet x i) (octet y i)
+byte_xor x y i =
+    ap (λ z. z / 2 ^ (8 * i) % 256) (word_xor x y)
+    ∙ ap (λ z. z % 256) (bit_xor-div-two-pow (8 * i) (toNat x) (toNat y))
+    ∙ bit_xor-mod-two-pow 8 (toNat x / 2 ^ (8 * i)) (toNat y / 2 ^ (8 * i))

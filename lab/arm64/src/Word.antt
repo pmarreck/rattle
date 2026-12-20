@@ -1,0 +1,47 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+use Prim.Native.Nat as Nat
+from native.Bits use bit_xor-div-two-pow, bit_xor-mod-two-pow, bit_xor-lt-two-pow
+from native.Nat use pow-succ'
+from std.Path use ap, ◌≡◌, ◌∙◌
+
+abbrev pub Block : Type 0
+Block = ℕ → ℕ
+
+abbrev pub Bytes : ℕ → Block → Type 0
+Bytes n f = (i : ℕ) → i < n → f i < 256
+
+-- First byte at the lowest address occupies the low eight bits.
+abbrev pub word : ℕ → Block → ℕ
+word zero f = 0
+word (suc n) f = word n (λ i. f (suc i)) * 256 + f 0
+
+abbrev pub lane : ℕ → ℕ → ℕ
+lane w zero = w % 256
+lane w (suc i) = lane (w / 256) i
+
+pub fits : (n : ℕ) (f : Block) → Bytes n f → word n f < 256 ^ n
+fits zero f small = omega
+fits (suc n) f small =
+    omega (small 0 omega, pow-succ' 256 n,
+        fits n (λ i. f (suc i)) (λ i h. small (suc i) omega))
+
+pub roundtrip : (n : ℕ) (f : Block) (i : ℕ)
+    → Bytes n f → i < n → lane (word n f) i ≡ f i
+roundtrip zero f i small h = absurd omega
+roundtrip (suc n) f zero small h = omega (small 0 omega)
+roundtrip (suc n) f (suc i) small h =
+    ap (λ w. lane w i) (lemma n f (small 0 omega))
+    ∙ roundtrip n (λ j. f (suc j)) i (λ j l. small (suc j) omega) omega
+  where
+    lemma : (k : ℕ) (g : Block) → g 0 < 256 → word (suc k) g / 256 ≡ word k (λ j. g (suc j))
+    lemma k g bound = omega
+
+pub lane_xor : (a b i : ℕ)
+    → lane (Nat.bit_xor a b) i ≡ Nat.bit_xor (lane a i) (lane b i)
+lane_xor a b zero = bit_xor-mod-two-pow 8 a b
+lane_xor a b (suc i) =
+    ap (λ w. lane w i) (bit_xor-div-two-pow 8 a b) ∙ lane_xor (a / 256) (b / 256) i
+
+pub eor_fits : (a b : Block) → Bytes 16 a → Bytes 16 b
+    → Nat.bit_xor (word 16 a) (word 16 b) < 2 ^ 128
+eor_fits a b p q = bit_xor-lt-two-pow 128 _ _ (fits 16 a p) (fits 16 b q)

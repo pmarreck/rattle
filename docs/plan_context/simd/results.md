@@ -73,13 +73,14 @@ At first the optimizer emitted two 128-bit XORs for the 32-byte return
 value, even at O3. Asking the function to store the 32 bytes together
 in a mutable output buffer gave a single 256-bit instruction. Its
 contract specifies the buffer contents after the call. The
-[instruction check](../../../lab/simd/amd64/instructions) looks inside
-the individual functions and rejects instructions that merely clear a
-register by XORing it with itself.
+[instruction check](../../../lab/simd/amd64/instructions) also
+counts all non-clearing XORs and [checks every linked byte](../metal/results.md).
+The original report stopped at the first narrow XOR. A one-byte mutation
+showed why that was insufficient. Both narrow instructions appear below.
 
 | Host | Kernel | Observed instruction |
 | --- | --- | --- |
-| amd64 Linux | Rattle, 16 bytes | `vxorps xmm0,xmm2,xmm0` |
+| amd64 Linux | Rattle, 16 bytes | `vxorps xmm0,xmm2,xmm0` and `vxorps xmm1,xmm3,xmm1` |
 | amd64 Linux | Rattle, 32 bytes | `vxorps ymm0,ymm1,ymm0` |
 | ARM64 Linux | C with NEON, 16 bytes | `eor v30.16b, v31.16b, v30.16b` |
 | ARM64 macOS | C with NEON, 16 bytes | `eor.16b v0, v1, v0` |

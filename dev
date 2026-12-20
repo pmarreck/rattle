@@ -13,11 +13,12 @@ case $command in
     touch .nix-out/dev-kit.ready
     exit 0 ;;
   codec|domain|effects|schedules|proofs|growth|machine|mir|policy) tool=$command ;;
+  metal) [[ $# == 2 ]] || { echo "Usage: ./dev metal PACKED_ELF" >&2; exit 2; }; tool=metal ;;
   simd|pilot|trial) tool=bazel ;;
-  *) echo 'Usage: ./dev prepare | ./dev [--refresh] codec|domain|effects|schedules|proofs|growth|machine|mir|policy|simd|pilot|trial [--only PREFIX]' >&2; exit 2 ;;
+  *) echo 'Usage: ./dev prepare | ./dev [--refresh] codec|domain|effects|schedules|proofs|growth|machine|mir|policy|simd|pilot|trial [--only PREFIX] | ./dev metal PACKED_ELF' >&2; exit 2 ;;
 esac
 shift
-if (( $# )) && [[ $command != trial || $# != 2 || $1 != --only ]]; then
+if [[ $command != metal ]] && (( $# )) && [[ $command != trial || $# != 2 || $1 != --only ]]; then
   echo 'Only trial accepts --only PREFIX' >&2
   exit 2
 fi
@@ -34,4 +35,4 @@ if [[ $tool == bazel ]]; then
   if [[ ! -x .nix-out/rattle/bin/rattle || $refresh == yes ]]; then ./build; fi
   exec "$link/bin/$tool" "$command" "$@"
 fi
-exec "$link/bin/$tool"
+exec "$link/bin/$tool" "$@"

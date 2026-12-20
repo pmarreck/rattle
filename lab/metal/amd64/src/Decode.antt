@@ -1,0 +1,108 @@
+use X86.Base.Bits.{Byte}
+use X86.Base.Size.{Size16Up}
+use X86.Config.Feature.{avx, avx2}
+use X86.Decode.Encodable.{decodeBytes}
+use X86.Encode.Portable.{baseline}
+use X86.Init.{List, Nat, [], none, refl, some, ◌#◌, ◌∷◌, ◌≡◌}
+use X86.Proofs.Unfold
+use X86.State.Mode.{Mode}
+use X86.State.Regs.{Gpr, Seg}
+use X86.State.Regs.Gpr.{rax, rcx, rdi, rdx, rsi}
+use X86.Syntax.General.{Branch}
+use X86.Syntax.Instr.{Instr}
+use X86.Syntax.Operand.{AddrOrigin, Address, Alignment, Encoding, GprMem, Packed, VecForm, VecMem, VexLength}
+use X86.Syntax.Simd.{Lane, Lane32Up, LogicOp, SimdInt, SimdMove, SsePrecision}
+use X86.Syntax.System.{StateInstr}
+from std.List use ◌++◌
+
+pub record Checked : Type 0 where
+  pub bytes : List Byte
+  pub meaning : Instr
+  pub exact : decodeBytes (baseline Mode.long64 [ avx, avx2 ]) bytes ≡ some meaning
+
+abbrev pub image : List Checked → List Byte
+image [] = []
+image (head ∷ tail) = head.bytes ++ image tail
+
+abbrev pub program : List Checked → List Instr
+program [] = []
+program (head ∷ tail) = head.meaning ∷ program tail
+
+abbrev pub address : Gpr → Nat → Address
+address base offset = record {
+  seg = Seg.ds; origin = AddrOrigin.regs (some base) none;
+  disp = offset # 64; addressSize = Size16Up.b64;
+}
+
+abbrev pub load : Nat → Gpr → Nat → Instr
+load dst base offset = Instr.simdMove (SimdMove.mov Alignment.unaligned Lane.single
+    (VecForm.vex VexLength.v128) (dst # 5) (VecMem.mem (address base offset)))
+
+abbrev pub join : Nat → Nat → Instr
+join dst hi = Instr.simdMove (SimdMove.vinsert Lane32Up.b64 VexLength.v128
+    (Packed.vex VexLength.v256 (dst # 5) (dst # 5) (VecMem.reg (hi # 5))) (1 # 8))
+
+abbrev pub exclusive : VexLength → Nat → Nat → Instr
+exclusive width dst left = Instr.simdInt (SimdInt.floatLogic LogicOp.xor SsePrecision.single
+    (Packed.vex width (dst # 5) (left # 5) (VecMem.reg (dst # 5))))
+
+abbrev pub into : Nat → Gpr → Instr
+into dst src = Instr.simdMove (SimdMove.movFromInt Encoding.vex Size16Up.b64 (dst # 5) (GprMem.reg src))
+
+abbrev pub out : Gpr → Nat → Instr
+out dst src = Instr.simdMove (SimdMove.movToInt Encoding.vex Size16Up.b64 (GprMem.reg dst) (src # 5))
+
+abbrev pub store : Instr
+store = Instr.simdMove (SimdMove.movStore Alignment.unaligned Lane.single
+    (VecForm.vex VexLength.v256) (address rdx 0) (0 # 5))
+
+abbrev pub done : Instr
+done = Instr.branch (Branch.ret Size16Up.b64 (0 # 16))
+
+abbrev pub narrow : List Checked
+unfolding X86.Proofs.Unfold.all
+narrow = [
+  record { bytes = [ 0xc4 # 8, 0xe1 # 8, 0xf9 # 8, 0x6e # 8, 0xd7 # 8 ];
+           meaning = into 2 rdi; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe1 # 8, 0xf9 # 8, 0x6e # 8, 0xde # 8 ];
+           meaning = into 3 rsi; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe1 # 8, 0xf9 # 8, 0x6e # 8, 0xc2 # 8 ];
+           meaning = into 0 rdx; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe1 # 8, 0xf9 # 8, 0x6e # 8, 0xc9 # 8 ];
+           meaning = into 1 rcx; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xe8 # 8, 0x57 # 8, 0xc0 # 8 ];
+           meaning = exclusive VexLength.v128 0 2; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xe0 # 8, 0x57 # 8, 0xc9 # 8 ];
+           meaning = exclusive VexLength.v128 1 3; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe1 # 8, 0xf9 # 8, 0x7e # 8, 0xc0 # 8 ];
+           meaning = out rax 0; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe1 # 8, 0xf9 # 8, 0x7e # 8, 0xca # 8 ];
+           meaning = out rdx 1; exact = refl },
+  record { bytes = [ 0xc3 # 8 ];
+           meaning = done; exact = refl }
+]
+
+abbrev pub wide : List Checked
+unfolding X86.Proofs.Unfold.all
+wide = [
+  record { bytes = [ 0xc5 # 8, 0xf8 # 8, 0x10 # 8, 0x0f # 8 ];
+           meaning = load 1 rdi 0; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xf8 # 8, 0x10 # 8, 0x47 # 8, 0x10 # 8 ];
+           meaning = load 0 rdi 16; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe3 # 8, 0x75 # 8, 0x38 # 8, 0xc8 # 8, 0x01 # 8 ];
+           meaning = join 1 0; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xf8 # 8, 0x10 # 8, 0x06 # 8 ];
+           meaning = load 0 rsi 0; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xf8 # 8, 0x10 # 8, 0x56 # 8, 0x10 # 8 ];
+           meaning = load 2 rsi 16; exact = refl },
+  record { bytes = [ 0xc4 # 8, 0xe3 # 8, 0x7d # 8, 0x38 # 8, 0xc2 # 8, 0x01 # 8 ];
+           meaning = join 0 2; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xf4 # 8, 0x57 # 8, 0xc0 # 8 ];
+           meaning = exclusive VexLength.v256 0 1; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xfc # 8, 0x11 # 8, 0x02 # 8 ];
+           meaning = store; exact = refl },
+  record { bytes = [ 0xc5 # 8, 0xf8 # 8, 0x77 # 8 ];
+           meaning = Instr.state StateInstr.vzeroupper; exact = refl },
+  record { bytes = [ 0xc3 # 8 ];
+           meaning = done; exact = refl }
+]
