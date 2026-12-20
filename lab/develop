@@ -23,6 +23,7 @@ if [[ ! -d $work/rattle ]]; then
     ln -s "$PWD/rattle/$src" "$scratch/"
   done
   ln -s "$PWD/lab/pilot" "$scratch/pilot"
+  ln -s "$PWD/lab/simd/amd64" "$scratch/packed"
   ln -sfn "$PWD/antt" "$PWD/x86-model" "$work/"
   mv "$scratch" "$work/rattle"
 fi
@@ -33,6 +34,12 @@ flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
 echo "Development compiler $compiler"
 case "$mode" in
   trial) bazel "${opts[@]}" run "${flags[@]}" //pilot:pilot.dev -- "$@" ;;
+  simd)
+    bazel "${opts[@]}" build "${flags[@]}" //packed
+    [[ ! -s bazel-bin/packed/packed.verdict.axioms ]]
+    bazel-bin/packed/packed
+    echo "Packed byte XOR returned zero"
+    ;;
   pilot)
     bazel "${opts[@]}" build "${flags[@]}" //pilot
     [[ ! -s bazel-bin/pilot/pilot.verdict.axioms ]]

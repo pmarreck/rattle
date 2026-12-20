@@ -8,6 +8,10 @@ reference bootstrap. The build and checks require substantial RAM and disk.
 Allow network access for pinned fetches and Bazel repository resolution.
 Use a disposable machine for code you do not trust.
 
+On ARM64 Linux and macOS use `nix build .#antt` and `./test` for the
+[standalone checker and native SIMD tests](plan_context/arm/results.md).
+The commands below use the amd64 Linux toolchain.
+
 ## Editing one component
 
 Run `./dev effects` for the standalone effect policy, for example. The first
@@ -16,7 +20,7 @@ in `.nix-out` and read live files, including edits outside the Git index.
 Use `./dev --refresh effects` after a change to those tools or the Nix
 configuration. To provision the common tools together, run
 `./dev prepare`. The MIR filter provisions compiler libraries separately.
-The pilot uses the Rattle compiler selected by `./build`.
+The pilot and SIMD example use the Rattle compiler selected by `./build`.
 
 | Command | Scope |
 | --- | --- |
@@ -24,24 +28,27 @@ The pilot uses the Rattle compiler selected by `./build`.
 | `./dev growth` | Isolated profile, exact work and scaling controls |
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
+| `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and three negative controls |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
 | `./dev mir` | Typed restriction, emitted programs and refusal controls |
 | `./dev trial --only glyph` | Quick pilot proof trial, optional prefix |
 | `./dev pilot` | Incremental Bazel build and execution |
+| `./dev simd` | [Packed XOR](plan_context/simd/results.md) Rattle contracts and executable |
 
 For an immutable component check use e.g.
 `nix build --no-update-lock-file --max-jobs 1 --cores 2 --no-link .#checks.x86_64-linux.codec`.
-The first seven rows have matching Nix check names. Stage new files in
+The commands through `./dev mir` have matching Nix check names. Stage new files in
 Git before asking Nix to include them. The `boundaries` check tests input
 membership and `locks` exercises both upstream model checks on a mutation.
 
-The last two commands serialize access to a private Bazel workspace keyed
+The last three commands serialize access to a private Bazel workspace keyed
 by checkout, compiler path, Bazel launcher and workspace script. Run
 `./build` after compiler edits to switch to a new toolchain. Check the
 printed compiler path. Avoid simultaneous source edits during verification.
 Use `./test` for acceptance. It has a fresh output root, separate proof
-cache, an explicit verdict action check and two failing pilot controls.
+cache, verdict action checks for both binaries, a packed instruction check,
+two failing pilot controls and a false SIMD implementation.
 
 ## Opt-in MIR restriction
 

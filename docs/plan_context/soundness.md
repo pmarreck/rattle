@@ -89,3 +89,12 @@ Record start and finish with time zone, elapsed time, overlapping tool
 waits, proof or counterexample, commit, and revised estimate for the
 next comparable step. Parent estimates summarize children. The generic
 identity pilot is included in the larger-crate estimate.
+
+On December 20 the [first MIR proofs](domain/results.md) took 12m06s
+through initial checks. Keep the original 240-hour scenario for comparison.
+The five hours budgeted for the first two steps are now measured. The next
+two syntax tasks have a revised allowance of 1.5–3.5 hours combined, leaving
+about 32–34 hours of the original domain scenario including 30 hours for
+typing, resolution, equivalence, outcomes and nonvacuity. Revisit those
+items as evidence arrives. The [SIMD experiment](simd/results.md) tests
+one operation outside the scalar admission boundary.

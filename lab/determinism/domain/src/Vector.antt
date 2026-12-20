@@ -1,0 +1,65 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+use Prim.Native.Nat as Nat
+from Deterministic.Entry use amd64
+from Deterministic.Packed use Inputs, as_bytes, tabulate, instruction, results, run_lanes
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleIntegers.Integer use pos, ℤ
+from Deterministic.Scalar use byte
+from RattleLanguage.Syntax use Function, Ty, copy, return, simd, skip, u8, vector, ◌⨾◌
+from RattleLanguage.Types use scalar, simd_of
+from RattleLanguage.Value use Value, aggregate, to_values
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, map, zip_with, [], ◌∷◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub bytes : ℕ → Ty
+bytes n = simd (Ty.int u8) n
+
+abbrev pub pack : ℕ → List Value → Value
+pack n vs = aggregate (simd_of (scalar (Ty.int u8)) n) 0 (to_values vs)
+
+abbrev pub kernel : ℕ → Function
+kernel n = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [ bytes n, bytes n ];
+  result = bytes n;
+  variables = [ bytes n ];
+  body = vector 2 (instruction (copy 0) (copy 1)) ⨾ return (copy 2) ⨾ skip;
+}
+
+pub normal : (c : Context) (n : ℕ) (x y : Value) (a b : ℕ → ℤ)
+    → has_type c x (bytes n) ≡ true
+    → has_type c y (bytes n) ≡ true
+    → Inputs c (get_elem? [ x, y ]) (bytes n) n (copy 0) (copy 1) a b
+    → has_type c (pack n (results n a b)) (bytes n) ≡ true
+    → run_function c (kernel n) [ x, y ] ≡ pure (pack n (results n a b))
+normal c n x y a b left right inputs output =
+    simp (left, right, run_lanes c (get_elem? [ x, y ]) (bytes n) 0 n (copy 0) (copy 1) a b inputs,
+          output, pure-bind)
+
+-- A concrete 128-bit example checks the full call without any premises.
+abbrev lanes : List ℕ → Value
+lanes values = pack 16 (map (λ n. byte (pos n)) values)
+
+pub example : run_function amd64 (kernel 16)
+    [ lanes [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 ],
+      lanes [ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ] ]
+    ≡ pure (lanes [ 1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14 ])
+example = simp (pure-bind)
+
+pub contract : (c : Context) (n : ℕ) (x y : Value) (a b : ℕ → ℕ)
+    → has_type c x (bytes n) ≡ true
+    → has_type c y (bytes n) ≡ true
+    → Inputs c (get_elem? [ x, y ]) (bytes n) n (copy 0) (copy 1) (λ i. pos (a i)) (λ i. pos (b i))
+    → ((i : ℕ) → i < n → a i < 256)
+    → ((i : ℕ) → i < n → b i < 256)
+    → has_type c (pack n (results n (λ i. pos (a i)) (λ i. pos (b i)))) (bytes n) ≡ true
+    → run_function c (kernel n) [ x, y ]
+      ≡ pure (pack n (map (λ v. byte (pos v)) (zip_with Nat.bit_xor (tabulate n a) (tabulate n b))))
+contract c n x y a b left right inputs small_a small_b output =
+    normal c n x y (λ i. pos (a i)) (λ i. pos (b i)) left right inputs output
+    ∙ ap (λ lanes. pure (pack n lanes)) (as_bytes n a b small_a small_b)

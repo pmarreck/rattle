@@ -6,11 +6,9 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 - [x] Bootstrap from pinned Nix inputs with bounded parallelism and isolated caches. Check AnTT, Bazel, model inputs, stage equality, clean rebuild cost and one complete test entry point. (impact: 10, exposure: 10, upfront: 9, carrying: 6, id: 01a28b24c31c7b6fa4c3d6e83c5d252f, done: 2026-12-19T03:14:58.784775145-05:00)
 - [x] Check AnTT sequence inversion, canonicality and size. Obtain a proof-enabled Rattle program verdict, inspect axioms, run the caller and falsify a broken implementation. (impact: 10, exposure: 10, upfront: 9, carrying: 4, id: 01a28b24f73d7ed79e1fc9fa90747d93, done: 2026-12-18T23:42:07.774424041-05:00)
-- [x] Review fork documentation and data formats, preserve external schemas and verify the offline report. (impact: 5, exposure: 5, upfront: 2, carrying: 1, id: 01a28b4465217de3b89d3354c7fb25fb, done: 2026-12-18T17:28:22.132440017-05:00)
 
 ## Portability and determinism estimates
 
-- [x] How hard is ARM support? Answer: AnTT on AArch64 Linux takes an estimated 1–3 person-weeks, first unverified scalar code 8–16 person-weeks, native self-hosting 9–18 person-months and verified parity 4–10+ person-years. (context: docs/plan_context/estimates.md, impact: 5, exposure: 5, upfront: 1, carrying: 1, id: 01a28b816c94712eb7944d4d1b15505f, done: 2026-12-18T18:34:04.989779359-05:00)
 - [x] What would determinism cost? Answer: Estimate 2–4 person-weeks to reject effects in a small MIR subset, 2–5 person-days to prove one already specified pure result unique, 3–6 person-months to prove the subset sound and 9–24+ person-months for restricted concurrent trace guarantees. (context: docs/plan_context/estimates.md, impact: 10, exposure: 10, upfront: 1, carrying: 1, id: 01a28b816cbc75da8311d380f5365f29, done: 2026-12-18T18:34:05.072644677-05:00)
 
 ## Agent timing
@@ -38,5 +36,9 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 
 ## ARM compatibility
 
-- [ ] Qualify [native AnTT on macOS and Linux ARM64](docs/plan_context/arm-targets.md) in the separate arm/native-antt worktree. Verify native architecture, positive proofs and negative controls on both systems. (ETC: 6, impact: 10, exposure: 5, upfront: 5, carrying: 3, id: 01a2937c10fb7e6ca41dd23811cab133)
+- [x] Qualify [native AnTT on macOS and Linux ARM64](docs/plan_context/arm/PLAN.md) with positive proofs and refusal controls on each system. [42m06s including the x86 regression suite](docs/plan_context/arm/results.md). (ETC: 6, impact: 10, exposure: 5, upfront: 5, carrying: 3, id: 01a2937c10fb7e6ca41dd23811cab133, done: 2026-12-20T08:23:50.212489216-05:00)
 - After both checker runs, scope Linux ELF and macOS Mach-O targets separately. Test scalar returns and cross-function calls on each before self-hosting and machine proofs. (context: docs/plan_context/arm-targets.md, impact: 5, exposure: 5, upfront: 9, carrying: 6, id: 01a2937c124477f29e4570ceb8de66e5)
+
+## SIMD
+
+- [x] Qualify [packed byte XOR](docs/plan_context/simd/PLAN.md) on amd64 Linux and ARM64 Linux and macOS. Compare with scalar semantics and check the instructions on each. (ETC: 5, impact: 10, exposure: 5, upfront: 5, carrying: 3, id: 01a2938aaef57a79b1539ed19b32f493, done: 2026-12-20T09:00:51.580002094-05:00)

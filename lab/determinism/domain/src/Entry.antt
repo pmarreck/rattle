@@ -1,0 +1,83 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+use Prim.Native.Nat as Nat
+from Deterministic.Scalar use byte, byte_xor
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Operations use Call, Op
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Operators use bitwise
+from RattleLanguage.Syntax use Function, Ty, assign, binary, bit_xor, constant, copy, return, skip, u8, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value, int
+from RattleTrees.Proofs.Tree use pure-bind, root-node
+from RattleTrees.Tree use Node, Tree, pure, ret, root, ◌⊕◌
+from native.Bits use bit_xor-lt-two-pow
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Hand-written MIR for flip in the shared-call fixture.
+abbrev pub flip : Function
+flip = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [ Ty.int u8 ];
+  result = Ty.int u8;
+  variables = [ Ty.int u8 ];
+  body = assign 1 (binary bit_xor (Ty.int u8) (copy 0) (constant (Ty.int u8) 1))
+         ⨾ return (copy 1) ⨾ skip;
+}
+
+abbrev pub amd64 : Context
+amd64 = record {
+  declarations = record {
+    target = x86_64; limits = record { max_type_depth = 64 };
+    types = λ _. none; impls = λ _. none; any_trait = 0; thread_locals = λ _. none;
+  };
+  environment = [];
+}
+
+pub run_42 : run_function amd64 flip [ byte (pos 42) ] ≡ pure (byte (pos 43))
+run_42 = simp (pure-bind)
+
+abbrev pub toggled : ℤ → ℤ
+toggled a = bitwise Nat.bit_xor u8 a (pos 1)
+
+pub normal : (a : ℤ)
+    → has_type amd64 (byte a) (Ty.int u8) ≡ true
+    → has_type amd64 (byte (toggled a)) (Ty.int u8) ≡ true
+    → run_function amd64 flip [ byte a ] ≡ pure (byte (toggled a))
+normal a input output = simp (input, output, pure-bind)
+
+pub unique : (a : ℤ) (x y : Value)
+    → run_function amd64 flip [ byte a ] ≡ pure x
+    → run_function amd64 flip [ byte a ] ≡ pure y
+    → x ≡ y
+unique a x y left right = ap take (sym (root-node (ret x)) ∙ ap root (sym left ∙ right) ∙ root-node (ret y))
+  where
+    take : Node (Op ⊕ Call) Value (Tree (Op ⊕ Call) Value) → Value
+    take (ret v) = v
+    take _ = x
+
+pub run_43 : run_function amd64 flip [ byte (pos 43) ] ≡ pure (byte (pos 42))
+run_43 = simp (pure-bind)
+
+abbrev number : Value → ℕ
+number (int _ (pos n)) = n
+number _ = 0
+
+pub different : run_function amd64 flip [ byte (pos 42) ] ≢ run_function amd64 flip [ byte (pos 43) ]
+different same = unequal (ap number (unique (pos 42) _ _ run_42 (same ∙ run_43)))
+  where
+    unequal : ◌≢◌ {A = ℕ} 43 42
+    unequal eq = omega
+
+pub all_bytes : (n : ℕ) → n < 256
+    → run_function amd64 flip [ byte (pos n) ] ≡ pure (byte (pos (Nat.bit_xor n 1)))
+all_bytes n bound = normal (pos n) valid closed ∙ ap (λ z. pure (byte z)) (byte_xor n 1 bound omega)
+  where
+    valid : has_type amd64 (byte (pos n)) (Ty.int u8) ≡ true
+    valid = grind_qf
+    closed : has_type amd64 (byte (toggled (pos n))) (Ty.int u8) ≡ true
+    closed = grind_qf (byte_xor n 1 bound omega, bit_xor-lt-two-pow 8 n 1 bound omega)

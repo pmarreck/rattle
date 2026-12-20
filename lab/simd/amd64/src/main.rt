@@ -1,0 +1,58 @@
+#![targets("x86_64-linux")]
+
+use core::hint::black_box;
+use core::simd::{u8x16, u8x32};
+
+ghost { from Prim.Native.Nat use bit_xor };
+ghost { from std.List use zip_with };
+
+// Keep each kernel visible for the instruction check.
+#[inline(never)]
+#[total]
+fn packed_xor(a: u8x16, b: u8x16) -> u8x16
+    ensures { result ≡ zip_with bit_xor a b }
+{
+    a ^ b
+}
+
+#[inline(never)]
+#[total]
+// Store the full result together so the optimizer can join the two halves.
+fn wide_xor(a: u8x32, b: u8x32, out: &mut u8x32)
+    ensures { out.new ≡ zip_with bit_xor a b }
+{
+    *out = a ^ b;
+}
+
+fn main() -> u8 {
+    for a in 0u16..256 {
+        for b in 0u16..256 {
+            let start_x = a as u8;
+            let start_y = b as u8;
+            let mut left = [0u8; 32];
+            let mut right = [0u8; 32];
+            let mut expected = [0u8; 32];
+            for i in 0usize..32 {
+                let x = start_x.wrapping_add(17u8.wrapping_mul(i as u8));
+                let y = start_y.wrapping_add(29u8.wrapping_mul(i as u8));
+                left[i] = x;
+                right[i] = y;
+                expected[i] = (x | y) & !(x & y);
+            }
+            let x = black_box(u8x32::from_array(left));
+            let y = black_box(u8x32::from_array(right));
+            let mut z = u8x32::splat(0);
+            wide_xor(x, y, &mut z);
+            if z.to_array() != expected {
+                return 1;
+            }
+            if packed_xor(x.extract::<0, 16>(), y.extract::<0, 16>()) != z.extract::<0, 16>() {
+                return 2;
+            }
+            if packed_xor(x.extract::<16, 16>(), y.extract::<16, 16>()) != z.extract::<16, 16>() {
+                return 3;
+            }
+        }
+    }
+    0
+}

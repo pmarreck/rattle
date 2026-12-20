@@ -10,3 +10,8 @@ Completed PLAN.md items retired by plan-retire, oldest retirement first.
 - [x] [Verification and determinism] Relate measured operation counts and per-function complexity to a proved linear bound with explicit units and omissions. (impact: 5, exposure: 10, upfront: 6, carrying: 3, id: 01a28b24f76f7628b7d92786ea539b16, done: 2026-12-18T17:13:48.135622399-05:00)
 - [x] [Verification and determinism] Reproduce a trusted x86 demo and evaluate bounded scheduling, weak memory, effects, replay and cost for deterministic testing. (impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a28b24f7a178f8a305faeb38c56938, done: 2026-12-18T17:13:48.216602837-05:00)
 - [x] [Verification and determinism] Document transferable proof, optimization and independent control practices with tested toolchain corrections. (impact: 5, exposure: 10, upfront: 3, carrying: 1, id: 01a28b24f7d47a79870d9a41c257113e, done: 2026-12-18T17:13:48.285921570-05:00)
+
+## Retired 2026-12-20
+
+- [x] [Verification and determinism] Review fork documentation and data formats, preserve external schemas and verify the offline report. (impact: 5, exposure: 5, upfront: 2, carrying: 1, id: 01a28b4465217de3b89d3354c7fb25fb, done: 2026-12-18T17:28:22.132440017-05:00)
+- [x] [Portability and determinism estimates] How hard is ARM support? Answer: AnTT on AArch64 Linux takes an estimated 1–3 person-weeks, first unverified scalar code 8–16 person-weeks, native self-hosting 9–18 person-months and verified parity 4–10+ person-years. (context: docs/plan_context/estimates.md, impact: 5, exposure: 5, upfront: 1, carrying: 1, id: 01a28b816c94712eb7944d4d1b15505f, done: 2026-12-18T18:34:04.989779359-05:00)

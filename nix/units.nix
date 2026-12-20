@@ -11,6 +11,15 @@ let
       tools = [ lua ];
       run = "bash lab/codec/check";
     };
+    domain = {
+      paths = [ "lab/determinism/domain" "antt/lib" "antt/third_party" "rattle/antt/lib"
+        "rattle/third_party/lean4/logic/semantics/integers"
+        "rattle/third_party/minirust/logic/semantics/language"
+        "rattle/third_party/rust/logic/semantics/language" ]
+        ++ map (name: "rattle/logic/semantics/${name}") [ "denotation" "ieee" "integers" "language" "trees" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/determinism/domain/check";
+    };
     effects = {
       paths = [ "lab/determinism/admit.lua" "lab/determinism/check.lua" ];
       tools = [ lua ];

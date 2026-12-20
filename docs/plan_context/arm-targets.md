@@ -1,5 +1,8 @@
 # Two native ARM targets
 
+See the [native results](arm/results.md), [ARM steps](arm/PLAN.md) and
+[SIMD evidence](simd/results.md) for both operating systems.
+
 The first milestone is a standalone AnTT checker on both systems.
 Use the same source revision, dependency lock and positive and negative
 proof fixtures on each. Confirm the kernel and executable architecture,

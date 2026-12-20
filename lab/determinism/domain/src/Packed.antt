@@ -1,0 +1,111 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+use Prim.Native.Nat as Nat
+from Deterministic.Scalar use byte, byte_xor, xor_action
+from RattleDenotation.Context use Action, Context, concrete, gives
+from RattleDenotation.Denotation use run_actions
+from RattleDenotation.Expressions use Locals, read, read_as
+from RattleDenotation.Vectors use Plan, for_lanes, in_lane, lane_of, plan_for
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Operators use bitwise
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Operand, Ty, VectorOp, binary, bit_xor, each_lane, u8
+from RattleLanguage.Types use scalar, simd_of
+from RattleLanguage.Value use Value, aggregate, to_values
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from std.List use List, map, zip_with, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub projected : Locals → ℕ → ℕ → Locals
+projected s n i local = bind (s local) (lane_of n i)
+
+abbrev pub packed : Context → Locals → Ty → ℕ → Operand → Operand → ℕ → ℕ → Option Action
+packed c s dst nans x y = in_lane c s dst nans (binary bit_xor (Ty.int u8) x y)
+
+abbrev pub reference : (ℕ → ℤ) → (ℕ → ℤ) → ℕ → Option Action
+reference a b i = gives (byte (bitwise Nat.bit_xor u8 (a i) (b i)))
+
+pub lanes_agree : (n : ℕ) (f g : ℕ → Option Action)
+    → ((i : ℕ) → i < n → f i ≡ g i)
+    → for_lanes n f ≡ for_lanes n g
+lanes_agree zero f g point = refl
+lanes_agree (suc n) f g point =
+    rw (point 0 omega, lanes_agree n (λ i. f (suc i)) (λ i. g (suc i))
+      (λ i bound. point (suc i) omega)) refl
+
+pub scalar_lanes : (c : Context) (s : Locals) (dst : Ty) (nans n : ℕ)
+    (x y : Operand) (a b : ℕ → ℤ)
+    → ((i : ℕ) → i < n → read_as c (projected s n i) (Ty.int u8) x ≡ some (byte (a i)))
+    → ((i : ℕ) → i < n → read c (projected s n i) y ≡ some (byte (b i)))
+    → for_lanes n (packed c s dst nans x y n) ≡ for_lanes n (reference a b)
+scalar_lanes c s dst nans n x y a b left right =
+    lanes_agree n (packed c s dst nans x y n) (reference a b)
+      λ i bound. xor_action c (projected s n i) x y (a i) (b i) (left i bound) (right i bound)
+
+-- A plan contains the ordered actions and the final assembly function.
+pub record Inputs (c : Context) (s : Locals) (dst : Ty) (n : ℕ)
+    (x y : Operand) (a b : ℕ → ℤ) : Type 0 where
+  pub shape : concrete c dst ≡ some (simd_of (scalar (Ty.int u8)) n)
+  pub left : (i : ℕ) → i < n → read_as c (projected s n i) (Ty.int u8) x ≡ some (byte (a i))
+  pub right : (i : ℕ) → i < n → read c (projected s n i) y ≡ some (byte (b i))
+
+abbrev pub expected : ℕ → (ℕ → ℤ) → (ℕ → ℤ) → Plan
+expected n a b = record {
+  lanes = for_lanes n (reference a b);
+  result = λ values. aggregate (simd_of (scalar (Ty.int u8)) n) 0 (to_values values);
+}
+
+abbrev pub instruction : Operand → Operand → VectorOp
+instruction x y = each_lane (binary bit_xor (Ty.int u8) x y)
+
+pub exact_plan : (c : Context) (s : Locals) (dst : Ty) (nans n : ℕ)
+    (x y : Operand) (a b : ℕ → ℤ)
+    → Inputs c s dst n x y a b
+    → plan_for c s dst nans (instruction x y) ≡ some (expected n a b)
+exact_plan c s dst nans n x y a b inputs =
+    rw (inputs.shape, scalar_lanes c s dst nans n x y a b inputs.left inputs.right) refl
+
+pub plans_agree : (c d : Context) (s t : Locals) (dst : Ty) (p q n : ℕ)
+    (x y : Operand) (a b : ℕ → ℤ)
+    → Inputs c s dst n x y a b → Inputs d t dst n x y a b
+    → plan_for c s dst p (instruction x y) ≡ plan_for d t dst q (instruction x y)
+plans_agree c d s t dst p q n x y a b one two =
+    exact_plan c s dst p n x y a b one ∙ sym (exact_plan d t dst q n x y a b two)
+
+-- Executing the ordered list has a single, immediate return. No lane
+-- introduces a choice, fault, call or other operation.
+abbrev pub results : ℕ → (ℕ → ℤ) → (ℕ → ℤ) → List Value
+results zero a b = []
+results (suc n) a b = byte (bitwise Nat.bit_xor u8 (a 0) (b 0))
+    ∷ results n (λ i. a (suc i)) (λ i. b (suc i))
+
+pub run_reference : (n : ℕ) (a b : ℕ → ℤ)
+    → run_actions (for_lanes n (reference a b)) ≡ pure (results n a b)
+run_reference zero a b = refl
+run_reference (suc n) a b =
+    simp (run_reference n (λ i. a (suc i)) (λ i. b (suc i)), pure-bind)
+
+pub run_lanes : (c : Context) (s : Locals) (dst : Ty) (nans n : ℕ)
+    (x y : Operand) (a b : ℕ → ℤ)
+    → Inputs c s dst n x y a b
+    → run_actions (for_lanes n (packed c s dst nans x y n)) ≡ pure (results n a b)
+run_lanes c s dst nans n x y a b inputs =
+    rw (scalar_lanes c s dst nans n x y a b inputs.left inputs.right) (run_reference n a b)
+
+abbrev pub tabulate : ℕ → (ℕ → ℕ) → List ℕ
+tabulate zero f = []
+tabulate (suc n) f = f 0 ∷ tabulate n (λ i. f (suc i))
+
+-- Match the zip_with specification of the two Rattle kernels.
+pub as_bytes : (n : ℕ) (a b : ℕ → ℕ)
+    → ((i : ℕ) → i < n → a i < 256)
+    → ((i : ℕ) → i < n → b i < 256)
+    → results n (λ i. pos (a i)) (λ i. pos (b i))
+      ≡ map (λ v. byte (pos v)) (zip_with Nat.bit_xor (tabulate n a) (tabulate n b))
+unfolding zip_with
+as_bytes zero a b left right = refl
+as_bytes (suc n) a b left right =
+    rw (byte_xor (a 0) (b 0) (left 0 omega) (right 0 omega),
+        as_bytes n (λ i. a (suc i)) (λ i. b (suc i))
+          (λ i bound. left (suc i) omega) (λ i bound. right (suc i) omega)) refl

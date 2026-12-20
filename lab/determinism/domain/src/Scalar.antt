@@ -1,0 +1,56 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bits use bit_xor-lt-two-pow
+use Prim.Native.Nat as Nat
+from RattleDenotation.Context use Context, gives
+from RattleDenotation.Expressions use Locals, evaluate, read, read_as
+from RattleIeee.Float use binary32
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Floats use some_nan
+from RattleLanguage.Operators use bitwise, int_binary
+from RattleLanguage.Syntax use Operand, Ty, binary, bit_xor, choose_bits, u8
+from RattleLanguage.Value use Value, float, int, maybe_nan
+from RattleTrees.Node use choose, ω
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub byte : ℤ → Value
+byte n = int u8 n
+
+pub flip_42 : int_binary bit_xor u8 (pos 42) (pos 1) ≡ some (byte (pos 43))
+flip_42 = refl
+
+pub flip_43 : int_binary bit_xor u8 (pos 43) (pos 1) ≡ some (byte (pos 42))
+flip_43 = refl
+
+-- Directly evaluate the MIR operator. A successful read is an explicit premise.
+pub xor_action : (c : Context) (s : Locals) (x y : Operand) (a b : ℤ)
+    → read_as c s (Ty.int u8) x ≡ some (byte a)
+    → read c s y ≡ some (byte b)
+    → evaluate c s (binary bit_xor (Ty.int u8) x y)
+      ≡ gives (byte (bitwise Nat.bit_xor u8 a b))
+xor_action c s x y a b left right = rw (left, right) refl
+
+pub choice_action : (c : Context) (s : Locals) (x : Operand)
+    → read_as c s (Ty.maybe_nan binary32) x ≡ some (maybe_nan binary32 none)
+    → evaluate c s (choose_bits binary32 x)
+      ≡ some (choose ω λ k. some (float binary32 (some_nan binary32 k)))
+choice_action c s x input = rw input refl
+
+pub distinct_payloads : some_nan binary32 2143289345 ≢ some_nan binary32 2143289346
+distinct_payloads eq = omega
+
+-- The contexts and the rest of the local files need not be identical.
+pub xor_agrees : (c d : Context) (s t : Locals) (x y : Operand) (a b : ℤ)
+    → read_as c s (Ty.int u8) x ≡ some (byte a)
+    → read c s y ≡ some (byte b)
+    → read_as d t (Ty.int u8) x ≡ some (byte a)
+    → read d t y ≡ some (byte b)
+    → evaluate c s (binary bit_xor (Ty.int u8) x y)
+      ≡ evaluate d t (binary bit_xor (Ty.int u8) x y)
+xor_agrees c d s t x y a b p q r h =
+    xor_action c s x y a b p q ∙ sym (xor_action d t x y a b r h)
+
+pub byte_xor : (a b : ℕ) → a < 256 → b < 256
+    → bitwise Nat.bit_xor u8 (pos a) (pos b) ≡ pos (Nat.bit_xor a b)
+byte_xor a b left right = grind_qf (bit_xor-lt-two-pow 8 a b left right)

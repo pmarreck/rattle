@@ -13,21 +13,38 @@ done
 ln -s "$(command -v rattle)" "$work/rattle/build/rattle" || exit 1
 mkdir -p "$work/rattle/pilot/src" && ln -s "$PWD"/lab/pilot/{BUILD.bazel,proofs,specs} "$work/rattle/pilot/" &&
   ln -s "$PWD"/lab/pilot/src/*.rt "$work/rattle/pilot/src/" || exit 1
+packed="$PWD/lab/simd/amd64"
+mkdir -p "$work/rattle/packed/src" &&
+  ln -s "$packed"/{BUILD.bazel,proofs} "$work/rattle/packed/" &&
+  ln -s "$packed"/src/*.rt "$work/rattle/packed/src/" || exit 1
 cd "$work/rattle" || exit 1
 export ANTT_CACHE_DIR="$work/cache"
 opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
 flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
-bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot >"$work/verdict.log" 2>&1 ||
+bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot //packed >"$work/verdict.log" 2>&1 ||
   { tail -80 "$work/verdict.log" >&2; exit 1; }
 # A normal binary with no requested axioms writes no .verdict.axioms file.
 # Require the actual verdict action as well as an empty allowance.
-grep -F 'rattle verdict ' "$work/verdict.log" | grep -F -- '--crate-name pilot ' >"$work/action" ||
-  { echo 'Missing pilot verdict command' >&2; exit 1; }
-if grep -qw -- '--axiom' "$work/action"; then
-  echo 'Unexpected axiom on the verdict command' >&2
+for crate in pilot packed; do
+  grep -F 'rattle verdict ' "$work/verdict.log" | grep -F -- "--crate-name $crate " >"$work/$crate-action" ||
+    { echo "Missing $crate verdict command" >&2; exit 1; }
+  if grep -qw -- '--axiom' "$work/$crate-action"; then
+    echo "Unexpected axiom on the $crate verdict command" >&2
+    exit 1
+  fi
+  [[ ! -s bazel-bin/$crate/$crate.verdict.axioms ]] && "bazel-bin/$crate/$crate" || exit 1
+done
+bash "$packed/instructions" bazel-bin/packed/packed || exit 1
+mv packed/src/main.rt "$work/packed.rt" || exit 1
+sed '0,/^    a \^ b$/s//    a | b/' "$work/packed.rt" >packed/src/main.rt || exit 1
+bazel "${opts[@]}" build "${flags[@]}" //packed >"$work/or.log" 2>&1
+status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'packed_xor-returns-goal' "$work/or.log" ||
+   ! grep -Fq 'zip_with bit_xor' "$work/or.log"; then
+  tail -60 "$work/or.log" >&2
   exit 1
 fi
-[[ ! -s bazel-bin/pilot/pilot.verdict.axioms ]] && bazel-bin/pilot/pilot || exit 1
+echo 'Packed XOR matched the scalar oracle and the proof rejected OR'
 # Remove the shared-input premise in the second call only. The real
 # table distinguishes byte 0 from byte 1, so agreement must fail.
 mv pilot/src/main.rt "$work/original.rt" || exit 1

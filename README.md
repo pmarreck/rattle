@@ -5,18 +5,52 @@
 We aim for **100% formally proved determinism** and **ARM64 compatibility
 on both Linux and macOS**, including Apple Silicon.
 
-For every program the deterministic compiler accepts, we want a machine-checked
-proof that the same inputs and environment replies produce the same observable
-behavior across all allowed executions. That includes what the program emits
-and how it ends. The [roadmap](PLAN.md#determinism-milestones) separates
-agreement on return values from progress, resource failures and concurrency.
+### Why go all the way to the hardware?
 
-Today we have a [proof for one pure function](docs/results.md#deterministic-return-value-of-glyph)
-and an [experimental opt-in filter](docs/experiments.md#opt-in-mir-restriction)
-that rejects unsupported operations in Rattle's intermediate representation
-(MIR). The filter still needs a soundness proof. ARM work starts with running
-the AnTT proof checker natively on each OS. Generating and verifying ARM
-executables are later milestones.
+Imagine a program that compresses your backups. You want every byte back
+when you restore a file. Even a damaged archive should never trick the
+program into [reading private data from nearby memory](https://cwe.mitre.org/data/definitions/125).
+
+**A proof can cover cases nobody thought to test.** You can state exactly
+what the program must do and have a computer check the reasoning for every
+input. But what if the compiler makes a mistake translating the program
+into instructions? Rattle [checks that translation too](rattle/compiler/backend/refinement/README.md).
+The proof reaches the actual bytes of the executable, using a model
+of how the processor and operating system run them.
+
+**Determinism adds a promise.** Two archives can both restore perfectly
+and still contain different bytes. With the same files, settings and
+outside information, a deterministic compressor would produce an identical
+archive even if parallel tasks finished in a different order. Two people
+could independently recreate the backup and compare it byte for byte.
+
+**Proofs can also help with speed.** Once a program checks a block's
+length, a proof that every read stays inside the block can make repeated
+checks unnecessary. SIMD lets one instruction process many bytes at once.
+We want to prove that this gives exactly the same answer as processing
+one byte at a time, even at the end of a block. ARM support would
+bring those guarantees to Apple Silicon Macs and ARM Linux servers.
+
+A proof only covers the promises we write down. It still relies on the
+[proof checker, compiler front end and machine model](rattle/docs/THREAT_MODEL.md).
+It cannot rule out every security flaw or guarantee a speedup.
+
+### Where the fork stands
+
+Our [goal](PLAN.md#determinism-milestones) is to prove that the same inputs
+and responses from the outside world always lead to the same outputs
+and the same way of ending. So far we have [proofs for individual functions](docs/plan_context/domain/results.md)
+and an [experimental filter](docs/experiments.md#opt-in-mir-restriction)
+for Rattle's intermediate representation (MIR). We still need to prove
+the guarantee for every program the filter accepts.
+
+The AnTT proof checker runs natively on [ARM64 Linux and macOS](docs/plan_context/arm/results.md).
+The [first SIMD experiments](docs/plan_context/simd/results.md) process 16
+bytes at once on ARM and up to 32 on x86-64. Rattle itself still targets
+x86-64 Linux. The ARM tests use C for the vector instructions.
+
+On ARM64 Linux or macOS with Nix, run `nix build .#antt` for the checker
+and `./test` for the proof and SIMD tests.
 
 On x86-64 Linux with AVX2 and Nix, run `./build` to bootstrap the compiler
 and `./test` for the fork experiments. Allow several hours for a cold build.

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Inspect only the named non-inlined kernels. A zero idiom (two identical
+# source registers) elsewhere in the executable cannot satisfy this check.
+set -euo pipefail
+check_kernel() {
+  local symbol=$1 width=$2 code line pattern
+  code=$(objdump -d -Mintel --no-show-raw-insn --disassemble="packed::$symbol" "$binary")
+  pattern="[[:space:]]v(pxor|xorps|xorpd)[[:space:]]+$width[0-9]+,($width[0-9]+),($width[0-9]+)$"
+  while IFS= read -r line; do
+    if [[ $line =~ $pattern && ${BASH_REMATCH[2]} != "${BASH_REMATCH[3]}" ]]; then
+      echo "$symbol $line"
+      return 0
+    fi
+  done <<<"$code"
+  printf 'Expected a %s packed XOR in %s\n%s\n' "$width" "$symbol" "$code" >&2
+  return 1
+}
+binary=$1
+check_kernel packed_xor xmm
+check_kernel wide_xor ymm

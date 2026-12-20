@@ -47,13 +47,15 @@ echo 'Seed selection, mismatch, fallback and failure propagation passed'
 # contact Nix. An explicit refresh takes precedence over an older kit.
 mkdir -p .nix-out/{dev-kit,dev-effects,rattle}/bin
 cp absent .nix-out/rattle/bin/rattle
-for tool in dev-kit/bin/{effects,bazel} dev-effects/bin/effects; do
+for tool in dev-kit/bin/{effects,domain,bazel} dev-effects/bin/effects; do
   printf '#!%s\necho "%s $*"\n' "$(command -v bash)" "$tool" >".nix-out/$tool"
   chmod +x ".nix-out/$tool"
 done
 touch -t 202001010000 .nix-out/dev-kit.ready
 [[ $(bash dev effects) == 'dev-kit/bin/effects ' ]]
 [[ $(bash dev trial --only glyph) == 'dev-kit/bin/bazel trial --only glyph' ]]
+[[ $(bash dev domain) == 'dev-kit/bin/domain ' ]]
+[[ $(bash dev simd) == 'dev-kit/bin/bazel simd' ]]
 if bash dev pilot --only glyph 2>/dev/null; then exit 1; fi
 if bash dev trial --only 2>/dev/null; then exit 1; fi
 [[ ! -s calls ]]

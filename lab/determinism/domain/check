@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/determinism/domain
+mkdir -p "$work/$project/src"
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src
+
+# Change only the private copy. Check the failed theorem, not just the status.
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" "$work/$module.antt"
+  sed "$change" "$work/$module.antt" >"src/$module.antt"
+  antt check -j 2 --no-cache "src/$module.antt" >"$work/error" 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "in \`$theorem\`" "$work/error"; then
+    cat "$work/error" >&2
+    exit 1
+  fi
+  echo "AnTT refused the changed $theorem claim"
+  mv "$work/$module.antt" "src/$module.antt"
+}
+refuse Entry '/^pub run_42 /s/pos 43/pos 42/' run_42
+refuse Packed '/^reference a b i /s/Nat.bit_xor/Nat.bit_or/' scalar_lanes
+refuse Vector '/≡ pure (lanes /s/7, 6/6, 7/' example

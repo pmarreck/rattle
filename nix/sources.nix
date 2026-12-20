@@ -24,7 +24,7 @@ let
     (if n > 3 then compiler else difference compiler profile) ];
   leanFiles = unions (map (p: x + "/${p}") [ "x86/lean" "x86/example" "x86-user/lean"
     "x86-run" "x86-demo" "third_party" "lake-manifest.json" "lakefile.lean" "lean-toolchain" ]);
-  pilotFiles = unions [ (root + "/lab/pilot") (root + "/lab/limit-cpus") (root + "/lab/verdict") ];
+  pilotFiles = unions [ (root + "/lab/pilot") (root + "/lab/simd/amd64") (root + "/lab/limit-cpus") (root + "/lab/verdict") ];
 in {
   checker = toSource { inherit root; fileset = checkerFiles; };
   stage = n: toSource { inherit root; fileset = stageFiles n; };

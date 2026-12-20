@@ -1,10 +1,10 @@
 # PLAN
 
-Provisional agent work hours. See the [proof target and timing protocol](../soundness.md).
+See the [first measurements](results.md). Estimates are agent work hours. See the [proof target and timing protocol](../soundness.md).
 
 ## Admitted programs and observations
-- Pin the checker version and map an accepted byte-returning example and a rejected choice to the actual MIR semantics. (ETC: 2, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a6be07a67a1867a3cc79c6b8e)
-- State the two-run claim for one entry point. Give a counterexample when an input changes. (ETC: 3, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a6f7473699403ea2d28ee10f2)
+- [x] Pin the checker version and map an accepted byte-returning example and a rejected choice to the actual MIR semantics. (ETC: 2, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a6be07a67a1867a3cc79c6b8e, done: 2026-12-20T08:04:55.526633656-05:00)
+- [x] State the two-run claim for one entry point. Give a counterexample when an input changes. (ETC: 3, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a6f7473699403ea2d28ee10f2, done: 2026-12-20T08:04:55.707422169-05:00)
 - Enumerate operands and expressions (2 h) and statements and call targets (3 h). Make unsupported variants uninhabitable in the admission predicate. (ETC: 5, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a723e7def9bcc7df05c294cdc)
 - Specify typing and initialized reads (3 h) and local write targets (3 h). Cover unused pointer slots. (ETC: 6, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a758a7122bf94b4bd99c8d27b)
 - Define unique call resolution (2 h), reachable closure (2 h) and a decreasing rank for acyclic calls (2 h). (ETC: 6, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a79b575d79f9ebd3d22bc2cd3)

@@ -8,7 +8,8 @@ nix build --no-update-lock-file --max-jobs 1 --cores 2 .#antt
 ```
 
 The executable is `result/bin/antt`. On ARM, `./test` runs the standalone
-proof check and the native SIMD probe. It forces fresh runs even on Nix cache hits.
+proof check, the [MIR proofs](../domain/results.md) and the native SIMD probe.
+It forces fresh runs even on Nix cache hits.
 Run it twice to guarantee two fresh runs on a warm store. Each invocation
 of the [proof harness](../../../lab/proofs/check) creates its own working
 tree and cache directory and passes `--no-cache` to every check. The
@@ -217,3 +218,19 @@ changed-input and damaged-table controls, and the remaining regression
 checks. It reused the existing compiler. An earlier run was interrupted
 when the SIMD work changed the suite inputs. The complete run used the
 final code. Total elapsed time to acceptance was **42m06s**.
+
+## Integrated MIR checks
+
+After the initial ARM commit `c8feaf291`, the ARM test entry point
+also gained the [domain suite](../domain/results.md). Both systems
+ran the expanded `./test` twice, starting at 13:24:38 UTC on December 20,
+2026. Linux finished at 13:24:50 (7.827s then 4.657s). macOS finished
+at 13:24:55 (10.497s then 6.032s).
+
+Both admitted the same 40 additional declarations in five modules and
+elaborated the same 92 dependencies. The native extensions answered in
+checks of 1,181 kernel items. Both refused the wrong scalar result,
+substituted OR and exchanged lanes. The original 60 declarations,
+two refusals and native NEON checks also passed on each system. The
+explicit amd64 context in the example theorems models the same machine
+on all three hosts.
