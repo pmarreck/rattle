@@ -57,6 +57,10 @@ also requires a memory model, an observation policy and progress arguments.
 
 ### ARM with one agent
 
+The [dual-platform ARM plan](arm-targets.md) adds macOS and the first
+combined native checker forecast. The numbers below preserve the initial
+Linux scenario.
+
 Assume AArch64 Linux. The workstation option needs a ready x86 builder.
 Native testing needs access to an ARM host. Neither has been timed here.
 
@@ -82,7 +86,7 @@ self-hosting have different acceptance tests. Either can come first.
 These are possible paths, in agent work hours. The wait ranges in the
 tables above apply separately. Use the planning scenarios below to
 choose a first experiment. They are provisional until the preceding
-step has an accepted result. The [MIR plan](mir/PLAN.md) breaks out
+step has an accepted result. The [determinism milestones](../../PLAN.md#determinism-milestones) break out
 the small restriction and the longer determinism scenarios.
 
 | Experiment | Work allocation in hours | Re-estimate when |

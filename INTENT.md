@@ -1,7 +1,9 @@
 # Rattle research fork
 
-This fork asks when a developer can predict the result of a program across
-all allowed executions, and how much of that claim a checker can establish.
+This fork aims to prove determinism for every program admitted for
+deterministic execution and to support ARM64 on Linux and macOS.
+It asks when a developer can predict a program's observable behavior
+across all allowed executions and how much a checker can establish.
 It preserves the [upstream release](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
 and its notices. All experiments belong to the fork.
 
@@ -16,8 +18,10 @@ produce the same observation. Evaluate a bounded scheduler and the x86
 runner separately, using only trusted examples. Preserve the machine
 model's full set of allowed behaviors.
 
-Success means a reproducible experiment on x86-64 Linux with explicit
-assumptions, negative controls and a record of which checks actually ran.
+The first experiments run on x86-64 Linux. The [proof roadmap](docs/plan_context/soundness.md)
+connects the restricted compiler to the formal semantics. The
+[ARM work](docs/plan_context/arm-targets.md) starts with standalone AnTT.
+Record assumptions, negative controls and which checks ran on each target.
 The [threat model](rattle/docs/THREAT_MODEL.md) applies. Neither a compiler
 fixed point nor a passing example establishes soundness. This work has no
 production or upstream deployment target.

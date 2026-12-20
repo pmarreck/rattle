@@ -26,3 +26,17 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 ## Determinism milestones
 
 - [x] Implemented the opt-in [MIR restriction](docs/plan_context/mir/PLAN.md) for the restricted direct-call subset. [Measured 45m12s](docs/plan_context/mir/results.md) including full acceptance. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa6695273508800e9fdf7f35d2f, done: 2026-12-19T23:28:59.703989099-05:00)
+- Define [admitted MIR and equivalent inputs](docs/plan_context/domain/PLAN.md). State exactly which outcomes count as equal, including the assumptions on resources and the environment. (ETC: 40, impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a28fad750f7493865be797a104cb86)
+- Prove [preservation for each admitted rule](docs/plan_context/rules/PLAN.md) in AnTT, including both branches and transitively resolved calls. (ETC: 80, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a28fad75447730bad921eaf1e732c5)
+- Lift the rule proofs to [whole MIR executions](docs/plan_context/runs/PLAN.md). Prove agreement on normal returns, then establish progress and account for faults and resource aborts. (ETC: 80, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a28fad75797a55abd513aabd1ddaa6)
+- Establish [formal soundness of the implemented restriction](docs/plan_context/admission/PLAN.md). Connect acceptance of the exact MIR to the proved domain and check the composed theorem independently. (ETC: 40, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a28fad75ae7a78a79949e40bead0e4)
+- Scope [executable determinism](docs/plan_context/transport/PLAN.md) for the verified baseline. Identify gaps in runtime, resource and target assumptions before estimating the machine proof. (ETC: 12, impact: 10, exposure: 5, upfront: 5, carrying: 3, id: 01a2937c0c51732c9f94fcca0f551da9)
+- Extend the restriction to [larger crates](docs/plan_context/crates/PLAN.md) one proved feature at a time. Budget engineering separately from renewed proofs. (ETC: 60, impact: 5, exposure: 5, upfront: 7, carrying: 5, id: 01a2937c0d637a1fbf9fe8b9743339e1)
+- Prove one [two-worker reduction](docs/plan_context/reduction/PLAN.md) independent of scheduling under explicit synchronization and progress assumptions. (ETC: 72, impact: 5, exposure: 5, upfront: 8, carrying: 4, id: 01a2937c0e487cf0a517abf2b351c561)
+- Generalize to [concurrent traces and outcomes](docs/plan_context/traces/PLAN.md) under weak memory and fixed environment replies, including aborts and divergence. (ETC: 900, impact: 5, exposure: 5, upfront: 10, carrying: 7, id: 01a2937c0f29742d8d4fb97cbe0ab346)
+- Require [end-to-end evidence](docs/plan_context/soundness.md#extending-the-guarantee) for every supported deterministic compilation path. Keep unproved paths closed. Estimate coverage after the first verified executable. (impact: 10, exposure: 10, upfront: 10, carrying: 6, id: 01a2937c103571f1b34e467f48493d3e)
+
+## ARM compatibility
+
+- [ ] Qualify [native AnTT on macOS and Linux ARM64](docs/plan_context/arm-targets.md) in the separate arm/native-antt worktree. Verify native architecture, positive proofs and negative controls on both systems. (ETC: 6, impact: 10, exposure: 5, upfront: 5, carrying: 3, id: 01a2937c10fb7e6ca41dd23811cab133)
+- After both checker runs, scope Linux ELF and macOS Mach-O targets separately. Test scalar returns and cross-function calls on each before self-hosting and machine proofs. (context: docs/plan_context/arm-targets.md, impact: 5, exposure: 5, upfront: 9, carrying: 6, id: 01a2937c124477f29e4570ceb8de66e5)

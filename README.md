@@ -1,6 +1,31 @@
 # Rattle
 
-> **Research fork.** On x86-64 Linux with AVX2 and Nix, run `./build` to bootstrap the compiler and `./test` for the fork experiments. Use [component checks](docs/experiments.md#editing-one-component) such as `./dev effects` while editing. Allow several hours. See the [build guide](docs/experiments.md), [results](docs/results.md), [determinism report](docs/determinism.html) (open locally), [opt-in MIR restriction](docs/experiments.md#opt-in-mir-restriction) and [ARM and determinism estimates](docs/plan_context/estimates.md). The original release description follows.
+## Goals of this fork
+
+We aim for **100% formally proved determinism** and **ARM64 compatibility
+on both Linux and macOS**, including Apple Silicon.
+
+For every program the deterministic compiler accepts, we want a machine-checked
+proof that the same inputs and environment replies produce the same observable
+behavior across all allowed executions. That includes what the program emits
+and how it ends. The [roadmap](PLAN.md#determinism-milestones) separates
+agreement on return values from progress, resource failures and concurrency.
+
+Today we have a [proof for one pure function](docs/results.md#deterministic-return-value-of-glyph)
+and an [experimental opt-in filter](docs/experiments.md#opt-in-mir-restriction)
+that rejects unsupported operations in Rattle's intermediate representation
+(MIR). The filter still needs a soundness proof. ARM work starts with running
+the AnTT proof checker natively on each OS. Generating and verifying ARM
+executables are later milestones.
+
+On x86-64 Linux with AVX2 and Nix, run `./build` to bootstrap the compiler
+and `./test` for the fork experiments. Allow several hours for a cold build.
+Use [component checks](docs/experiments.md#editing-one-component) such as
+`./dev effects` between edits. See the [build guide](docs/experiments.md),
+[determinism report](docs/determinism.html) (open locally) and
+[estimates](docs/plan_context/estimates.md).
+
+## Original release description
 
 Research preview. Not maintained and not accepting contributions.
 
