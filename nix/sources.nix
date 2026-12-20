@@ -29,5 +29,5 @@ in {
   checker = toSource { inherit root; fileset = checkerFiles; };
   stage = n: toSource { inherit root; fileset = stageFiles n; };
   lean = toSource { root = x; fileset = leanFiles; };
-  inherit model checkerFiles stageFiles leanFiles pilotFiles;
+  inherit cargo model checkerFiles stageFiles leanFiles pilotFiles;
 }

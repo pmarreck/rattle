@@ -10,9 +10,9 @@ export ANTT_CACHE_DIR="$work/cache"
 luajit lab/proofs/generate.lua > "$work/lab/proofs/src/Table.antt" || exit 1
 luajit lab/proofs/bridge.lua > "$work/lab/proofs/src/Bridge.antt" || exit 1
 cd "$work/lab/proofs" || exit 1
-antt check --no-cache src || exit 1
+antt check -j 2 --no-cache src || exit 1
 sed -i 's/sum ba x y = y + x/sum ba x y = y/' src/Schedule.antt || exit 1
-antt check --no-cache src/Schedule.antt >"$work/error" 2>&1
+antt check -j 2 --no-cache src/Schedule.antt >"$work/error" 2>&1
 status=$?
 if [[ $status != 1 ]] || ! grep -Ei 'omega|does not follow' "$work/error" >/dev/null; then
   cat "$work/error" >&2
@@ -21,7 +21,7 @@ fi
 echo 'AnTT accepted all modules and refused the lost update'
 # Collapse byte 0 onto byte 1. This must refute prefix removal.
 sed -i 's/^glyph b0 = .*/glyph b0 = [ 194, 175 ]/' src/Table.antt || exit 1
-antt check --no-cache src/Table.antt >"$work/map-error" 2>&1
+antt check -j 2 --no-cache src/Table.antt >"$work/map-error" 2>&1
 status=$?
 if [[ $status != 1 ]] || ! grep -q 'prefix' "$work/map-error" ||
    ! grep -Eq 'TypeMismatch|ConstructorOfWrongType|does not have type|not equal' "$work/map-error"; then

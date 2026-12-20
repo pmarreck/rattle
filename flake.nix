@@ -1,11 +1,12 @@
 {
-  description = "Rattle verification experiments on x86-64 Linux";
+  description = "Rattle experiments on x86-64 Linux and standalone AnTT on ARM64 Linux and macOS";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   inputs.profiling.url = "github:pmarreck/performance_profiling/0558030ff4686c9fd7d54799ad260899736989df";
 
   outputs = { self, nixpkgs, profiling }:
     let
       system = "x86_64-linux";
+      arm = system: import ./nix/arm.nix { pkgs = nixpkgs.legacyPackages.${system}; };
       pkgs = nixpkgs.legacyPackages.${system};
       sources = import ./nix/sources.nix { inherit (pkgs) lib; };
       bootstrap = import ./nix/bootstrap.nix { inherit pkgs sources; };
@@ -22,7 +23,9 @@
       snapshot = pkgs.lib.fileset.toSource {
         root = ./.;
         fileset = pkgs.lib.fileset.unions [
-          (pkgs.lib.fileset.difference ./lab ./lab/determinism/mir)
+          (pkgs.lib.fileset.difference ./lab (pkgs.lib.fileset.unions [
+            ./lab/determinism/mir ./lab/simd/arm
+          ]))
           (sources.stageFiles 5)
         ];
       };
@@ -36,11 +39,18 @@
         export PATH=${pkgs.lib.makeBinPath tools}
         exec bash lab/codec/growth
       '';
-      suite = runner "suite" [ bootstrap.antt bootstrap.rattle experiments.bazel experiments.x86 pkgs.util-linux ] ''
+      suite = runner "suite" [
+        bootstrap.antt bootstrap.rattle experiments.bazel experiments.x86
+        pkgs.util-linux pkgs.binutils-unwrapped
+      ] ''
         bash lab/check &&
           bash lab/machine && bash lab/verdict "$1"
       '';
     in {
+      packages.aarch64-darwin = (arm "aarch64-darwin").packages;
+      packages.aarch64-linux = (arm "aarch64-linux").packages;
+      checks.aarch64-darwin = (arm "aarch64-darwin").checks;
+      checks.aarch64-linux = (arm "aarch64-linux").checks;
       packages.${system} = bootstrap // experiments // units.launchers // {
         inherit profiler lua growth suite;
         devKit = pkgs.symlinkJoin {

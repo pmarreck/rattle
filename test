@@ -2,6 +2,19 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 mkdir -p .work .nix-out || exit 1
+case $(uname -sm) in
+  "Darwin arm64") system=aarch64-darwin ;;
+  "Linux aarch64") system=aarch64-linux ;;
+  *) system= ;;
+esac
+if [[ -n $system ]]; then
+  echo "$system runs the standalone AnTT suite and a native ARM SIMD test. The Rattle compiler suite requires x86-64 Linux."
+  checks=(".#checks.$system.proofs" ".#checks.$system.simd")
+  flags=(--no-update-lock-file --max-jobs 1 --cores 2 -L)
+  nix build "${flags[@]}" "${checks[@]}" -o ".nix-out/$system-check" || exit 1
+  # Always exercise the checker with fresh state, even after a Nix cache hit.
+  exec nix build "${flags[@]}" --rebuild --no-link "${checks[@]}"
+fi
 [[ $(uname -sm) == 'Linux x86_64' ]] && grep -qw avx2 /proc/cpuinfo ||
   { echo 'Requires x86-64 Linux with AVX2' >&2; exit 1; }
 nix build --no-update-lock-file --max-jobs 1 --cores 2 -L \
