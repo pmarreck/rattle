@@ -1,3 +1,4 @@
+from RattleDenotation.Program use Program
 from Execution.Fixture use program, outer_id
 from Prim.Native.Nat use suc, zero, ℕ
 from Deterministic.Scalar use byte
@@ -67,7 +68,7 @@ scheduled n ts w found awake (cleans_up v id o e) _ one clean g =
     grind_qf (clean, e)
 scheduled n ts w found awake _ _ _ _ g = absurd (none-ne-some _ g)
 
-abbrev pub next : {a b : State} → Step program a b → ℕ → ℕ
+abbrev pub next : {image : Program} {a b : State} → Step image a b → ℕ → ℕ
 next (schedules _ _ _ _ _ _ _) (suc n) = n
 next _ n = n
 

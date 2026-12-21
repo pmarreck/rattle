@@ -1,0 +1,170 @@
+from Execution.Serialized use decode, header, application, reconstruct
+use Execution.X64 as X64
+from Prim.Native.Nat use ℕ, zero, min, max, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from Deterministic.Scalar use byte
+from Execution.Calls use initial
+from Execution.Capacity use Trace, push, pop, frame, record_calls, observed
+use Execution.Cutoff as Cutoff
+from Execution.Fixture use program, outer_id, twice_id, flip_id
+from Execution.Invariant use answer
+from Execution.Link use entry
+from Execution.Policy use Metered
+use Leaf.Stack as Arm
+from Leaf.Stack use Mark, enter, leave
+from RattleDenotation.Platform use Event
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use stack_overflow
+from RattleLanguage.Value use Value
+from RattleMachine.Fairness use Run, IsFair, NeverHalts
+from RattleMachine.Machine use State, Deadlocked, Outcome, Steps, Starts, halted, aborted, returned
+from native.Bool use eqb, leb
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none, some-injective
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- Function ID to (entry word, bytes spent in this routine). The leaf
+-- uses its link register directly and has no frame. Unknown IDs fail.
+abbrev pub layout : ℕ → Option (ℕ × ℕ)
+layout id =
+    cond (eqb id outer_id) (some (0, 16))
+    (cond (eqb id twice_id) (some (10, 16))
+    (cond (eqb id flip_id) (some (16, 0)) none))
+
+pub record Plan : Type 0 where
+  pub native : ℕ
+  pub metered : ℕ
+  pub history : List Mark
+
+-- Replay MIR calls using both charge tables. A pop restores both caller
+-- totals. The history uses entry depths, before the callee allocates.
+abbrev pub replay : Trace → ℕ → ℕ → List (ℕ × ℕ) → Plan → Option Plan
+replay [] zero zero [] p = some p
+replay [] _ _ _ _ = none
+replay (pop ∷ _) _ _ [] _ = none
+replay (pop ∷ es) _ _ ((a, m) ∷ rest) p =
+    replay es a m rest (record p { history = leave a ∷ p.history })
+replay (push f ∷ es) a m callers p = elim (layout f) [
+  | none ↦ none
+  | some pair ↦ elim (frame f) [
+      | none ↦ none
+      | some cost ↦ replay es (a + pair.1) (m + cost) ((a, m) ∷ callers)
+          (record {
+            native = max p.native (a + pair.1);
+            metered = max p.metered (m + cost);
+            history = enter pair.0 a ∷ p.history
+          })
+    ]
+]
+
+abbrev pub project : Option (Value × Plan)
+project = elim (record_calls 13 initial []) [
+  | none ↦ none
+  | some log ↦ elim (replay log.1 0 0 [] (record { native = 0; metered = 0; history = [] })) [
+      | none ↦ none
+      | some p ↦ some (log.0, p)
+    ]
+]
+
+abbrev pub plan : Plan
+plan = record { native = Arm.accepted.peak; metered = 320; history = Arm.accepted.history }
+
+pub calls : project ≡ some (answer, plan)
+calls = rw observed refl
+
+-- Pair limits by the decision on the whole trace. No equality between
+-- the two byte counts or between partially funded prefixes is required.
+abbrev pub Paired : ℕ → ℕ → Type 0
+Paired a m = leb plan.native a ≡ leb plan.metered m
+
+-- Preserve surplus bytes, clamping to the range of unsigned X0.
+abbrev pub allowance : ℕ → ℕ
+allowance m = min (2 ^ 64 - 1) (m - (plan.metered - plan.native))
+
+pub representable : (m : ℕ) → allowance m < 2 ^ 64
+representable m = omega
+
+pub aligned : (m : ℕ) → Paired (allowance m) m
+aligned m = grind_qf
+
+abbrev pub observe : ℕ → Outcome
+observe w = cond (eqb w 256) (aborted stack_overflow) (returned (byte (pos w)))
+
+-- Every outcome and the empty external event stream agree. Existence
+-- below rules out a vacuous result when the budget is too small.
+abbrev pub Reached : ℕ → Outcome → Type 0
+Reached m o = (s : State) × Starts program (entry outer_id) s
+    × ((p : Steps program s (halted o [])) × Metered m p)
+
+abbrev pub Only : ℕ → Outcome → Type 0
+Only m o = (s : State) (v : Outcome) (xs : List Event) (p : Steps program s (halted v xs))
+    → Starts program (entry outer_id) s → Metered m p → (v ≡ o) × (xs ≡ [])
+
+pub linked : (a m : ℕ) → Paired a m
+    → (s : Arm.State) × (Arm.run 20 (Arm.start a) ≡ some s)
+      × (s.peak ≤ a) × (s.frames ≡ [])
+      × (observe s.x0 ≡ Cutoff.expected m)
+linked a m pair =
+    let w = Arm.bounded a
+    in (w.0, w.1, w.2, w.4, rw w.3 grind_qf)
+
+-- The metered execution may fail partway through its reservations. The
+-- native guard rejects up front. Full traces agree only when funded.
+abbrev pub Full : Arm.State → Type 0
+Full s = project ≡ some (byte (pos s.x0), record {
+  native = s.peak; metered = plan.metered; history = s.history
+})
+
+abbrev pub Early : Arm.State → Type 0
+Early s = (s.peak ≡ 0) × (s.history ≡ [ leave 0, enter 0 0 ]) × (s.x0 ≡ 256)
+
+pub record Correspondence (a m : ℕ) : Type 0 where
+  pub final : Arm.State
+  pub executed : Arm.run 20 (Arm.start a) ≡ some final
+  pub within : final.peak ≤ a
+  pub restored : final.frames ≡ []
+  pub funded : plan.native ≤ a → Full final
+  pub refused : a < plan.native → Early final
+  pub witness : Reached m (observe final.x0)
+  pub all : Only m (observe final.x0)
+  pub live : (s b : State) (p : Steps program s b) → Starts program (entry outer_id) s
+      → Metered m p → Deadlocked b → ⊥
+  pub finite : (r : Run program) → Starts program (entry outer_id) (r.state 0)
+      → IsFair (λ _. false) r → NeverHalts r → ⊥
+
+pub bridge : (a m : ℕ) → Paired a m → Correspondence a m
+bridge a m pair =
+    let w = linked a m pair
+    in let agrees = sym w.4
+    in record {
+      final = w.0; executed = w.1; within = w.2; restored = w.3;
+      funded = λ h. subst Full (some-injective _ _ (sym (Arm.enough a h) ∙ w.1)) calls;
+      refused = λ h. subst Early (some-injective _ _ (sym (Arm.short a h) ∙ w.1)) (refl, refl, refl);
+      witness = subst (Reached m) agrees (Cutoff.exists m);
+      all = subst (Only m) agrees (Cutoff.outcome m);
+      live = Cutoff.live m; finite = Cutoff.finite
+    }
+
+pub all_limits : (m : ℕ) → Correspondence (allowance m) m
+all_limits m = bridge (allowance m) m (aligned m)
+
+-- A matching halted path cannot exist if the two limits are on
+-- opposite sides of their cutoffs.
+pub necessary : (a m : ℕ) (s : Arm.State) → Arm.run 20 (Arm.start a) ≡ some s
+    → Reached m (observe s.x0) → Paired a m
+necessary a m s done seen =
+    let w = Arm.bounded a
+    in let same : s ≡ w.0 = some-injective _ _ (sym done ∙ w.1)
+    in let agrees = (Cutoff.outcome m seen.0 _ [] seen.2.0 seen.1 seen.2.1).0
+    in grind_qf (rw (same, w.3) at agrees)
+
+-- The paired executions need not use the same frame layout. Compare
+-- the meaning of the two results, including refusal vs. a guard trap.
+pub both : (m : ℕ) → (decode header application ≡ some (outer_id, program))
+    × ((c : Correspondence (allowance m) m)
+       × (X64.observe (X64.path m) ≡ some (observe c.final.x0)))
+both m = (reconstruct, (all_limits m, X64.agrees m ∙ ap some (sym same)))
+  where
+    same : observe (all_limits m).final.x0 ≡ Cutoff.expected m
+    same = (Cutoff.outcome m (all_limits m).witness.0 _ [] (all_limits m).witness.2.0
+        (all_limits m).witness.1 (all_limits m).witness.2.1).0

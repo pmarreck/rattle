@@ -1,0 +1,40 @@
+from Prim.Native.Nat use ℕ
+from Execution.Fixture use program, outer_id
+from Execution.Link use entry
+from Execution.Policy use Metered
+from Execution.Serialized use decode, header, application, reconstruct
+from Execution.X64 use observe, path, agrees
+use Execution.Cutoff as Cutoff
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use State, Steps, Starts, Outcome, Deadlocked, halted
+from RattleMachine.Fairness use Run, IsFair, NeverHalts
+from std.Bool use false
+from std.List use List, []
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- Witness a successful decode and relate every metered run to the
+-- observation computed by the instruction model.
+pub record Matches (p : Program) (id l : ℕ) : Type 0 where
+  pub answer : Outcome
+  pub machine : observe (path l) ≡ some answer
+  pub witness : (s : State) × Starts p (entry id) s
+      × ((steps : Steps p s (halted answer [])) × Metered l steps)
+  pub only : (s : State) (v : Outcome) (xs : List Event) (steps : Steps p s (halted v xs))
+      → Starts p (entry id) s → Metered l steps → (v ≡ answer) × (xs ≡ [])
+  pub live : (s b : State) (steps : Steps p s b) → Starts p (entry id) s
+      → Metered l steps → Deadlocked b → ⊥
+  pub finite : (r : Run p) → Starts p (entry id) (r.state 0)
+      → IsFair (λ _. false) r → NeverHalts r → ⊥
+
+pub linked : (l : ℕ) → Matches program outer_id l
+linked l = record {
+  answer = Cutoff.expected l; machine = agrees l;
+  witness = Cutoff.exists l; only = Cutoff.outcome l;
+  live = Cutoff.live l; finite = Cutoff.finite
+}
+
+pub bridge : (l : ℕ) → (id : ℕ) × (p : Program)
+    × (decode header application ≡ some (id, p)) × Matches p id l
+bridge l = (outer_id, program, reconstruct, linked l)

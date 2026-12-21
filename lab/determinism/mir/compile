@@ -8,6 +8,7 @@ tar --format=ustar --dereference --hard-dereference -cf - -C "$MIR_CORE" src -C 
   "$MIR_FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core >"$work/input.mir"
 # The corpus can require the exact serialized input used to write a proof.
 if (( $# )); then
+  luajit lab/determinism/mir/extract.lua "$work/input.mir" lab/determinism/runs/src/Serialized.antt >&2
   printf "%s  %s\n" "$1" "$work/input.mir" | sha256sum -c --status - || {
     echo "MIR changed. Recheck the reachable functions against Fixture.antt." >&2
     exit 1

@@ -24,5 +24,15 @@ int main(void) {
         if (check(n)) return 1;
     if (check(UINT64_MAX)) return 1;
     puts("257 budgets checked. Below 32 returned 256 at depth 0. Others returned 42 at depth 32. SP and FP restored.");
+    // The proof also covers every decision-equivalent pair. Exercise
+    // its explicit allowance map around all three metered frame charges.
+    for (uint64_t limit = 0; limit <= 640; ++limit) {
+        uint64_t allowance = limit < 288 ? 0 : limit - 288;
+        if (scalar_entry(allowance) != (limit < 320 ? 256u : 42u)) {
+            fprintf(stderr, "wrong result at metered limit %llu\n", (unsigned long long)limit);
+            return 1;
+        }
+    }
+    puts("641 paired limits checked, including 319 to 31 and 320 to 32.");
     return 0;
 }

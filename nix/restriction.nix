@@ -5,7 +5,7 @@ let
   src = paths: lib.fileset.toSource { root = ../.; fileset = lib.fileset.unions paths; };
   lab = ../lab/determinism/mir;
   corpus = lib.fileset.unions [ lab ../lab/determinism/runs/src/Image.antt
-    ../lab/determinism/runs/src/Fixture.antt ];
+    ../lab/determinism/runs/src/Fixture.antt ../lab/determinism/runs/src/Serialized.antt ];
   # Core imports files by relative symlink from vendored libraries.
   vendors = ../rattle/library/third_party;
   core = src ([ ../rattle/library/core/src ] ++ map
@@ -29,7 +29,7 @@ let
     exec bash ${lab + "/compile"}
   '';
   check = pkgs.runCommand "rattle-restriction-check" {
-    nativeBuildInputs = tools ++ [ pkgs.binutils-unwrapped pkgs.diffutils ];
+    nativeBuildInputs = tools ++ [ pkgs.luajit pkgs.binutils-unwrapped pkgs.diffutils ];
     MIR_CORE = "${core}/rattle/library/core";
     MIR_FILTER = "${filter}/bin/filter";
     src = src [ corpus ];
@@ -44,7 +44,7 @@ let
     touch "$out"
   '';
   launcher = pkgs.writeShellScriptBin "mir" ''
-    export PATH=${lib.makeBinPath (tools ++ [ bootstrap.rattle pkgs.binutils-unwrapped pkgs.diffutils ])}
+    export PATH=${lib.makeBinPath (tools ++ [ pkgs.luajit bootstrap.rattle pkgs.binutils-unwrapped pkgs.diffutils ])}
     export MIR_BASE=${base}
     unset MIR_CORE MIR_FILTER
     exec bash lab/determinism/mir/check

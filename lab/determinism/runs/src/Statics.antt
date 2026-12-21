@@ -1,0 +1,108 @@
+from RattleDenotation.Context use type_layout
+from RattleLanguage.Bytes use range, overwrite
+from RattleLanguage.Options use all
+from RattleLanguage.Types use instantiate, Environment
+from RattleLanguage.Value use uninit
+from RattleMemory.Memory use holds_static, new_block
+from RattleMemory.Result use require, required
+from std.Bool use not
+from RattleLanguage.Target use Target
+from RattleMemory.Memory use allocate
+from Prim.Native.Nat use ℕ, zero, suc
+from Execution.Cutoff use Quiet
+from RattleDenotation.Context use Context
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Static
+from RattleMachine.Statics use Placement, add_static, add_statics, initial_memory, value_of_constant
+from RattleMemory.Memory use Block, Memory, static
+from RattleMemory.Result use Result, done, undefined, impossible, ◌>>=◌
+from RattleMemory.ThreadLocals use cleanup
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌, subst
+
+-- No initialized block can be mistaken for a thread-local destructor.
+abbrev pub Clean : Memory → Type 0
+Clean mem = (i j : ℕ) → bind (get_elem? mem i) (cleanup 0 j) ≡ none
+
+pub append : (xs : Memory) (b : Block) (id : ℕ) → b.kind ≡ static id
+    → Clean xs → Clean (xs ++ [ b ])
+append [] b id h _ zero j = rw h refl
+append [] b id h _ (suc _) j = refl
+append (_ ∷ xs) b id h clean zero j = clean 0 j
+append (_ ∷ xs) b id h clean (suc i) j = append xs b id h (λ n. clean (suc n)) i j
+
+abbrev pub Good : Result Memory → Type 0
+Good (done m) = Clean m
+Good _ = Unit
+
+pub bind_good : {A : Type 0} (r : Result A) (k : A → Result Memory)
+    → ((x : A) → Good (k x)) → Good (r >>= k)
+bind_good (done x) k go = go x
+bind_good undefined _ _ = tt
+bind_good impossible _ _ = tt
+
+abbrev Contents : Type 0
+Contents = Static → Context → Layout → Option Bytes
+
+pub allocated : (target : Target) (b : Block) (align : ℕ) (m : Memory) (id : ℕ)
+    → b.kind ≡ static id → Clean m →
+    Good (allocate target b align m >>= λ pair. done pair.1)
+allocated target b align m id h clean = grind_qf (append m b id h clean)
+
+pub one : (p : Program) (place : Placement p.declarations.target) (contents : Contents)
+    (item : Static) (m : Memory) → Clean m → Good (add_static p place contents item m)
+one p place contents item m clean =
+    bind_good (require (all (λ old. not (holds_static item.id old)) m))
+      (λ _. required (instantiate p.declarations (record { parameter_count = 0; terms = item.terms }) [])
+         >>= following)
+      (λ _. bind_good (required (instantiate p.declarations
+         (record { parameter_count = 0; terms = item.terms }) [])) following check)
+  where
+    context : Environment → Context
+    context env = record { declarations = p.declarations; environment = env }
+    block : Layout → Bytes → Block
+    block layout bytes =
+        let addresses = range (place.of_static item.id) layout.size
+        in record (new_block (static item.id) addresses (overwrite addresses bytes λ _. uninit))
+             { writable = item.writable }
+    reserve : Layout → Bytes → Result Memory
+    reserve layout bytes = allocate p.declarations.target (block layout bytes) layout.align m
+        >>= λ pair. done pair.1
+    write : Environment → Layout → Result Memory
+    write env layout = required (contents item (context env) layout) >>= reserve layout
+    following : Environment → Result Memory
+    following env = required (type_layout (context env) item.type) >>= write env
+    check : (env : Environment) → Good (following env)
+    check env = bind_good (required (type_layout (context env) item.type)) (write env)
+      (λ layout. bind_good (required (contents item (context env) layout)) (reserve layout)
+        (λ bytes. allocated p.declarations.target (block layout bytes) layout.align m item.id refl clean))
+
+pub next : (r : Result Memory) (k : Memory → Result Memory)
+    → Good r → ((m : Memory) → Clean m → Good (k m)) → Good (r >>= k)
+next (done m) k h go = go m h
+next undefined _ _ _ = tt
+next impossible _ _ _ = tt
+
+pub preserves : (p : Program) (place : Placement p.declarations.target) (contents : Contents)
+    (items : List Static) (m : Memory) → Clean m → Good (add_statics p place contents items m)
+preserves p place contents [] m clean = clean
+preserves p place contents (x ∷ xs) m clean =
+    next (add_static p place contents x m) (add_statics p place contents xs)
+      (one p place contents x m clean) (preserves p place contents xs)
+
+pub quiet : (p : Program) (place : Placement p.declarations.target) (m : Memory)
+    → initial_memory p place ≡ done m → Quiet m
+quiet p place m h i = subst Good h valid i i
+  where
+    values : Contents
+    values item ctx layout = bind (value_of_constant p place item.id ctx item.initial)
+        (layout.encode (place.of_nans item.id))
+    valid : Good (initial_memory p place)
+    valid = bind_good (add_statics p place (λ _ _ _. some λ _. uninit) p.statics [])
+      (λ _. add_statics p place values p.statics [])
+      (λ _. preserves p place values p.statics [] (λ _ _. refl))

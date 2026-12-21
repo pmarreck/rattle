@@ -1,6 +1,6 @@
 # Assemble both objects on every host. On ARM, also link and run the
 # matching object. The compiler bootstrap is outside this source closure.
-{ pkgs, antt, domainFiles }:
+{ pkgs, antt, runsFiles }:
 let
   inherit (pkgs) lib;
   host = pkgs.stdenv.hostPlatform;
@@ -12,7 +12,7 @@ in stdenv.mkDerivation {
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
-      ../lab/arm64 ../lab/determinism/mir/shared.rt ../lab/simd/arm/check.c domainFiles
+      ../lab/arm64 ../lab/determinism/mir/shared.rt ../lab/simd/arm/check.c runsFiles
     ];
   };
   nativeBuildInputs = with pkgs; [ antt llvmPackages.llvm gawk gnused gnugrep diffutils ];

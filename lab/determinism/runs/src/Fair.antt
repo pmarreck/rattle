@@ -1,10 +1,11 @@
+from RattleDenotation.Program use Program
 from Execution.Fixture use program, outer_id
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
 from Execution.Invariant use Good, Valid, advance, begins, invariant, next
 from Execution.Link use Goal, entry
 from Execution.Observe use Agreement, Endless, Reaches
 from Execution.Return use witness
-from RattleMachine.Fairness use Run, is_runnable, mover
+from RattleMachine.Fairness use Run, IsFair, is_runnable, mover
 from RattleMachine.Machine use Deadlocked, State, Step, halted, running, schedules
 from RattleMachine.Thread use Thread, at_node
 from RattleMachine.World use World
@@ -24,7 +25,7 @@ unlocked (running ts w) n g bad = grind_qf (g.1, g.2, bad 0 g.0)
 pub no_lock : (s : State) → Reaches program (entry outer_id) s → Deadlocked s → ⊥
 no_lock s h = unlocked s (invariant s h).0 (invariant s h).1
 
-pub less : {a b : State} (step : Step program a b) (n : ℕ) → next step n ≤ n
+pub less : {p : Program} {a b : State} (step : Step p a b) (n : ℕ) → next step n ≤ n
 less (schedules _ _ _ _ _ _ _) zero = omega
 less (schedules _ _ _ _ _ _ _) (suc n) = omega
 less _ n = omega
@@ -38,43 +39,49 @@ drops (schedules _ _ _ _ _ _ _) zero t g _ = absurd (empty g.0 g.3)
 drops (schedules _ _ _ _ _ _ _) (suc n) _ _ _ = omega
 drops _ _ _ _ h = absurd (none-ne-some _ h)
 
-mod _ (a : Run program) (forever : Endless program (entry outer_id) a) where
+mod _ {p : Program} (a : Run p) where
   abbrev pub fuel : ℕ → ℕ
   fuel zero = 13
   fuel (suc i) = next (a.step i) (fuel i)
-
-  pub at : (i : ℕ) → Valid (fuel i) (a.state i)
-  at zero = begins _ forever.0
-  at (suc i) = advance (a.step i) (fuel i) (forever.2 i) (at i)
 
   pub decreasing : (i d : ℕ) → fuel (i + d) ≤ fuel i
   decreasing i zero = let h : i + 0 ≡ i = omega in rw h omega
   decreasing i (suc d) = let h : i + suc d ≡ suc (i + d) = omega in rw h (omega (decreasing i d, less (a.step (i + d)) (fuel (i + d))))
 
+  -- Fairness forces an eventual decrease whenever the single thread
+  -- stays runnable. Share the argument across both launch models.
+  mod _ (fair : IsFair (λ _. false) a)
+      (ready : (i : ℕ) → is_runnable (λ _. false) (a.state i) 0 ≡ true)
+      (drop : (i : ℕ) (t : Thread) → mover (a.step i) ≡ some (0, t) → fuel (suc i) < fuel i) where
+    pub eventual : (i : ℕ) → (j : ℕ) × (fuel j < fuel i)
+    eventual i = (suc turn.0, omega (bound, drop turn.0 moved.0 moved.1))
+      where
+        turn : (j : ℕ) × (i ≤ j) × (is_runnable (λ _. false) (a.state j) 0 ≡ true →
+            (t : Thread) × (mover (a.step j) ≡ some (0, t)))
+        turn = fair.to_threads 0 i
+        moved : (t : Thread) × (mover (a.step turn.0) ≡ some (0, t))
+        moved = turn.2 (ready turn.0)
+        bound : fuel turn.0 ≤ fuel i
+        bound = subst (λ j. fuel j ≤ fuel i) (omega turn.1) (decreasing i (turn.0 - i))
+
+    pub finite : (bound i : ℕ) → fuel i ≤ bound → ⊥
+    finite zero i h = omega (eventual i).1
+    finite (suc bound) i h = finite bound (eventual i).0 (omega (eventual i).1)
+
+mod _ (a : Run program) (forever : Endless program (entry outer_id) a) where
+  pub at : (i : ℕ) → Valid (fuel a i) (a.state i)
+  at zero = begins _ forever.0
+  at (suc i) = advance (a.step i) (fuel a i) (forever.2 i) (at i)
+
   pub runnable : (i : ℕ) → is_runnable (λ _. false) (a.state i) 0 ≡ true
   runnable i = subst (λ s. is_runnable (λ _. false) s 0 ≡ true) (sym h.2)
-      (awake (fuel i) h.0 h.1 (subst (Valid (fuel i)) h.2 (at i)))
+      (awake (fuel a i) h.0 h.1 (subst (Valid (fuel a i)) h.2 (at i)))
     where
       h : (ts : List Thread) × (w : World) × (a.state i ≡ running ts w)
       h = forever.3 i
 
-  pub eventual : (i : ℕ) → (j : ℕ) × (fuel j < fuel i)
-  eventual i = (suc turn.0, omega (bound, drops (a.step turn.0) (fuel turn.0) moved.0 (at turn.0) moved.1))
-    where
-      turn : (j : ℕ) × (i ≤ j) × (is_runnable (λ _. false) (a.state j) 0 ≡ true →
-          (t : Thread) × (mover (a.step j) ≡ some (0, t)))
-      turn = forever.1.to_threads 0 i
-      moved : (t : Thread) × (mover (a.step turn.0) ≡ some (0, t))
-      moved = turn.2 (runnable turn.0)
-      bound : fuel turn.0 ≤ fuel i
-      bound = subst (λ j. fuel j ≤ fuel i) (omega turn.1) (decreasing i (turn.0 - i))
-
-  pub finite : (bound i : ℕ) → fuel i ≤ bound → ⊥
-  finite zero i h = omega (eventual i).1
-  finite (suc bound) i h = finite bound (eventual i).0 (omega (eventual i).1)
-
 pub ends : (a : Run program) → Endless program (entry outer_id) a → ⊥
-ends a h = finite a h 13 0 omega
+ends a h = finite a h.1 (runnable a h) (λ i t. drops (a.step i) (fuel a i) t (at a h i)) 13 0 omega
 
 pub agreement : Agreement program (entry outer_id)
 agreement = record {

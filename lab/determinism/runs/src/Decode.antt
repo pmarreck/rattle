@@ -1,0 +1,68 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌
+from Execution.Image use flip, twice, main, trap
+from Execution.Reader use Bytes, Read, bind, byte, emit, fail, tag, word
+from native.Bool use eqb, ltb
+from native.List use drop
+from std.Bool use cond
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Offsets from app::flip. Do not synthesize bytes between symbols.
+abbrev pub fetch : ℕ → Bytes
+fetch pc = cond (ltb pc 64) (drop pc flip)
+    (cond (ltb pc 160) (drop (pc - 64) twice)
+     (cond (ltb pc 768) (drop (pc - 160) main) (drop (pc - 768) trap)))
+
+pub data Op : Type 0 where
+  save setup compare commit argument narrow reset restore ret stop : Op
+  reserve spill reload load_arg xor imm jump_lt call : ℕ → Op
+
+abbrev alt : Read Op → Read Op → Read Op
+alt a b xs = elim (a xs) [ none ↦ b xs | some x ↦ some x ]
+
+-- Negative disp8 from RBP. Only aligned accesses are in this subset.
+abbrev disp : (ℕ → Op) → Read Op
+disp make = bind byte (λ b. cond (ltb b 128) fail
+    (cond (eqb (b % 8) 0) (emit (make (256 - b))) fail))
+
+abbrev below_sp : Op → Read Op
+below_sp value = tag 108 (tag 36 (tag 248 (emit value)))
+
+abbrev mov : Read Op
+mov = alt (tag 224 (emit commit))
+    (alt (tag 199 (emit argument)) (alt (tag 69 (disp reload))
+      (alt (tag 125 (disp load_arg)) (tag 109 (tag 0 (emit restore))))))
+
+abbrev lea : Read Op
+lea = alt (below_sp setup)
+    (alt (tag 69 (disp reserve)) (tag 101 (tag 8 (emit reset))))
+
+abbrev wide : Read Op
+wide = alt (tag 137 (alt (below_sp save) (tag 69 (disp spill))))
+    (alt (tag 141 lea) (alt (tag 139 mov)
+     (tag 131 (tag 240 (bind byte (λ n. cond (ltb n 128) (emit (xor n)) fail))))))
+
+-- The displacement is relative to the byte after the instruction.
+-- Reject a backward target before offset zero instead of saturating.
+abbrev relative : ℕ → (ℕ → Op) → Read Op
+relative base make = bind (word 4) (λ d.
+    cond (ltb d 2147483648) (emit (make (base + d)))
+      (cond (ltb (base + d) 4294967296) fail (emit (make (base + d - 4294967296)))))
+
+abbrev instruction : ℕ → Read Op
+instruction pc = alt (tag 72 wide)
+    (alt (tag 73 (tag 59 (tag 199 (emit compare))))
+    (alt (tag 15 (alt (tag 140 (relative (pc + 6) jump_lt))
+                     (tag 182 (tag 192 (emit narrow)))))
+    (alt (tag 191 (bind (word 4) (λ n. emit (imm n))))
+    (alt (tag 232 (relative (pc + 5) call))
+    (alt (tag 195 (emit ret)) (tag 204 (emit stop)))))))
+
+abbrev pub decode : ℕ → Option Op
+decode pc = elim (instruction pc (fetch pc)) [ none ↦ none | some x ↦ some x.0 ]
+
+pub second_call : decode 120 ≡ some (call 0)
+second_call = refl
+
+pub guard : decode 177 ≡ some (jump_lt 768)
+guard = refl

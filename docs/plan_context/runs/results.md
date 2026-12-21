@@ -116,10 +116,10 @@ An incorrect digest stopped compilation with no output.
 | MIR with core and hints | 7,838,187 | `d1fc1e3d963ce8640ec653bfe4919a4a54e348c9c40218a5262e6bed932fd6a6` |
 | Experimental baseline ELF | 145,368 | `8411e5781c1da44ae35ea8046a76736446ab0c2961ab5584467db7c9c2206392` |
 
-The transcription is still trusted. Pinning the input detects drift.
-Proving the correspondence requires checking the decoder and showing
-that omitting unreachable library bodies, statics, system calls and
-startup data preserves the relevant observations.
+At this stage the transcription was trusted. The [subsequent proof](../transport/results.md)
+decodes the application and proves agreement after linking with a
+disjoint library and successfully initialized statics. Extracting the
+bytes from the complete stream remains a separate check.
 
 ## What the executable adds
 

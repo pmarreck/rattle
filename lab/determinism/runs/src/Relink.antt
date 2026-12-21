@@ -1,0 +1,100 @@
+from Execution.Cutoff use Knows, preserve
+from Execution.Fair use fuel, finite
+from Execution.Invariant use next
+from Execution.Policy use Charged
+from Execution.Statics use quiet as clean_memory
+from Execution.X64 use path, observe, agrees
+from RattleMachine.Fairness use Run, IsFair, NeverHalts, mover, is_runnable
+from RattleMachine.Machine use Step, schedules, Deadlocked
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from std.Bool use true, false
+from std.Option use none-ne-some
+from Execution.Cutoff use Quiet, fresh, walk, realize
+from Execution.Policy use Metered
+from RattleDenotation.Platform use Event
+from RattleMachine.Machine use State, Steps, running, halted, Outcome, Starts
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from std.List use List, [], ◌∷◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from Execution.Cutoff use forecast, expected
+from Execution.Fixture use outer_id, flip_id, twice_id, start, twice, leaf, admitted
+from Execution.Link use entry
+from Execution.Serialized use Calls, Disjoint, full, resolves
+from RattleGuarantees.Crates use CrateCode
+from RattleMachine.Thread use new_thread
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node, trigger-bind
+from std.Option use some
+from std.Path use refl, subst, sym, ap, ◌∙◌, ◌≡◌
+
+pub preserved : (core : CrateCode) (sys : Calls) → Disjoint core → (l : ℕ)
+    → forecast (full core sys) l 13 (new_thread (entry outer_id)) ≡ some (expected l)
+unfolding admitted
+preserved core sys ok l =
+    simp (resolves core sys ok outer_id refl start refl,
+          resolves core sys ok twice_id refl twice refl,
+          resolves core sys ok flip_id refl leaf refl,
+          pure-bind, trigger-bind, root-bind, root-node) grind_qf
+
+-- A successful launch can have nonempty static memory. The program
+-- touches none of it. No preexisting thread-local cleanup is pending.
+mod _ (core : CrateCode) (sys : Calls) (ok : Disjoint core) (mem : Memory) where
+  abbrev pub first : State
+  first = running [ new_thread (entry outer_id) ] (fresh mem)
+
+  pub launches : (place : Placement (full core sys).declarations.target)
+      → initial_memory (full core sys) place ≡ done mem
+      → Starts (full core sys) (entry outer_id) first
+  launches place h = (place, rw h refl)
+
+  pub witness : (l : ℕ) → (p : Steps (full core sys) first (halted (expected l) [])) × Metered l p
+  witness l = realize (full core sys) mem l 13 _ _ (preserved core sys ok l)
+
+  pub result : (l : ℕ) (o : Outcome) (events : List Event)
+      (p : Steps (full core sys) first (halted o events))
+      → Quiet mem → Metered l p → (o ≡ expected l) × (events ≡ [])
+  result l o events p quiet charged = (walk (full core sys) mem quiet l 13 p charged
+      (new_thread (entry outer_id), refl, refl, preserved core sys ok l)).1
+
+  mod _ (place : Placement (full core sys).declarations.target)
+      (init : initial_memory (full core sys) place ≡ done mem) (l : ℕ) where
+    pub matched : (o : Outcome) (xs : List Event) (p : Steps (full core sys) first (halted o xs))
+        → Metered l p → (observe (path l) ≡ some o) × (xs ≡ [])
+    matched o xs p h =
+        let r = result l o xs p (clean_memory (full core sys) place mem init) h
+        in (agrees l ∙ ap some (sym r.0), r.1)
+
+    pub unlocked : (b : State) (p : Steps (full core sys) first b)
+        → Metered l p → Deadlocked b → ⊥
+    unlocked (halted _ _) _ _ bad = bad
+    unlocked (running ts w) p h bad =
+        let g = (walk (full core sys) mem (clean_memory (full core sys) place mem init) l 13 p h
+          (new_thread (entry outer_id), refl, refl, preserved core sys ok l)).1
+        in grind_qf (g.1, g.2, bad 0 g.0)
+
+    pub decreases : {a b : State} (s : Step (full core sys) a b) (n : ℕ) (t : Thread)
+        → Knows (full core sys) mem l n a → mover s ≡ some (0, t) → next s n < n
+    decreases (schedules _ _ _ _ _ _ _) zero _ g _ = absurd (none-ne-some _ g.3)
+    decreases (schedules _ _ _ _ _ _ _) (suc _) _ _ _ = omega
+    decreases _ _ _ _ bad = absurd (none-ne-some _ bad)
+
+    pub awake : (ts : List Thread) (w : World) (n : ℕ)
+        → Knows (full core sys) mem l n (running ts w)
+        → is_runnable (λ _. false) (running ts w) 0 ≡ true
+    awake ts w n g = rw (g.1, g.2) grind_qf
+
+    pub terminates : (a : Run (full core sys)) → a.state 0 ≡ first
+        → ((i : ℕ) → Charged l (a.step i)) → IsFair (λ _. false) a → NeverHalts a → ⊥
+    terminates a start_at charged fair never =
+        finite a fair ready (λ i t. decreases (a.step i) (fuel a i) t (at i)) 13 0 omega
+      where
+        at : (i : ℕ) → Knows (full core sys) mem l (fuel a i) (a.state i)
+        at zero = rw start_at (new_thread (entry outer_id), refl, refl, preserved core sys ok l)
+        at (suc i) = preserve (full core sys) mem (clean_memory (full core sys) place mem init) l (fuel a i)
+            (a.step i) (charged i) (at i)
+        ready : (i : ℕ) → is_runnable (λ _. false) (a.state i) 0 ≡ true
+        ready i = subst (λ s. is_runnable (λ _. false) s 0 ≡ true) (sym (never i).2)
+          (awake (never i).0 (never i).1 (fuel a i)
+             (subst (Knows (full core sys) mem l (fuel a i)) (never i).2 (at i)))

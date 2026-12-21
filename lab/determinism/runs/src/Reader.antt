@@ -1,0 +1,60 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌
+from native.Bool use eqb, ltb
+from native.List use take, drop, length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Read : Type 0 → Type 0
+Read A = Bytes → Option (A × Bytes)
+
+abbrev pub emit : {A : Type 0} → A → Read A
+emit a xs = some (a, xs)
+
+abbrev pub bind : {A B : Type 0} → Read A → (A → Read B) → Read B
+bind p k xs = elim (p xs) [ none ↦ none | some pair ↦ k pair.0 pair.1 ]
+
+abbrev pub fail : {A : Type 0} → Read A
+fail _ = none
+
+abbrev pub byte : Read ℕ
+byte [] = none
+byte (x ∷ xs) = cond (ltb x 256) (some (x, xs)) none
+
+abbrev pub tag : {A : Type 0} → ℕ → Read A → Read A
+tag n p = bind byte (λ x. cond (eqb n x) p fail)
+
+-- This fixture needs only the one-byte form of compact numbers.
+abbrev pub small : Read ℕ
+small = bind byte (λ n. cond (ltb n 255) (emit n) fail)
+
+abbrev pub word : ℕ → Read ℕ
+word zero = emit 0
+word (suc n) = bind byte (λ b. bind (word n) (λ rest. emit (b + 256 * rest)))
+
+abbrev pub many : {A : Type 0} → ℕ → Read A → Read (List A)
+many zero _ = emit []
+many (suc n) p = bind p (λ x. bind (many n p) (λ xs. emit (x ∷ xs)))
+
+abbrev pub whole : {A : Type 0} → Read A → Bytes → Option A
+whole p xs = elim (p xs) [
+  | none ↦ none
+  | some pair ↦ cond (eqb (length pair.1) 0) (some pair.0) none
+]
+
+-- A sub-reader gets exactly the declared number of bytes.
+abbrev pub sized : {A : Type 0} → Read A → Read A
+sized p = bind (word 4) (λ n xs.
+    cond (ltb (length xs) n) none
+      (elim (whole p (take n xs)) [ none ↦ none | some x ↦ some (x, drop n xs) ]))
+
+abbrev packed : {A : Type 0} → Read A → ℕ → Read (List A)
+packed _ zero = emit []
+packed _ (suc zero) = fail
+packed p (suc (suc n)) = sized (many (suc n) p)
+
+abbrev pub items : {A : Type 0} → Read A → Read (List A)
+items p = bind small (packed p)

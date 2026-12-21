@@ -1,3 +1,4 @@
+from RattleDenotation.Program use Program
 from Execution.Fixture use program, outer_id
 from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌<◌
 from Execution.Calls use demand, drive
@@ -30,7 +31,7 @@ abbrev Short : ℕ → Thread → Type 0
 Short limit (at_node (op (inl (reserve for_frame)) _) ks) = limit < demand ks
 Short _ _ = Unit
 
-abbrev pub Charged : ℕ → {a b : State} → Step program a b → Type 0
+abbrev pub Charged : ℕ → {image : Program} {a b : State} → Step image a b → Type 0
 Charged limit (schedules _ _ _ _ _ _ (moves (reserves for_frame _ ks))) = demand ks ≤ limit
 Charged limit (schedules _ _ _ _ _ _ (exhausts t _)) = Short limit t
 Charged _ _ = Unit
@@ -57,7 +58,7 @@ sound limit (schedules ts w i t found _ (exhausts _ reason)) n bound g ok =
     absurd (fits n t (selected n ts w i t found g) limit bound _ reason ok)
 sound _ _ _ _ _ _ = tt
 
-abbrev pub Metered : ℕ → {a b : State} → Steps program a b → Type 0
+abbrev pub Metered : ℕ → {image : Program} {a b : State} → Steps image a b → Type 0
 Metered _ (no_steps _) = Unit
 Metered limit (first_step step rest) = Charged limit step × Metered limit rest
 

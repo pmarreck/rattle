@@ -1,0 +1,123 @@
+from Prim.Native.String use String
+from Execution.Link use Linked
+from RattleDenotation.Platform use SystemCall
+from Prim.Native.Nat use ℕ
+from Execution.Fixture use app, outer_id, program, graph, linked, admitted, units
+from Execution.Reader use Bytes, Read, bind, emit, fail, items, many, sized, small, tag, whole, word
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link, with_id
+from RattleLanguage.Syntax use
+    Function, Body, Statement, Operand, Ty, non_null, raw_pointer, u32, u8, unit, usize,
+    binary, bit_xor, assign, call, function, constant, copy, return, skip, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from native.Bool use eqb
+from std.Bool use cond, true, false, Bool
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some, none-ne-some
+from std.Path use refl, sym, ◌≡◌, ◌∙◌
+
+-- Only the encodings present in the application. Unknown forms fail.
+abbrev ty : Read Ty
+ty = bind small (λ t.
+    cond (eqb t 0) (emit unit)
+    (cond (eqb t 2) (emit usize)
+    (cond (eqb t 4) (emit raw_pointer)
+    (cond (eqb t 5) (emit non_null)
+    (cond (eqb t 6) (bind small (λ i.
+      cond (eqb i 0) (emit (Ty.int u8)) (cond (eqb i 2) (emit (Ty.int u32)) fail))) fail)))))
+
+abbrev arg : Read Operand
+arg = bind small (λ t.
+    cond (eqb t 0) (bind small (λ i. emit (copy i)))
+    (cond (eqb t 1) (bind ty (λ a. bind (word 8) (λ v. emit (constant a v)))) fail))
+
+abbrev assignment : Read Statement
+assignment = bind small (λ i. tag 2 (tag 12 (bind ty (λ t.
+    bind arg (λ a. bind arg (λ b. emit (assign i (binary bit_xor t a b))))))))
+
+abbrev invoke : Read Statement
+invoke = bind small (λ i. tag 0 (bind (word 8) (λ id.
+    tag 0 (bind (items arg) (λ args. emit (call i (function id []) args))))))
+
+abbrev stmt : Read Statement
+stmt = bind small (λ t.
+    cond (eqb t 0) assignment (cond (eqb t 4) invoke
+      (cond (eqb t 13) (bind arg (λ x. emit (return x))) fail)))
+
+abbrev body : List Statement → Body
+body [] = skip
+body (x ∷ xs) = x ⨾ body xs
+
+abbrev routine : Read Function
+routine = tag 0 (tag 0 (bind (items ty) (λ args. bind ty (λ result.
+    bind (items ty) (λ vars. tag 0 (bind (items stmt) (λ code. emit (record {
+      generics = record { parameter_count = 0; terms = [] };
+      parameters = args; result = result; variables = vars; body = body code;
+    }))))))))
+
+-- Debug names do not contribute to function_entry in codegen.
+abbrev named : Read (ℕ × Function)
+named = bind (word 8) (λ id. bind small (λ n. bind (many n small) (λ _.
+    bind (sized routine) (λ f. emit (id, f)))))
+
+abbrev crate : Read CrateCode
+crate = bind small (λ n. bind (many n named) (λ fs. tag 0 (emit (record {
+    functions = fs; types = []; impls = []; statics = []; thread_locals = [];
+}))))
+
+abbrev metadata : Read (ℕ × ℕ)
+metadata = bind (word 4) (λ depth. bind (word 8) (λ main. tag 2 (emit (depth, main))))
+
+-- The test driver checks these bytes before handing the same file to codegen.
+abbrev pub header : Bytes
+header = [ 128, 0, 0, 0, 25, 181, 254, 53, 104, 7, 114, 179, 2 ]
+abbrev pub application : Bytes
+application = [ 3, 15, 90, 34, 170, 185, 115, 110, 32, 9, 97, 112, 112, 58, 58, 102, 108, 105, 112, 55, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 6, 0, 6, 0, 10, 11, 0, 0, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 22, 0, 0, 0, 0, 1, 2, 12, 6, 0, 0, 0, 1, 6, 0, 1, 0, 0, 0, 0, 0, 0, 0, 13, 0, 1, 184, 45, 29, 250, 181, 101, 198, 176, 10, 97, 112, 112, 58, 58, 116, 119, 105, 99, 101, 76, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 6, 0, 6, 0, 11, 13, 0, 0, 0, 6, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 4, 41, 0, 0, 0, 4, 2, 0, 15, 90, 34, 170, 185, 115, 110, 32, 0, 2, 2, 0, 0, 0, 0, 0, 4, 1, 0, 15, 90, 34, 170, 185, 115, 110, 32, 0, 2, 2, 0, 0, 0, 0, 2, 13, 0, 1, 25, 181, 254, 53, 104, 7, 114, 179, 9, 97, 112, 112, 58, 58, 109, 97, 105, 110, 58, 0, 0, 0, 0, 0, 0, 6, 0, 10, 11, 0, 0, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 31, 0, 0, 0, 4, 0, 0, 184, 45, 29, 250, 181, 101, 198, 176, 0, 2, 11, 0, 0, 0, 1, 6, 0, 42, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0 ]
+
+pub parsed : whole crate application ≡ some app
+parsed = refl
+
+pub limits : whole metadata header ≡ some (128, outer_id)
+limits = refl
+
+abbrev pub decode : Bytes → Bytes → Option (ℕ × Program)
+decode h a = elim (whole metadata h) [
+  | none ↦ none
+  | some m ↦ elim (whole crate a) [
+    | none ↦ none
+    | some c ↦ some (m.1, link x86_64 (record { max_type_depth = m.0 }) (λ _. none) [ c ])
+  ]
+]
+
+pub reconstruct : decode header application ≡ some (outer_id, program)
+reconstruct = refl
+
+-- If the earlier crate does not define this ID, lookup reaches the app.
+pub skip_core : (xs ys : List (ℕ × Function)) (i : ℕ) → with_id xs i ≡ none
+    → with_id (xs ++ ys) i ≡ with_id ys i
+skip_core [] _ _ _ = refl
+skip_core (x ∷ xs) ys i absent = decide (eqb x.0 i) refl (skip_core xs ys i)
+  where
+    decide : (b : Bool) → eqb x.0 i ≡ b →
+        (with_id xs i ≡ none → with_id (xs ++ ys) i ≡ with_id ys i)
+        → with_id ((x ∷ xs) ++ ys) i ≡ with_id ys i
+    decide true e _ = absurd (none-ne-some _ (sym (rw e at absent)))
+    decide false e rest = rw e (rest (rw e at absent))
+
+abbrev pub Disjoint : CrateCode → Type 0
+Disjoint core = (i : ℕ) → graph.marked i ≡ true → with_id core.functions i ≡ none
+
+abbrev pub Calls : Type 0
+Calls = String → Option SystemCall
+
+abbrev pub full : CrateCode → Calls → Program
+full core sys = link x86_64 (record { max_type_depth = 128 }) sys [ core, app ]
+
+pub same : (core : CrateCode) (sys : Calls) → Disjoint core → (i : ℕ)
+    → graph.marked i ≡ true → (full core sys).functions i ≡ program.functions i
+same core sys ok i marked = skip_core core.functions app.functions i (ok i marked)
+
+pub resolves : (core : CrateCode) (sys : Calls) → Disjoint core
+    → Linked units outer_id admitted (full core sys)
+unfolding admitted
+resolves core sys ok i marked f h = same core sys ok i marked ∙ linked i marked f h

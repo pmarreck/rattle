@@ -26,6 +26,8 @@ let
     "lab/determinism/runs/src/Budget.antt" = [ "runs" ];
     "lab/determinism/runs/src/Image.antt" = [ "corpus" "runs" ];
     "lab/determinism/runs/src/Fixture.antt" = [ "corpus" "runs" ];
+    "lab/determinism/runs/src/Serialized.antt" = [ "corpus" "runs" ];
+    "lab/determinism/mir/extract.lua" = [ "corpus" ];
     "rattle/logic/guarantees/src/Crates.antt" = compiler ++ [ "runs" ];
     "lab/determinism/runs/src/Policy.antt" = [ "runs" ];
     "lab/determinism/mir/stack" = [ "corpus" ];

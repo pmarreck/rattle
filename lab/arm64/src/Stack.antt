@@ -53,6 +53,12 @@ decode w =
 abbrev pub Frames : Type 0
 Frames = List (Option ℕ × Option ℕ)
 
+-- Ghost trace, newest first. Entry records the destination word and the
+-- stack depth on arrival. RET records depth after the callee has unwound.
+pub data Mark : Type 0 where
+  enter : ℕ → ℕ → Mark
+  leave : ℕ → Mark
+
 pub record State : Type 0 where
   pub pc : ℕ
   pub x0 : ℕ
@@ -63,11 +69,12 @@ pub record State : Type 0 where
   pub peak : ℕ
   pub x10 : ℕ
   pub inputs : List ℕ
+  pub history : List Mark
 
 abbrev pub start : ℕ → State
 start budget = record {
   pc = 0; x0 = budget; lo = false; fp = none; lr = none;
-  frames = []; peak = 0; x10 = 0; inputs = []
+  frames = []; peak = 0; x10 = 0; inputs = []; history = [ enter 0 0 ]
 }
 
 abbrev depth : State → ℕ
@@ -91,9 +98,11 @@ step save s next =
                         peak = cond (ltb s.peak d) d s.peak })
 step set_fp s next = next (record s { pc = suc s.pc; fp = some (depth s) })
 step (imm n) s next = next (record s { pc = suc s.pc; x0 = n })
-step (jump_link n) s next = next (record s { pc = s.pc + n; lr = some (suc s.pc) })
+step (jump_link n) s next =
+    next (record s { pc = s.pc + n; lr = some (suc s.pc);
+                     history = enter (s.pc + n) (depth s) ∷ s.history })
 step restore s next = pop s.frames s next
-step ret s next = branch s.lr s next
+step ret s next = branch s.lr (record s { history = leave (depth s) ∷ s.history }) next
 step sample s next = next (record s { pc = suc s.pc; x10 = depth s })
 step toggle s next =
     next (record s { pc = suc s.pc; x0 = Nat.bit_xor (s.x0 % 4294967296) 1;
@@ -107,10 +116,13 @@ run (suc fuel) s = step (decode (get_or words s.pc 0)) s (run fuel)
 -- External RET leaves the PC at the returning instruction for inspection.
 -- Inputs to EOR are recorded in reverse chronological order.
 abbrev pub accepted : State
-accepted = record (start 42) { pc = 7; peak = 32; x10 = 32; inputs = [ 43, 42 ] }
+accepted = record (start 42) {
+  pc = 7; peak = 32; x10 = 32; inputs = [ 43, 42 ];
+  history = [ leave 0, leave 16, leave 32, enter 16 32, leave 32, enter 16 32, enter 10 16, enter 0 0 ]
+}
 
 abbrev pub refused : State
-refused = record (start 256) { pc = 9; lo = true }
+refused = record (start 256) { pc = 9; lo = true; history = [ leave 0, enter 0 0 ] }
 
 pub at_limit : run 20 (start 32) ≡ some accepted
 at_limit = refl

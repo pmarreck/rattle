@@ -82,10 +82,11 @@ case "$1" in
       linked compare "$prefix"xor_neon xor.bin 10 33 32 && ./compare || exit 1
     "${cc[@]}" overlap.c "xor-$1.o" -o overlap &&
       linked overlap "$prefix"xor_neon xor.bin 10 33 32 && ./overlap || exit 1
-    # Change CMP's threshold to 31, then redirect the second BL to RET.
+    # Lower the guard, change 42 to 43, then redirect the second BL to RET.
     llvm-mc -triple="$triple" -filetype=obj probe.s -o probe.o || exit 1
     "${cc[@]}" budget.c probe.o "shared-$1.o" -o budget &&
       linked budget "$prefix"scalar_entry shared.bin 1 128 124 &&
+      linked budget "$prefix"scalar_entry shared.bin 16 64 96 &&
       linked budget "$prefix"scalar_entry shared.bin 52 3 5 && ./budget || exit 1
     ;;
   cross) echo "Assembly and proof only. Native execution requires ARM64." ;;
@@ -113,3 +114,13 @@ refuse '/^xor a b = /s/Nat.bit_xor/Nat.bit_or/' written src/Machine.antt || exit
 # Same guard and call changes as in the linked copies.
 refuse '/^words = /s/4043341855/4043340831/' one_short src/Stack.antt || exit 1
 refuse '/^words = /s/2483027971/2483027973/' at_limit src/Stack.antt || exit 1
+# Change MOV W0,#42 to MOV W0,#43 as in the linked copy.
+refuse '/^words = /s/1384121664/1384121696/' at_limit src/Stack.antt || exit 1
+# Misplace flip, give it a nonzero frame, misalign the thresholds or
+# report a wrong return value. Each breaks a distinct part of the bridge.
+refuse '/eqb id flip_id/s/(16, 0)/(17, 0)/' calls src/Bridge.antt || exit 1
+refuse '/eqb id flip_id/s/(16, 0)/(16, 16)/' calls src/Bridge.antt || exit 1
+refuse '/^allowance m = /s/plan.native/31/' aligned src/Bridge.antt || exit 1
+refuse '/^observe w = /s/pos w/pos 43/' linked src/Bridge.antt || exit 1
+# Raw byte budgets are not interchangeable between the two layouts.
+refuse '/X64.observe (X64.path m)/s/X64.path m/X64.path (allowance m)/' both src/Bridge.antt || exit 1

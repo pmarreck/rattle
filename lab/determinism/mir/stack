@@ -59,15 +59,31 @@ fixture:
 main:
 .incbin "section", 160, 58
 .org 768
+.if inspect
+    # Only the extra write-depth probes replace INT3. All three
+    # functions remain identical. The original trap is tested separately.
+    cmpq $12345, -peak(%r12)
+    je broken
+    lea -peak(%r12), %rax
+    cmp %rbp, %rax
+    jne broken
+    mov $102, %edi
+    jmp untouched
+.else
 .incbin "section", 768, 3
+.endif
 
 .global _start
 _start:
     mov %rsp, %r12
     mov %rsp, %r15
     sub $budget, %r15
-    mov $12345, %ebp
-    movq $12345, -328(%rsp)
+    mov $41, %ecx
+    lea -328(%rsp), %rdi
+    mov $12345, %eax
+    rep stosq
+    # Use a different sentinel for the incoming BP.
+    mov $12346, %ebp
 .if preflight
     mov %r12, %rax
     sub %r15, %rax
@@ -78,13 +94,24 @@ _start:
     mov %rax, %rdi
     cmp %r12, %rsp
     jne broken
-    cmp $12345, %rbp
+    cmp $12346, %rbp
     jne broken
-    cmpq $12345, -328(%rsp)
+    cmpq $42, -256(%rsp)
     jne broken
-    jmp exit
+    jmp untouched
 reject:
     mov $100, %edi
+untouched:
+    # Check every aligned cell beyond the last predicted write.
+    mov $328, %ecx
+check_cell:
+    mov %r12, %rax
+    sub %rcx, %rax
+    cmpq $12345, (%rax)
+    jne broken
+    sub $8, %ecx
+    cmp $peak, %ecx
+    ja check_cell
     jmp exit
 broken:
     mov $101, %edi
@@ -95,8 +122,9 @@ exit:
 ASM
 ulimit -c 0
 test_budget() {
-  local budget=$1 preflight=$2 expected=$3 status=0
-  as --64 --defsym "budget=$budget" --defsym "preflight=$preflight" -o probe.o probe.s
+  local budget=$1 preflight=$2 expected=$3 peak=$4 inspect=${5:-0} status=0
+  as --64 --defsym "budget=$budget" --defsym "preflight=$preflight" \
+    --defsym "peak=$peak" --defsym "inspect=$inspect" -o probe.o probe.s
   ld -m elf_x86_64 -z noexecstack -o probe probe.o
   { ./probe || status=$?; } 2>diagnostic
   [[ $status == "$expected" ]] || {
@@ -106,11 +134,12 @@ test_budget() {
   }
 }
 for budget in 0 95 96 207 208 319; do
-  test_budget "$budget" 0 133  # INT3 in the compiler's overflow handler
-  test_budget "$budget" 1 100
+  test_budget "$budget" 0 133 0  # INT3 in the compiler's overflow handler
+  test_budget "$budget" 1 100 0
+  test_budget "$budget" 0 102 "$((budget < 96 ? 16 : budget < 208 ? 112 : 224))" 1
 done
 for budget in 320 321 1024; do
-  test_budget "$budget" 0 42
-  test_budget "$budget" 1 42
+  test_budget "$budget" 0 42 256
+  test_budget "$budget" 1 42 256
 done
-echo 'All three linked functions and overflow handler match. Peak reservation 320 bytes. Both mutations detected. 18 native probes passed.'
+echo 'All three linked functions and overflow handler match. Peak reservation 320 bytes. Deepest write 256. Both mutations detected. 18 native probes and 6 instrumented failure probes passed.'

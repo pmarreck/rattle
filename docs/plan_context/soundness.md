@@ -128,9 +128,9 @@ A reservation must succeed exactly when the live frames fit. Every fair
 execution returns 42 with at least 320 bytes and reports stack overflow
 with less. We also prove that each predicted outcome is reachable.
 
-The [amd64 probes](runs/results.md#what-the-executable-adds) measure the
-guard boundary in code emitted by the experimental compiler. The
-[ARM routine](arm64/stack.md) checks its own 32-byte requirement before
-any write. The caller must justify the budget. A complete compiler proof
-still needs the exact backend input, a certified frame layout, the
-entry contract and a proof that the linked instructions implement it.
+The [paired proof](transport/results.md) checks the serialized application,
+metered behavior with successfully initialized statics, and the decoded
+amd64 and [ARM64](arm64/bridge.md) routines. The caller must justify
+the budget. A complete compiler proof still needs a verified reader for
+the entire input, a general frame layout argument, an entry contract and
+a proof against the full machine semantics.

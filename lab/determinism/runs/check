@@ -49,3 +49,19 @@ refuse Policy '/^Short limit /s/limit < demand ks/limit ≤ demand ks/' fits
 refuse Cutoff '/^expected l = /s/leb 320/leb 319/' cutoff
 # Both inputs are well typed. Reading slot 0 again must break the answer.
 refuse Fixture '/^  body = call 2 /s/copy 2/copy 0/' example
+# Well-formed but wrong serialized constant, truncated statement list,
+# different entry ID and a missing application crate.
+refuse Serialized '/^application = /s/6, 0, 42,/6, 0, 43,/' parsed
+refuse Serialized '/^application = /s/4, 41, 0, 0, 0/4, 40, 0, 0, 0/' parsed
+refuse Serialized '/^header = /s/25, 181/26, 181/' limits
+refuse Serialized '/^full core sys = /s/\[ core, app \]/[ core ]/' same
+# Perturb the decoded call, guard comparison, XOR semantics and store
+# address. Checking only the final value misses a repeated XOR.
+refuse Decode '/^    (alt (tag 232 /s/pc + 5/pc + 6/' second_call
+refuse X64 '/^execute compare /s/some s.ax/some s.bp/' decoded
+refuse X64 '/^execute (xor n) /s/Nat.bit_xor/Nat.bit_or/' decoded
+refuse X64 '/^execute (spill n) /s/s.bp + n/s.bp + 8 + n/' decoded
+# Dropping loaded memory fails the launch relation. Treating all
+# launches as zero-budget cannot satisfy the linked prediction.
+refuse Cutoff '/^fresh mem = /s/memory = mem/memory = []/' launches
+refuse Relink '/^    → forecast /s/expected l/expected 0/' preserved

@@ -29,7 +29,7 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
-| `./dev runs` | [Whole-program agreement, stack accounting and 14 controls](plan_context/runs/results.md) |
+| `./dev runs` | [Serialized MIR, decoded amd64 execution and 24 controls](plan_context/transport/results.md) |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
@@ -87,7 +87,9 @@ Use `./dev mir` to test an edit to the rule or the fixtures, or
 This tool uses the reference compiler. The release snapshot remains intact.
 The standalone `answer.rt` case also checks the linked main, stack guard,
 trap and exit sequence, then rejects a changed conditional branch.
-The [nested-call case](plan_context/runs/results.md#what-the-executable-adds) checks all three linked application functions and runs 18 controlled stack probes.
+The [nested-call case](plan_context/transport/results.md) checks the serialized
+application and all three linked functions. It runs 18 stack probes and
+six more that inspect writes on failure.
 
 ## Bootstrapping
 

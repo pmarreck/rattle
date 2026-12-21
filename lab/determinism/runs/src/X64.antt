@@ -1,0 +1,168 @@
+from Execution.Capacity use events, capacity, short, exact
+from Execution.Cutoff use expected
+from Deterministic.Scalar use byte
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use stack_overflow
+from RattleMachine.Machine use Outcome, aborted, returned
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from Execution.Capacity use Trace, push, pop
+from Execution.Decode use
+    Op, argument, call, commit, compare, decode, imm, jump_lt, load_arg, narrow,
+    reload, reserve, reset, restore, ret, save, setup, spill, stop, xor
+from Execution.Fixture use outer_id, flip_id, twice_id
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ap, ◌∙◌, refl, ◌≡◌
+
+-- Addresses are depths below the caller's incoming SP. Every stack
+-- access in this encoding is an aligned eight-byte cell. The initial
+-- caller BP is represented by 0 and the external return link by 9999.
+abbrev Cells : Type 0
+Cells = List (ℕ × ℕ)
+
+pub record Cpu : Type 0 where
+  pub pc : ℕ
+  pub sp : ℕ
+  pub bp : ℕ
+  pub ax : ℕ
+  pub di : ℕ
+  pub compared : Option ℕ
+  pub mem : Cells
+  pub peak : ℕ
+  pub written : ℕ
+  pub history : Trace
+
+abbrev pub entry : Cpu
+entry = record {
+  pc = 160; sp = 8; bp = 0; ax = 0; di = 0; compared = none;
+  mem = [ (8, 9999) ]; peak = 8; written = 8; history = [ push outer_id ]
+}
+
+-- Retain the comparison as a decision on the supplied budget. The
+-- subtraction of R15 from the initial SP and all addresses are assumed
+-- nonwrapping in the positive signed range. JL then tests depth > limit.
+pub data Path : Type 0 where
+  unknown : Path
+  done : (value reserved touched : ℕ) → Trace → Path
+  trap : (reserved touched : ℕ) → Trace → Path
+  guard : (needed : ℕ) → (funded short : Path) → Path
+
+abbrev pub choose : ℕ → Path → Path
+choose l (guard n yes_path no_path) = cond (leb n l) (choose l yes_path) (choose l no_path)
+choose _ x = x
+
+abbrev load : Cells → ℕ → (ℕ → Path) → Path
+load [] _ _ = unknown
+load ((at, v) ∷ xs) d k = cond (eqb at d) (k v) (load xs d k)
+
+abbrev larger : ℕ → ℕ → ℕ
+larger a b = cond (ltb a b) b a
+
+abbrev write : Cpu → ℕ → ℕ → Cpu
+write s d v = record s { mem = (d, v) ∷ s.mem; written = larger d s.written }
+
+abbrev move : Cpu → ℕ → Cpu
+move s width = record s { pc = s.pc + width }
+
+abbrev enter : Cpu → ℕ → ℕ → (Cpu → Path) → Path
+enter s dest id k =
+    let d = s.sp + 8
+    in k (record (write s d (s.pc + 5)) {
+      pc = dest; sp = d; peak = larger s.peak d; history = s.history ++ [ push id ]
+    })
+
+abbrev execute : Op → Cpu → (Cpu → Path) → Path
+execute save s k = k (write (move s 5) (s.sp + 8) s.bp)
+execute setup s k = k (record (move s 5) { bp = s.sp + 8 })
+execute (reserve n) s k = k (record (move s 4) { ax = s.bp + n })
+execute compare s k = k (record (move s 3) { compared = some s.ax })
+execute (jump_lt dest) s k = elim s.compared [
+  | none ↦ unknown
+  | some d ↦ guard d (k (move s 6)) (k (record s { pc = dest }))
+]
+execute commit s k = k (record (move s 3) { sp = s.ax; peak = larger s.peak s.ax })
+execute argument s k = k (record (move s 3) { ax = s.di })
+execute narrow s k = k (record (move s 3) { ax = s.ax % 256 })
+execute (imm n) s k = k (record (move s 5) { di = n })
+execute (spill n) s k = k (write (move s 4) (s.bp + n) s.ax)
+execute (reload n) s k = load s.mem (s.bp + n) (λ v. k (record (move s 4) { ax = v }))
+execute (load_arg n) s k = load s.mem (s.bp + n) (λ v. k (record (move s 4) { di = v }))
+execute (xor n) s k = k (record (move s 4) { ax = Nat.bit_xor s.ax n; compared = none })
+execute (call dest) s k = cond (eqb dest 0) (enter s dest flip_id k)
+    (cond (eqb dest 64) (enter s dest twice_id k) unknown)
+execute reset s k = cond (leb 8 s.bp) (k (record (move s 4) { sp = s.bp - 8 })) unknown
+execute restore s k = load s.mem s.bp (λ v. k (record (move s 4) { bp = v }))
+execute ret s k = load s.mem s.sp (λ dest.
+    let log = s.history ++ [ pop ]
+    in cond (eqb dest 9999)
+        (cond (eqb s.bp 0 && eqb s.sp 8) (done s.ax s.peak s.written log) unknown)
+        (cond (leb 8 s.sp) (k (record s { pc = dest; sp = s.sp - 8; history = log })) unknown))
+execute stop s _ = trap s.peak s.written s.history
+
+abbrev pub run : ℕ → Cpu → Path
+run zero _ = unknown
+run (suc fuel) s = elim (decode s.pc) [
+  | none ↦ unknown
+  | some op ↦ execute op s (run fuel)
+]
+
+abbrev pub passed : Path
+passed = done 42 320 256
+    [ push outer_id, push twice_id, push flip_id, pop, push flip_id, pop, pop, pop ]
+
+abbrev pub first : Path
+first = trap 8 16 [ push outer_id ]
+abbrev pub second : Path
+second = trap 104 112 [ push outer_id, push twice_id ]
+abbrev pub third : Path
+third = trap 216 224 [ push outer_id, push twice_id, push flip_id ]
+
+pub decoded : run 67 entry ≡ guard 96 (guard 208
+    (guard 320 (guard 320 passed
+        (trap 320 256 [ push outer_id, push twice_id, push flip_id, pop, push flip_id ]))
+      third) second) first
+decoded = refl
+
+pub needs_last_return : choose 320 (run 66 entry) ≡ unknown
+needs_last_return = refl
+
+abbrev pub path : ℕ → Path
+path l = choose l (run 67 entry)
+
+pub exact_path : (l : ℕ) → path l ≡ cond (leb 96 l)
+    (cond (leb 208 l) (cond (leb 320 l) passed third) second) first
+exact_path l = ap (choose l) decoded ∙ grind_qf
+
+abbrev pub observe : Path → Option Outcome
+observe (done v _ _ _) = some (returned (byte (pos v)))
+observe (trap _ _ _) = some (aborted stack_overflow)
+observe _ = none
+
+pub agrees : (l : ℕ) → observe (path l) ≡ some (expected l)
+agrees l = rw (exact_path l) grind_qf
+
+-- Every successful return restored the sentinel BP and external
+-- return address at the incoming SP. The greatest write was only 256.
+pub success : (l : ℕ) → 320 ≤ l → path l ≡ done 42 320 256 events
+success l h = rw (exact_path l) grind_qf
+
+pub failure : (l : ℕ) (id needed : ℕ) → capacity l ≡ short id needed →
+    path l ≡ cond (eqb id outer_id) first (cond (eqb id twice_id) second third)
+failure l id needed h = rw (exact_path l) (grind_qf (exact l, h))
+
+-- These facts are about stack writes, including the stores that
+-- precede the first guard. A logical shortfall still needs real backing.
+abbrev pub writes : Path → ℕ
+writes (trap _ n _) = n
+writes (done _ _ n _) = n
+writes _ = 0
+
+pub backing : (l : ℕ) → writes (path l) ≡
+    cond (leb 96 l) (cond (leb 208 l) (cond (leb 320 l) 256 224) 112) 16
+backing l = rw (exact_path l) grind_qf
+
+pub one_short : writes (path 15) ≡ 16
+one_short = rw (backing 15) refl
