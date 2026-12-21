@@ -1,0 +1,281 @@
+from Deterministic.Admission use BodyOK, Check, Edge, FunctionOK
+from Deterministic.Closure use Admitted, Child, Graph, Units, matches
+from Deterministic.Witness use shared
+from Rules.Stmt use
+    CallTree, body_ct, ct_bind, ct_call, ct_fault, ct_option, ct_pure,
+    finish_ct, fn_ct, stmt_ct
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, exiting, normally, returning
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, FunctionRef, Statement, Ty,
+    assign, block, call, cond, exit, function, return, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from Prim.Native.Nat use ℕ, zero, suc, max, ◌+◌, ◌≤◌, ◌<◌
+from std.Bool use Bool, true, false, cond as bcond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Compile-time static call-DAG stack bound for ANY admitted program and
+-- ANY target frame-cost table (amd64 bytes, ARM64 16-byte frames, or MIR units).
+abbrev mutual
+  pub stmt_stack : (FunctionId → ℕ) → Statement → ℕ
+  stmt_stack child (call _ (function id []) _) = child id
+  stmt_stack child (cond _ on_true on_false) = max (body_stack child on_true) (body_stack child on_false)
+  stmt_stack child (block b) = body_stack child b
+  stmt_stack _ _ = 0
+
+  pub body_stack : (FunctionId → ℕ) → Body → ℕ
+  body_stack _ skip = 0
+  body_stack child (first ⨾ rest) = max (stmt_stack child first) (body_stack child rest)
+
+-- Static worst-case peak over the entire acyclic call graph.
+abbrev pub dag_stack : (units : Units) (g : Graph) (cost : FunctionId → ℕ) → ℕ → FunctionId → ℕ
+dag_stack _ _ _ zero _ = 0
+dag_stack units g cost (suc fuel) id =
+    bcond (g.marked id)
+      (elim (matches id units) [
+        | f ∷ [] ↦ cost id + body_stack (dag_stack units g cost fuel) f.body
+        | _ ↦ 0
+      ]) 0
+
+-- Dynamic execution of a finite choice-free CallTree against a callee semantics
+-- tracking both exact returned value AND exact dynamic high-water stack peak.
+pub record RunResult (A : Type 0) : Type 0 where
+  pub value : Option A
+  pub peak : ℕ
+
+abbrev pub run_ct : {edge : Edge} {A : Type 0} →
+    ((id : FunctionId) → edge id → List Value → RunResult Value) →
+    CallTree edge A → RunResult A
+run_ct _ (ct_pure a) = record { value = some a; peak = 0 }
+run_ct _ ct_fault = record { value = none; peak = 0 }
+run_ct callee (ct_call id ok args _ hk) =
+    let sub = callee id ok args in
+    elim sub.value [
+      | none ↦ record { value = none; peak = sub.peak }
+      | some v ↦
+          let rest = run_ct callee (hk v) in
+          record { value = rest.value; peak = max sub.peak rest.peak }
+    ]
+
+pub run_ct_option_peak : {edge : Edge} {A : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (x : Option A) → (run_ct callee (ct_option {edge = edge} x)).peak ≡ 0
+run_ct_option_peak _ (some _) = refl
+run_ct_option_peak _ none = refl
+
+pub run_ct_option_le : {edge : Edge} {A : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (x : Option A) → (run_ct callee (ct_option {edge = edge} x)).peak ≤ 0
+run_ct_option_le _ (some _) = omega
+run_ct_option_le _ none = omega
+
+pub run_ct_option_bind_le : {edge : Edge} {A B : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (x : Option A) (k : A → CallTree edge B) (m : ℕ) →
+    ((a : A) → (run_ct callee (k a)).peak ≤ m) →
+    (run_ct callee (ct_bind (ct_option {edge = edge} x) k)).peak ≤ m
+run_ct_option_bind_le _ none _ _ _ = omega
+run_ct_option_bind_le _ (some a) _ _ hm = hm a
+
+pub run_ct_bind_peak : {edge : Edge} {A B : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (ct : CallTree edge A) (k : A → CallTree edge B) (m1 m2 : ℕ) →
+    (run_ct callee ct).peak ≤ m1 →
+    ((a : A) → (run_ct callee (k a)).peak ≤ m2) →
+    (run_ct callee (ct_bind ct k)).peak ≤ max m1 m2
+run_ct_bind_peak callee (ct_pure a) k m1 m2 _ hm2 = grind_qf (hm2 a)
+run_ct_bind_peak callee ct_fault k m1 m2 _ _ = omega
+run_ct_bind_peak {A = A} {B = B} callee (ct_call id ok args res f) k m1 m2 hm1 hm2 =
+    go (callee id ok args).value (λ v h. run_ct_bind_peak callee (f v) k m1 m2 h hm2) hm1
+  where
+    go : (ov : Option Value) →
+        ((v : Value) → (run_ct callee (f v)).peak ≤ m1 → (run_ct callee (ct_bind (f v) k)).peak ≤ max m1 m2) →
+        (elim ov as (λ _. RunResult A) [ none ↦ record { value = none; peak = (callee id ok args).peak }
+                 | some v ↦ let rest = run_ct callee (f v) in
+                            record { value = rest.value; peak = max (callee id ok args).peak rest.peak } ]).peak ≤ m1 →
+        (elim ov as (λ _. RunResult B) [ none ↦ record { value = none; peak = (callee id ok args).peak }
+                 | some v ↦ let rest = run_ct callee (ct_bind (f v) k) in
+                            record { value = rest.value; peak = max (callee id ok args).peak rest.peak } ]).peak ≤ max m1 m2
+    go none _ h = grind_qf h
+    go (some v) rec h =
+        let ih = rec v (grind_qf h) in
+        grind_qf (h, ih)
+
+-- General compile-time stack-bound theorem for EVERY admitted statement & body:
+-- if every reachable callee's dynamic peak is bounded by `bound id`, then
+-- ANY runtime path through `stmt` / `body` stays <= `stmt_stack bound` / `body_stack bound`!
+mutual
+  pub stmt_peak_le : (edge : Edge) (c : Context) (types : List Ty) (stmt : Statement) (s : Locals)
+      (ok : Check edge types stmt)
+      (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+      (bound : FunctionId → ℕ) →
+      ((id : FunctionId) (e : edge id) (args : List Value) → (callee id e args).peak ≤ bound id) →
+      (run_ct callee (stmt_ct edge c types stmt s ok)).peak ≤ stmt_stack bound stmt
+  stmt_peak_le edge c types (assign target e) s ok callee bound _ =
+      go (Rules.Expr.run_rvalue_pure c s types e ok.1)
+    where
+      go : (p : Rules.Expr.PureTree (RattleDenotation.Denotation.run_rvalue c.declarations.target e (RattleDenotation.Expressions.evaluate c s e))) →
+          (run_ct callee (elim p [ inl _ ↦ ct_fault | inr pair ↦ finish_ct {edge = edge} c types s target pair.0 ])).peak ≤ 0
+      go (inl _) = omega
+      go (inr pair) = run_ct_option_le callee _
+  stmt_peak_le edge c types (call target (function id []) args) s ok callee bound hb =
+      run_ct_option_bind_le {A = List Value} {B = Flow} callee
+        (RattleLanguage.Options.traverse (RattleDenotation.Expressions.read c s) args)
+        (λ vals. ct_bind {B = Flow}
+          (ct_option {edge = edge} (RattleLanguage.Options.bind (native.List.get_elem? types target) (RattleDenotation.Context.concrete c)))
+          (λ res. ct_call id ok.1 vals res (finish_ct {edge = edge} c types s target)))
+        (bound id)
+        (λ vals.
+          run_ct_option_bind_le {A = RattleLanguage.Types.Concrete} {B = Flow} callee
+            (RattleLanguage.Options.bind (native.List.get_elem? types target) (RattleDenotation.Context.concrete c))
+            (λ res. ct_call id ok.1 vals res (finish_ct {edge = edge} c types s target))
+            (bound id)
+            (λ res. go vals (callee id ok.1 vals).value (hb id ok.1 vals)))
+    where
+      go : (vals : List Value) (ov : Option Value) → (callee id ok.1 vals).peak ≤ bound id →
+          (elim ov as (λ _. RunResult Flow)
+             [ none ↦ record { value = none; peak = (callee id ok.1 vals).peak }
+             | some v ↦ let rest = run_ct callee (finish_ct {edge = edge} c types s target v) in
+                        record { value = rest.value; peak = max (callee id ok.1 vals).peak rest.peak } ]).peak ≤ bound id
+      go _ none h = h
+      go _ (some v) h = grind_qf (h, run_ct_option_le callee (RattleLanguage.Options.bind (RattleDenotation.Denotation.write c types s target v) λ ch. some (normally ch)))
+  stmt_peak_le _ _ _ (call _ (function _ (_ ∷ _)) _) _ bad _ _ _ = absurd bad.1
+  stmt_peak_le _ _ _ (call _ (FunctionRef.method _ _ _ _) _) _ bad _ _ _ = absurd bad.1
+  stmt_peak_le _ _ _ (call _ (FunctionRef.indirect _) _) _ bad _ _ _ = absurd bad.1
+  stmt_peak_le _ _ _ (call _ (FunctionRef.indirect_c _) _) _ bad _ _ _ = absurd bad.1
+  stmt_peak_le edge c types (cond test on_true on_false) s ok callee bound hb =
+      run_ct_option_bind_le {A = Bool} callee (RattleLanguage.Options.bind (RattleDenotation.Expressions.read c s test) RattleDenotation.Context.as_bool)
+        (elim [ true ↦ body_ct edge c types on_true s ok.1 | false ↦ body_ct edge c types on_false s ok.2 ])
+        (max (body_stack bound on_true) (body_stack bound on_false))
+        (elim [
+          | true ↦ grind_qf (body_peak_le edge c types on_true s ok.1 callee bound hb)
+          | false ↦ grind_qf (body_peak_le edge c types on_false s ok.2 callee bound hb)
+        ])
+  stmt_peak_le edge c types (block b) s ok callee bound hb =
+      let r = run_ct_bind_peak callee (body_ct edge c types b s ok)
+          (λ flow. ct_pure (RattleDenotation.Denotation.after_block flow))
+          (body_stack bound b) 0
+          (body_peak_le edge c types b s ok callee bound hb) (λ _. omega) in
+      grind_qf r
+  stmt_peak_le _ _ _ (exit _) _ _ _ _ _ = omega
+  stmt_peak_le _ _ _ (return _) _ _ callee _ _ = run_ct_option_le callee _
+  stmt_peak_le _ _ _ (Statement.store _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.vector _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.bulk _ _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.read_constant _ _ _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.with_storage _ _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.with_witness _ _ _ _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.switch _ _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.loop _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.label _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ (Statement.abort _) _ bad _ _ _ = absurd bad
+  stmt_peak_le _ _ _ Statement.unreachable _ bad _ _ _ = absurd bad
+
+  pub body_peak_le : (edge : Edge) (c : Context) (types : List Ty) (b : Body) (s : Locals)
+      (ok : BodyOK edge types b)
+      (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+      (bound : FunctionId → ℕ) →
+      ((id : FunctionId) (e : edge id) (args : List Value) → (callee id e args).peak ≤ bound id) →
+      (run_ct callee (body_ct edge c types b s ok)).peak ≤ body_stack bound b
+  body_peak_le _ _ _ skip _ _ _ _ _ = omega
+  body_peak_le edge c types (first ⨾ rest) s ok callee bound hb =
+      run_ct_bind_peak callee _ _ (stmt_stack bound first) (body_stack bound rest)
+        (stmt_peak_le edge c types first s ok.0 callee bound hb)
+        (elim [
+          | normally l ↦ body_peak_le edge c types rest l ok.1 callee bound hb
+          | exiting _ _ ↦ omega
+          | returning _ ↦ omega
+        ])
+
+pub fn_peak_le : (edge : Edge) (c : Context) (f : Function) (args : List Value)
+    (ok : FunctionOK edge f)
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (bound : FunctionId → ℕ) →
+    ((id : FunctionId) (e : edge id) (vs : List Value) → (callee id e vs).peak ≤ bound id) →
+    (run_ct callee (fn_ct edge c f args ok)).peak ≤ body_stack bound f.body
+fn_peak_le edge c f args ok callee bound hb =
+    run_ct_option_bind_le {A = Locals} callee
+      (RattleLanguage.Options.only_if (RattleDenotation.Context.have_types c args f.parameters) (native.List.get_elem? args))
+      (λ locals. ct_bind (body_ct edge c (RattleLanguage.Syntax.local_types f) f.body locals ok.3)
+        (λ flow. ct_option (RattleDenotation.Denotation.returned_value c f.result flow)))
+      (body_stack bound f.body)
+      (λ locals.
+        let r = run_ct_bind_peak callee
+            (body_ct edge c (RattleLanguage.Syntax.local_types f) f.body locals ok.3)
+            (λ flow. ct_option {edge = edge} (RattleDenotation.Denotation.returned_value c f.result flow))
+            (body_stack bound f.body) 0
+            (body_peak_le edge c (RattleLanguage.Syntax.local_types f) f.body locals ok.3 callee bound hb)
+            (λ flow. run_ct_option_le callee (RattleDenotation.Denotation.returned_value c f.result flow)) in
+        grind_qf r)
+
+-- Whole-program deterministic DAG evaluator by structural recursion on rank bound `k`!
+-- Works for EVERY `Admitted units entry` and EVERY target frame-cost table `cost`.
+unfoldable pub eval_node : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c : Context) (cost : FunctionId → ℕ)
+    (k : ℕ) (id : FunctionId) → adm.graph.marked id ≡ true → adm.graph.rank id < k →
+    List Value → RunResult Value
+eval_node adm c cost zero id _ lt _ = absurd omega
+eval_node adm c cost (suc k) id marked lt args =
+    let info = adm.closed id marked in
+    let r = run_ct (λ cid edge cargs. eval_node adm c cost k cid edge.0 (omega (edge.1, lt)) cargs)
+                   (fn_ct (Child adm.graph id) c info.0 args info.2) in
+    record { value = r.value; peak = cost id + r.peak }
+
+-- Compile-time stack bound for ANY admitted call DAG, proved by induction on `k`!
+-- When initial budget Q >= dag_stack units adm.graph cost (suc (adm.graph.rank entry)) entry,
+-- EVERY dynamic call in the entire execution stays <= Q, discharging all per-call
+-- runtime stack guards at compile time!
+pub eval_node_peak : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c : Context) (cost : FunctionId → ℕ)
+    (k : ℕ) (id : FunctionId) (marked : adm.graph.marked id ≡ true) (lt : adm.graph.rank id < k)
+    (args : List Value) →
+    (eval_node adm c cost k id marked lt args).peak ≤ dag_stack units adm.graph cost k id
+unfolding eval_node
+eval_node_peak adm c cost zero id _ lt _ = absurd omega
+eval_node_peak {units = units} adm c cost (suc k) id marked lt args =
+    let info = adm.closed id marked in
+    let sub = fn_peak_le (Child adm.graph id) c info.0 args info.2
+        (λ cid edge cargs. eval_node adm c cost k cid edge.0 (omega (edge.1, lt)) cargs)
+        (dag_stack units adm.graph cost k)
+        (λ cid edge cargs. eval_node_peak adm c cost k cid edge.0 (omega (edge.1, lt)) cargs) in
+    rw (marked, info.1) (omega sub)
+
+-- Top-level compile-time guard elimination theorem for ANY Admitted program!
+unfoldable pub eval_admitted : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c : Context) (cost : FunctionId → ℕ) → RunResult Value
+eval_admitted {entry = entry} adm c cost =
+    eval_node adm c cost (suc (adm.graph.rank entry)) entry adm.start omega []
+
+pub static_bound_eliminates_guards : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c : Context) (cost : FunctionId → ℕ) (q : ℕ) →
+    dag_stack units adm.graph cost (suc (adm.graph.rank entry)) entry ≤ q →
+    (eval_admitted adm c cost).peak ≤ q
+unfolding eval_admitted
+static_bound_eliminates_guards {entry = entry} adm c cost q funded =
+    omega (eval_node_peak adm c cost (suc (adm.graph.rank entry)) entry adm.start omega [], funded)
+
+-- Zero-effort instantiation on Witness.shared across BOTH target ABIs and MIR depth!
+abbrev pub amd64_shared_cost : FunctionId → ℕ
+amd64_shared_cost zero = 112
+amd64_shared_cost (suc zero) = 112
+amd64_shared_cost (suc (suc zero)) = 96
+amd64_shared_cost _ = 0
+
+abbrev pub arm64_shared_cost : FunctionId → ℕ
+arm64_shared_cost zero = 0
+arm64_shared_cost (suc zero) = 16
+arm64_shared_cost (suc (suc zero)) = 16
+arm64_shared_cost _ = 0
+
+pub shared_amd64_bound : dag_stack Deterministic.Witness.units Deterministic.Witness.graph amd64_shared_cost 3 2 ≡ 320
+shared_amd64_bound = refl
+
+pub shared_arm64_bound : dag_stack Deterministic.Witness.units Deterministic.Witness.graph arm64_shared_cost 3 2 ≡ 32
+shared_arm64_bound = refl
+
+pub shared_depth_bound : dag_stack Deterministic.Witness.units Deterministic.Witness.graph (λ _. 1) 3 2 ≡ 3
+shared_depth_bound = refl

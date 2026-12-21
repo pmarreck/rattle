@@ -29,10 +29,13 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
+| `./dev rules` | [General MIR rule/DAG determinism & static stack bounds](plan_context/rules/results.md) and 10 controls |
 | `./dev runs` | [Serialized MIR, decoded amd64 execution](plan_context/transport/results.md), [startup bounds](plan_context/transport/launch.md) and 30 controls |
 | `./dev storage` | [Live-byte MIR proof](plan_context/native/storage.md), linked static memory, exact refusal sites and 17 controls |
-| `./dev native-byte` | [Decoded amd64 live-byte proof](plan_context/native/probes.md), funded MIR equivalence, missing-quota counterexamples and 17 controls |
-| `./dev native-probe` | Independently capture both amd64 live-byte image pairs, check spans/offsets and run 80 stack probes |
+| `./dev native-byte` | [Decoded amd64 live-byte proof](plan_context/native/probes.md), executable precheck wrapper and 21 controls |
+| `./dev native-probe` | Independently capture both amd64 live-byte image pairs, check spans/offsets and run 256 stack/canary probes |
+| `./dev arm64-codegen` | [General AArch64 lowering & zero-guard proofs](plan_context/arm64/compiler.md) and 9 controls |
+| `./dev arm64-emit` | [Compiler-emitted MIR-to-AArch64 backend](plan_context/arm64/compiler.md) (Mach-O + ELF, x18-free, zero per-call guards) and 6 refusal controls |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |

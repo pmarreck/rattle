@@ -5,6 +5,8 @@ luajit lab/determinism/check.lua
 luajit lab/determinism/schedules.lua
 bash lab/proofs/check
 bash lab/determinism/domain/check
+bash lab/determinism/rules/check
+bash lab/backend/arm64/proofs/check
 bash lab/determinism/runs/check
 bash lab/determinism/storage/check
 bash lab/determinism/native-byte/check

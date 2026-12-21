@@ -1,0 +1,261 @@
+from Deterministic.Admission use BodyOK, Check, Edge, FunctionOK
+from Rules.Expr use run_rvalue_pure
+from RattleDenotation.Context use Context, as_bool, concrete, have_types
+from RattleDenotation.Denotation use
+    Flow, after_block, and_then, exiting, finish_with, normally, or_fault,
+    reserving, returned_value, returning, run_body, run_function, run_statement, write
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use Call, Op, call, for_tables
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Options use bind, is_some, only_if, traverse
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, FunctionRef, Rvalue, Statement, Ty,
+    assign, block, cond, exit, function, local_types, return, skip, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleTrees.Node use fault, op, ◌⊕◌
+from RattleTrees.Proofs.Tree use fault-bind, node-bind, pure-bind, trigger-bind
+from RattleTrees.Tree use Tree, node, pure, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- No admitted statement can trigger a late dyn-method table build.
+pub no_late_method : (edge : Edge) (types : List Ty) (stmt : Statement) →
+    Check edge types stmt → late_method stmt ≡ none
+no_late_method _ _ (assign _ (Rvalue.operand _)) _ = refl
+no_late_method _ _ (assign _ (Rvalue.unary _ _ _)) _ = refl
+no_late_method _ _ (assign _ (Rvalue.binary _ _ _ _)) _ = refl
+no_late_method _ _ (assign _ (Rvalue.mul_add _ _ _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.cast _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.truncating_cast _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.saturating_cast _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.rounding_cast _ _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.bit_cast _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.choose_bits _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.construct _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.extract _ _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.variant_of _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.load _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.address_of _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.variant_at _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.size_of _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.align_of _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.size_from _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.align_from _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.function_pointer _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.c_function_pointer _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.table_pointer _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.static_pointer _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.thread_local_pointer _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.const_value _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.is_same _ _)) bad = absurd bad.1
+no_late_method _ _ (assign _ (Rvalue.intrinsic _ _)) bad = absurd bad.1
+no_late_method _ _ (Statement.call _ (function _ []) _) _ = refl
+no_late_method _ _ (Statement.call _ (function _ (_ ∷ _)) _) bad = absurd bad.1
+no_late_method _ _ (Statement.call _ (FunctionRef.method _ _ _ _) _) bad = absurd bad.1
+no_late_method _ _ (Statement.call _ (FunctionRef.indirect _) _) bad = absurd bad.1
+no_late_method _ _ (Statement.call _ (FunctionRef.indirect_c _) _) bad = absurd bad.1
+no_late_method _ _ (cond _ _ _) _ = refl
+no_late_method _ _ (block _) _ = refl
+no_late_method _ _ (exit _) _ = refl
+no_late_method _ _ (return _) _ = refl
+no_late_method _ _ (Statement.store _ _) bad = absurd bad
+no_late_method _ _ (Statement.vector _ _) bad = absurd bad
+no_late_method _ _ (Statement.bulk _ _ _) bad = absurd bad
+no_late_method _ _ (Statement.read_constant _ _ _ _) bad = absurd bad
+no_late_method _ _ (Statement.with_storage _ _ _) bad = absurd bad
+no_late_method _ _ (Statement.with_witness _ _ _ _ _) bad = absurd bad
+no_late_method _ _ (Statement.switch _ _) bad = absurd bad
+no_late_method _ _ (Statement.loop _) bad = absurd bad
+no_late_method _ _ (Statement.label _) bad = absurd bad
+no_late_method _ _ (Statement.abort _) bad = absurd bad
+no_late_method _ _ Statement.unreachable bad = absurd bad
+
+-- A non-generic admitted function with no generic terms never builds tables.
+pub no_builds_tables : (edge : Edge) (f : Function) →
+    FunctionOK edge f → f.generics.terms ≡ [] → builds_tables f ≡ false
+no_builds_tables _ f ok empty_terms = rw (ok.0, empty_terms) refl
+
+-- Finite, choice-free, effect-free call tree whose ONLY operations are direct
+-- non-generic calls satisfying `edge`. Rules out choose, on_memory, on_world,
+-- abort, reserve for_tables, and infinite loops structurally.
+pub data CallTree (edge : Edge) (A : Type 0) : Type 0 where
+  ct_pure : A → CallTree edge A
+  ct_fault : CallTree edge A
+  ct_call : (id : FunctionId) → edge id → List Value → Concrete → (Value → CallTree edge A) → CallTree edge A
+
+abbrev pub to_tree : {edge : Edge} {A : Type 0} → CallTree edge A → Tree (Op ⊕ Call) A
+to_tree (ct_pure a) = pure a
+to_tree ct_fault = node fault
+to_tree (ct_call id _ args res k) =
+    node (op (inr (call (record { id = id; generic_args = [] }) args res)) (λ v. to_tree (k v)))
+
+abbrev pub ct_option : {edge : Edge} {A : Type 0} → Option A → CallTree edge A
+ct_option (some a) = ct_pure a
+ct_option none = ct_fault
+
+pub to_tree_option : {edge : Edge} {A : Type 0} (x : Option A) →
+    to_tree (ct_option {edge = edge} x) ≡ or_fault x
+to_tree_option (some _) = refl
+to_tree_option none = refl
+
+abbrev pub ct_bind : {edge : Edge} {A B : Type 0} →
+    CallTree edge A → (A → CallTree edge B) → CallTree edge B
+ct_bind (ct_pure a) k = k a
+ct_bind ct_fault _ = ct_fault
+ct_bind (ct_call id ok args res f) k = ct_call id ok args res (λ v. ct_bind (f v) k)
+
+pub to_tree_bind : {edge : Edge} {A B : Type 0}
+    (ct : CallTree edge A) (k : A → CallTree edge B) →
+    to_tree (ct_bind ct k) ≡ (to_tree ct >>= λ a. to_tree (k a))
+to_tree_bind (ct_pure a) k = sym (pure-bind a (λ x. to_tree (k x)))
+to_tree_bind ct_fault k = sym (fault-bind (λ x. to_tree (k x)))
+to_tree_bind (ct_call id ok args res f) k =
+    ap (λ g. node (op (inr (call (record { id = id; generic_args = [] }) args res)) g))
+       (fun_ext (λ v. to_tree_bind (f v) k))
+    ∙ sym (node-bind (op (inr (call (record { id = id; generic_args = [] }) args res)) (λ v. to_tree (f v)))
+                     (λ x. to_tree (k x)))
+
+pub ct_bind_eq : {edge : Edge} {A B : Type 0}
+    (ct : CallTree edge A) (t : Tree (Op ⊕ Call) A)
+    (k : A → CallTree edge B) (g : A → Tree (Op ⊕ Call) B) →
+    to_tree ct ≡ t → ((a : A) → to_tree (k a) ≡ g a) →
+    to_tree (ct_bind ct k) ≡ (t >>= g)
+ct_bind_eq ct t k g ht hk =
+    to_tree_bind ct k ∙ ap (λ u. u >>= λ a. to_tree (k a)) ht ∙ ap (λ f. t >>= f) (fun_ext hk)
+
+-- Constructive CallTree for EVERY admitted statement and body, plus proof
+-- that its denotation equals upstream MIR's run_statement / run_body.
+abbrev pub finish_ct : {edge : Edge} → Context → List Ty → Locals → RattleLanguage.Syntax.Local → Value → CallTree edge Flow
+finish_ct c types s target v = ct_option (bind (write c types s target v) λ ch. some (normally ch))
+
+abbrev pub flow_bind : {edge : Edge} → (Locals → CallTree edge Flow) → Flow → CallTree edge Flow
+flow_bind rest (normally l) = rest l
+flow_bind _ (exiting d l) = ct_pure (exiting d l)
+flow_bind _ (returning v) = ct_pure (returning v)
+
+abbrev mutual
+  pub stmt_ct : (edge : Edge) (c : Context) (types : List Ty) (stmt : Statement) (s : Locals) →
+      Check edge types stmt → CallTree edge Flow
+  stmt_ct edge c types (assign target e) s ok =
+      elim (run_rvalue_pure c s types e ok.1) [
+        | inl _ ↦ ct_fault
+        | inr pair ↦ finish_ct c types s target pair.0
+      ]
+  stmt_ct edge c types (Statement.call target (function id []) args) s ok =
+      ct_bind (ct_option (traverse (read c s) args)) λ vals.
+        ct_bind (ct_option (bind (get_elem? types target) (concrete c))) λ res.
+          ct_call id ok.1 vals res (finish_ct c types s target)
+  stmt_ct _ _ _ (Statement.call _ (function _ (_ ∷ _)) _) _ bad = absurd bad.1
+  stmt_ct _ _ _ (Statement.call _ (FunctionRef.method _ _ _ _) _) _ bad = absurd bad.1
+  stmt_ct _ _ _ (Statement.call _ (FunctionRef.indirect _) _) _ bad = absurd bad.1
+  stmt_ct _ _ _ (Statement.call _ (FunctionRef.indirect_c _) _) _ bad = absurd bad.1
+  stmt_ct edge c types (cond test on_true on_false) s ok =
+      ct_bind (ct_option (bind (read c s test) as_bool))
+        (elim [
+          | true ↦ body_ct edge c types on_true s ok.1
+          | false ↦ body_ct edge c types on_false s ok.2
+        ])
+  stmt_ct edge c types (block b) s ok =
+      ct_bind (body_ct edge c types b s ok) (λ flow. ct_pure (after_block flow))
+  stmt_ct edge c types (exit d) s _ = ct_pure (exiting d s)
+  stmt_ct edge c types (return x) s _ =
+      ct_option (bind (read c s x) λ v. some (returning v))
+  stmt_ct _ _ _ (Statement.store _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.vector _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.bulk _ _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.read_constant _ _ _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.with_storage _ _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.with_witness _ _ _ _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.switch _ _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.loop _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.label _) _ bad = absurd bad
+  stmt_ct _ _ _ (Statement.abort _) _ bad = absurd bad
+  stmt_ct _ _ _ Statement.unreachable _ bad = absurd bad
+
+  pub body_ct : (edge : Edge) (c : Context) (types : List Ty) (b : Body) (s : Locals) →
+      BodyOK edge types b → CallTree edge Flow
+  body_ct _ _ _ skip s _ = ct_pure (normally s)
+  body_ct edge c types (first ⨾ rest) s ok =
+      ct_bind (stmt_ct edge c types first s ok.0)
+        (flow_bind (λ l. body_ct edge c types rest l ok.1))
+
+mutual
+  pub stmt_sound : (edge : Edge) (c : Context) (types : List Ty) (stmt : Statement) (s : Locals)
+      (ok : Check edge types stmt) →
+      to_tree (stmt_ct edge c types stmt s ok) ≡ run_statement c types stmt s
+  stmt_sound edge c types (assign target e) s ok =
+      go (run_rvalue_pure c s types e ok.1)
+    where
+      go : (p : Rules.Expr.PureTree (RattleDenotation.Denotation.run_rvalue c.declarations.target e (RattleDenotation.Expressions.evaluate c s e))) →
+          to_tree (elim p [ inl _ ↦ ct_fault | inr pair ↦ finish_ct {edge = edge} c types s target pair.0 ])
+          ≡ (RattleDenotation.Denotation.run_rvalue c.declarations.target e (RattleDenotation.Expressions.evaluate c s e) >>= finish_with c types s target)
+      go (inl flt) = sym (ap (λ t. t >>= finish_with c types s target) flt ∙ fault-bind _)
+      go (inr pair) = to_tree_option _ ∙ sym (ap (λ t. t >>= finish_with c types s target) pair.1 ∙ pure-bind pair.0 _)
+  stmt_sound edge c types (Statement.call target (function id []) args) s ok =
+      ct_bind_eq _ _ _ _ (to_tree_option _)
+        (λ vals. ct_bind_eq _ _ _ _ (to_tree_option _)
+          (λ res.
+            ap (λ f. node (op (inr (call (record { id = id; generic_args = [] }) vals res)) f))
+               (fun_ext (λ v. to_tree_option _))
+            ∙ sym (trigger-bind (inr (call (record { id = id; generic_args = [] }) vals res))
+                                (finish_with c types s target))))
+      ∙ sym (pure-bind (record { id = id; generic_args = [] }) _)
+  stmt_sound _ _ _ (Statement.call _ (function _ (_ ∷ _)) _) _ bad = absurd bad.1
+  stmt_sound _ _ _ (Statement.call _ (FunctionRef.method _ _ _ _) _) _ bad = absurd bad.1
+  stmt_sound _ _ _ (Statement.call _ (FunctionRef.indirect _) _) _ bad = absurd bad.1
+  stmt_sound _ _ _ (Statement.call _ (FunctionRef.indirect_c _) _) _ bad = absurd bad.1
+  stmt_sound edge c types (cond test on_true on_false) s ok =
+      ct_bind_eq _ _ _ _ (to_tree_option _)
+        (elim [
+          | true ↦ body_sound edge c types on_true s ok.1
+          | false ↦ body_sound edge c types on_false s ok.2
+        ])
+  stmt_sound edge c types (block b) s ok =
+      ct_bind_eq _ _ _ _ (body_sound edge c types b s ok) (λ _. refl)
+  stmt_sound _ _ _ (exit _) _ _ = refl
+  stmt_sound _ _ _ (return _) _ _ = to_tree_option _
+  stmt_sound _ _ _ (Statement.store _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.vector _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.bulk _ _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.read_constant _ _ _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.with_storage _ _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.with_witness _ _ _ _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.switch _ _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.loop _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.label _) _ bad = absurd bad
+  stmt_sound _ _ _ (Statement.abort _) _ bad = absurd bad
+  stmt_sound _ _ _ Statement.unreachable _ bad = absurd bad
+
+  pub body_sound : (edge : Edge) (c : Context) (types : List Ty) (b : Body) (s : Locals)
+      (ok : BodyOK edge types b) →
+      to_tree (body_ct edge c types b s ok) ≡ run_body c types b s
+  body_sound _ _ _ skip _ _ = refl
+  body_sound edge c types (first ⨾ rest) s ok =
+      ct_bind_eq _ _ _ _ (stmt_sound edge c types first s ok.0)
+        (elim [
+          | normally l ↦ body_sound edge c types rest l ok.1
+          | exiting _ _ ↦ refl
+          | returning _ ↦ refl
+        ])
+      ∙ ap (λ lm. reserving (is_some lm) for_tables (run_statement c types first s) >>= and_then (run_body c types rest))
+           (sym (no_late_method edge types first ok.0))
+
+abbrev pub fn_ct : (edge : Edge) (c : Context) (f : Function) (args : List Value) →
+    FunctionOK edge f → CallTree edge Value
+fn_ct edge c f args ok =
+    ct_bind (ct_option (only_if (have_types c args f.parameters) (get_elem? args))) λ locals.
+      ct_bind (body_ct edge c (local_types f) f.body locals ok.3) λ flow.
+        ct_option (returned_value c f.result flow)
+
+pub fn_sound : (edge : Edge) (c : Context) (f : Function) (args : List Value)
+    (ok : FunctionOK edge f) →
+    to_tree (fn_ct edge c f args ok) ≡ run_function c f args
+fn_sound edge c f args ok =
+    ct_bind_eq _ _ _ _ (to_tree_option _)
+      (λ locals. ct_bind_eq _ _ _ _ (body_sound edge c (local_types f) f.body locals ok.3)
+        (λ _. to_tree_option _))

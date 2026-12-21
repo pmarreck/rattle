@@ -1,6 +1,7 @@
 # Two native ARM targets
 
-See the [native results](arm/results.md), [ARM steps](arm/PLAN.md) and
+See the [native results](arm/results.md), [ARM steps](arm/PLAN.md),
+[compiler-emitted AArch64 backend](arm64/compiler.md) and
 [SIMD evidence](simd/results.md) for both operating systems.
 
 The first milestone is a standalone AnTT checker on both systems.

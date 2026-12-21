@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/backend/arm64/proofs
+mkdir -p "$work/$project/src" "$work/lab/determinism"
+ln -s "$PWD/lab/determinism/domain" "$PWD/lab/determinism/rules" "$work/lab/determinism/"
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src
+
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" original
+  sed "$change" original >"src/$module.antt"
+  if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
+  antt check -j 2 --no-cache "src/$module.antt" >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^(Parse|Layout|Scope)' error || ! grep -Fq "in \`$theorem\`" error; then
+    cat error >&2
+    exit 1
+  fi
+  echo "Rejected mutation at $theorem"
+  mv original "src/$module.antt"
+}
+refuse Ir '/^reg_num x11 =/s/= 11/= 18/' all_regs_not_x18
+refuse Ir '/^frame_size n =/s/+ 15/+ 7/' frame_fits_locals
+refuse Ir '/^frame_size n =/s/\* 16/* 8/' frame_aligned
+refuse Ir '/^    + ((v \/ 65536)/s/65536) \* 65536/65536) * 32768/' mov_u64_exact
+refuse Lower '/^a64_xor_u8 a b =/s/Nat.bit_xor/Nat.bit_or/' bit_xor_u8_sound
+refuse Lower '/^a64_not_u8 x =/s/255 -/254 -/' not_u8_sound
+refuse Lower '/^sxtb bits =/s/128/64/' sxtb_matches_from_bits
+refuse Lower '/^    (int_binary lt u8/s/ltb a b/leb a b/' cmp_u8_sound
+refuse Lower '/^    16 + dag_stack/s/16 + /0 + /' dag_zero_guards

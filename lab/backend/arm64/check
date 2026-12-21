@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# End-to-end check of the compiler-emitted MIR-to-AArch64 backend.
+# Compiles real Rattle .rt programs from MIR to x86-64 (executed here) and
+# to AArch64 Mach-O & Linux ELF objects (verified x18-free, zero per-call
+# stack guards, 16-byte-aligned static stack bounds), plus refusal controls.
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+emit_bin=${ARM64_EMIT:?ARM64_EMIT must point to arm64-emit}
+filter_bin=${MIR_FILTER:?MIR_FILTER must point to filter}
+core_dir=${MIR_CORE:?MIR_CORE must point to rattle/library/core}
+
+to_mir() {
+  local src=$1 dst=$2
+  rm -f "$work/main.rt"
+  cp "$src" "$work/main.rt"
+  tar --format=ustar --dereference --hard-dereference -cf - -C "$core_dir" src -C "$work" main.rt |
+    "$filter_bin" mir --library-crates core core=src/lib.rt app=main.rt,core >"$dst"
+}
+
+check_prog() {
+  local src=$1 want=$2 min_fns=$3 name
+  name=$(basename "$src" .rt)
+  to_mir "$src" "$work/$name.mir"
+
+  # 1. Compile & run x86-64 baseline reference
+  "$filter_bin" compile --unproved --baseline <"$work/$name.mir" >"$work/$name.x64"
+  chmod +x "$work/$name.x64"
+  local got=0
+  "$work/$name.x64" || got=$?
+  [[ $got == "$want" ]] || { echo "$name x86-64 returned $got, expected $want" >&2; exit 1; }
+
+  # 2. Emit certificate & verify static DAG stack bound alignment
+  "$emit_bin" cert <"$work/$name.mir" >"$work/$name.cert"
+  local fns body_stack entry_stack
+  fns=$(sed -n 's/^functions=//p' "$work/$name.cert")
+  body_stack=$(sed -n 's/^arm64_body_max_stack=//p' "$work/$name.cert")
+  entry_stack=$(sed -n 's/^arm64_entry_max_stack=//p' "$work/$name.cert")
+  (( fns >= min_fns ))
+  (( body_stack > 0 && body_stack % 16 == 0 ))
+  (( entry_stack == body_stack + 16 && entry_stack % 16 == 0 ))
+
+  # 3. Emit AArch64 Darwin Mach-O and Linux ELF assembly
+  "$emit_bin" darwin <"$work/$name.mir" >"$work/$name.darwin.s"
+  "$emit_bin" linux <"$work/$name.mir" >"$work/$name.linux.s"
+  # Zero per-call runtime stack guards inside emitted functions
+  if grep -Ev '^//' "$work/$name.darwin.s" "$work/$name.linux.s" | grep -Eq '_overflow|cmp[[:space:]]+sp|cmp[[:space:]]+x[0-9]+,[[:space:]]*sp'; then
+    echo "Unexpected runtime stack guard in $name" >&2
+    exit 1
+  fi
+
+  # 4. Assemble BOTH Mach-O and ELF objects and verify zero x18 in disassembly
+  llvm-mc -triple=arm64-apple-macos14.0 -filetype=obj "$work/$name.darwin.s" -o "$work/$name.darwin.o"
+  llvm-mc -triple=aarch64-linux-musl -filetype=obj "$work/$name.linux.s" -o "$work/$name.linux.o"
+  if llvm-objdump -d "$work/$name.darwin.o" "$work/$name.linux.o" | grep -E '\b[xw]18\b'; then
+    echo "Forbidden x18 in assembled object for $name" >&2
+    exit 1
+  fi
+  echo "Compiled $name: x86_64=$got fns=$fns arm64_entry_max_stack=$entry_stack (Mach-O + ELF assembled, x18-free, zero per-call guards)"
+}
+
+check_prog lab/determinism/mir/answer.rt 42 1
+check_prog lab/determinism/mir/shared.rt 42 3
+check_prog lab/determinism/mir/branch.rt 13 2
+check_prog lab/backend/arm64/fixtures/dag_bits.rt 142 4
+
+deny() {
+  local src=$1 reason=$2 rc=0
+  to_mir "$src" "$work/bad.mir"
+  "$emit_bin" darwin <"$work/bad.mir" >"$work/bad.s" 2>"$work/bad.err" || rc=$?
+  if [[ $rc != 1 || -s $work/bad.s ]] || ! grep -Fx "restriction rejected $reason" "$work/bad.err"; then
+    echo "Expected refusal of $src for $reason (got rc=$rc)" >&2
+    cat "$work/bad.err" >&2
+    exit 1
+  fi
+  echo "Refused $src: $reason"
+}
+
+deny lab/determinism/mir/storage.rt 'app::main: unsupported statement'
+deny lab/determinism/mir/cycle.rt 'app::left: recursive call'
+deny lab/determinism/mir/nested.rt 'app::spin: loop'
+deny lab/determinism/mir/indirect.rt 'app::main: function pointer'
+deny lab/determinism/mir/generic.rt 'app::main: generic call'
+deny lab/determinism/mir/missing.rt 'unresolved call'

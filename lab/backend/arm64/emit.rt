@@ -1,0 +1,579 @@
+// Real MIR-to-AArch64 compiler for the admitted deterministic MIR subset.
+// Emits x18-free, 16-byte-aligned AArch64 assembly for macOS Mach-O and
+// Linux ELF with zero per-call runtime stack guards (discharged at compile
+// time via topological call-DAG static stack bounds).
+use base::ItemId;
+use cli::mir_file::MirFile;
+use codegen::Unit;
+use mir::{
+    AllStatements, BinaryOp, Body, Entry, Function, FunctionRef, IntTy, Operand, Rvalue, Statement,
+    Ty, UnaryOp,
+};
+
+fn scalar(ty: Ty) -> bool {
+    match ty {
+        Ty::Int(IntTy::U128) | Ty::Int(IntTy::I128) => false,
+        Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Usize | Ty::Isize => true,
+        _ => false,
+    }
+}
+
+fn is_signed(ty: Ty) -> bool {
+    match ty {
+        Ty::Int(i) => i.is_signed(),
+        Ty::Isize => true,
+        _ => false,
+    }
+}
+
+fn local_ok(types: &[Ty], id: u32) -> bool {
+    matches!(types.get(id as usize), Some(ty) if scalar(*ty))
+}
+
+fn operand_ok(types: &[Ty], value: Operand) -> bool {
+    match value {
+        Operand::Copy(id) => local_ok(types, id),
+        Operand::Constant(ty, _) => scalar(ty),
+        Operand::WideConstant(ty, bits) => scalar(ty) && bits <= u64::MAX as u128,
+    }
+}
+
+fn expression_ok(types: &[Ty], value: Rvalue<'_>) -> Result<(), &'static str> {
+    let allowed = match value {
+        Rvalue::Operand(x) => operand_ok(types, x),
+        Rvalue::Unary(UnaryOp::Not, ty, x) => scalar(ty) && operand_ok(types, x),
+        Rvalue::Binary(op, ty, x, y) => {
+            let known = matches!(
+                op,
+                BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            );
+            known && scalar(ty) && operand_ok(types, x) && operand_ok(types, y)
+        }
+        Rvalue::FunctionPointer(_) => return Err("function pointer"),
+        Rvalue::Intrinsic(_, _) => return Err("intrinsic"),
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err("unsupported expression")
+    }
+}
+
+fn inspect_fn(function: &Function<'_>, stack: &mut Vec<(ItemId, bool)>) -> Result<(), &'static str> {
+    if function.generics.parameter_count != 0 || !matches!(function.entry, Entry::Start) {
+        return Err("generic or resumable function");
+    }
+    if function.parameters.len() > 8 {
+        return Err("more than 8 parameters");
+    }
+    for statement in AllStatements::new(function.body.clone()) {
+        if let Statement::Assign(_, Rvalue::ChooseBits(_, _)) = statement {
+            return Err("ChooseBits");
+        }
+    }
+    let mut locals = Vec::new();
+    for ty in function.parameters.clone() {
+        if !scalar(ty) {
+            return Err("non-scalar parameter");
+        }
+        locals.push(ty);
+    }
+    for ty in function.variables.clone() {
+        locals.push(ty);
+    }
+    let types = locals.as_slice();
+    for statement in AllStatements::new(function.body.clone()) {
+        match statement {
+            Statement::Assign(id, value) => {
+                expression_ok(types, value)?;
+                if !local_ok(types, id) {
+                    return Err("non-scalar assignment");
+                }
+            }
+            Statement::Call(dest, target, args) => {
+                if !local_ok(types, dest) {
+                    return Err("non-scalar call result");
+                }
+                let FunctionRef::Function(id, terms) = target else {
+                    return Err("indirect or method call");
+                };
+                if terms.len() != 0 {
+                    return Err("generic call");
+                }
+                if args.len() > 8 {
+                    return Err("more than 8 call arguments");
+                }
+                for arg in args {
+                    if !operand_ok(types, arg) {
+                        return Err("non-scalar argument");
+                    }
+                }
+                stack.push((id, false));
+            }
+            Statement::Return(x) | Statement::Cond(x, _, _) => {
+                if !operand_ok(types, x) {
+                    return Err("non-scalar operand");
+                }
+            }
+            Statement::Block(_) | Statement::Exit(_) => {}
+            Statement::Loop(_) => return Err("loop"),
+            _ => return Err("unsupported statement"),
+        }
+    }
+    if !scalar(function.result) {
+        return Err("non-scalar result");
+    }
+    if function.generics.terms.len() != 0 {
+        return Err("generic terms require tables");
+    }
+    Ok(())
+}
+
+fn find_fn(crates: &[Unit], id: ItemId) -> Result<(usize, usize), String> {
+    let mut found: Option<(usize, usize)> = None;
+    let mut ui = 0;
+    while ui < crates.len() {
+        let mut fi = 0;
+        let funcs = crates[ui].functions();
+        while fi < funcs.len() {
+            if funcs[fi].id() == id {
+                if found.is_some() {
+                    return Err(String::from("restriction rejected ambiguous function"));
+                }
+                found = Some((ui, fi));
+            }
+            fi += 1;
+        }
+        ui += 1;
+    }
+    match found {
+        Some(pos) => Ok(pos),
+        None => Err(String::from("restriction rejected unresolved call")),
+    }
+}
+
+fn index_of(ids: &[ItemId], target: ItemId) -> Option<usize> {
+    let mut i = 0;
+    while i < ids.len() {
+        if ids[i] == target {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+// Uniform 16-byte-aligned AArch64 frame size: 16 bytes for [x29, x30] + 8 bytes per local.
+fn frame_size(n_locals: usize) -> u64 {
+    let raw = (n_locals as u64) * 8;
+    let padded = ((raw + 15) / 16) * 16;
+    16 + padded
+}
+
+fn body_max_callee(body: Body<'_>, order: &[ItemId], peaks: &[u64]) -> Result<u64, String> {
+    let mut best: u64 = 0;
+    for stmt in body {
+        let cur = match stmt {
+            Statement::Call(_, FunctionRef::Function(id, _), _) => {
+                let Some(idx) = index_of(order, id) else {
+                    return Err(String::from("internal error: missing callee rank"));
+                };
+                peaks[idx]
+            }
+            Statement::Cond(_, on_true, on_false) => {
+                let a = body_max_callee(on_true, order, peaks)?;
+                let b = body_max_callee(on_false, order, peaks)?;
+                if a > b { a } else { b }
+            }
+            Statement::Block(inner) => body_max_callee(inner, order, peaks)?,
+            _ => 0,
+        };
+        if cur > best {
+            best = cur;
+        }
+    }
+    Ok(best)
+}
+
+fn push_line(out: &mut String, line: &str) {
+    out.push_str(line);
+    out.push('\n');
+}
+
+fn emit_mov_u64(out: &mut String, reg: &str, val: u64) {
+    let w0 = val & 0xffff;
+    let w1 = (val >> 16) & 0xffff;
+    let w2 = (val >> 32) & 0xffff;
+    let w3 = (val >> 48) & 0xffff;
+    push_line(out, format!("    movz {reg}, #{w0}").as_str());
+    if w1 != 0 {
+        push_line(out, format!("    movk {reg}, #{w1}, lsl #16").as_str());
+    }
+    if w2 != 0 {
+        push_line(out, format!("    movk {reg}, #{w2}, lsl #32").as_str());
+    }
+    if w3 != 0 {
+        push_line(out, format!("    movk {reg}, #{w3}, lsl #48").as_str());
+    }
+}
+
+fn emit_load_local(out: &mut String, reg: &str, id: u32) {
+    let off = 16u64 + (id as u64) * 8;
+    if off <= 32760 {
+        push_line(out, format!("    ldr {reg}, [x29, #{off}]").as_str());
+    } else {
+        emit_mov_u64(out, "x11", off);
+        push_line(out, "    add x11, x29, x11");
+        push_line(out, format!("    ldr {reg}, [x11]").as_str());
+    }
+}
+
+fn emit_store_local(out: &mut String, reg: &str, id: u32) {
+    let off = 16u64 + (id as u64) * 8;
+    if off <= 32760 {
+        push_line(out, format!("    str {reg}, [x29, #{off}]").as_str());
+    } else {
+        emit_mov_u64(out, "x11", off);
+        push_line(out, "    add x11, x29, x11");
+        push_line(out, format!("    str {reg}, [x11]").as_str());
+    }
+}
+
+fn emit_load_op(out: &mut String, reg: &str, op: Operand) -> Result<(), String> {
+    match op {
+        Operand::Copy(id) => {
+            emit_load_local(out, reg, id);
+            Ok(())
+        }
+        Operand::Constant(_, bits) => {
+            emit_mov_u64(out, reg, bits);
+            Ok(())
+        }
+        Operand::WideConstant(_, bits) => {
+            if bits > u64::MAX as u128 {
+                return Err(String::from("constant exceeds 64 bits"));
+            }
+            emit_mov_u64(out, reg, bits as u64);
+            Ok(())
+        }
+    }
+}
+
+fn emit_mask_ty(out: &mut String, xreg: &str, wreg: &str, ty: Ty) {
+    match ty {
+        Ty::Bool => push_line(out, format!("    and {xreg}, {xreg}, #1").as_str()),
+        Ty::Int(IntTy::U8) | Ty::Int(IntTy::I8) => {
+            push_line(out, format!("    and {xreg}, {xreg}, #0xff").as_str())
+        }
+        Ty::Int(IntTy::U16) | Ty::Int(IntTy::I16) => {
+            push_line(out, format!("    and {xreg}, {xreg}, #0xffff").as_str())
+        }
+        Ty::Int(IntTy::U32) | Ty::Int(IntTy::I32) => {
+            push_line(out, format!("    uxtw {xreg}, {wreg}").as_str())
+        }
+        _ => {}
+    }
+}
+
+fn emit_norm_cmp(out: &mut String, xreg: &str, wreg: &str, ty: Ty) {
+    match ty {
+        Ty::Bool => push_line(out, format!("    and {xreg}, {xreg}, #1").as_str()),
+        Ty::Int(IntTy::U8) => push_line(out, format!("    and {xreg}, {xreg}, #0xff").as_str()),
+        Ty::Int(IntTy::I8) => push_line(out, format!("    sxtb {xreg}, {wreg}").as_str()),
+        Ty::Int(IntTy::U16) => push_line(out, format!("    and {xreg}, {xreg}, #0xffff").as_str()),
+        Ty::Int(IntTy::I16) => push_line(out, format!("    sxth {xreg}, {wreg}").as_str()),
+        Ty::Int(IntTy::U32) => push_line(out, format!("    uxtw {xreg}, {wreg}").as_str()),
+        Ty::Int(IntTy::I32) => push_line(out, format!("    sxtw {xreg}, {wreg}").as_str()),
+        _ => {}
+    }
+}
+
+fn emit_body(
+    out: &mut String,
+    body: Body<'_>,
+    order: &[ItemId],
+    fn_idx: usize,
+    blocks: &mut Vec<u32>,
+    next_lbl: &mut u32,
+) -> Result<(), String> {
+    for stmt in body {
+        match stmt {
+            Statement::Assign(dest, rval) => {
+                match rval {
+                    Rvalue::Operand(op) => {
+                        emit_load_op(out, "x9", op)?;
+                    }
+                    Rvalue::Unary(UnaryOp::Not, ty, op) => {
+                        emit_load_op(out, "x9", op)?;
+                        match ty {
+                            Ty::Bool => push_line(out, "    eor x9, x9, #1"),
+                            _ => {
+                                push_line(out, "    mvn x9, x9");
+                                emit_mask_ty(out, "x9", "w9", ty);
+                            }
+                        }
+                    }
+                    Rvalue::Binary(op, ty, left, right) => {
+                        emit_load_op(out, "x9", left)?;
+                        emit_load_op(out, "x10", right)?;
+                        match op {
+                            BinaryOp::BitAnd => {
+                                push_line(out, "    and x9, x9, x10");
+                                emit_mask_ty(out, "x9", "w9", ty);
+                            }
+                            BinaryOp::BitOr => {
+                                push_line(out, "    orr x9, x9, x10");
+                                emit_mask_ty(out, "x9", "w9", ty);
+                            }
+                            BinaryOp::BitXor => {
+                                push_line(out, "    eor x9, x9, x10");
+                                emit_mask_ty(out, "x9", "w9", ty);
+                            }
+                            BinaryOp::Eq
+                            | BinaryOp::Ne
+                            | BinaryOp::Lt
+                            | BinaryOp::Le
+                            | BinaryOp::Gt
+                            | BinaryOp::Ge => {
+                                emit_norm_cmp(out, "x9", "w9", ty);
+                                emit_norm_cmp(out, "x10", "w10", ty);
+                                push_line(out, "    cmp x9, x10");
+                                let signed = is_signed(ty);
+                                let cc = match op {
+                                    BinaryOp::Eq => "eq",
+                                    BinaryOp::Ne => "ne",
+                                    BinaryOp::Lt => if signed { "lt" } else { "lo" },
+                                    BinaryOp::Le => if signed { "le" } else { "ls" },
+                                    BinaryOp::Gt => if signed { "gt" } else { "hi" },
+                                    BinaryOp::Ge => if signed { "ge" } else { "hs" },
+                                    _ => return Err(String::from("unexpected comparison")),
+                                };
+                                push_line(out, format!("    cset x9, {cc}").as_str());
+                            }
+                            _ => return Err(String::from("unsupported binary op")),
+                        }
+                    }
+                    _ => return Err(String::from("unsupported rvalue")),
+                }
+                emit_store_local(out, "x9", dest);
+            }
+            Statement::Call(dest, FunctionRef::Function(id, _), args) => {
+                let Some(callee_idx) = index_of(order, id) else {
+                    return Err(String::from("missing callee index"));
+                };
+                let mut ai: usize = 0;
+                for arg in args {
+                    emit_load_op(out, "x9", arg)?;
+                    push_line(out, format!("    mov x{ai}, x9").as_str());
+                    ai += 1;
+                }
+                push_line(out, format!("    bl _rattle_fn_{callee_idx}").as_str());
+                emit_store_local(out, "x0", dest);
+            }
+            Statement::Cond(op, on_true, on_false) => {
+                let lbl = *next_lbl;
+                *next_lbl += 1;
+                emit_load_op(out, "x9", op)?;
+                push_line(out, "    and x9, x9, #1");
+                push_line(out, format!("    cbz x9, Lelse_{fn_idx}_{lbl}").as_str());
+                emit_body(out, on_true, order, fn_idx, blocks, next_lbl)?;
+                push_line(out, format!("    b Lend_{fn_idx}_{lbl}").as_str());
+                push_line(out, format!("Lelse_{fn_idx}_{lbl}:").as_str());
+                emit_body(out, on_false, order, fn_idx, blocks, next_lbl)?;
+                push_line(out, format!("Lend_{fn_idx}_{lbl}:").as_str());
+            }
+            Statement::Block(inner) => {
+                let lbl = *next_lbl;
+                *next_lbl += 1;
+                blocks.push(lbl);
+                emit_body(out, inner, order, fn_idx, blocks, next_lbl)?;
+                let _ = blocks.pop();
+                push_line(out, format!("Lblk_{fn_idx}_{lbl}:").as_str());
+            }
+            Statement::Exit(depth) => {
+                let d = depth as usize;
+                if d >= blocks.len() {
+                    return Err(String::from("exit depth out of range"));
+                }
+                let target = blocks[blocks.len() - 1 - d];
+                push_line(out, format!("    b Lblk_{fn_idx}_{target}").as_str());
+            }
+            Statement::Return(op) => {
+                emit_load_op(out, "x0", op)?;
+                push_line(out, format!("    b Lret_{fn_idx}").as_str());
+            }
+            _ => return Err(String::from("unsupported statement")),
+        }
+    }
+    Ok(())
+}
+
+pub fn run(mode: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+    if mode != "darwin" && mode != "linux" && mode != "cert" {
+        return Err(String::from("usage: arm64-emit <darwin|linux|cert>"));
+    }
+    let Ok(file) = encoding::from_bytes::<MirFile>(input) else {
+        return Err(String::from("error: the input isn't a file of MIR"));
+    };
+    let ((_limits, main), (crates, _hints)) = file;
+    let crates = crates.as_slice();
+
+    // DFS admission + post-order topological sort (rank = index in `order`,
+    // so every callee has strictly smaller index than every caller!).
+    let mut active: Vec<ItemId> = Vec::new();
+    let mut order: Vec<ItemId> = Vec::new();
+    let mut locs: Vec<(usize, usize)> = Vec::new();
+    let mut stack: Vec<(ItemId, bool)> = Vec::new();
+    stack.push((main, false));
+    while let Some((id, leaving)) = stack.pop() {
+        if leaving {
+            if active.pop() != Some(id) {
+                return Err(String::from("restriction traversal failed"));
+            }
+            let pos = find_fn(crates, id)?;
+            order.push(id);
+            locs.push(pos);
+            continue;
+        }
+        if index_of(order.as_slice(), id).is_some() {
+            continue;
+        }
+        let (ui, fi) = find_fn(crates, id)?;
+        let item = &crates[ui].functions()[fi];
+        let name = item.name().as_str();
+        if index_of(active.as_slice(), id).is_some() {
+            return Err(format!("restriction rejected {name}: recursive call"));
+        }
+        active.push(id);
+        stack.push((id, true));
+        let function = item.item().get();
+        if id == main && (function.parameters.len() != 0 || function.result != Ty::Int(IntTy::U8)) {
+            return Err(String::from("restriction requires main() -> u8"));
+        }
+        if let Err(reason) = inspect_fn(&function, &mut stack) {
+            return Err(format!("restriction rejected {name}: {reason}"));
+        }
+    }
+
+    // Compute exact compile-time AArch64 frame cost & call-DAG peak in topological order.
+    let mut frames: Vec<u64> = Vec::new();
+    let mut peaks: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < order.len() {
+        let (ui, fi) = locs[i];
+        let function = crates[ui].functions()[fi].item().get();
+        let n_locals = function.parameters.len() + function.variables.len();
+        let fsz = frame_size(n_locals);
+        let child = body_max_callee(function.body.clone(), order.as_slice(), peaks.as_slice())?;
+        frames.push(fsz);
+        peaks.push(fsz + child);
+        i += 1;
+    }
+
+    let Some(main_idx) = index_of(order.as_slice(), main) else {
+        return Err(String::from("internal error: missing main rank"));
+    };
+    let max_stack = peaks[main_idx] + 16; // +16 for _main entry wrapper frame on darwin
+
+    let mut out = String::new();
+    if mode == "cert" {
+        push_line(&mut out, format!("entry_rank={main_idx}").as_str());
+        push_line(&mut out, format!("entry_id={}", main.to_bits()).as_str());
+        push_line(&mut out, format!("functions={}", order.len()).as_str());
+        push_line(&mut out, format!("arm64_body_max_stack={}", peaks[main_idx]).as_str());
+        push_line(&mut out, format!("arm64_entry_max_stack={max_stack}").as_str());
+        let mut ci: usize = 0;
+        while ci < order.len() {
+            let (ui, fi) = locs[ci];
+            let name = crates[ui].functions()[fi].name().as_str();
+            push_line(
+                &mut out,
+                format!(
+                    "fn rank={ci} id={} frame={} peak={} name={name}",
+                    order[ci].to_bits(),
+                    frames[ci],
+                    peaks[ci]
+                )
+                .as_str(),
+            );
+            ci += 1;
+        }
+        return Ok(out.into_bytes());
+    }
+
+    push_line(&mut out, "// Compiler-emitted AArch64 from admitted Rattle MIR");
+    push_line(&mut out, format!("// target={mode} functions={} body_max_stack={} entry_max_stack={max_stack}", order.len(), peaks[main_idx]).as_str());
+    push_line(&mut out, "// x18-free; zero per-call runtime stack guards (discharged by compile-time DAG bound)");
+    push_line(&mut out, ".text");
+    push_line(&mut out, ".p2align 2");
+
+    if mode == "darwin" {
+        push_line(&mut out, ".globl _main");
+        push_line(&mut out, "_main:");
+        push_line(&mut out, "    stp x29, x30, [sp, #-16]!");
+        push_line(&mut out, "    mov x29, sp");
+        push_line(&mut out, format!("    bl _rattle_fn_{main_idx}").as_str());
+        push_line(&mut out, "    and w0, w0, #0xff");
+        push_line(&mut out, "    ldp x29, x30, [sp], #16");
+        push_line(&mut out, "    ret");
+    } else {
+        push_line(&mut out, ".globl _start");
+        push_line(&mut out, "_start:");
+        push_line(&mut out, format!("    bl _rattle_fn_{main_idx}").as_str());
+        push_line(&mut out, "    and x0, x0, #0xff");
+        push_line(&mut out, "    mov x8, #94");
+        push_line(&mut out, "    svc #0");
+    }
+
+    let mut fi_idx: usize = 0;
+    while fi_idx < order.len() {
+        let (ui, fi) = locs[fi_idx];
+        let item = &crates[ui].functions()[fi];
+        let function = item.item().get();
+        let fsz = frames[fi_idx];
+        push_line(
+            &mut out,
+            format!("// {} (rank={fi_idx}, frame={fsz}, peak={})", item.name().as_str(), peaks[fi_idx]).as_str(),
+        );
+        push_line(&mut out, format!("_rattle_fn_{fi_idx}:").as_str());
+        if fsz <= 512 {
+            push_line(&mut out, format!("    stp x29, x30, [sp, #-{fsz}]!").as_str());
+            push_line(&mut out, "    mov x29, sp");
+        } else {
+            emit_mov_u64(&mut out, "x11", fsz);
+            push_line(&mut out, "    sub sp, sp, x11");
+            push_line(&mut out, "    stp x29, x30, [sp]");
+            push_line(&mut out, "    mov x29, sp");
+        }
+        let n_params = function.parameters.len();
+        let mut pi: u32 = 0;
+        while (pi as usize) < n_params {
+            emit_store_local(&mut out, format!("x{pi}").as_str(), pi);
+            pi += 1;
+        }
+        let mut blocks: Vec<u32> = Vec::new();
+        let mut next_lbl: u32 = 0;
+        emit_body(&mut out, function.body.clone(), order.as_slice(), fi_idx, &mut blocks, &mut next_lbl)?;
+        push_line(&mut out, format!("Lret_{fi_idx}:").as_str());
+        if fsz <= 512 {
+            push_line(&mut out, format!("    ldp x29, x30, [sp], #{fsz}").as_str());
+        } else {
+            push_line(&mut out, "    ldp x29, x30, [sp]");
+            emit_mov_u64(&mut out, "x11", fsz);
+            push_line(&mut out, "    add sp, sp, x11");
+        }
+        push_line(&mut out, "    ret");
+        fi_idx += 1;
+    }
+
+    Ok(out.into_bytes())
+}

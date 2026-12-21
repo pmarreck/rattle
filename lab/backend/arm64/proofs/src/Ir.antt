@@ -1,0 +1,66 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+-- Emittable AArch64 register set of lab/backend/arm64/emit.rt.
+-- Platform-reserved x18 (Apple ARM64 ABI) is structurally excluded.
+pub data Reg : Type 0 where
+  x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x29 x30 sp : Reg
+
+abbrev pub reg_num : Reg → ℕ
+reg_num x0 = 0
+reg_num x1 = 1
+reg_num x2 = 2
+reg_num x3 = 3
+reg_num x4 = 4
+reg_num x5 = 5
+reg_num x6 = 6
+reg_num x7 = 7
+reg_num x8 = 8
+reg_num x9 = 9
+reg_num x10 = 10
+reg_num x11 = 11
+reg_num x29 = 29
+reg_num x30 = 30
+reg_num sp = 31
+
+pub all_regs_not_x18 : (r : Reg) → reg_num r ≡ 18 → ⊥
+all_regs_not_x18 x0 h = omega h
+all_regs_not_x18 x1 h = omega h
+all_regs_not_x18 x2 h = omega h
+all_regs_not_x18 x3 h = omega h
+all_regs_not_x18 x4 h = omega h
+all_regs_not_x18 x5 h = omega h
+all_regs_not_x18 x6 h = omega h
+all_regs_not_x18 x7 h = omega h
+all_regs_not_x18 x8 h = omega h
+all_regs_not_x18 x9 h = omega h
+all_regs_not_x18 x10 h = omega h
+all_regs_not_x18 x11 h = omega h
+all_regs_not_x18 x29 h = omega h
+all_regs_not_x18 x30 h = omega h
+all_regs_not_x18 sp h = omega h
+
+-- Exact 16-byte-aligned AArch64 frame size formula from emit.rt:
+--   16 bytes for [x29, x30] + 8 bytes per local, rounded up to a multiple of 16.
+abbrev pub frame_size : ℕ → ℕ
+frame_size n = 16 + ((n * 8 + 15) / 16) * 16
+
+pub frame_aligned : (n : ℕ) → frame_size n % 16 ≡ 0
+frame_aligned n = grind_qf
+
+pub frame_nonempty : (n : ℕ) → 16 ≤ frame_size n
+frame_nonempty n = omega
+
+pub frame_fits_locals : (n i : ℕ) → i < n → 16 + i * 8 + 8 ≤ frame_size n
+frame_fits_locals n i lt = grind_qf lt
+
+-- 4-chunk movz / movk constant materialization from emit_mov_u64.
+abbrev pub mov_u64_val : ℕ → ℕ
+mov_u64_val v =
+    (v % 65536)
+    + ((v / 65536) % 65536) * 65536
+    + ((v / 4294967296) % 65536) * 4294967296
+    + ((v / 281474976710656) % 65536) * 281474976710656
+
+pub mov_u64_exact : (v : ℕ) → v < 2 ^ 64 → mov_u64_val v ≡ v
+mov_u64_exact v lt = grind_qf lt

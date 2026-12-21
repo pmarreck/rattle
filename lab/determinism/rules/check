@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/determinism/rules
+mkdir -p "$work/$project/src"
+ln -s "$PWD/lab/determinism/domain" "$work/$project/.."
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src
+
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" original
+  sed "$change" original >"src/$module.antt"
+  if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
+  antt check -j 2 --no-cache "src/$module.antt" >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^(Parse|Layout|Scope)' error || ! grep -Fq "in \`$theorem\`" error; then
+    cat error >&2
+    exit 1
+  fi
+  echo "Rejected mutation at $theorem"
+  mv original "src/$module.antt"
+}
+# Semantic mutations across Expr, Stmt, Dag, and Agree must fail at the named theorem.
+refuse Expr '/^allowed_strict (BinaryOp.add/s/false≢true bad/refl/' allowed_strict
+refuse Expr '/^scalar_layout_target c1 c2 usize/s/rw same refl/refl/' scalar_layout_target
+refuse Stmt '/^pub no_builds_tables/{n;s/false/true/;}' no_builds_tables
+refuse Stmt '/^  body_ct _ _ _ skip/s/normally s/exiting 0 s/' body_sound
+refuse Dag '/^  stmt_stack child (cond/s/max (body_stack child on_true) (body_stack child on_false)/body_stack child on_true/' stmt_peak_le
+refuse Dag '/^  body_stack child (first/s/max (stmt_stack child first) (body_stack child rest)/stmt_stack child first/' body_peak_le
+refuse Dag '/^        | f ∷ \[\]/s/cost id + /0 + /' eval_node_peak
+refuse Dag '/^pub shared_amd64_bound :/s/320/319/' shared_amd64_bound
+refuse Dag '/^pub shared_arm64_bound :/s/32/31/' shared_arm64_bound
+refuse Agree '/^scalar_concrete_target c1 c2 usize/s/rw same refl/refl/' scalar_concrete_target

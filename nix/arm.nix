@@ -94,7 +94,7 @@ let
 in {
   packages = { inherit antt; default = antt; };
   checks = {
-    inherit (units.checks) proofs domain runs storage native-byte;
+    inherit (units.checks) proofs domain rules arm64-codegen runs storage native-byte;
     simd = import ./arm-simd.nix { inherit pkgs; };
     arm64 = import ./arm64.nix {
       inherit pkgs antt;

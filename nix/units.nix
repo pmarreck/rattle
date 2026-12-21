@@ -22,6 +22,22 @@ let
       tools = [ bootstrap.antt ];
       run = "bash lab/determinism/domain/check";
     };
+    rules = {
+      # General MIR rule, CallTree, DAG stack bound and determinism proofs.
+      paths = lib.subtractLists [ "lab/determinism/domain" ] components.domain.paths
+        ++ modules "domain" [ "Admission" "Closure" "Entry" "Scalar" "Witness" ]
+        ++ [ "lab/determinism/rules" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/determinism/rules/check";
+    };
+    arm64-codegen = {
+      # General AArch64 lowering & zero-per-call-guard soundness proofs.
+      paths = lib.subtractLists [ "lab/determinism/rules" ] components.rules.paths
+        ++ modules "rules" [ "Agree" "Dag" "Expr" "Stmt" ]
+        ++ [ "lab/backend/arm64/proofs" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/backend/arm64/proofs/check";
+    };
     runs = {
       paths = components.domain.paths ++ [ "lab/determinism/runs"
         "rattle/third_party/minirust/logic/semantics/memory"

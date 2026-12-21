@@ -1,0 +1,263 @@
+from Deterministic.Admission use Arg, Expression, Slot, allowed, scalar
+from RattleDenotation.Context use Action, Context, gives, has_type, type_layout
+from RattleDenotation.Denotation use run_action, run_rvalue
+from RattleDenotation.Expressions use Locals, evaluate, gives_in, read, read_as, scalar_value
+from RattleDenotation.Operations use Call, Op
+from RattleLanguage.Operators use binary_mode, binary_value, unary_value
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use
+    BinaryOp, Local, Operand, Rvalue, Ty, UnaryOp,
+    binary, bit_and, bit_or, bit_xor, bool, constant, copy,
+    eq, ge, gt, isize, le, lt, ne, operand, strict, unary, unit, usize
+from RattleLanguage.Value use Value
+from RattleTrees.Node use fault, ◌⊕◌
+from RattleTrees.Tree use Tree, node, pure
+from std.Bool use true, false≢true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, subst, ◌≡◌
+
+-- An admitted expression either faults (none) or produces a pure value
+-- without any choice, memory access, world effect, or table reservation.
+abbrev pub PureAction : Option Action → Type 0
+PureAction act = (act ≡ none) ⊎ ((v : Value) × (act ≡ gives v))
+
+abbrev pub PureTree : Tree (Op ⊕ Call) Value → Type 0
+PureTree t = (t ≡ node fault) ⊎ ((v : Value) × (t ≡ pure v))
+
+pub option_gives : (r : Option Value) → PureAction (bind r gives)
+option_gives none = inl refl
+option_gives (some v) = inr (v, refl)
+
+pub bind_gives : {A : Type 0} (x : Option A) (f : A → Option Value) →
+    PureAction (bind x λ a. bind (f a) gives)
+bind_gives none _ = inl refl
+bind_gives (some a) f = option_gives (f a)
+
+pub bind2_gives : {A B : Type 0} (x : Option A) (y : Option B) (f : A → B → Option Value) →
+    PureAction (bind x λ a. bind y λ b. bind (f a b) gives)
+bind2_gives none _ _ = inl refl
+bind2_gives (some a) y f = bind_gives y (f a)
+
+-- Every admitted expression evaluates purely (zero choices, zero effects).
+pub expr_pure : (c : Context) (s : Locals) (types : List Ty) (e : Rvalue) →
+    Expression types e → PureAction (evaluate c s e)
+expr_pure c s types (operand x) _ = option_gives (read c s x)
+expr_pure c s types (unary op ty x) ok =
+    subst (λ u. PureAction (evaluate c s (unary u ty x))) (sym ok.0)
+      (option_gives (bind (read_as c s ty x) (unary_value UnaryOp.not)))
+expr_pure c s types (binary op ty x y) ok =
+    subst (λ m. PureAction (bind (read_as c s ty x) λ a. bind (read c s y) λ b. bind (binary_value op a b) (gives_in m)))
+      (sym ok.1)
+      (bind2_gives (read_as c s ty x) (read c s y) (binary_value op))
+expr_pure _ _ _ (Rvalue.mul_add _ _ _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.cast _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.truncating_cast _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.saturating_cast _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.rounding_cast _ _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.bit_cast _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.choose_bits _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.construct _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.extract _ _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.variant_of _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.load _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.address_of _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.variant_at _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.size_of _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.align_of _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.size_from _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.align_from _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.function_pointer _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.c_function_pointer _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.table_pointer _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.static_pointer _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.thread_local_pointer _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.const_value _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.is_same _ _) bad = absurd bad
+expr_pure _ _ _ (Rvalue.intrinsic _ _) bad = absurd bad
+
+-- Lifting PureAction to run_rvalue: no fetch loops, no choices, no ops.
+pub run_action_pure : (act : Option Action) → PureAction act → PureTree (run_action act)
+run_action_pure act (inl h) = inl (rw h refl)
+run_action_pure act (inr (v, h)) = inr (v, rw h refl)
+
+pub run_rvalue_is_action : (c : Context) (types : List Ty) (e : Rvalue) (act : Option Action) →
+    Expression types e → run_rvalue c.declarations.target e act ≡ run_action act
+run_rvalue_is_action _ _ (operand _) _ _ = refl
+run_rvalue_is_action _ _ (unary _ _ _) _ _ = refl
+run_rvalue_is_action _ _ (binary _ _ _ _) _ _ = refl
+run_rvalue_is_action _ _ (Rvalue.mul_add _ _ _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.cast _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.truncating_cast _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.saturating_cast _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.rounding_cast _ _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.bit_cast _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.choose_bits _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.construct _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.extract _ _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.variant_of _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.load _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.address_of _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.variant_at _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.size_of _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.align_of _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.size_from _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.align_from _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.function_pointer _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.c_function_pointer _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.table_pointer _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.static_pointer _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.thread_local_pointer _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.const_value _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.is_same _ _) _ bad = absurd bad
+run_rvalue_is_action _ _ (Rvalue.intrinsic _ _) _ bad = absurd bad
+
+pub run_rvalue_pure : (c : Context) (s : Locals) (types : List Ty) (e : Rvalue) →
+    Expression types e → PureTree (run_rvalue c.declarations.target e (evaluate c s e))
+run_rvalue_pure c s types e ok =
+    subst PureTree (sym (run_rvalue_is_action c types e (evaluate c s e) ok))
+      (run_action_pure (evaluate c s e) (expr_pure c s types e ok))
+
+-- Every admitted binary operator has strict mode.
+pub allowed_strict : (op : BinaryOp) → allowed op ≡ true → binary_mode op ≡ strict
+allowed_strict bit_and _ = refl
+allowed_strict bit_or _ = refl
+allowed_strict bit_xor _ = refl
+allowed_strict eq _ = refl
+allowed_strict ne _ = refl
+allowed_strict lt _ = refl
+allowed_strict le _ = refl
+allowed_strict gt _ = refl
+allowed_strict ge _ = refl
+allowed_strict (BinaryOp.add _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.sub _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.mul _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.div _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.rem _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.min _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.max _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.minimum _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.maximum _) bad = absurd (false≢true bad)
+allowed_strict BinaryOp.bit_nand bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.shl _) bad = absurd (false≢true bad)
+allowed_strict (BinaryOp.shr _) bad = absurd (false≢true bad)
+allowed_strict BinaryOp.rotate_left bad = absurd (false≢true bad)
+allowed_strict BinaryOp.rotate_right bad = absurd (false≢true bad)
+allowed_strict BinaryOp.three_way bad = absurd (false≢true bad)
+allowed_strict BinaryOp.copy_sign bad = absurd (false≢true bad)
+allowed_strict BinaryOp.bit_deposit bad = absurd (false≢true bad)
+allowed_strict BinaryOp.bit_extract bad = absurd (false≢true bad)
+allowed_strict BinaryOp.carryless_mul bad = absurd (false≢true bad)
+
+-- Scalar layout, concrete type, and has_type depend ONLY on target.
+pub scalar_layout_target : (c1 c2 : Context) (ty : Ty) →
+    c1.declarations.target ≡ c2.declarations.target → scalar ty ≡ true →
+    type_layout c1 ty ≡ type_layout c2 ty
+scalar_layout_target c1 c2 (Ty.int _) same _ = rw same refl
+scalar_layout_target c1 c2 bool same _ = rw same refl
+scalar_layout_target c1 c2 unit _ _ = refl
+scalar_layout_target c1 c2 usize same _ = rw same refl
+scalar_layout_target c1 c2 isize same _ = rw same refl
+scalar_layout_target _ _ (Ty.float _) _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ (Ty.maybe_nan _) _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ Ty.raw_pointer _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ Ty.non_null _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ (Ty.named _) _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ (Ty.array _ _) _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ (Ty.simd _ _) _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ (Ty.maybe_uninit _) _ bad = absurd (false≢true bad)
+scalar_layout_target _ _ (Ty.generic _) _ bad = absurd (false≢true bad)
+
+pub scalar_has_type_target : (c1 c2 : Context) (ty : Ty) (v : Value) →
+    c1.declarations.target ≡ c2.declarations.target → scalar ty ≡ true →
+    has_type c1 v ty ≡ has_type c2 v ty
+scalar_has_type_target c1 c2 ty v same ok =
+    ap (λ lo. RattleLanguage.Options.is_some (bind lo λ layout. layout.encode 0 v))
+      (scalar_layout_target c1 c2 ty same ok)
+
+-- Context-independence for scalar evaluation: if two contexts share target
+-- and two local maps agree on all scalar slots, every admitted operand and
+-- expression evaluates identically regardless of memory, statics, or tables.
+abbrev pub SameLocals : List Ty → Locals → Locals → Type 0
+SameLocals types s1 s2 = (i : Local) → Slot types i → s1 i ≡ s2 i
+
+pub read_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (x : Operand) →
+    c1.declarations.target ≡ c2.declarations.target →
+    SameLocals types s1 s2 → Arg types x →
+    read c1 s1 x ≡ read c2 s2 x
+read_agrees c1 c2 types s1 s2 (copy i) _ same slot = same i slot
+read_agrees c1 c2 types s1 s2 (constant ty bits) same_t _ ok = scalar_const ty ok
+  where
+    scalar_const : (t : Ty) → scalar t ≡ true →
+        scalar_value c1 t bits ≡ scalar_value c2 t bits
+    scalar_const (Ty.int _) _ = rw same_t refl
+    scalar_const bool _ = rw same_t refl
+    scalar_const unit _ = refl
+    scalar_const usize _ = rw same_t refl
+    scalar_const isize _ = rw same_t refl
+    scalar_const (Ty.float _) bad = absurd (false≢true bad)
+    scalar_const (Ty.maybe_nan _) bad = absurd (false≢true bad)
+    scalar_const Ty.raw_pointer bad = absurd (false≢true bad)
+    scalar_const Ty.non_null bad = absurd (false≢true bad)
+    scalar_const (Ty.named _) bad = absurd (false≢true bad)
+    scalar_const (Ty.array _ _) bad = absurd (false≢true bad)
+    scalar_const (Ty.simd _ _) bad = absurd (false≢true bad)
+    scalar_const (Ty.maybe_uninit _) bad = absurd (false≢true bad)
+    scalar_const (Ty.generic _) bad = absurd (false≢true bad)
+
+pub read_as_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (ty : Ty) (x : Operand) →
+    c1.declarations.target ≡ c2.declarations.target →
+    SameLocals types s1 s2 → scalar ty ≡ true → Arg types x →
+    read_as c1 s1 ty x ≡ read_as c2 s2 ty x
+read_as_agrees c1 c2 types s1 s2 ty x same_t same_s sc ok =
+    let r = read_agrees c1 c2 types s1 s2 x same_t same_s ok in
+    let ht : (v : Value) → has_type c1 v ty ≡ has_type c2 v ty =
+        λ v. scalar_has_type_target c1 c2 ty v same_t sc in
+    rw r (go (read c2 s2 x))
+  where
+    go : (o : Option Value) →
+        bind o (λ v. RattleLanguage.Options.only_if (has_type c1 v ty) v)
+        ≡ bind o (λ v. RattleLanguage.Options.only_if (has_type c2 v ty) v)
+    go none = refl
+    go (some v) = ap (λ b. RattleLanguage.Options.only_if b v)
+        (scalar_has_type_target c1 c2 ty v same_t sc)
+
+pub expr_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (e : Rvalue) →
+    c1.declarations.target ≡ c2.declarations.target →
+    SameLocals types s1 s2 → Expression types e →
+    evaluate c1 s1 e ≡ evaluate c2 s2 e
+expr_agrees c1 c2 types s1 s2 (operand x) st ss ok =
+    ap (λ r. bind r gives) (read_agrees c1 c2 types s1 s2 x st ss ok)
+expr_agrees c1 c2 types s1 s2 (unary op ty x) st ss ok =
+    ap (λ r. bind (bind r (unary_value op)) (gives_in (RattleLanguage.Operators.unary_mode op)))
+      (read_as_agrees c1 c2 types s1 s2 ty x st ss ok.1 ok.2)
+expr_agrees c1 c2 types s1 s2 (binary op ty x y) st ss ok =
+    let l = read_as_agrees c1 c2 types s1 s2 ty x st ss ok.2 ok.3 in
+    let r = read_agrees c1 c2 types s1 s2 y st ss ok.4 in
+    rw (l, r) refl
+expr_agrees _ _ _ _ _ (Rvalue.mul_add _ _ _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.cast _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.truncating_cast _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.saturating_cast _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.rounding_cast _ _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.bit_cast _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.choose_bits _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.construct _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.extract _ _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.variant_of _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.load _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.address_of _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.variant_at _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.size_of _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.align_of _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.size_from _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.align_from _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.function_pointer _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.c_function_pointer _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.table_pointer _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.static_pointer _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.thread_local_pointer _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.const_value _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.is_same _ _) _ _ bad = absurd bad
+expr_agrees _ _ _ _ _ (Rvalue.intrinsic _ _) _ _ bad = absurd bad

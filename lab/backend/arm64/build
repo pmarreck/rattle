@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Build the standalone MIR-to-AArch64 compiler against pinned MIR_BASE.
+set -euo pipefail
+set +f
+target=$1
+base=$MIR_BASE
+mkdir -p "$target/src"
+ln -s "$PWD/rattle/compiler/cli/verified/src/streams.rt" \
+  "$PWD/lab/backend/arm64/main.rt" \
+  "$PWD/lab/backend/arm64/emit.rt" \
+  "$target/src/"
+args=()
+while read -r dep; do
+  args+=(--interface "$base/$dep.interface" --codegen-interface "$base/$dep.codegen-interface")
+done <"$base/dependencies"
+rattle object --baseline --crate-name arm64_emit "${args[@]}" --output "$target/arm64_emit.object" "$target/src/main.rt"
+rattle link --unproved --crate-name arm64_emit --output "$target/arm64-emit" "$target/arm64_emit.object" "$base"/*.object
+chmod +x "$target/arm64-emit"

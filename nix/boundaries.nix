@@ -1,6 +1,6 @@
 # Compare source membership, independent of the current Nix store cache.
 # These are direct inputs. A changed compiler also invalidates its consumers.
-{ pkgs, sources, units, restriction, nativeByte }:
+{ pkgs, sources, units, restriction, nativeByte, arm64Emit }:
 let
   inherit (pkgs) lib;
   inputs = units.files // {
@@ -13,6 +13,8 @@ let
     corpus = restriction.corpus;
     nativeCapture = nativeByte.captureFiles;
     nativeProbe = nativeByte.probeFiles;
+    arm64Compiler = arm64Emit.compilerFiles;
+    arm64Check = arm64Emit.checkFiles;
   };
   select = path: lib.attrNames (lib.filterAttrs (_: files:
     lib.fileset.toList (lib.fileset.intersection files (../. + "/${path}")) != []
@@ -23,8 +25,14 @@ let
     "lab/codec/bytewise.lua" = [ "codec" "growth" ];
     "lab/codec/character_map.txt" = [ "codec" "growth" "proofs" ];
     "lab/codec/measure.lua" = [ "growth" ];
-    "lab/determinism/domain/src/Entry.antt" = [ "domain" "native-byte" "runs" "storage" ];
+    "lab/determinism/domain/src/Entry.antt" = [ "arm64-codegen" "domain" "native-byte" "rules" "runs" "storage" ];
     "lab/determinism/domain/src/Packed.antt" = [ "domain" "runs" ];
+    "lab/determinism/rules/src/Dag.antt" = [ "arm64-codegen" "rules" ];
+    "lab/determinism/rules/check" = [ "rules" ];
+    "lab/backend/arm64/proofs/src/Lower.antt" = [ "arm64-codegen" ];
+    "lab/backend/arm64/proofs/check" = [ "arm64-codegen" ];
+    "lab/backend/arm64/emit.rt" = [ "arm64Compiler" ];
+    "lab/backend/arm64/check" = [ "arm64Check" ];
     "lab/determinism/runs/src/Budget.antt" = [ "runs" ];
     "lab/determinism/runs/src/Image.antt" = [ "corpus" "runs" ];
     "lab/determinism/runs/src/Startup.antt" = [ "corpus" "runs" ];
@@ -32,7 +40,7 @@ let
     "lab/determinism/runs/src/Serialized.antt" = [ "corpus" "native-byte" "runs" "storage" ];
     "lab/determinism/runs/src/Statics.antt" = [ "native-byte" "runs" "storage" ];
     "lab/determinism/mir/extract.lua" = [ "corpus" "nativeCapture" ];
-    "lab/determinism/mir/storage.rt" = [ "corpus" "nativeCapture" ];
+    "lab/determinism/mir/storage.rt" = [ "arm64Check" "corpus" "nativeCapture" ];
     "lab/determinism/storage/src/Input.antt" = [ "corpus" "native-byte" "nativeCapture" "storage" ];
     "lab/determinism/storage/src/Agreement.antt" = [ "native-byte" "storage" ];
     "lab/determinism/storage/check" = [ "storage" ];
@@ -47,8 +55,8 @@ let
     "lab/determinism/mir/stack" = [ "corpus" ];
     "rattle/logic/semantics/machine/src/Machine.antt" = compiler ++ [ "native-byte" "runs" "storage" ];
     "rattle/third_party/minirust/logic/semantics/memory/src/Memory.antt" = compiler ++ [ "native-byte" "runs" "storage" ];
-    "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "domain" "early" "late" "native-byte" "runs" "storage" ];
-    "rattle/third_party/lean4/logic/semantics/integers/src/Integer.antt" = [ "domain" "early" "late" "native-byte" "runs" "storage" ];
+    "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "arm64-codegen" "domain" "early" "late" "native-byte" "rules" "runs" "storage" ];
+    "rattle/third_party/lean4/logic/semantics/integers/src/Integer.antt" = [ "arm64-codegen" "domain" "early" "late" "native-byte" "rules" "runs" "storage" ];
     "rattle/compiler/cli/verified/src/main.rt" = [ "early" "filter" "late" "nativeCapture" ];
     "lab/determinism/admit.lua" = [ "effects" ];
     "lab/determinism/schedules.lua" = [ "schedules" ];

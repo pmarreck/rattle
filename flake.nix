@@ -17,7 +17,8 @@
       lua = pkgs.luajit.withPackages (p: [ p.lua-cjson ]);
       units = import ./nix/units.nix { inherit pkgs lua profiler bootstrap experiments; };
       nativeByte = import ./nix/native-byte.nix { inherit pkgs bootstrap restriction; };
-      boundaries = import ./nix/boundaries.nix { inherit pkgs sources units restriction nativeByte; };
+      arm64Emit = import ./nix/arm64-emit.nix { inherit pkgs bootstrap restriction; };
+      boundaries = import ./nix/boundaries.nix { inherit pkgs sources units restriction nativeByte arm64Emit; };
       arm64 = import ./nix/arm64.nix {
         inherit pkgs;
         antt = bootstrap.antt;
@@ -32,7 +33,10 @@
         fileset = pkgs.lib.fileset.unions [
           (pkgs.lib.fileset.difference ./lab (pkgs.lib.fileset.unions [
             ./lab/determinism/mir ./lab/determinism/native-byte/capture
-            ./lab/determinism/native-byte/probe ./lab/simd/arm ./lab/arm64
+            ./lab/determinism/native-byte/probe ./lab/backend/arm64/build
+            ./lab/backend/arm64/check ./lab/backend/arm64/emit.rt
+            ./lab/backend/arm64/main.rt ./lab/backend/arm64/fixtures
+            ./lab/simd/arm ./lab/arm64
           ]))
           (sources.stageFiles 5)
         ];
@@ -69,6 +73,7 @@
         mirDependencies = restriction.base;
         dev-mir = restriction.launcher;
         dev-native-probe = nativeByte.launcher;
+        arm64-emit = arm64Emit.compiler;
         inherit (restriction) deterministic;
         default = bootstrap.rattle;
       };
@@ -76,12 +81,14 @@
         inherit boundaries locks arm64;
         mir = restriction.check;
         native-byte-probe = nativeByte.probe;
+        arm64-emit = arm64Emit.check;
         test = pkgs.runCommand "rattle-check" {} ''
           test -s ${boundaries}
           test -e ${locks}
           test -e ${arm64}
           test -e ${restriction.check}
           test -e ${nativeByte.probe}
+          test -e ${arm64Emit.check}
           for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues units.checks)}; do
             test -e "$check"
           done

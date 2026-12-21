@@ -1,0 +1,126 @@
+from Arm64Codegen.Ir use frame_size
+from Deterministic.Closure use Admitted, Units, matches
+from Rules.Dag use dag_stack, eval_admitted, static_bound_eliminates_guards
+from Rules.Agree use dag_deterministic
+from RattleDenotation.Context use Context
+from RattleIntegers.Integer use ℤ, pos, negsuc, eqb_ℤ, ltb_ℤ, leb_ℤ
+from RattleLanguage.Operators use bool_binary, int_binary, unary_value
+from RattleLanguage.Syntax use
+    FunctionId, UnaryOp, bit_and, bit_or, bit_xor, eq, ge, gt, i8, le, lt, ne, u8
+from RattleLanguage.Value use bool, from_bits, int
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from native.Bits use bit_and-div-two-pow, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_and
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- Lowered AArch64 u8 / bool / i8 scalar operations matching emit.rt.
+abbrev pub a64_not_u8 : ℕ → ℕ
+a64_not_u8 x = (255 - (x % 256)) % 256
+
+abbrev pub a64_not_bool : Bool → Bool
+a64_not_bool b = not b
+
+abbrev pub a64_and_u8 : ℕ → ℕ → ℕ
+a64_and_u8 a b = Nat.bit_and a b % 256
+
+abbrev pub a64_or_u8 : ℕ → ℕ → ℕ
+a64_or_u8 a b = Nat.bit_or a b % 256
+
+abbrev pub a64_xor_u8 : ℕ → ℕ → ℕ
+a64_xor_u8 a b = Nat.bit_xor a b % 256
+
+-- Prove every lowered AArch64 scalar op agrees with upstream RattleLanguage.Operators
+-- for ALL byte values (not just fixed constants!).
+pub not_u8_sound : (a : ℕ) → a < 256 →
+    unary_value UnaryOp.not (int u8 (pos a)) ≡ some (int u8 (pos (a64_not_u8 a)))
+not_u8_sound a bound = grind_qf bound
+
+pub not_bool_sound : (b : Bool) →
+    unary_value UnaryOp.not (bool b) ≡ some (bool (a64_not_bool b))
+not_bool_sound true = refl
+not_bool_sound false = refl
+
+pub bit_and_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
+    int_binary bit_and u8 (pos a) (pos b) ≡ some (int u8 (pos (a64_and_u8 a b)))
+bit_and_u8_sound a b ha hb = grind_qf (ha, hb, bit_and-div-two-pow 8 a b, zero-bit_and 0)
+
+pub bit_or_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
+    int_binary bit_or u8 (pos a) (pos b) ≡ some (int u8 (pos (a64_or_u8 a b)))
+bit_or_u8_sound a b ha hb = grind_qf (ha, hb, bit_or-lt-two-pow 8 a b ha hb)
+
+pub bit_xor_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
+    int_binary bit_xor u8 (pos a) (pos b) ≡ some (int u8 (pos (a64_xor_u8 a b)))
+bit_xor_u8_sound a b ha hb = grind_qf (ha, hb, bit_xor-lt-two-pow 8 a b ha hb)
+
+-- Unsigned u8 comparisons (`cmp x9, x10; cset x9, eq/ne/lo/ls/hi/hs`).
+pub cmp_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
+    (int_binary eq u8 (pos a) (pos b) ≡ some (bool (eqb a b))) ×
+    (int_binary ne u8 (pos a) (pos b) ≡ some (bool (not (eqb a b)))) ×
+    (int_binary lt u8 (pos a) (pos b) ≡ some (bool (ltb a b))) ×
+    (int_binary le u8 (pos a) (pos b) ≡ some (bool (leb a b))) ×
+    (int_binary gt u8 (pos a) (pos b) ≡ some (bool (ltb b a))) ×
+    (int_binary ge u8 (pos a) (pos b) ≡ some (bool (leb b a)))
+cmp_u8_sound a b ha hb = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+
+-- Signed i8 sign-extension (`sxtb x9, w9`) + signed comparison (`lt/le/gt/ge`).
+abbrev pub sxtb : ℕ → ℤ
+sxtb bits = cond (ltb (bits % 256) 128) (pos (bits % 256)) (negsuc (255 - (bits % 256)))
+
+pub sxtb_matches_from_bits : (bits : ℕ) → bits < 256 → sxtb bits ≡ from_bits i8 bits
+sxtb_matches_from_bits bits bound = grind_qf bound
+
+pub cmp_i8_sound : (a b : ℕ) → a < 256 → b < 256 →
+    (int_binary eq i8 (sxtb a) (sxtb b) ≡ some (bool (eqb_ℤ (from_bits i8 a) (from_bits i8 b)))) ×
+    (int_binary lt i8 (sxtb a) (sxtb b) ≡ some (bool (ltb_ℤ (from_bits i8 a) (from_bits i8 b)))) ×
+    (int_binary le i8 (sxtb a) (sxtb b) ≡ some (bool (leb_ℤ (from_bits i8 a) (from_bits i8 b)))) ×
+    (int_binary gt i8 (sxtb a) (sxtb b) ≡ some (bool (ltb_ℤ (from_bits i8 b) (from_bits i8 a)))) ×
+    (int_binary ge i8 (sxtb a) (sxtb b) ≡ some (bool (leb_ℤ (from_bits i8 b) (from_bits i8 a))))
+cmp_i8_sound a b ha hb =
+    let ea = sxtb_matches_from_bits a ha in
+    let eb = sxtb_matches_from_bits b hb in
+    (rw (ea, eb) refl, rw (ea, eb) refl, rw (ea, eb) refl, rw (ea, eb) refl, rw (ea, eb) refl)
+
+-- Boolean binary operators lowered on 1-bit flags.
+pub bool_ops_sound : (a b : Bool) →
+    (bool_binary bit_and a b ≡ some (cond a b false)) ×
+    (bool_binary bit_or a b ≡ some (cond a true b)) ×
+    (bool_binary bit_xor a b ≡ some (cond a (not b) b)) ×
+    (bool_binary eq a b ≡ some (cond a b (not b)))
+unfolding std.Bool.xor
+bool_ops_sound true true = (refl, refl, refl, refl)
+bool_ops_sound true false = (refl, refl, refl, refl)
+bool_ops_sound false true = (refl, refl, refl, refl)
+bool_ops_sound false false = (refl, refl, refl, refl)
+
+-- Per-function AArch64 emitted frame cost matching emit.rt's `frame_size`.
+abbrev pub arm64_cost : Units → FunctionId → ℕ
+arm64_cost units id = elim (matches id units) [
+  | f ∷ [] ↦ frame_size (length f.parameters + length f.variables)
+  | _ ↦ 0
+]
+
+-- Compile-time AArch64 entry stack bound (+16 for _main entry wrapper frame).
+abbrev pub arm64_entry_bound : {units : Units} {entry : FunctionId} → Admitted units entry → ℕ
+arm64_entry_bound {units = units} {entry = entry} adm =
+    16 + dag_stack units adm.graph (arm64_cost units) (suc (adm.graph.rank entry)) entry
+
+-- General zero-per-call-guard theorem for EVERY admitted MIR program compiled
+-- by lab/backend/arm64/emit.rt:
+-- 1. Every dynamic call in the compiled AArch64 DAG stays within arm64_entry_bound - 16
+--    (so zero per-call runtime stack guards are needed inside any compiled function body).
+-- 2. Any two executions sharing target pointer width produce the exact same RunResult.
+pub dag_zero_guards : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c1 c2 : Context) (q : ℕ) →
+    c1.declarations.target ≡ c2.declarations.target →
+    arm64_entry_bound adm ≤ q →
+    ((eval_admitted adm c1 (arm64_cost units)).peak + 16 ≤ q) ×
+    (eval_admitted adm c1 (arm64_cost units) ≡ eval_admitted adm c2 (arm64_cost units))
+dag_zero_guards {units = units} {entry = entry} adm c1 c2 q same_t funded =
+    let p = static_bound_eliminates_guards adm c1 (arm64_cost units)
+              (dag_stack units adm.graph (arm64_cost units) (suc (adm.graph.rank entry)) entry) omega in
+    (omega (p, funded), dag_deterministic adm c1 c2 (arm64_cost units) same_t)

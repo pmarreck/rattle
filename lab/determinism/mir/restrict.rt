@@ -105,6 +105,9 @@ fn inspect(function: &Function<'_>, stack: &mut Vec<(ItemId, bool)>) -> Result<(
     if !scalar(function.result) {
         return Err("non-scalar result");
     }
+    if function.generics.terms.len() != 0 {
+        return Err("generic terms require tables");
+    }
     Ok(())
 }
 

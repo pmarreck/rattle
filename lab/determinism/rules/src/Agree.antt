@@ -1,0 +1,360 @@
+from Deterministic.Admission use BodyOK, Check, Edge, FunctionOK, Parameters, Slot, scalar
+from Deterministic.Closure use Admitted, Child, Units
+from Rules.Expr use SameLocals, expr_agrees, read_agrees, run_rvalue_is_action, scalar_has_type_target
+from Rules.Stmt use CallTree, body_ct, ct_bind, ct_call, ct_fault, ct_option, ct_pure, finish_ct, flow_bind, fn_ct, stmt_ct
+from Rules.Dag use RunResult, eval_admitted, eval_node, run_ct
+from RattleDenotation.Context use Context, concrete, have_types
+from RattleDenotation.Denotation use Flow, exiting, normally, returned_value, returning
+from RattleDenotation.Expressions use Locals, read, update
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, FunctionRef, Local, Operand, Statement, Ty,
+    assign, block, bool, call, cond, exit, function, isize, local_types, return, skip, unit, usize, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌<◌
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond as bcond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- Scalar concrete types depend ONLY on target.
+pub scalar_concrete_target : (c1 c2 : Context) (ty : Ty) →
+    c1.declarations.target ≡ c2.declarations.target → scalar ty ≡ true →
+    concrete c1 ty ≡ concrete c2 ty
+scalar_concrete_target c1 c2 (Ty.int _) _ _ = refl
+scalar_concrete_target c1 c2 bool _ _ = refl
+scalar_concrete_target c1 c2 unit _ _ = refl
+scalar_concrete_target c1 c2 usize same _ = rw same refl
+scalar_concrete_target c1 c2 isize same _ = rw same refl
+scalar_concrete_target _ _ (Ty.float _) _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ (Ty.maybe_nan _) _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ Ty.raw_pointer _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ Ty.non_null _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ (Ty.named _) _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ (Ty.array _ _) _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ (Ty.simd _ _) _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ (Ty.maybe_uninit _) _ bad = absurd (false≢true bad)
+scalar_concrete_target _ _ (Ty.generic _) _ bad = absurd (false≢true bad)
+
+pub have_types_agrees : (c1 c2 : Context) (vs : List Value) (ps : List Ty) →
+    c1.declarations.target ≡ c2.declarations.target → Parameters ps →
+    have_types c1 vs ps ≡ have_types c2 vs ps
+have_types_agrees _ _ [] [] _ _ = refl
+have_types_agrees _ _ [] (_ ∷ _) _ _ = refl
+have_types_agrees _ _ (_ ∷ _) [] _ _ = refl
+have_types_agrees c1 c2 (v ∷ vs) (p ∷ ps) st ok =
+    let h1 = scalar_has_type_target c1 c2 p v st ok.0 in
+    let h2 = have_types_agrees c1 c2 vs ps st ok.1 in
+    rw (h1, h2) refl
+
+pub args_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (xs : List Operand) →
+    c1.declarations.target ≡ c2.declarations.target →
+    SameLocals types s1 s2 → Deterministic.Admission.Args types xs →
+    traverse (read c1 s1) xs ≡ traverse (read c2 s2) xs
+args_agrees _ _ _ _ _ [] _ _ _ = refl
+args_agrees c1 c2 types s1 s2 (x ∷ xs) st ss ok =
+    let h1 = read_agrees c1 c2 types s1 s2 x st ss ok.0 in
+    let h2 = args_agrees c1 c2 types s1 s2 xs st ss ok.1 in
+    rw (h1, h2) refl
+
+pub update_same : (types : List Ty) (s1 s2 : Locals) (target : Local) (v : Value) →
+    SameLocals types s1 s2 → SameLocals types (update s1 target v) (update s2 target v)
+update_same types s1 s2 target v ss i slot =
+    go (eqb i target) refl
+  where
+    go : (b : Bool) → eqb i target ≡ b →
+        bcond b (some v) (s1 i) ≡ bcond b (some v) (s2 i)
+    go true _ = refl
+    go false _ = ss i slot
+
+pub same_locals_refl : (types : List Ty) (s : Locals) → SameLocals types s s
+same_locals_refl _ _ _ _ = refl
+
+-- Agreement between two CallTrees modulo an equivalence on their result types.
+pub data SimCT (edge : Edge) {A : Type 0} (R : A → A → Type 0) :
+    CallTree edge A → CallTree edge A → Type 0 where
+  sim_pure : {a1 a2 : A} → R a1 a2 → SimCT edge R (ct_pure a1) (ct_pure a2)
+  sim_fault : SimCT edge R ct_fault ct_fault
+  sim_call : (id : FunctionId) (ok : edge id) (args : List Value) (res : Concrete)
+      (k1 k2 : Value → CallTree edge A) →
+      ((v : Value) → SimCT edge R (k1 v) (k2 v)) →
+      SimCT edge R (ct_call id ok args res k1) (ct_call id ok args res k2)
+
+abbrev pub SameFlow : List Ty → Flow → Flow → Type 0
+SameFlow types (normally s1) (normally s2) = SameLocals types s1 s2
+SameFlow types (exiting d1 s1) (exiting d2 s2) = (d1 ≡ d2) × SameLocals types s1 s2
+SameFlow _ (returning v1) (returning v2) = v1 ≡ v2
+SameFlow _ _ _ = ⊥
+
+pub sim_bind : {edge : Edge} {A B : Type 0} {RA : A → A → Type 0} {RB : B → B → Type 0}
+    {t1 t2 : CallTree edge A} {k1 k2 : A → CallTree edge B} →
+    SimCT edge RA t1 t2 →
+    ((a1 a2 : A) → RA a1 a2 → SimCT edge RB (k1 a1) (k2 a2)) →
+    SimCT edge RB (ct_bind t1 k1) (ct_bind t2 k2)
+sim_bind (sim_pure r) hk = hk _ _ r
+sim_bind sim_fault _ = sim_fault
+sim_bind (sim_call id ok args res f1 f2 hf) hk =
+    sim_call id ok args res (λ v. ct_bind (f1 v) _) (λ v. ct_bind (f2 v) _)
+      (λ v. sim_bind (hf v) hk)
+
+pub sim_option_eq : {edge : Edge} {A : Type 0} (o1 o2 : Option A) → o1 ≡ o2 →
+    SimCT edge (λ x y. x ≡ y) (ct_option {edge = edge} o1) (ct_option {edge = edge} o2)
+sim_option_eq none _ h = subst (λ o. SimCT _ _ ct_fault (ct_option o)) h sim_fault
+sim_option_eq (some a) _ h = subst (λ o. SimCT _ _ (ct_pure a) (ct_option o)) h (sim_pure refl)
+
+pub sim_finish : {edge : Edge} (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals)
+    (target : Local) (v : Value) →
+    c1.declarations.target ≡ c2.declarations.target →
+    SameLocals types s1 s2 → Slot types target →
+    SimCT edge (SameFlow types) (finish_ct {edge = edge} c1 types s1 target v)
+                                (finish_ct {edge = edge} c2 types s2 target v)
+sim_finish {edge = edge} c1 c2 types s1 s2 target v st ss slot =
+    rw slot.1 (go (RattleDenotation.Context.has_type c1 v slot.0)
+                  (scalar_has_type_target c1 c2 slot.0 v st slot.2))
+  where
+    go : (b : Bool) → RattleDenotation.Context.has_type c1 v slot.0 ≡ RattleDenotation.Context.has_type c2 v slot.0 →
+        SimCT edge (SameFlow types)
+          (ct_option {edge = edge} (bind (only_if (RattleDenotation.Context.has_type c1 v slot.0) (update s1 target v)) λ ch. some (normally ch)))
+          (ct_option {edge = edge} (bind (only_if (RattleDenotation.Context.has_type c2 v slot.0) (update s2 target v)) λ ch. some (normally ch)))
+    go _ heq = rw (sym heq) (go2 (RattleDenotation.Context.has_type c1 v slot.0))
+      where
+        go2 : (b2 : Bool) →
+            SimCT edge (SameFlow types)
+              (ct_option {edge = edge} (bind (only_if b2 (update s1 target v)) λ ch. some (normally ch)))
+              (ct_option {edge = edge} (bind (only_if b2 (update s2 target v)) λ ch. some (normally ch)))
+        go2 false = sim_fault
+        go2 true = sim_pure (update_same types s1 s2 target v ss)
+
+-- If two CallTrees are related by SimCT with equal callees, run_ct returns
+-- the EXACT SAME RunResult (both value and dynamic stack peak)!
+pub sim_run_ct : {edge : Edge} {A : Type 0} {t1 t2 : CallTree edge A}
+    (f1 f2 : (id : FunctionId) → edge id → List Value → RunResult Value) →
+    ((id : FunctionId) (e : edge id) (args : List Value) → f1 id e args ≡ f2 id e args) →
+    SimCT edge (λ x y. x ≡ y) t1 t2 →
+    run_ct f1 t1 ≡ run_ct f2 t2
+sim_run_ct _ _ _ (sim_pure h) = ap (λ a. record { value = some a; peak = 0 }) h
+sim_run_ct _ _ _ sim_fault = refl
+sim_run_ct {A = A} f1 f2 hf (sim_call id ok args res k1 k2 hk) =
+    rw (hf id ok args) (go (f2 id ok args).value (λ v. sim_run_ct f1 f2 hf (hk v)))
+  where
+    go : (ov : Option Value) → ((v : Value) → run_ct f1 (k1 v) ≡ run_ct f2 (k2 v)) →
+        (elim ov as (λ _. RunResult A)
+          [ none ↦ record { value = none; peak = (f2 id ok args).peak }
+          | some v ↦ let rest = run_ct f1 (k1 v) in
+                     record { value = rest.value; peak = Prim.Native.Nat.max (f2 id ok args).peak rest.peak } ])
+        ≡
+        (elim ov as (λ _. RunResult A)
+          [ none ↦ record { value = none; peak = (f2 id ok args).peak }
+          | some v ↦ let rest = run_ct f2 (k2 v) in
+                     record { value = rest.value; peak = Prim.Native.Nat.max (f2 id ok args).peak rest.peak } ])
+    go none _ = refl
+    go (some v) rec = ap (λ rest. record { value = rest.value; peak = Prim.Native.Nat.max (f2 id ok args).peak rest.peak }) (rec v)
+
+-- Top-level tree constructor separation & injectivity helpers.
+abbrev Sig : RattleTrees.Node.Signature
+Sig = RattleTrees.Node.◌⊕◌ RattleDenotation.Operations.Op RattleDenotation.Operations.Call
+
+pub fault_ne_pure : {v : Value} → RattleTrees.Tree.node {E = Sig} RattleTrees.Node.fault ≡ RattleTrees.Tree.pure {E = Sig} v → ⊥
+fault_ne_pure {v} p =
+    let r = sym (RattleTrees.Proofs.Tree.root-node RattleTrees.Node.fault)
+            ∙ ap RattleTrees.Tree.root p
+            ∙ RattleTrees.Proofs.Tree.root-node (RattleTrees.Node.ret v) in
+    subst is_fault r tt
+  where
+    is_fault : RattleTrees.Node.Node Sig Value (RattleTrees.Tree.Tree Sig Value) → Type 0
+    is_fault RattleTrees.Node.fault = Unit
+    is_fault _ = ⊥
+
+pub pure_inj : {v1 v2 : Value} → RattleTrees.Tree.pure {E = Sig} v1 ≡ RattleTrees.Tree.pure {E = Sig} v2 → v1 ≡ v2
+pure_inj {v1} {v2} p =
+    let r = sym (RattleTrees.Proofs.Tree.root-node (RattleTrees.Node.ret v1))
+            ∙ ap RattleTrees.Tree.root p
+            ∙ RattleTrees.Proofs.Tree.root-node (RattleTrees.Node.ret v2) in
+    ap extract r
+  where
+    extract : RattleTrees.Node.Node Sig Value (RattleTrees.Tree.Tree Sig Value) → Value
+    extract (RattleTrees.Node.ret v) = v
+    extract _ = v1
+
+-- General statement and body context-independence over ANY admitted syntax!
+mutual
+  pub stmt_ct_agrees : (edge : Edge) (c1 c2 : Context) (types : List Ty)
+      (stmt : Statement) (s1 s2 : Locals) (ok : Check edge types stmt) →
+      c1.declarations.target ≡ c2.declarations.target →
+      SameLocals types s1 s2 →
+      SimCT edge (SameFlow types) (stmt_ct edge c1 types stmt s1 ok)
+                                  (stmt_ct edge c2 types stmt s2 ok)
+  stmt_ct_agrees edge c1 c2 types (assign target e) s1 s2 ok st ss =
+      go (Rules.Expr.run_rvalue_pure c1 s1 types e ok.1)
+         (Rules.Expr.run_rvalue_pure c2 s2 types e ok.1)
+         (run_rvalue_is_action c1 types e _ ok.1
+          ∙ ap RattleDenotation.Denotation.run_action (expr_agrees c1 c2 types s1 s2 e st ss ok.1)
+          ∙ sym (run_rvalue_is_action c2 types e _ ok.1))
+    where
+      go : {t1 t2 : RattleTrees.Tree.Tree Sig Value}
+          (p1 : Rules.Expr.PureTree t1) (p2 : Rules.Expr.PureTree t2) → t1 ≡ t2 →
+          SimCT edge (SameFlow types)
+            (elim p1 [ std.Logic.inl _ ↦ ct_fault | std.Logic.inr pair ↦ finish_ct {edge = edge} c1 types s1 target pair.0 ])
+            (elim p2 [ std.Logic.inl _ ↦ ct_fault | std.Logic.inr pair ↦ finish_ct {edge = edge} c2 types s2 target pair.0 ])
+      go (std.Logic.inl _) (std.Logic.inl _) _ = sim_fault
+      go (std.Logic.inl h1) (std.Logic.inr pair) eq = absurd (fault_ne_pure (sym h1 ∙ eq ∙ pair.1))
+      go (std.Logic.inr pair) (std.Logic.inl h2) eq = absurd (fault_ne_pure (sym h2 ∙ sym eq ∙ pair.1))
+      go (std.Logic.inr p1) (std.Logic.inr p2) eq =
+          let veq : p1.0 ≡ p2.0 = pure_inj (sym p1.1 ∙ eq ∙ p2.1) in
+          rw veq (sim_finish c1 c2 types s1 s2 target p2.0 st ss ok.0)
+  stmt_ct_agrees edge c1 c2 types (call target (function id []) args) s1 s2 ok st ss =
+      sim_bind (sim_option_eq _ _ (args_agrees c1 c2 types s1 s2 args st ss ok.2))
+        (λ v1 v2 veq.
+          rw veq
+            (sim_bind (sim_option_eq
+                (bind (get_elem? types target) (concrete c1))
+                (bind (get_elem? types target) (concrete c2))
+                (rw ok.0.1 (scalar_concrete_target c1 c2 ok.0.0 st ok.0.2)))
+              (λ r1 r2 req.
+                rw req
+                  (sim_call id ok.1 v2 r2 _ _
+                    (λ v. sim_finish c1 c2 types s1 s2 target v st ss ok.0)))))
+  stmt_ct_agrees _ _ _ _ (call _ (function _ (_ ∷ _)) _) _ _ bad _ _ = absurd bad.1
+  stmt_ct_agrees _ _ _ _ (call _ (FunctionRef.method _ _ _ _) _) _ _ bad _ _ = absurd bad.1
+  stmt_ct_agrees _ _ _ _ (call _ (FunctionRef.indirect _) _) _ _ bad _ _ = absurd bad.1
+  stmt_ct_agrees _ _ _ _ (call _ (FunctionRef.indirect_c _) _) _ _ bad _ _ = absurd bad.1
+  stmt_ct_agrees edge c1 c2 types (cond test on_true on_false) s1 s2 ok st ss =
+      sim_bind (sim_option_eq _ _ (ap (λ o. bind o RattleDenotation.Context.as_bool)
+                  (read_agrees c1 c2 types s1 s2 test st ss ok.0)))
+        (λ b1 b2 beq. rw beq (branch (body_ct_agrees edge c1 c2 types on_true s1 s2 ok.1 st ss)
+                                     (body_ct_agrees edge c1 c2 types on_false s1 s2 ok.2 st ss) b2))
+    where
+      branch : SimCT edge (SameFlow types) (body_ct edge c1 types on_true s1 ok.1) (body_ct edge c2 types on_true s2 ok.1) →
+               SimCT edge (SameFlow types) (body_ct edge c1 types on_false s1 ok.2) (body_ct edge c2 types on_false s2 ok.2) →
+               (b : Bool) →
+               SimCT edge (SameFlow types)
+                 (elim b [ true ↦ body_ct edge c1 types on_true s1 ok.1 | false ↦ body_ct edge c1 types on_false s1 ok.2 ])
+                 (elim b [ true ↦ body_ct edge c2 types on_true s2 ok.1 | false ↦ body_ct edge c2 types on_false s2 ok.2 ])
+      branch ht _ true = ht
+      branch _ hf false = hf
+  stmt_ct_agrees edge c1 c2 types (block b) s1 s2 ok st ss =
+      sim_bind (body_ct_agrees edge c1 c2 types b s1 s2 ok st ss) (after_sim types)
+    where
+      after_sim : (ts : List Ty) (f1 f2 : Flow) → SameFlow ts f1 f2 →
+          SimCT edge (SameFlow ts) (ct_pure (RattleDenotation.Denotation.after_block f1))
+                                   (ct_pure (RattleDenotation.Denotation.after_block f2))
+      after_sim _ (normally _) (normally _) h = sim_pure h
+      after_sim _ (exiting zero _) (exiting zero _) h = sim_pure h.1
+      after_sim _ (exiting (suc d1) _) (exiting (suc d2) _) h = sim_pure (omega h.0, h.1)
+      after_sim _ (exiting zero _) (exiting (suc _) _) h = absurd (omega h.0)
+      after_sim _ (exiting (suc _) _) (exiting zero _) h = absurd (omega h.0)
+      after_sim _ (returning _) (returning _) h = sim_pure h
+      after_sim _ (normally _) (exiting _ _) bad = absurd bad
+      after_sim _ (normally _) (returning _) bad = absurd bad
+      after_sim _ (exiting _ _) (normally _) bad = absurd bad
+      after_sim _ (exiting _ _) (returning _) bad = absurd bad
+      after_sim _ (returning _) (normally _) bad = absurd bad
+      after_sim _ (returning _) (exiting _ _) bad = absurd bad
+  stmt_ct_agrees _ _ _ _ (exit _) _ _ _ _ ss = sim_pure (refl, ss)
+  stmt_ct_agrees edge c1 c2 types (return x) s1 s2 ok st ss =
+      go (read c1 s1 x) (read c2 s2 x) (read_agrees c1 c2 types s1 s2 x st ss ok)
+    where
+      go : (o1 o2 : Option Value) → o1 ≡ o2 →
+          SimCT edge (SameFlow types)
+            (ct_option {edge = edge} (bind o1 λ v. some (returning v)))
+            (ct_option {edge = edge} (bind o2 λ v. some (returning v)))
+      go none o2 h = subst (λ o. SimCT edge (SameFlow types) ct_fault (ct_option (bind o λ v. some (returning v)))) h sim_fault
+      go (some v) o2 h = subst (λ o. SimCT edge (SameFlow types) (ct_pure (returning v)) (ct_option (bind o λ x'. some (returning x')))) h (sim_pure refl)
+  stmt_ct_agrees _ _ _ _ (Statement.store _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.vector _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.bulk _ _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.read_constant _ _ _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.with_storage _ _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.with_witness _ _ _ _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.switch _ _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.loop _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.label _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ (Statement.abort _) _ _ bad _ _ = absurd bad
+  stmt_ct_agrees _ _ _ _ Statement.unreachable _ _ bad _ _ = absurd bad
+
+  pub body_ct_agrees : (edge : Edge) (c1 c2 : Context) (types : List Ty)
+      (b : Body) (s1 s2 : Locals) (ok : BodyOK edge types b) →
+      c1.declarations.target ≡ c2.declarations.target →
+      SameLocals types s1 s2 →
+      SimCT edge (SameFlow types) (body_ct edge c1 types b s1 ok)
+                                  (body_ct edge c2 types b s2 ok)
+  body_ct_agrees _ _ _ _ skip _ _ _ _ ss = sim_pure ss
+  body_ct_agrees edge c1 c2 types (first ⨾ rest) s1 s2 ok st ss =
+      sim_bind (stmt_ct_agrees edge c1 c2 types first s1 s2 ok.0 st ss)
+        (cont (λ l1 l2 h. body_ct_agrees edge c1 c2 types rest l1 l2 ok.1 st h))
+    where
+      cont : ((l1 l2 : Locals) → SameLocals types l1 l2 →
+                SimCT edge (SameFlow types) (body_ct edge c1 types rest l1 ok.1)
+                                            (body_ct edge c2 types rest l2 ok.1)) →
+          (f1 f2 : Flow) → SameFlow types f1 f2 →
+          SimCT edge (SameFlow types)
+            (flow_bind (λ l. body_ct edge c1 types rest l ok.1) f1)
+            (flow_bind (λ l. body_ct edge c2 types rest l ok.1) f2)
+      cont rec (normally l1) (normally l2) h = rec l1 l2 h
+      cont _ (exiting _ _) (exiting _ _) h = sim_pure h
+      cont _ (returning _) (returning _) h = sim_pure h
+      cont _ (normally _) (exiting _ _) bad = absurd bad
+      cont _ (normally _) (returning _) bad = absurd bad
+      cont _ (exiting _ _) (normally _) bad = absurd bad
+      cont _ (exiting _ _) (returning _) bad = absurd bad
+      cont _ (returning _) (normally _) bad = absurd bad
+      cont _ (returning _) (exiting _ _) bad = absurd bad
+
+pub fn_ct_agrees : (edge : Edge) (c1 c2 : Context) (f : Function) (args : List Value)
+    (ok : FunctionOK edge f) →
+    c1.declarations.target ≡ c2.declarations.target →
+    SimCT edge (λ x y. x ≡ y) (fn_ct edge c1 f args ok) (fn_ct edge c2 f args ok)
+fn_ct_agrees edge c1 c2 f args ok st =
+    sim_bind (sim_option_eq _ _ (ap (λ b. only_if b (get_elem? args))
+                (have_types_agrees c1 c2 args f.parameters st ok.1)))
+      (λ l1 l2 leq.
+        rw leq
+          (sim_bind (body_ct_agrees edge c1 c2 (local_types f) f.body l2 l2 ok.3 st (same_locals_refl _ l2))
+            (ret_sim f.result ok.2)))
+  where
+    ret_sim : (rty : Ty) → scalar rty ≡ true → (fl1 fl2 : Flow) →
+        SameFlow (local_types f) fl1 fl2 →
+        SimCT edge (λ x y. x ≡ y)
+          (ct_option {edge = edge} (returned_value c1 rty fl1))
+          (ct_option {edge = edge} (returned_value c2 rty fl2))
+    ret_sim rty sc (returning v1) (returning v2) veq =
+        rw veq (sim_option_eq _ _ (ap (λ b. only_if b v2) (scalar_has_type_target c1 c2 rty v2 st sc)))
+    ret_sim _ _ (normally _) (normally _) _ = sim_fault
+    ret_sim _ _ (exiting _ _) (exiting _ _) _ = sim_fault
+    ret_sim _ _ (normally _) (exiting _ _) bad = absurd bad
+    ret_sim _ _ (normally _) (returning _) bad = absurd bad
+    ret_sim _ _ (exiting _ _) (normally _) bad = absurd bad
+    ret_sim _ _ (exiting _ _) (returning _) bad = absurd bad
+    ret_sim _ _ (returning _) (normally _) bad = absurd bad
+    ret_sim _ _ (returning _) (exiting _ _) bad = absurd bad
+
+-- General whole-program context-independent determinism for EVERY Admitted MIR program!
+-- Regardless of memory, statics, tables, or environment, any two contexts sharing
+-- target pointer width produce the EXACT SAME value AND dynamic stack peak.
+pub eval_node_agrees : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c1 c2 : Context) (cost : FunctionId → ℕ)
+    (k : ℕ) (id : FunctionId) (marked : adm.graph.marked id ≡ true) (lt : adm.graph.rank id < k)
+    (args : List Value) →
+    c1.declarations.target ≡ c2.declarations.target →
+    eval_node adm c1 cost k id marked lt args ≡ eval_node adm c2 cost k id marked lt args
+unfolding eval_node
+eval_node_agrees _ _ _ _ zero _ _ lt _ _ = absurd omega
+eval_node_agrees adm c1 c2 cost (suc k) id marked lt args st =
+    let info = adm.closed id marked in
+    let sub = sim_run_ct
+        (λ cid edge cargs. eval_node adm c1 cost k cid edge.0 (omega (edge.1, lt)) cargs)
+        (λ cid edge cargs. eval_node adm c2 cost k cid edge.0 (omega (edge.1, lt)) cargs)
+        (λ cid edge cargs. eval_node_agrees adm c1 c2 cost k cid edge.0 (omega (edge.1, lt)) cargs st)
+        (fn_ct_agrees (Child adm.graph id) c1 c2 info.0 args info.2 st) in
+    ap (λ r. record { value = r.value; peak = cost id + r.peak }) sub
+
+pub dag_deterministic : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c1 c2 : Context) (cost : FunctionId → ℕ) →
+    c1.declarations.target ≡ c2.declarations.target →
+    eval_admitted adm c1 cost ≡ eval_admitted adm c2 cost
+unfolding eval_admitted
+dag_deterministic {entry = entry} adm c1 c2 cost st =
+    eval_node_agrees adm c1 c2 cost (suc (adm.graph.rank entry)) entry adm.start omega [] st

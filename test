@@ -9,7 +9,7 @@ case $(uname -sm) in
 esac
 if [[ -n $system ]]; then
   echo "$system runs the standalone AnTT suite and a native ARM SIMD test. The Rattle compiler suite requires x86-64 Linux."
-  checks=(".#checks.$system.proofs" ".#checks.$system.domain" ".#checks.$system.runs" ".#checks.$system.storage" ".#checks.$system.native-byte" ".#checks.$system.simd" ".#checks.$system.arm64")
+  checks=(".#checks.$system.proofs" ".#checks.$system.domain" ".#checks.$system.rules" ".#checks.$system.arm64-codegen" ".#checks.$system.runs" ".#checks.$system.storage" ".#checks.$system.native-byte" ".#checks.$system.simd" ".#checks.$system.arm64")
   flags=(--no-update-lock-file --max-jobs 1 --cores 2 -L)
   nix build "${flags[@]}" "${checks[@]}" -o ".nix-out/$system-check" || exit 1
   # Always exercise the checker with fresh state, even after a Nix cache hit.
