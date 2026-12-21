@@ -1,3 +1,4 @@
+use Execution.Startup as Startup
 from Execution.Serialized use decode, header, application, reconstruct
 use Execution.X64 as X64
 from Prim.Native.Nat use ℕ, zero, min, max, ◌^◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
@@ -168,3 +169,12 @@ both m = (reconstruct, (all_limits m, X64.agrees m ∙ ap some (sym same)))
     same : observe (all_limits m).final.x0 ≡ Cutoff.expected m
     same = (Cutoff.outcome m (all_limits m).witness.0 _ [] (all_limits m).witness.2.0
         (all_limits m).witness.1 (all_limits m).witness.2.1).0
+
+-- Use the final startup pass to supply the meter. Early startup refusal,
+-- a later trap and the ARM refusal token all denote stack overflow.
+pub startup : (gap size : ℕ) →
+    (c : Correspondence (allowance (Startup.budget gap size)) (Startup.budget gap size))
+    × (Startup.result (Startup.launch gap size) ≡ some (observe c.final.x0))
+startup gap size =
+    let w = (both (Startup.budget gap size)).1
+    in (w.0, Startup.paired gap size ∙ w.1)

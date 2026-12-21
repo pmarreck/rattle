@@ -134,3 +134,7 @@ amd64 and [ARM64](arm64/bridge.md) routines. The caller must justify
 the budget. A complete compiler proof still needs a verified reader for
 the entire input, a general frame layout argument, an entry contract and
 a proof against the full machine semantics.
+
+The [startup proof](transport/launch.md) gives a sufficient bound for
+this program given a bound on the initial layout and a successful
+mapping. The selected size and the initial stack pointer both matter.

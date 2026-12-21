@@ -60,6 +60,12 @@ to finish. We also checked both cutoffs on hardware. The result relies
 on a rule for granting stack space, accessible memory and a successful
 launch. A general proof for the compiler remains open.
 
+The operating system's stack limit alone can be misleading. In
+[48 Linux launches with the same 24 KiB limit](docs/plan_context/transport/launch.md),
+44 returned 42 and four trapped. Startup left different amounts of
+space for the program. Accounting for the starting layout let us
+predict every outcome.
+
 The AnTT proof checker runs natively on [ARM64 Linux and macOS](docs/plan_context/arm/results.md).
 The [first SIMD experiments](docs/plan_context/simd/results.md) process 16
 bytes at once on ARM and up to 32 on x86-64. Rattle itself still targets

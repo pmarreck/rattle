@@ -124,3 +124,4 @@ refuse '/^allowance m = /s/plan.native/31/' aligned src/Bridge.antt || exit 1
 refuse '/^observe w = /s/pos w/pos 43/' linked src/Bridge.antt || exit 1
 # Raw byte budgets are not interchangeable between the two layouts.
 refuse '/X64.observe (X64.path m)/s/X64.path m/X64.path (allowance m)/' both src/Bridge.antt || exit 1
+refuse '/^    × (Startup.result /s/Startup.launch gap size/Startup.launch 0 size/' startup src/Bridge.antt || exit 1

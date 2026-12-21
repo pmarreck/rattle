@@ -1,0 +1,113 @@
+from Execution.Reader use Bytes
+from Execution.X64 use Path, path, observe, agrees, passed, success, first, second, third, writes, backing
+from Execution.Invariant use answer
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌
+from native.Bool use leb
+from RattleMachine.Machine use Outcome, aborted, returned
+from RattleLanguage.Syntax use stack_overflow
+from std.Bool use cond
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Offsets relative to .text. Split at the mapping probe, settings,
+-- relocation and signal setup. Assume the final probe and setup succeed.
+abbrev base : Bytes
+base = [ 72, 129, 198, 0, 36, 0, 0, 72, 193, 238, 12, 72, 193, 230, 12, 72, 139, 238 ]
+abbrev gate : Bytes
+gate = [ 73, 139, 244, 72, 193, 238, 12, 72, 193, 230, 12, 72, 139, 221, 72, 43, 222, 72, 139, 243, 72, 129, 195, 0, 16, 0, 0, 72, 141, 139, 16, 16, 0, 0, 72, 131, 193, 16, 72, 59, 204, 15, 135, 210, 0, 0, 0 ]
+abbrev accepted : Bytes
+accepted = [ 76, 139, 235 ]
+abbrev threshold : Bytes
+threshold = [ 73, 139, 221, 76, 141, 187, 16, 16, 0, 0, 189, 0, 0, 0, 0, 65, 190, 0, 0, 0, 0 ]
+abbrev invoke : Bytes
+invoke = [ 232, 178, 253, 255, 255, 72, 139, 248, 184, 231, 0, 0, 0, 15, 5, 233, 3, 0, 0, 0 ]
+
+abbrev dword : ℕ → Bytes
+dword n = [ n % 256, n / 256 % 256, n / 65536 % 256, n / 16777216 % 256 ]
+
+abbrev page : ℕ
+page = 4096
+abbrev margin : ℕ
+margin = 4112
+abbrev initial : ℕ
+initial = 16
+
+pub layout :
+    (base ≡ [ 72, 129, 198 ] ++ dword 9216 ++ [ 72, 193, 238, 12, 72, 193, 230, 12, 72, 139, 238 ])
+    × (gate ≡ [ 73, 139, 244, 72, 193, 238, 12, 72, 193, 230, 12,
+      72, 139, 221, 72, 43, 222, 72, 139, 243, 72, 129, 195 ] ++ dword page ++
+      [ 72, 141, 139 ] ++ dword margin ++ [ 72, 131, 193, initial, 72, 59, 204, 15, 135 ] ++
+      dword (760 - 550))
+    × (accepted ≡ [ 76, 139, 235 ])
+    × (threshold ≡ [ 73, 139, 221, 76, 141, 187 ] ++ dword margin ++
+      [ 189, 0, 0, 0, 0, 65, 190, 0, 0, 0, 0 ])
+    × (invoke ≡ [ 232 ] ++ dword (4294967296 + 160 - 750) ++
+      [ 72, 139, 248, 184 ] ++ dword 231 ++ [ 15, 5, 233 ] ++ dword (768 - 765))
+layout = (refl, refl, refl, refl, refl)
+
+-- R12 is the selected size on this pass, possibly below the soft limit.
+-- Work in nonwrapping addresses. RBP = SP + gap. The two additions
+-- leading to R15 also occur in the unsigned pre-call comparison.
+abbrev pub rounded : ℕ → ℕ
+rounded size = size / page * page
+
+abbrev pub floor : ℕ → ℕ → ℕ
+floor top size = top - rounded size + page + margin
+
+abbrev pub budget : ℕ → ℕ → ℕ
+budget gap size = rounded size - (gap + 8208)
+
+pub address : (sp gap size : ℕ) → rounded size ≤ sp + gap →
+    (leb (floor (sp + gap) size + initial) sp ≡ leb (gap + 8224) (rounded size))
+    × (sp - floor (sp + gap) size ≡ budget gap size)
+address sp gap size h = (grind_qf h, grind_qf h)
+
+-- None distinguishes refusal before CALL from a trap in the application.
+abbrev pub launch : ℕ → ℕ → Option Path
+launch gap size = cond (leb (gap + 8224) (rounded size)) (some (path (budget gap size))) none
+
+abbrev pub result : Option Path → Option Outcome
+result none = some (aborted stack_overflow)
+result (some p) = observe p
+
+pub cutoff : (gap size : ℕ) → result (launch gap size) ≡
+    some (cond (leb (gap + 8528) (rounded size)) (returned answer) (aborted stack_overflow))
+cutoff gap size = grind_qf (agrees (budget gap size))
+
+pub sufficient : (gap bound size : ℕ) → gap ≤ bound → bound + 8528 ≤ rounded size →
+    launch gap size ≡ some passed
+sufficient gap bound size h k = grind_qf (h, k, success (budget gap size) (grind_qf (h, k)))
+
+pub cases : (launch 11952 20480 ≡ some passed) × (launch 11968 20480 ≡ some third)
+    × (launch 12080 20480 ≡ some second) × (launch 12256 20480 ≡ some first) × (launch 12272 20480 ≡ none)
+    × (launch 11968 24575 ≡ some third) × (launch 11968 24576 ≡ some passed)
+cases = (refl, refl, refl, refl, refl, refl, refl)
+
+-- End of the final scanned string = initial SP + span. Padding between
+-- the initial SP and the strings counts, even with an empty environment.
+abbrev pub distance : ℕ → ℕ → ℕ
+distance sp span = rounded (sp + span + 9216) - sp
+
+pub bounds : (sp span : ℕ) → (span + 5121 ≤ distance sp span) × (distance sp span ≤ span + 9216)
+bounds sp span = (omega, omega)
+
+pub guarantee : (sp span bound size : ℕ) → span ≤ bound → bound + 17744 ≤ rounded size →
+    launch (distance sp span) size ≡ some passed
+guarantee sp span bound size h k = sufficient _ (bound + 9216) size (omega (h, (bounds sp span).1)) (omega k)
+
+-- A pre-call refusal also corresponds to a short-budget observation.
+pub paired : (gap size : ℕ) → result (launch gap size) ≡ observe (path (budget gap size))
+paired gap size = grind_qf (cutoff gap size, agrees (budget gap size))
+
+-- A caller must back the stores before the next guard, even if that
+-- guard fails. The possible overrun is a tight 16 bytes beyond R15.
+abbrev pub touched : Option Path → ℕ
+touched none = 0
+touched (some p) = writes p
+
+pub extra : (gap size : ℕ) → touched (launch gap size) ≤ budget gap size + 16
+extra gap size = grind_qf (backing (budget gap size))
+
+pub tight : (budget 12176 20480 ≡ 96) × (touched (launch 12176 20480) ≡ 112)
+tight = (refl, refl)

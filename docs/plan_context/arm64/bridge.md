@@ -53,6 +53,9 @@ not a general conversion between architectures.
   64-bit register range. This preserves surplus bytes until saturation.
   MIR limits 319 and 320 correspond to ARM limits 31 and 32. Other
   pairs with the same decision also satisfy `bridge`.
+* `startup` derives the paired allowance from the [amd64 startup
+  calculation](../transport/launch.md). It compares observations even
+  when amd64 refuses before calling main.
 
 On refusal the ARM guard returns before allocating a frame. The metered
 machine can instead exhaust its allowance partway through the calls.

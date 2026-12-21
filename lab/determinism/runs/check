@@ -65,3 +65,10 @@ refuse X64 '/^execute (spill n) /s/s.bp + n/s.bp + 8 + n/' decoded
 # launches as zero-budget cannot satisfy the linked prediction.
 refuse Cutoff '/^fresh mem = /s/memory = mem/memory = []/' launches
 refuse Relink '/^    → forecast /s/expected l/expected 0/' preserved
+# Falsify the entry gate, caller allowance, guaranteed minimum and rounding.
+refuse Startup '/^gate = /s/193, 16, 72/193, 17, 72/' layout
+refuse Startup '/^budget gap size = /s/8208/8209/' address
+refuse Startup '/^pub sufficient : /s/8528/8527/' sufficient
+refuse Startup '/^rounded size = /s/size \/ page \* page/size/' cases
+refuse Startup '/^pub guarantee : /s/17744/17743/' guarantee
+refuse Startup '/^pub extra : /s/+ 16/+ 15/' extra

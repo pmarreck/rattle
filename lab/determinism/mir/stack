@@ -143,3 +143,80 @@ for budget in 320 321 1024; do
   test_budget "$budget" 1 42 256
 done
 echo 'All three linked functions and overflow handler match. Peak reservation 320 bytes. Deepest write 256. Both mutations detected. 18 native probes and 6 instrumented failure probes passed.'
+
+# Reuse the linked startup blocks at their actual relative offsets.
+# Supply RBP/RSP and R12 on the final pass, assume the probe succeeds
+# and skip unrelated setup. Distinguish the two paths to _overflow.
+proof=${proof%/*}/Startup.antt
+readelf -h "$binary" | grep -Eq 'Entry point address: +0x170e0$'
+block() {
+  matches section "$1" "$2" "$3"
+  cmp -n "$3" -i "$2:$((0x17000 + $2))" section "$binary"
+}
+block base 356 18
+block gate 503 47
+block accepted 599 3
+block threshold 694 21
+block invoke 745 20
+mutate 540 '\x11' gate 503 47
+mutate 746 '\xb3' invoke 745 20
+cat >startup.s <<'ASM'
+.text
+.incbin "section", 0, 218
+.org 0x1f7
+gate:
+.incbin "section", 0x1f7, 47
+    jmp accepted
+.org 0x257
+accepted:
+.incbin "section", 0x257, 3
+    jmp threshold
+.org 0x2b6
+threshold:
+.incbin "section", 0x2b6, 21
+    jmp invoke
+.org 0x2e9
+invoke:
+.incbin "section", 0x2e9, 15
+    jmp early
+.org 0x300
+    # Each in-function trap leaves RBP at a different depth.
+    mov %r11, %rdi
+    sub %rbp, %rdi
+    jmp finish
+early:
+    mov $103, %edi
+finish:
+    mov $60, %eax
+    syscall
+    ud2
+.global _start
+_start:
+    and $-4096, %rsp
+    mov %rsp, %rbp
+    sub $gap, %rsp
+    mov %rsp, %r11
+    mov $selected, %r12
+    jmp gate
+ASM
+launch() {
+  local gap=$1 selected=$2 expected=$3 status=0
+  as --64 --defsym "gap=$gap" --defsym "selected=$selected" -o startup.o startup.s
+  ld -m elf_x86_64 -z noexecstack -o startup startup.o
+  ./startup || status=$?
+  [[ $status == "$expected" ]] || {
+    echo "gap=$gap selected=$selected expected=$expected observed=$status" >&2
+    exit 1
+  }
+}
+launch 11952 20480 42
+launch 11968 20480 224
+launch 12080 20480 112
+launch 12176 20480 112
+launch 16304 24576 16
+launch 16208 24576 112
+launch 12256 20480 16
+launch 12272 20480 103
+launch 11968 24575 224
+launch 11968 24576 42
+echo 'Startup matched 109 linked bytes. Two startup mutations detected. Ten fixed launches passed.'

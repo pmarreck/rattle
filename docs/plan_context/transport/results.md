@@ -13,6 +13,8 @@ budget they both report stack overflow. Each target has its own cutoff.
 
 The caller supplies the ARM allowance. On amd64 the budget is the
 distance from the stack pointer before CALL to the threshold in R15.
+The [startup calculation](launch.md) shows how this distance can vary
+between launches with the same Linux stack limit.
 The different frame layouts explain the different numbers. They say
 nothing about the relative efficiency of the two processors.
 
