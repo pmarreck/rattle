@@ -1,0 +1,150 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌%◌, ◌-◌
+from Execution.Invariant use empty
+from RattleLanguage.Bytes use Bytes, range, overwrite, digits, from_offset, in_range, is_inside, overlap
+from RattleLanguage.Value use byte, no_provenance, uninit
+from RattleLanguage.MemoryOp use allocate_stack, load, store, free_stack
+from RattleLanguage.Target use x86_64
+from RattleMachine.World use World, perform_plain
+from RattleMachine.History use History, Access, learn, collide
+from RattleMemory.Memory use Block, Memory, is_clear_of, pointer_into, new_block, stack, load_bytes
+from RattleMemory.Result use done, impossible, undefined
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_elem?, set
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use [], ◌∷◌, ◌++◌
+from std.Option use some
+from RattleLanguage.Options use all
+from std.Path use refl, ap, ◌≡◌
+
+abbrev pub Legal : Memory → ℕ → Type 0
+Legal m a = (0 < a) × (a + 1 < 18446744073709551616) × (all (is_clear_of (range a 1)) m ≡ true)
+
+-- An independent account of history, with the single thread learning
+-- each access. The equalities below also check the conflict tests.
+abbrev tick : Memory → History → ℕ → Bool → History
+tick m h a write =
+    let e : Access = record {
+      location = record { block = length m; addresses = range a 1 }; writes = write; is_atomic = false
+    }
+    in learn 0 (eqb (length h.accesses)) (record h {
+      accesses = h.accesses ++ [ e ];
+      messages = λ other. cond (write && collide other e.location) [] (h.messages other)
+    })
+
+abbrev pub bits : ℕ → Bytes
+bits n = digits n no_provenance
+
+abbrev pub start : Memory → World
+start m = record empty { memory = m }
+
+pub last : (m : Memory) (b : Block) → get_elem? (m ++ [ b ]) (length m) ≡ some b
+last [] b = refl
+last (_ ∷ m) b = last m b
+
+pub replace : (m : Memory) (b c : Block) → set (m ++ [ b ]) (length m) c ≡ m ++ [ c ]
+replace [] b c = refl
+replace (x ∷ m) b c = ap (λ t. x ∷ t) (replace m b c)
+
+mod _ (a : ℕ) where
+  abbrev pub blank : Block
+  blank = new_block stack (range a 1) λ _. uninit
+
+  abbrev pub put : Block → ℕ → Block
+  put b n = record b { contents = overwrite (range a 1) (bits n) b.contents }
+
+  abbrev pub changed : ℕ → Block
+  changed n = put (put blank 2) n
+
+mod _ (m : Memory) (a : ℕ) where
+  abbrev stage : World → Block → Bool → World
+  stage w b write = record empty {
+    memory = m ++ [ b ]; history = tick m w.history a write
+  }
+
+  abbrev pub fresh : World
+  fresh = stage empty (blank a) true
+  abbrev pub initial : World
+  initial = stage fresh (put a (blank a) 2) true
+  abbrev pub updated : ℕ → World
+  updated n = stage initial (changed a n) true
+  abbrev pub seen : ℕ → World
+  seen n = stage (updated n) (changed a n) false
+  abbrev pub freed : ℕ → World
+  freed n = stage (seen n) (record (changed a n) { live = false }) true
+
+  pub alloc : Legal m a → perform_plain x86_64 0 (allocate_stack 1 1) a (start m) ≡
+      done (pointer_into (length m) a, fresh)
+  alloc h = rw (aligned, end_ok, h.2) refl
+    where
+      aligned : ltb 0 a && eqb (a % 1) 0 ≡ true
+      aligned = grind_qf h.0
+      end_ok : ltb (a + 1) 18446744073709551616 ≡ true
+      end_ok = grind_qf h.1
+
+  pub same : eqb (length m) (length m) ≡ true
+  same = grind_qf
+
+  pub alignment : eqb (a % 1) 0 ≡ true
+  alignment = grind_qf
+  pub inside : is_inside (range a 1) (range a 1) ≡ true
+  inside = grind_qf
+
+  pub overlaps : overlap (range a 1) (range a 1) ≡ true
+  overlaps = grind_qf
+
+  pub init : perform_plain x86_64 0 (store (pointer_into (length m) a) 1 1 (bits 2)) tt fresh ≡ done (tt, initial)
+  init = simp (alignment, inside, overlaps, same, last m, replace m)
+
+  pub mutate : (n : ℕ) → perform_plain x86_64 0 (store (pointer_into (length m) a) 1 1 (bits n)) tt initial ≡
+      done (tt, updated n)
+  mutate n = simp (alignment, inside, overlaps, same, last m, replace m)
+
+  pub local : (n : ℕ) → (changed a n).contents a ≡ byte (n % 256) no_provenance
+  local n = rw (at, sub) refl
+    where
+      at : in_range (range a 1) a ≡ true
+      at = grind_qf
+      sub : a - a ≡ 0
+      sub = omega
+
+  pub others : (n j : ℕ) → (j ≡ a → ⊥) →
+      (changed a n).contents j ≡ (put a (blank a) 2).contents j
+  others n j apart = rw outside refl
+    where
+      outside : in_range (range a 1) j ≡ false
+      outside = grind_qf apart
+
+  abbrev pub result : ℕ → Bytes
+  result n = overwrite (range 0 1) (from_offset a (changed a n).contents) λ _. uninit
+
+  pub read : (n : ℕ) → perform_plain x86_64 0 (load (pointer_into (length m) a) 1 1) tt (updated n) ≡
+      done (result n, seen n)
+  read n = simp (alignment, inside, overlaps, same, last m)
+
+  pub release : (n : ℕ) → perform_plain x86_64 0 (free_stack (pointer_into (length m) a) 1) tt (seen n) ≡
+      done (tt, freed n)
+  release n = simp (inside, overlaps, same, last m, replace m)
+
+  pub stale : (n : ℕ) → load_bytes (freed n).memory (pointer_into (length m) a) 1 1 ≡ undefined
+  stale n = rw (alignment, last m _) refl
+
+  pub admissible : Legal m a → (leb 1 a && ltb a 18446744073709551616) ≡ true
+  admissible h = grind_qf (h.0, h.1)
+
+  pub invalid : (Legal m a → ⊥) →
+      perform_plain x86_64 0 (allocate_stack 1 1) a (start m) ≡ impossible
+  invalid bad = rw alignment (grind_qf (bad, alignment))
+
+  pub loaded : (n : ℕ) → result n 0 ≡ byte (n % 256) no_provenance
+  loaded n = rw zero_add (local n)
+    where
+      zero_add : a + 0 ≡ a
+      zero_add = omega
+
+  pub initialized : (put a (blank a) 2).contents a ≡ byte 2 no_provenance
+  initialized = rw (at, sub) refl
+    where
+      at : in_range (range a 1) a ≡ true
+      at = grind_qf
+      sub : a - a ≡ 0
+      sub = omega

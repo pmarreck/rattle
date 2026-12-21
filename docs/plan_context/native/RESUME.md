@@ -6,7 +6,7 @@ Read [SYNTHESIS](SYNTHESIS.md) first. It contains the complete argument. This is
 
 **New evidence.** `storage.rt` still fails the ordinary restriction. A separate unproved amd64 build of the same captured MIR produced a 93-byte baseline main with stores 2→3 and reload, versus six optimized bytes returning 3 without a local guard. Neither ELF was run.
 
-**Next.** Preserve that refusal. Reproduce the hashes and independently decode the stream. In a separate opt-in proof exhibit the live change and reload before free at two distinct allocation addresses from one world, then generalize. Halt drops memory. Derive the actual logical threshold, return 3, empty events, changed-value control and exact one-byte-short refusal. Prove baseline memory and optimized erasure separately, retaining logical charges. Add a caller-visible output buffer.
+**Implementation update after the paper.** Read [the live-byte result](storage.md) before repeating work. It covers the independently decoded application, linked starts with explicit premises, a pre-free witness, every legal placement, the changed store and both refusal sites. The filter still refuses it. [Isolated amd64 probes](probes.md) reproduced different physical cutoffs for the two compilations. Next prove baseline memory and optimized erasure separately, retaining logical charges. Add a caller-visible output buffer.
 
 Open only what the next task needs.
 

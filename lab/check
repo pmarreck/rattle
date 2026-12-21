@@ -6,3 +6,4 @@ luajit lab/determinism/schedules.lua
 bash lab/proofs/check
 bash lab/determinism/domain/check
 bash lab/determinism/runs/check
+bash lab/determinism/storage/check

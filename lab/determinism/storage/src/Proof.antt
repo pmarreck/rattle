@@ -1,0 +1,157 @@
+from RattleLanguage.Value use fits, to_bits
+from RattleLanguage.Syntax use u8
+from native.Bool use ltb, leb
+from std.Bool use false, true
+from Execution.Cutoff use Quiet
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Target use x86_64
+from Prim.Native.Nat use ℕ, ◌%◌, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from native.List use length, get_elem?
+from std.Option use none
+from RattleLanguage.Options use bind
+from RattleMemory.ThreadLocals use cleanup
+from Execution.Link use entry
+from Deterministic.Scalar use byte
+from Storage.Input use program, id, Context, resolve
+from Storage.Cell use start, changed, Legal, fresh, initial, updated, seen, freed, result, init, mutate,
+    read, release, loaded, admissible, bits
+from RattleDenotation.Program use enter
+from RattleDenotation.Operations use reserve, for_frame, on_world, plain
+from RattleLanguage.Syntax use stack_overflow
+from RattleIntegers.Integer use pos
+from RattleLanguage.MemoryOp use MemoryOp, allocate_stack, store, load, free_stack
+from RattleMachine.Machine use Outcome, returned, aborted
+from RattleMachine.Thread use Thread, at_node, new_thread
+from RattleMachine.World use World, perform_plain
+from RattleMemory.Memory use pointer_into, Block, Memory, stack
+from RattleMemory.Result use done
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node
+from RattleTrees.Tree use root, pure
+from std.Logic use inl, inr
+from std.List use ◌++◌, List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- Private audit in reverse order. Save full worlds before they disappear
+-- on halt, including allocation and both writes. No new public events.
+pub data Mark : Type 0 where
+  invoke frame pop short_frame short_cell : Mark
+  access : MemoryOp → World → Mark
+
+abbrev pub Log : Type 0
+Log = List Mark
+
+abbrev pub success : Context → ℕ → ℕ → Log
+success ctx v a =
+    let p = pointer_into (length ctx.mem) a
+    in [ pop, access (free_stack p 1) (freed ctx.mem a v), access (load p 1 1) (seen ctx.mem a v),
+      access (store p 1 1 (bits v)) (updated ctx.mem a v), access (store p 1 1 (bits 2)) (initial ctx.mem a),
+      access (allocate_stack 1 1) (fresh ctx.mem a), frame, invoke ]
+
+abbrev pub Post : Context → ℕ → ℕ → Outcome → Log → Type 0
+Post _ _ zero o log = (o ≡ aborted stack_overflow) × (log ≡ [ short_frame, invoke ])
+Post _ _ (suc zero) o log = (o ≡ aborted stack_overflow) × (log ≡ [ short_cell, frame, invoke ])
+Post ctx v (suc (suc _)) o log = (o ≡ returned (byte (pos v))) ×
+    ((a : ℕ) × Legal ctx.mem a × (log ≡ success ctx v a))
+
+-- Only the two charge sites in this fixture. No tables, witnesses or
+-- nested calls. Keep success and shortfall proofs separate at each push.
+abbrev pub Fits : ℕ → ℕ → Type 0 → Type 0 → Type 0
+Fits q demand paid short = (demand ≤ q → paid) × (q < demand → short)
+
+abbrev pub Clear : World → Type 0
+Clear w = (w.sleepers ≡ []) × (w.trace ≡ [])
+
+-- Cleanup sees the same old block at every earlier index and a stack
+-- block at the new index. Keep the index passed to cleanup fixed.
+pub extend : (xs : Memory) (b : Block) → b.kind ≡ stack → (i j : ℕ) →
+    bind (get_elem? xs i) (cleanup 0 j) ≡ none →
+    bind (get_elem? (xs ++ [ b ]) i) (cleanup 0 j) ≡ none
+extend [] b h zero j _ = rw h refl
+extend [] b h (suc _) j _ = refl
+extend (_ ∷ xs) b h zero j old = old
+extend (_ ∷ xs) b h (suc i) j old = extend xs b h i j old
+
+pub quiet : (ctx : Context) (a n : ℕ) → Quiet (freed ctx.mem a n).memory
+quiet ctx a n i = extend ctx.mem (record (changed a n) { live = false }) refl i i (ctx.clean i)
+
+mod _ (ctx : Context) (v q : ℕ) where
+  abbrev pub Good : ℕ → Thread → World → Log → Type 0
+  Good zero _ _ _ = ⊥
+  Good (suc _) (at_node (ret x) []) w log = Quiet w.memory × Post ctx v q (returned x) log
+  Good (suc n) (at_node (ret x) (k ∷ ks)) w log =
+      Good n (at_node (root (k x)) ks) w (pop ∷ log)
+  Good (suc n) (at_node (op (inr i) k) ks) w log =
+      Good n (at_node (root (enter (program ctx v) i)) (k ∷ ks)) w (invoke ∷ log)
+  Good (suc n) (at_node (op (inl (reserve for_frame)) k) ks) w log =
+      Fits q 1 (Good n (at_node (root (k tt)) ks) w (frame ∷ log))
+        (Post ctx v q (aborted stack_overflow) (short_frame ∷ log))
+  Good (suc n) (at_node (op (inl (on_world (plain (allocate_stack size align)))) k) ks) w log =
+      (w ≡ (start ctx.mem)) × (size ≡ 1) × (align ≡ 1) × Fits q (1 + size)
+        ((a : ℕ) → Legal ctx.mem a → Good n (at_node (root (k (pointer_into (length ctx.mem) a))) ks) (fresh ctx.mem a)
+          (access (allocate_stack size align) (fresh ctx.mem a) ∷ log))
+        (Post ctx v q (aborted stack_overflow) (short_cell ∷ log))
+  Good (suc n) (at_node (op (inl (on_world (plain (store p s h b)))) k) ks) w log =
+      (u : World) × (perform_plain x86_64 0 (store p s h b) tt w ≡ done (tt, u)) ×
+      Clear u × Good n (at_node (root (k tt)) ks) u (access (store p s h b) u ∷ log)
+  Good (suc n) (at_node (op (inl (on_world (plain (load p s h)))) k) ks) w log =
+      (u : World) × (b : Bytes) × (perform_plain x86_64 0 (load p s h) tt w ≡ done (b, u)) ×
+      Clear u × Good n (at_node (root (k b)) ks) u (access (load p s h) u ∷ log)
+  Good (suc n) (at_node (op (inl (on_world (plain (free_stack p s)))) k) ks) w log =
+      (u : World) × (perform_plain x86_64 0 (free_stack p s) tt w ≡ done (tt, u)) ×
+      Clear u × Good n (at_node (root (k tt)) ks) u (access (free_stack p s) u ∷ log)
+  Good _ _ _ _ = ⊥
+
+abbrev pub Start : Context → ℕ → ℕ → Type 0
+Start ctx v q = Good ctx v q 13 (new_thread (entry id)) (start ctx.mem) []
+
+abbrev Head : Context → ℕ → Thread
+Head ctx n = at_node (root (enter (program ctx n) (entry id))) [ pure ]
+
+mod _ (v : ℕ) (ok : v < 256) where
+  pub small : ltb v 256 ≡ true
+  small = grind_qf ok
+  pub fit : fits u8 (pos v) ≡ true
+  fit = grind_qf ok
+  pub lower : leb 0 v ≡ true
+  lower = grind_qf
+  pub upper : leb v 255 ≡ true
+  upper = grind_qf ok
+  pub plus : v + 0 ≡ v
+  plus = omega
+  pub low : v % 256 ≡ v
+  low = grind_qf ok
+  pub encode : to_bits u8 (pos v) ≡ v
+  encode = low
+
+pub funded : (ctx : Context) (q v : ℕ) → v < 256 →
+    Good ctx v (suc (suc q)) 12 (Head ctx v) (start ctx.mem) [ invoke ]
+funded ctx q v ok = rw (resolve ctx _, root-node _)
+  (λ _. simp (pure-bind, root-bind, root-node) (refl, refl, refl,
+    (λ _ a h. simp (admissible ctx.mem a h, small v ok, fit v ok, encode v ok,
+         pure-bind, root-bind, root-node)
+      (initial ctx.mem a, init ctx.mem a, (refl, refl),
+       (updated ctx.mem a v, mutate ctx.mem a v, (refl, refl),
+        (seen ctx.mem a v, result ctx.mem a v, read ctx.mem a v, (refl, refl),
+         simp (loaded ctx.mem a v, low v ok, plus v ok, lower v ok, upper v ok, pure-bind, root-node)
+           (freed ctx.mem a v, release ctx.mem a v, (refl, refl),
+            (quiet ctx a v, (refl, (a, h, refl))))))), λ bad. absurd omega)),
+   λ bad. absurd omega)
+
+pub denied : (ctx : Context) (v : ℕ) → Good ctx v 0 12 (Head ctx v) (start ctx.mem) [ invoke ]
+denied ctx v = rw (resolve ctx _, root-node _) (λ bad. absurd omega, λ _. (refl, refl))
+
+pub one_short : (ctx : Context) (v : ℕ) → Good ctx v 1 12 (Head ctx v) (start ctx.mem) [ invoke ]
+one_short ctx v = rw (resolve ctx _, root-node _) (λ _. simp (pure-bind, root-bind, root-node)
+    (refl, refl, refl, (λ bad. absurd omega, λ _. (refl, refl))), λ bad. absurd omega)
+
+pub certificate : (ctx : Context) (v : ℕ) → v < 256 → (q : ℕ) → Start ctx v q
+certificate ctx v _ zero = denied ctx v
+certificate ctx v _ (suc zero) = one_short ctx v
+certificate ctx v ok (suc (suc q)) = funded ctx q v ok
+
+pub actual : (ctx : Context) (q : ℕ) → Start ctx 3 q
+actual ctx = certificate ctx 3 omega
+
+pub control : (ctx : Context) (q : ℕ) → Start ctx 4 q
+control ctx = certificate ctx 4 omega

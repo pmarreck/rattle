@@ -4,6 +4,8 @@
 let
   inherit (pkgs) lib;
   shell = with pkgs; [ bash coreutils diffutils gnugrep gnused ];
+  modules = project: names: [ "lab/determinism/${project}/antt-project.json" "lab/determinism/${project}/src/Lib.antt" ]
+    ++ map (name: "lab/determinism/${project}/src/${name}.antt") names;
   components = {
     codec = {
       paths = [ "lab/codec/check" "lab/codec/check.lua" "lab/codec/bytewise.lua"
@@ -29,6 +31,17 @@ let
         "rattle/logic/semantics/machine" "rattle/logic/semantics/memory" ];
       tools = [ bootstrap.antt ];
       run = "bash lab/determinism/runs/check";
+    };
+    storage = {
+      # Reuse only the imported proof modules. Changes to SIMD or the
+      # other fixture's amd64 image should not invalidate this check.
+      paths = lib.subtractLists [ "lab/determinism/domain" "lab/determinism/runs" ] components.runs.paths
+        ++ modules "domain" [ "Admission" "Closure" "Entry" "Scalar" "Witness" ]
+        ++ modules "runs" [ "Calls" "Capacity" "Cutoff" "Fair" "Fixture" "Invariant"
+          "Link" "Observe" "Policy" "Reader" "Return" "Serialized" "Statics" ]
+        ++ [ "lab/determinism/storage" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/determinism/storage/check";
     };
     effects = {
       paths = [ "lab/determinism/admit.lua" "lab/determinism/check.lua" ];

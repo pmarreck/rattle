@@ -8,6 +8,8 @@ local function read(path)
     return s
 end
 
+local fixture = arg[3] or "shared"
+local expected = assert(({ shared = 3, storage = 1, control = 1 })[fixture], "unknown fixture")
 local function project(data)
     local pos = 1
     local function take(n)
@@ -41,8 +43,8 @@ local function project(data)
     local declarations = count()
     for _ = 1, declarations do named() end
     local start = pos
-    assert(count() == 3, "unexpected application function count")
-    for _ = 1, 3 do
+    assert(count() == expected, "unexpected application function count")
+    for _ = 1, expected do
         local id = named()
         assert(not ids[id], "shadowed application ID")
         ids[id] = true
@@ -73,7 +75,8 @@ local function check_literal(name, bytes)
            "different " .. name .. " bytes")
 end
 check_literal("header", header)
-check_literal("application", app)
+local name = fixture == "control" and "variant" or "application"
+check_literal(name, app)
 -- These tests exercise the reader without relying on the file digest.
 local function refuse(bytes, reason)
     local ok, message = pcall(project, bytes)
@@ -85,6 +88,6 @@ refuse(data:sub(1, 18) .. app:sub(2, 9) .. data:sub(27), "shadowed application I
 refuse(data:sub(1, start - 1) .. "\2" .. data:sub(start + 1), "unexpected application function count")
 refuse(data:sub(1, -2), "truncated record")
 refuse(data .. "\0", "trailing MIR bytes")
-local ok, message = pcall(check_literal, "application", app:sub(1, -2) .. "\1")
-assert(not ok and message:find("different application bytes", 1, true))
+local ok, message = pcall(check_literal, name, app:sub(1, -2) .. "\1")
+assert(not ok and message:find("different " .. name .. " bytes", 1, true))
 print("MIR header and application match. Shadowing, count, framing and byte mutations detected.")

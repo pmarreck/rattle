@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/determinism/storage
+mkdir -p "$work/$project/src"
+ln -s "$PWD/lab/determinism/domain" "$PWD/lab/determinism/runs" "$work/$project/.."
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src
+
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" original
+  sed "$change" original >"src/$module.antt"
+  if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
+  antt check -j 2 --no-cache "src/$module.antt" >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "in \`$theorem\`" error; then
+    cat error >&2
+    exit 1
+  fi
+  echo "Rejected mutation at $theorem"
+  mv original "src/$module.antt"
+}
+refuse Input '/^header = /s/25, 181/26, 181/' parsed
+refuse Input '/^application = /s/5, 50,/5, 49,/' parsed
+refuse Input '/^application = /s/6, 0, 3, 0/6, 0, 4, 0/' parsed
+refuse Input '/^variant = /s/6, 0, 4, 0/6, 0, 3, 0/' changed_input
+refuse Cell '/^  changed n = /s/put (put blank 2) n/put blank 2/' local
+refuse Cell '/^  put b n = /s/range a 1/range a 2/' others
+refuse Cell '/^  pub read : /s/pointer_into (length m)/pointer_into (length m + 1)/' read
+refuse Cell '/^  pub stale : /s/freed n/seen n/' stale
+refuse Proof '/^      access (store p 1 1 (bits v))/s/bits v/bits 2/' funded
+refuse Proof '/^Post ctx v (suc (suc/s/pos v/pos 3/' funded
+refuse Proof '/^control ctx =/s/certificate ctx 4/certificate ctx 3/' control
+refuse Proof '/^Post _ _ (suc zero)/s/short_cell/short_frame/' one_short
+refuse Paths '/^  Charge q .*performs (plain (allocate_stack/s/1 + s/1/' turn
+refuse Paths '/^  Charge q .*performs (plain (allocate_stack/s/1 + s/2 + s/' turn
+refuse Agreement '/^cursor (access (free_stack/s/- s/- 0/' ledger
+refuse Launch '/^  of_static =/s/4096/4095/' initialized
+refuse Launch '/^two_sides =/s/4097/4096/' two_sides

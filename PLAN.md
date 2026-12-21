@@ -5,7 +5,6 @@ For native determinism work, start with the [research handoff](docs/plan_context
 
 ## Rebuild isolation
 
-- [x] How can localized changes avoid broad rebuilds? Answer: The edited pilot reused 52 of 59 Bazel actions, isolated lab checks took 3–4 seconds with tools ready, and a trusted seed built stage 1 in 74 seconds. Start with component checks, then qualify narrower inputs and the separate development compiler. The follow-up implementation and [results](docs/plan_context/cadence/results.md) supersede this investigation. (impact: 10, exposure: 10, upfront: 3, carrying: 2, id: 01a28f949a3b7c4ea11390d9ff1e6916, context: docs/plan_context/rebuilds.md, done: 2026-12-19T13:40:43.106129419-05:00)
 - [x] Implement [build isolation](docs/plan_context/cadence/PLAN.md) with component checks and a trusted development bootstrap backed by a clean reference path. (impact: 10, exposure: 10, upfront: 7, carrying: 4, id: 01a28fa669147ceb97104cf3d79e3fe0, done: 2026-12-19T22:43:16.046352379-05:00)
 
 ## Determinism milestones
@@ -23,7 +22,8 @@ For native determinism work, start with the [research handoff](docs/plan_context
 - [x] Prove [the nested scalar program](docs/plan_context/runs/results.md) under a metered stack policy and check the linked amd64 and [ARM64 routines](docs/plan_context/arm64/stack.md) at the boundary. (ETC: 6, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a295b184f772f88996cd16d8f2ba2c, done: 2026-12-20T19:15:09.418203290-05:00)
 - [x] Connect the [serialized MIR proof](docs/plan_context/transport/results.md) to decoded amd64 and [ARM64](docs/plan_context/arm64/bridge.md) routines for every paired stack budget. (ETC: 6, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a297456e49773595cbd191cc52e07f, done: 2026-12-21T01:24:10.583989092-05:00)
 - [x] Research [deterministic native execution](docs/plan_context/native/RESUME.md) and test whether a fresh reader can reconstruct the next Rattle proof from the compressed paper. Allow 10–20 min for research, 10–25 min to write, 5–15 min for review and corrections. (ETC: 1, impact: 10, exposure: 5, upfront: 4, carrying: 2, id: 01a29922cfdf757ba0815eb09b962c1d, done: 2026-12-21T10:56:22.468485913-05:00)
-- Test the [live-byte proof](docs/plan_context/native/IMPLEMENTATION.md) in isolation once its MIR charge sites are known. Keep the ordinary filter refusal, vary actual placements and require the same live byte, exact failure prefix and independent changed-store controls. (impact: 10, exposure: 5, upfront: 5, carrying: 2, id: 01a29937a269704ebe984e6049e61170)
+- [x] Finish accepting the [live-byte MIR proof](docs/plan_context/native/storage.md). Two native ARM suites passed. Collect the amd64 Verdict results, record timings, verify the refusal controls and commit the isolated proof and measurement notes. (impact: 10, exposure: 5, upfront: 5, carrying: 2, id: 01a29937a269704ebe984e6049e61170, done: 2026-12-21T15:55:56.263102885-05:00)
+- [ ] Integrate the in-progress [amd64 live-byte model and probes](docs/plan_context/native/probes.md). Preserve the detached prototype, bind both linked images to the proof, isolate the Nix checks, verify all controls and report funded equivalence and the missing logical shortfall. Track [estimates and actuals](docs/plan_context/native/storage.md#next-proof-boundary). (impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a29a45efd87b069f45b499ff5c5d2f)
 
 ## ARM compatibility
 

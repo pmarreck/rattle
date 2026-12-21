@@ -1,0 +1,169 @@
+from RattleDenotation.Program use Program
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+from Execution.Link use entry
+from Execution.Invariant use next
+from native.List use length
+from Storage.Input use program, id, Context
+from Storage.Proof use Good, Start, Post, Log, Clear, access, invoke, frame, pop,
+    short_frame, short_cell
+from Storage.Cell use start, Legal, fresh, alloc, invalid
+from RattleDenotation.Operations use for_frame, reserve, plain, on_world
+from RattleLanguage.MemoryOp use allocate_stack, store, load, free_stack
+from RattleLanguage.Target use x86_64
+from RattleMachine.Machine use
+    State, Step, StepBy, Steps, running, halted, moves, halts, performs, violates, exhausts,
+    cleans_up, schedules, pauses, wakes_up, no_steps, first_step, is_asleep, aborted
+from RattleMachine.Thread use Thread, at_node, new_thread, calls, returns, reserves
+from RattleMachine.World use World, perform_plain
+from RattleMemory.Memory use pointer_into
+from RattleMemory.Result use Result, done, undefined, impossible
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use root
+from native.List use get_elem?
+from std.Bool use false
+from std.Logic use inl, inr
+from std.List use [], ◌∷◌, List
+from std.Option use some, some-injective, none-ne-some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- These restrictions apply only at reserve/exhaustion decisions. In
+-- particular they impose no address, byte, or result on the machine.
+mod _ {p : Program} where
+  abbrev pub Charge : ℕ → {x y : State} → Step p x y → Type 0
+  Charge q (schedules _ _ _ _ _ _ (moves (reserves for_frame _ _))) = 1 ≤ q
+  Charge q (schedules _ _ _ _ _ _ (performs (plain (allocate_stack s _)) _ _ _ _ _ _)) = 1 + s ≤ q
+  Charge q (schedules _ _ _ _ _ _ (exhausts (at_node (op (inl (reserve for_frame)) _) _) _)) = q < 1
+  Charge q (schedules _ _ _ _ _ _ (exhausts
+      (at_node (op (inl (on_world (plain (allocate_stack s _)))) _) _) _)) = q < 1 + s
+  Charge _ _ = Unit
+
+  abbrev pub record_step : {x y : State} → Step p x y → Log → Log
+  record_step (schedules _ _ _ _ _ _ (moves (calls _ _ _))) l = invoke ∷ l
+  record_step (schedules _ _ _ _ _ _ (moves (reserves for_frame _ _))) l = frame ∷ l
+  record_step (schedules _ _ _ _ _ _ (moves (returns _ _ _))) l = pop ∷ l
+  record_step (schedules _ _ _ _ _ _ (performs (plain o) _ _ _ _ w _)) l = access o w ∷ l
+  record_step (schedules _ _ _ _ _ _ (exhausts (at_node (op (inl (reserve for_frame)) _) _) _)) l =
+      short_frame ∷ l
+  record_step (schedules _ _ _ _ _ _ (exhausts
+      (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) _)) l = short_cell ∷ l
+  record_step _ l = l
+
+  abbrev pub audit : {x y : State} → Steps p x y → Log → Log
+  audit (no_steps _) l = l
+  audit (first_step s p) l = audit p (record_step s l)
+
+  abbrev pub Metered : ℕ → {x y : State} → Steps p x y → Type 0
+  Metered q (no_steps _) = Unit
+  Metered q (first_step s p) = Charge q s × Metered q p
+
+abbrev unpack : {A : Type 0} → A → Result A → A
+unpack _ (done x) = x
+unpack x _ = x
+
+pub inject : {A : Type 0} {x y : A} → done x ≡ done y → x ≡ y
+inject {x = x} h = ap (unpack x) h
+
+pub actual : (ctx : Context) (a : ℕ) → (perform_plain x86_64 0 (allocate_stack 1 1) a (start ctx.mem) ≡ impossible → ⊥) → Legal ctx.mem a
+actual ctx a ok = grind_qf (invalid ctx.mem a)
+
+mod _ (ctx : Context) (v q : ℕ) where
+  abbrev pub Valid : ℕ → State → Log → Type 0
+  Valid n (running ts w) log = (t : Thread) × (ts ≡ [ t ]) × Clear w × Good ctx v q n t w log
+  Valid _ (halted o events) log = (events ≡ []) × Post ctx v q o log
+
+  pub turn : (n : ℕ) (ts : List Thread) (w : World) (l : Log) {t : Thread} {after : State}
+      (found : get_elem? ts 0 ≡ some t) (awake : is_asleep w 0 ≡ false)
+      (s : StepBy (program ctx v) ts w 0 t after)
+      → Charge q (schedules ts w 0 t found awake s)
+      → ts ≡ [ t ] → Clear w → Good ctx v q (suc n) t w l →
+      Valid n after (record_step (schedules ts w 0 t found awake s) l)
+  turn n ts w l f a (moves (calls _ _ _)) _ one c g = (_, rw one refl, c, g)
+  turn n ts w l f a (moves (returns _ _ _)) _ one c g = (_, rw one refl, c, g)
+  turn n ts w l f a (moves (reserves for_frame _ _)) paid one c g = (_, rw one refl, c, g.0 paid)
+  turn n ts w l f a (moves _) _ _ _ g = absurd g
+  turn n ts w l f a (halts (at_node (ret x) []) o e) _ _ c g =
+      (c.1, subst (λ z. Post ctx v q z l) (some-injective _ _ e) g.1)
+  turn n ts w l f a (cleans_up x i o e) _ _ _ g = grind_qf (e, g.0 i)
+  turn n ts w l f a (exhausts (at_node (op (inl (reserve for_frame)) _) _) e) short _ c g =
+      (c.1, subst (λ k. Post ctx v q (aborted k) (short_frame ∷ l)) (some-injective _ _ e) (g.1 short))
+  turn n ts w l f a (exhausts (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) e) short _ c g =
+      (c.1, subst (λ k. Post ctx v q (aborted k) (short_cell ∷ l)) (some-injective _ _ e) (g.3.1 short))
+  turn _ _ _ _ _ _ (halts (at_node (ret _) (_ ∷ _)) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (exhausts (at_node (ret _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node (op (inr _) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (exhausts (at_node (op (inr _) _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node (op (inl (reserve for_frame)) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node (op (inl (on_world (plain (store _ _ _ _)))) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (exhausts (at_node (op (inl (on_world (plain (store _ _ _ _)))) _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node (op (inl (on_world (plain (load _ _ _)))) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (exhausts (at_node (op (inl (on_world (plain (load _ _ _)))) _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node (op (inl (on_world (plain (free_stack _ _)))) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (exhausts (at_node (op (inl (on_world (plain (free_stack _ _)))) _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+  turn _ _ _ _ _ _ (halts (at_node _ _) _ _) _ _ _ g = absurd g
+  turn _ _ _ _ _ _ (exhausts (at_node _ _) _) _ _ _ g = absurd g
+  turn n ts w l f a (performs (plain (allocate_stack s h)) k ks addr x u done_at) paid one c g =
+      (at_node (root (k x)) ks, rw one refl, rw (sym same_world) (refl, refl),
+       rw (sym same_world, sym same_ptr) (g.3.0 paid addr ok))
+    where
+      chosen : perform_plain x86_64 0 (allocate_stack 1 1) addr (start ctx.mem) ≡ done (x, u)
+      chosen = rw (g.0, g.1, g.2) at done_at
+      ok : Legal ctx.mem addr
+      ok = actual ctx addr (λ bad. grind_qf (bad, chosen))
+      same_world : fresh ctx.mem addr ≡ u
+      same_world = ap (λ z. z.1) (inject (sym (alloc ctx.mem addr ok) ∙ chosen))
+      same_ptr : pointer_into (length ctx.mem) addr ≡ x
+      same_ptr = ap (λ z. z.0) (inject (sym (alloc ctx.mem addr ok) ∙ chosen))
+  turn n ts w l f a (violates (plain (allocate_stack s h)) k ks addr bad) _ _ _ g =
+      absurd (grind_qf (alloc ctx.mem addr ok, chosen))
+    where
+      chosen : perform_plain x86_64 0 (allocate_stack 1 1) addr (start ctx.mem) ≡ undefined
+      chosen = rw (g.0, g.1, g.2) at bad
+      ok : Legal ctx.mem addr
+      ok = actual ctx addr (λ e. grind_qf (chosen, e))
+  turn n ts w l f a (performs (plain (store p s h b)) k ks _ _ u e) _ one c g =
+      (at_node (root (k tt)) ks, rw one refl, subst Clear same g.2, rw (sym same) g.3)
+    where
+      same : g.0 ≡ u
+      same = ap (λ z. z.1) (inject (sym g.1 ∙ e))
+  turn n ts w l f a (performs (plain (free_stack p s)) k ks _ _ u e) _ one c g =
+      (at_node (root (k tt)) ks, rw one refl, subst Clear same g.2, rw (sym same) g.3)
+    where
+      same : g.0 ≡ u
+      same = ap (λ z. z.1) (inject (sym g.1 ∙ e))
+  turn n ts w l f a (performs (plain (load p s h)) k ks _ x u e) _ one c g =
+      (at_node (root (k x)) ks, rw one refl, subst Clear same g.3, rw (sym same, sym bytes) g.4)
+    where
+      same : g.0 ≡ u
+      same = ap (λ z. z.1) (inject (sym g.2 ∙ e))
+      bytes : g.1 ≡ x
+      bytes = ap (λ z. z.0) (inject (sym g.2 ∙ e))
+  turn _ _ _ _ _ _ (violates (plain (store _ _ _ _)) _ _ _ e) _ _ _ g = grind_qf (g.1, e)
+  turn _ _ _ _ _ _ (violates (plain (load _ _ _)) _ _ _ e) _ _ _ g = grind_qf (g.2, e)
+  turn _ _ _ _ _ _ (violates (plain (free_stack _ _)) _ _ _ e) _ _ _ g = grind_qf (g.1, e)
+  turn _ _ _ _ _ _ (violates _ _ _ _ _) _ _ _ g = absurd g
+  turn _ _ _ _ _ _ (performs _ _ _ _ _ _ _) _ _ _ g = absurd g
+  turn _ _ _ _ _ _ _ _ _ _ g = absurd g
+
+  pub advance : {x y : State} (step : Step (program ctx v) x y) (n : ℕ) (l : Log)
+      → Charge q step → Valid n x l → Valid (next step n) y (record_step step l)
+  advance (pauses _) _ _ _ g = g
+  advance (wakes_up ts w i h) n l _ g = grind_qf (g.2.0, h)
+  advance (schedules ts w (suc i) t f a s) n l _ g = grind_qf (g.1, f)
+  advance (schedules ts w zero t f a s) zero l _ g = absurd g.3
+  advance (schedules ts w zero t f a s) (suc n) l paid g =
+      turn n ts w l f a s paid (g.1 ∙ ap (λ u. [ u ]) eq) g.2
+          (subst (λ u. Good ctx v q (suc n) u w l) eq g.3)
+    where
+      eq : g.0 ≡ t
+      eq = some-injective _ _ (sym (ap (λ xs. get_elem? xs 0) g.1) ∙ f)
+
+  pub walk : {x y : State} (p : Steps (program ctx v) x y) (n : ℕ) (l : Log)
+      → Metered q p → Valid n x l → (m : ℕ) × Valid m y (audit p l)
+  walk (no_steps _) n l _ g = (n, g)
+  walk (first_step s p) n l paid g = walk p (next s n) (record_step s l) paid.1
+      (advance s n l paid.0 g)
+
+  pub begins : Start ctx v q → (x : State) →
+      x ≡ running [ new_thread (entry id) ] (start ctx.mem) → Valid 13 x []
+  begins cert x h = rw h (new_thread (entry id), refl, (refl, refl), cert)

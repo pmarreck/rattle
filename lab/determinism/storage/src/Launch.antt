@@ -1,0 +1,77 @@
+from Prim.Native.Nat use ℕ
+from Execution.Link use entry
+from Execution.Serialized use Calls
+from Execution.Statics use quiet
+from Storage.Input use id, linked, Context, bare
+from Storage.Cell use Legal, bits
+from Storage.Agreement use Replays, report, expected, all, agreement
+from Storage.Witness use first, launches
+from Storage.Paths use Metered, audit
+from RattleDenotation.Platform use Event
+from RattleGuarantees.Crates use CrateCode, with_id
+from RattleLanguage.Bytes use range, overwrite
+from RattleLanguage.Value use uninit
+from RattleLanguage.Syntax use Ty, u8, scalar_constant
+from RattleLanguage.Target use x86_64
+from RattleMachine.Machine use Starts, Steps, Outcome, halted
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Memory use Memory, Block, new_block, static
+from RattleMemory.Result use done
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+-- Given a successful placement with room, derive the cleanup invariant
+-- for the actual linked program. No restriction on core function bodies,
+-- the number of initialized blocks, or the system call table.
+mod _ (core : CrateCode) (sys : Calls) (absent : with_id core.functions id ≡ none)
+    (place : Placement x86_64) (mem : Memory)
+    (init : initial_memory (linked core sys 3) place ≡ done mem)
+    (room : (a : ℕ) × Legal mem a) where
+  abbrev pub context : Context
+  context = record {
+    core = core; sys = sys; mem = mem; absent = absent;
+    clean = quiet (linked core sys 3) place mem init; room = room
+  }
+
+  pub launch : Starts (linked core sys 3) (entry id) (first context)
+  launch = launches context 3 place init
+
+  pub paths : (q a : ℕ) → Legal mem a → Replays context 3 q a
+  paths = all context
+
+  pub linked_result : (q : ℕ) (o : Outcome) (xs : List Event)
+      (p : Steps (linked core sys 3) (first context) (halted o xs)) → Metered q p →
+      (xs ≡ []) × (o ≡ expected 3 q) × ((a : ℕ) × Legal mem a × (audit p [] ≡ report context 3 q a))
+  linked_result q o xs p = agreement context q _ o xs p refl
+
+-- A concrete nonempty launch. The fresh local has block index one,
+-- even when placed immediately before the read-only static at 4096.
+abbrev pub sample : CrateCode
+sample = record bare.core { statics = [ record {
+    id = 17; terms = []; type = Ty.int u8; initial = scalar_constant (Ty.int u8) 42;
+    writable = false
+  } ] }
+
+abbrev pub layout : Placement x86_64
+layout = record {
+  of_static = λ _. 4096; of_nans = λ _. 0;
+  of_function = λ _ _. (0, omega); of_table = λ _ _. (0, omega)
+}
+
+abbrev pub prior : Block
+prior = record (new_block (static 17) (range 4096 1)
+    (overwrite (range 4096 1) (bits 42) λ _. uninit)) { writable = false }
+
+pub initialized : initial_memory (linked sample bare.sys 3) layout ≡ done [ prior ]
+initialized = refl
+
+abbrev pub live : Context
+live = context sample bare.sys refl layout [ prior ] initialized (4095, (omega, omega, refl))
+
+pub two_sides : Replays live 3 2 4095 × Replays live 3 2 4097
+two_sides = (all live 2 4095 (omega, omega, refl), all live 2 4097 (omega, omega, refl))
+
+pub occupied : Legal live.mem 4096 → ⊥
+occupied h = grind_qf h.2

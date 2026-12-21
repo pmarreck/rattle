@@ -22,7 +22,7 @@ allow() {
 }
 deny() {
   local status=0
-  compile <"$1" 2>"$work/message" || status=$?
+  compile "${@:3}" <"$1" 2>"$work/message" || status=$?
   if [[ $status != 1 || -s $work/program ]] || ! grep -Fx "restriction rejected $2" "$work/message"; then
     echo "Expected refusal of $1 for $2" >&2
     cat "$work/message" >&2
@@ -31,7 +31,13 @@ deny() {
 }
 cases=lab/determinism/mir
 bash "$cases/choice-check"
-deny "$cases/storage.rt" 'app::main: unsupported statement'
+proof=lab/determinism/storage/src/Input.antt
+original=$(sed -n "s/^-- MIR SHA256 //p" "$proof")
+control=$(sed -n "s/^-- CONTROL SHA256 //p" "$proof")
+[[ $original =~ ^[0-9a-f]{64}$ && $control =~ ^[0-9a-f]{64}$ && $original != "$control" ]]
+deny "$cases/storage.rt" 'app::main: unsupported statement' "$original" storage
+sed 's/\*p = 3;/\*p = 4;/' "$cases/storage.rt" >"$work/control.rt"
+deny "$work/control.rt" 'app::main: unsupported statement' "$control" control
 deny "$cases/generic.rt" 'app::main: generic call'
 allow "$cases/answer.rt" 42
 bash "$cases/frame" "$work/program"

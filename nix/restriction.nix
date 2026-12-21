@@ -5,6 +5,7 @@ let
   src = paths: lib.fileset.toSource { root = ../.; fileset = lib.fileset.unions paths; };
   lab = ../lab/determinism/mir;
   corpus = lib.fileset.unions [ lab ../lab/determinism/runs/src/Image.antt
+    ../lab/determinism/storage/src/Input.antt
     ../lab/determinism/runs/src/Startup.antt
     ../lab/determinism/runs/src/Fixture.antt ../lab/determinism/runs/src/Serialized.antt ];
   # Core imports files by relative symlink from vendored libraries.

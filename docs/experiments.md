@@ -30,6 +30,7 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
 | `./dev runs` | [Serialized MIR, decoded amd64 execution](plan_context/transport/results.md), [startup bounds](plan_context/transport/launch.md) and 30 controls |
+| `./dev storage` | [Live-byte MIR proof](plan_context/native/storage.md), linked static memory, exact refusal sites and 17 controls |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
@@ -92,6 +93,12 @@ application and all three linked functions. It runs 18 stack probes and
 six more that inspect writes on failure. Ten [startup cases](plan_context/transport/launch.md)
 fix the initial gap and selected stack size, including two combinations
 observed in actual failing launches.
+
+`./dev mir` also checks two complete MIR digests for the live-byte
+experiment and compares both application records with the AnTT inputs.
+Both programs must still be refused with empty output. `./dev storage`
+checks the proofs without rebuilding the compiler. Separate [amd64
+probes](plan_context/native/probes.md) show how the native cutoffs differ.
 
 ## Bootstrapping
 

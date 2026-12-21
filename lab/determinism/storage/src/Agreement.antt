@@ -1,0 +1,148 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌
+from Execution.Fair use fuel, finite
+from Execution.Invariant use next
+from Deterministic.Scalar use byte
+from Storage.Cell use Legal, fresh, last, blank
+from Storage.Input use program, bare, Context
+from Storage.Proof use Start, Post, Log, actual, control, certificate, success, invoke, frame, pop,
+    short_frame, short_cell, access
+from Storage.Paths use Charge, Metered, record_step, audit, Valid, begins, advance, walk
+from Storage.Witness use first, witness, At
+from RattleDenotation.Platform use Event
+from RattleIntegers.Integer use pos
+from RattleLanguage.MemoryOp use allocate_stack, free_stack
+from RattleLanguage.Syntax use stack_overflow
+from RattleMachine.Fairness use Run, IsFair, NeverHalts, is_runnable, mover
+from RattleMachine.Machine use
+    Outcome, State, Step, Steps, Deadlocked, aborted, returned, halted, running, schedules
+from RattleMachine.World use World
+from RattleMachine.Thread use Thread
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from native.List use length, get_elem?
+from std.Option use none, some, none-ne-some
+from std.Path use ap, subst, refl, ◌∙◌, sym, ◌≡◌
+
+-- The charge rule in Paths specializes to this schedule. Reconstruct
+-- the exact ctx ledger ctx independently from events in the upstream derivation.
+abbrev pub cursor : Log → ℕ
+cursor [] = 0
+cursor (frame ∷ l) = cursor l + 1
+cursor (access (allocate_stack s _) _ ∷ l) = cursor l + s
+cursor (access (free_stack _ s) _ ∷ l) = cursor l - s
+cursor (pop ∷ l) = cursor l - 1
+cursor (_ ∷ l) = cursor l
+
+abbrev pub expected : ℕ → ℕ → Outcome
+expected v zero = aborted stack_overflow
+expected v (suc zero) = aborted stack_overflow
+expected v (suc (suc _)) = returned (byte (pos v))
+
+abbrev pub report : (ctx : Context) → ℕ → ℕ → ℕ → Log
+report ctx v zero a = [ short_frame, invoke ]
+report ctx v (suc zero) a = [ short_cell, frame, invoke ]
+report ctx v (suc (suc _)) a = success ctx v a
+
+pub ledger : (ctx : Context) (v a : ℕ) → (cursor (report ctx v 0 a) ≡ 0) × (cursor (report ctx v 1 a) ≡ 1)
+    × (cursor (report ctx v 2 a) ≡ 0)
+ledger ctx v a = (refl, refl, refl)
+
+pub exact : (ctx : Context) (v q : ℕ) (o : Outcome) (l : Log) → Post ctx v q o l →
+    (o ≡ expected v q) × ((a : ℕ) × Legal ctx.mem a × (l ≡ report ctx v q a))
+exact ctx v zero o l h = (h.0, (ctx.room.0, ctx.room.1, h.1))
+exact ctx v (suc zero) o l h = (h.0, (ctx.room.0, ctx.room.1, h.1))
+exact ctx v (suc (suc _)) o l h = h
+
+abbrev base : Context → World → ℕ
+base ctx w = elim (get_elem? w.memory (length ctx.mem)) [ none ↦ 0 | some b ↦ b.addresses.start ]
+
+pub address : (ctx : Context) (a : ℕ) → base ctx (fresh ctx.mem a) ≡ a
+address ctx a = rw (last ctx.mem (blank a)) refl
+
+pub chosen : (ctx : Context) (v q a b : ℕ) → At ctx a (report ctx v q b) → report ctx v q b ≡ report ctx v q a
+chosen ctx v zero a b _ = refl
+chosen ctx v (suc zero) a b _ = refl
+chosen ctx v (suc (suc _)) a b h = ap (success ctx v) (sym (address ctx b) ∙ ap (base ctx) h.0 ∙ address ctx a)
+
+mod _ (ctx : Context) (v q : ℕ) (cert : Start ctx v q) where
+  pub prefix : (x y : State) (p : Steps (program ctx v) x y) → x ≡ first ctx →
+      Metered q p → (m : ℕ) × Valid ctx v q m y (audit p [])
+  prefix x y p start paid = walk ctx v q p 13 [] paid (begins ctx v q cert x start)
+
+  pub only : (x : State) (o : Outcome) (xs : List Event) (p : Steps (program ctx v) x (halted o xs))
+      → x ≡ first ctx → Metered q p →
+      (xs ≡ []) × (o ≡ expected v q) × ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx v q a))
+  only x o xs p start paid =
+      let h = (prefix x _ p start paid).1
+      in (h.0, (exact ctx v q o _ h.1).0, (exact ctx v q o _ h.1).1)
+
+  pub unlocked : (x y : State) (p : Steps (program ctx v) x y) → x ≡ first ctx →
+      Metered q p → Deadlocked y → ⊥
+  unlocked _ (halted _ _) _ _ _ bad = bad
+  unlocked x (running ts w) p start paid bad = grind_qf (h.1, h.2.0, bad 0 h.0)
+    where
+      h : Valid ctx v q (prefix x _ p start paid).0 (running ts w) (audit p [])
+      h = (prefix x _ p start paid).1
+
+  pub realize : (a : ℕ) → Legal ctx.mem a →
+      (p : Steps (program ctx v) (first ctx) (halted (expected v q) [])) × Metered q p × (audit p [] ≡ report ctx v q a)
+  realize a ok =
+      let w = witness ctx v q a ok cert
+      in let h = only (first ctx) _ [] w.1 refl w.2
+      in subst (λ o. (p : Steps (program ctx v) (first ctx) (halted o [])) × Metered q p × (audit p [] ≡ report ctx v q a))
+           h.1 (w.1, w.2, h.2.2 ∙ chosen ctx v q a h.2.0 (subst (At ctx a) h.2.2 w.3))
+
+  pub drops : {x y : State} (s : Step (program ctx v) x y) (n : ℕ) (l : Log) (t : Thread)
+      → Valid ctx v q n x l → mover s ≡ some (0, t) → next s n < n
+  drops (schedules _ _ _ _ _ _ _) zero _ _ g _ = absurd g.3
+  drops (schedules _ _ _ _ _ _ _) (suc _) _ _ _ _ = omega
+  drops _ _ _ _ _ h = absurd (none-ne-some _ h)
+
+  pub terminates : (r : Run (program ctx v)) → (r.state 0) ≡ first ctx
+      → ((i : ℕ) → Charge q (r.step i)) → IsFair (λ _. false) r → NeverHalts r → ⊥
+  terminates r start paid fair never =
+      finite r fair ready (λ i t. drops (r.step i) (fuel r i) (log i) t (at i)) 13 0 omega
+    where
+      log : ℕ → Log
+      log zero = []
+      log (suc i) = record_step (r.step i) (log i)
+      at : (i : ℕ) → Valid ctx v q (fuel r i) (r.state i) (log i)
+      at zero = begins ctx v q cert _ start
+      at (suc i) = advance ctx v q (r.step i) (fuel r i) (log i) (paid i) (at i)
+      awake : (n : ℕ) (ts : List Thread) (w : World) (l : Log) → Valid ctx v q n (running ts w) l
+          → is_runnable (λ _. false) (running ts w) 0 ≡ true
+      awake n ts w l h = rw (h.1, h.2.0) grind_qf
+      ready : (i : ℕ) → is_runnable (λ _. false) (r.state i) 0 ≡ true
+      ready i = subst (λ s. is_runnable (λ _. false) s 0 ≡ true) (sym (never i).2)
+          (awake (fuel r i) (never i).0 (never i).1 (log i)
+             (subst (λ s. Valid ctx v q (fuel r i) s (log i)) (never i).2 (at i)))
+
+-- Same start, arbitrary positive address with strict exclusive-end
+-- bound. The audit fixes BOTH the writes and the returned value.
+abbrev pub Replays : (ctx : Context) → ℕ → ℕ → ℕ → Type 0
+Replays ctx v q a = (p : Steps (program ctx v) (first ctx) (halted (expected v q) []))
+    × Metered q p × (audit p [] ≡ report ctx v q a)
+
+pub all : (ctx : Context) (q a : ℕ) → Legal ctx.mem a → Replays ctx 3 q a
+all ctx q a = realize ctx 3 q (actual ctx q) a
+
+pub examples : Replays bare 3 0 1 × Replays bare 3 1 1 × Replays bare 3 2 1 × Replays bare 3 2 4096 ×
+    Replays bare 3 3 18446744073709551614 × Replays bare 4 2 4096 × Replays bare 255 2 1
+examples = (all bare 0 1 (omega, omega, refl), all bare 1 1 (omega, omega, refl), all bare 2 1 (omega, omega, refl),
+    all bare 2 4096 (omega, omega, refl), all bare 3 18446744073709551614 (omega, omega, refl),
+    realize bare 4 2 (control bare 2) 4096 (omega, omega, refl),
+    realize bare 255 2 (certificate bare 255 omega 2) 1 (omega, omega, refl))
+
+pub distinct : fresh [] 1 ≡ fresh [] 4096 → ⊥
+distinct e = omega (ap (base bare) e)
+
+pub rejects_zero : Legal [] 0 → ⊥
+rejects_zero h = omega h.0
+
+pub strict_end : Legal [] 18446744073709551615 → ⊥
+strict_end h = omega h.1
+
+pub agreement : (ctx : Context) (q : ℕ) (x : State) (o : Outcome) (xs : List Event)
+    (p : Steps (program ctx 3) x (halted o xs)) → x ≡ first ctx → Metered q p →
+    (xs ≡ []) × (o ≡ expected 3 q) × ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 3 q a))
+agreement ctx q = only ctx 3 q (actual ctx q)

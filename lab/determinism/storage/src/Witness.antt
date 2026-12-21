@@ -1,0 +1,102 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from native.List use length
+from RattleMachine.Statics use initial_memory
+from RattleMemory.Result use done
+from Execution.Link use entry
+from Storage.Input use program, id, bare, Context
+from Storage.Proof use Good, Start, Log, Clear, access
+from Storage.Paths use Metered, audit, Charge, record_step
+from Storage.Cell use start, Legal, fresh, alloc
+from RattleDenotation.Operations use for_frame, reserve, plain, on_world
+from RattleLanguage.MemoryOp use allocate_stack, store, load, free_stack
+from RattleLanguage.Syntax use stack_overflow
+from RattleMachine.Machine use Outcome, State, Step, Steps, Starts, running, halted, moves, halts,
+    performs, exhausts, schedules, no_steps, first_step, aborted, returned
+from RattleMachine.Statics use Placement
+from RattleMachine.Thread use Thread, at_node, new_thread, calls, returns, reserves
+from RattleMachine.World use World
+from RattleMemory.Memory use pointer_into
+from RattleTrees.Node use op, ret
+from native.Decide use dec_le
+from std.Logic use inl, inr
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub first : Context → State
+first ctx = running [ new_thread (entry id) ] (start ctx.mem)
+
+pub launches : (ctx : Context) (v : ℕ) (place : Placement (program ctx v).declarations.target) →
+    initial_memory (program ctx v) place ≡ done ctx.mem → Starts (program ctx v) (entry id) (first ctx)
+launches ctx v place h = (place, rw h refl)
+
+pub starts : (v : ℕ) → Starts (program bare v) (entry id) (first bare)
+starts v = (place, refl)
+  where
+    place : Placement (program bare v).declarations.target
+    place = record {
+      of_static = λ _. 0; of_nans = λ _. 0;
+      of_function = λ _ _. (0, omega); of_table = λ _ _. (0, omega)
+    }
+
+-- Prescribe the placement only for existence. Charge and the universal
+-- statements allow all choices of the underlying machine.
+abbrev pub At : Context → ℕ → Log → Type 0
+At _ _ [] = Unit
+At ctx a (access (allocate_stack _ _) w ∷ l) = (w ≡ fresh ctx.mem a) × At ctx a l
+At ctx a (_ ∷ l) = At ctx a l
+
+mod _ (ctx : Context) (v q a : ℕ) where
+  abbrev pub Path : State → Log → Type 0
+  Path x l = (o : Outcome) × (p : Steps (program ctx v) x (halted o [])) ×
+      Metered q p × At ctx a (audit p l)
+
+  pub prepend : {x y : State} (l : Log) (s : Step (program ctx v) x y) → Charge q s →
+      Path y (record_step s l) → Path x l
+  prepend l s paid tail = (tail.0, first_step s tail.1, (paid, tail.2), tail.3)
+
+  pub complete : Legal ctx.mem a → (n : ℕ) (t : Thread) (w : World) (l : Log) → Clear w →
+      At ctx a l → Good ctx v q n t w l → Path (running [ t ] w) l
+  complete _ zero _ _ _ _ _ bad = absurd bad
+  complete _ (suc n) (at_node (ret x) []) w l c at g =
+      prepend l (schedules _ w 0 _ refl (rw c.0 refl) (halts _ (returned x) refl)) tt
+        (rw c.1 (returned x, no_steps _, tt, at))
+  complete ok (suc n) (at_node (ret x) (k ∷ ks)) w l c at g =
+      prepend l (schedules _ w 0 _ refl (rw c.0 refl) (moves (returns x k ks))) tt
+        (complete ok n _ _ _ c at g)
+  complete ok (suc n) (at_node (op (inr i) k) ks) w l c at g =
+      prepend l (schedules _ w 0 _ refl (rw c.0 refl) (moves (calls i k ks))) tt
+        (complete ok n _ _ _ c at g)
+  complete ok (suc n) (at_node (op (inl (reserve for_frame)) k) ks) w l c at g =
+      elim (dec_le 1 q) [
+        | yes paid ↦ prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+              (moves (reserves for_frame k ks))) paid (complete ok n _ _ _ c at (g.0 paid))
+        | no short ↦ prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+              (exhausts _ refl)) (grind_qf short)
+              (rw c.1 (aborted stack_overflow, no_steps _, tt, at))
+      ]
+  complete ok (suc n) (at_node (op (inl (on_world (plain (allocate_stack s h)))) k) ks) w l c at g =
+      elim (dec_le (1 + s) q) [
+        | yes paid ↦ prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+              (performs (plain (allocate_stack s h)) k ks a (pointer_into (length ctx.mem) a) (fresh ctx.mem a)
+                (rw (g.0, g.1, g.2) (alloc ctx.mem a ok)))) paid
+              (complete ok n _ _ _ (refl, refl) (refl, at) (g.3.0 paid a ok))
+        | no short ↦ prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+              (exhausts _ refl)) (grind_qf short)
+              (rw c.1 (aborted stack_overflow, no_steps _, tt, at))
+      ]
+  complete ok (suc n) (at_node (op (inl (on_world (plain (store p s h b)))) k) ks) w l c at g =
+      prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+        (performs (plain (store p s h b)) k ks tt tt g.0 g.1)) tt
+          (complete ok n _ _ _ g.2 at g.3)
+  complete ok (suc n) (at_node (op (inl (on_world (plain (load p s h)))) k) ks) w l c at g =
+      prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+        (performs (plain (load p s h)) k ks tt g.1 g.0 g.2)) tt
+          (complete ok n _ _ _ g.3 at g.4)
+  complete ok (suc n) (at_node (op (inl (on_world (plain (free_stack p s)))) k) ks) w l c at g =
+      prepend l (schedules _ w 0 _ refl (rw c.0 refl)
+        (performs (plain (free_stack p s)) k ks tt tt g.0 g.1)) tt
+          (complete ok n _ _ _ g.2 at g.3)
+  complete _ (suc _) (at_node _ _) _ _ _ _ bad = absurd bad
+
+  pub witness : Legal ctx.mem a → Start ctx v q → Path (first ctx) []
+  witness ok cert = complete ok 13 _ (start ctx.mem) [] (refl, refl) tt cert

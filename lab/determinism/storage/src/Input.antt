@@ -1,0 +1,144 @@
+from Prim.Native.Nat use ℕ
+from Execution.Reader use Bytes, Read, bind, emit, fail, items, many, small, sized, tag, whole, word
+from Execution.Serialized use skip_core, Calls
+from Execution.Cutoff use Quiet
+from RattleMemory.Memory use Memory
+from Storage.Cell use Legal
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link, with_id
+from RattleLanguage.Syntax use
+    Function, Body, Statement, Operand, Place, Ty, u8, u32, unit, usize, raw_pointer, non_null,
+    address_of, assign, constant, copy, deref, load, return, skip, store, with_storage, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from native.Bool use eqb
+from native.List use take, drop
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+abbrev pub id : ℕ
+id = 12930405624297993497
+
+abbrev octet : Ty
+octet = Ty.int u8
+
+abbrev cell : ℕ → Place
+cell i = deref (copy i) octet
+
+-- Slot 1 owns the storage. Slot 2 aliases it. Slot 0 carries the reload.
+abbrev pub main : ℕ → Function
+main n = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = []; result = octet;
+  variables = [ octet, non_null, non_null, non_null, non_null, usize, Ty.int u32,
+                unit, raw_pointer, non_null, non_null ];
+  body = with_storage 1 octet
+    (store (cell 1) (constant octet 2) ⨾ assign 2 (address_of (cell 1)) ⨾
+     store (cell 2) (constant octet n) ⨾ assign 0 (load (cell 1)) ⨾ skip)
+    ⨾ return (copy 0) ⨾ skip;
+}
+
+abbrev pub app : ℕ → CrateCode
+app n = record {
+  functions = [ (id, main n) ]; types = []; impls = []; statics = []; thread_locals = [];
+}
+
+pub record Context : Type 0 where
+  pub core : CrateCode
+  pub sys : Calls
+  pub mem : Memory
+  pub absent : with_id core.functions id ≡ none
+  pub clean : Quiet mem
+  pub room : (a : ℕ) × Legal mem a
+
+abbrev pub linked : CrateCode → Calls → ℕ → Program
+linked core sys n = link x86_64 (record { max_type_depth = 128 }) sys [ core, app n ]
+
+abbrev pub program : Context → ℕ → Program
+program ctx = linked ctx.core ctx.sys
+
+-- MIR SHA256 1af78e8158c195d08a354f03e3ed5b7c7378a89ee7d0bf6dd4d4105f23360db4
+abbrev pub header : Bytes
+header = [ 128, 0, 0, 0, 25, 181, 254, 53, 104, 7, 114, 179, 2 ]
+abbrev pub application : Bytes
+application = [ 1, 25, 181, 254, 53, 104, 7, 114, 179, 9, 97, 112, 112, 58, 58, 109, 97, 105, 110, 91, 0, 0, 0, 0, 0, 0, 6, 0, 12, 13, 0, 0, 0, 6, 0, 5, 5, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 62, 0, 0, 0, 6, 1, 6, 0, 5, 50, 0, 0, 0, 1, 0, 1, 6, 0, 0, 1, 6, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 14, 0, 1, 6, 0, 0, 1, 0, 2, 6, 0, 0, 1, 6, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 1, 6, 0, 0, 13, 0, 0, 0 ]
+
+abbrev ty : Read Ty
+ty = bind small (λ t.
+    cond (eqb t 0) (emit unit)
+    (cond (eqb t 2) (emit usize)
+    (cond (eqb t 4) (emit raw_pointer)
+    (cond (eqb t 5) (emit non_null)
+    (cond (eqb t 6) (bind small (λ i.
+      cond (eqb i 0) (emit (Ty.int u8)) (cond (eqb i 2) (emit (Ty.int u32)) fail))) fail)))))
+
+abbrev arg : Read Operand
+arg = bind small (λ t.
+    cond (eqb t 0) (bind small (λ i. emit (copy i)))
+    (cond (eqb t 1) (bind ty (λ a. bind (word 8) (λ v. emit (constant a v)))) fail))
+
+-- Place has an operand, a concrete type, and here an empty projection list.
+abbrev place : Read Place
+place = bind arg (λ p. bind ty (λ t. tag 0 (emit (deref p t))))
+
+abbrev effect : Read Statement
+effect = bind small (λ op.
+    cond (eqb op 1) (bind place (λ p. bind arg (λ x. emit (store p x))))
+    (cond (eqb op 0) (bind small (λ i. bind small (λ v. bind place (λ p.
+      cond (eqb v 13) (emit (assign i (load p)))
+      (cond (eqb v 14) (emit (assign i (address_of p))) fail))))) fail))
+
+abbrev body : List Statement → Body
+body [] = skip
+body (x ∷ xs) = x ⨾ body xs
+
+abbrev statement : Read Statement
+statement = bind small (λ op.
+    cond (eqb op 6) (bind small (λ i. bind ty (λ t. bind (items effect)
+        (λ xs. emit (with_storage i t (body xs))))))
+      (cond (eqb op 13) (bind arg (λ x. emit (return x))) fail))
+
+abbrev routine : Read Function
+routine = tag 0 (tag 0 (tag 0 (bind ty (λ result.
+    bind (items ty) (λ vars. tag 0 (bind (items statement) (λ code. emit (record {
+      generics = record { parameter_count = 0; terms = [] };
+      parameters = []; result = result; variables = vars; body = body code;
+    }))))))))
+
+abbrev crate : Read CrateCode
+crate = tag 1 (bind (word 8) (λ key. bind small (λ n. bind (many n small) (λ _.
+    bind (sized routine) (λ f. tag 0 (emit (record {
+      functions = [ (key, f) ]; types = []; impls = []; statics = []; thread_locals = [];
+    })))))))
+
+abbrev pub decode : Bytes → Bytes → Option (ℕ × CrateCode)
+decode h xs = elim (whole (bind (word 4) (λ depth.
+    cond (eqb depth 128) (bind (word 8) (λ key. tag 2 (emit key))) fail)) h) [
+  | none ↦ none
+  | some key ↦ elim (whole crate xs) [ none ↦ none | some c ↦ some (key, c) ]
+]
+
+pub parsed : decode header application ≡ some (id, app 3)
+parsed = refl
+
+-- With just *p = 4 in the source, a single application byte changes.
+-- The hints and checksum are covered separately by the full digest.
+-- CONTROL SHA256 c351a799816c7d36c388b354d926d1ed203bf146c65615e788975675f242d233
+abbrev pub variant : Bytes
+variant = [ 1, 25, 181, 254, 53, 104, 7, 114, 179, 9, 97, 112, 112, 58, 58, 109, 97, 105, 110, 91, 0, 0, 0, 0, 0, 0, 6, 0, 12, 13, 0, 0, 0, 6, 0, 5, 5, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 62, 0, 0, 0, 6, 1, 6, 0, 5, 50, 0, 0, 0, 1, 0, 1, 6, 0, 0, 1, 6, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 14, 0, 1, 6, 0, 0, 1, 0, 2, 6, 0, 0, 1, 6, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 1, 6, 0, 0, 13, 0, 0, 0 ]
+
+pub difference : variant ≡ take 95 application ++ (4 ∷ drop 96 application)
+difference = refl
+
+pub changed_input : decode header variant ≡ some (id, app 4)
+changed_input = refl
+
+pub resolve : (ctx : Context) (n : ℕ) → (program ctx n).functions id ≡ some (main n)
+resolve ctx n = skip_core ctx.core.functions (app n).functions id ctx.absent
+
+abbrev pub bare : Context
+bare = record {
+  core = record { functions = []; types = []; impls = []; statics = []; thread_locals = [] };
+  sys = λ _. none; mem = []; absent = refl; clean = λ _. refl; room = (1, (omega, omega, refl))
+}
