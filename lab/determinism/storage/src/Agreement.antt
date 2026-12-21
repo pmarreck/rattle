@@ -24,7 +24,7 @@ from std.Option use none, some, none-ne-some
 from std.Path use ap, subst, refl, ◌∙◌, sym, ◌≡◌
 
 -- The charge rule in Paths specializes to this schedule. Reconstruct
--- the exact ctx ledger ctx independently from events in the upstream derivation.
+-- the exact ledger independently from events in the upstream derivation.
 abbrev pub cursor : Log → ℕ
 cursor [] = 0
 cursor (frame ∷ l) = cursor l + 1

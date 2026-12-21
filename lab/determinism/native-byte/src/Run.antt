@@ -1,0 +1,151 @@
+from ByteCode.Decode use Op, decode, save, setup, compare, commit, alias, store8, load8,
+    reset, restore, ret, stop, exit_arg, syscall, call, jl, lea, spill, reload, to_di, to_si, immediate
+from ByteCode.Image use Image, original, optimized, changed, changed_folded
+from ByteCode.Memory use Word, Memory, empty, saved, unknown, number, stack, code,
+    put8, get8, put64, get64
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub data Access : Type 0 where
+  read8 write8 : ℕ → ℕ → Access
+  read64 write64 : ℕ → Word → Access
+
+abbrev pub Log : Type 0
+Log = List Access
+
+pub record Cpu : Type 0 where
+  pub pc : ℕ
+  pub sp : ℕ
+  pub bp : Word
+  pub ax : Word
+  pub di : Word
+  pub si : Word
+  pub cmp : Option ℕ
+  pub mem : Memory
+  pub log : Log
+
+abbrev entry : Image → Cpu
+entry image = record {
+  pc = image.start; sp = 0; bp = saved; ax = unknown; di = unknown; si = unknown;
+  cmp = none; mem = empty; log = []
+}
+
+pub data Path : Type 0 where
+  unsupported : Path
+  trap : Memory → Log → Path
+  exited : ℕ → Memory → Log → Path
+  guard : ℕ → Path → Path → Path
+
+abbrev write : Cpu → ℕ → Word → Cpu
+write s d v = record s {
+  mem = put64 s.mem d v; log = write64 d v ∷ s.log
+}
+
+abbrev read : Cpu → ℕ → (Cpu → Word → Path) → Path
+read s d k = elim (get64 s.mem d) [
+  | none ↦ unsupported
+  | some x ↦ k (record s { log = read64 d x ∷ s.log }) x
+]
+
+abbrev address : Word → (ℕ → Path) → Path
+address (stack d) k = k d
+address _ _ = unsupported
+
+-- s.pc is already the decoded successor. Unsupported operands, control
+-- transfers and system calls fail closed. JL keeps both alternatives.
+abbrev execute : Op → Cpu → (Cpu → Path) → Path
+execute (call dest) s k =
+    let d = s.sp + 8 in k (record (write s d (code s.pc)) { sp = d; pc = dest })
+execute save s k = k (write s (s.sp + 8) s.bp)
+execute setup s k = k (record s { bp = stack (s.sp + 8) })
+execute (lea n) s k = address s.bp λ d. k (record s { ax = stack (d + n) })
+execute compare s k = address s.ax λ d. k (record s { cmp = some d })
+execute (jl dest) s k = elim s.cmp [
+  | some d ↦ guard d (k s) (k (record s { pc = dest }))
+  | none ↦ unsupported
+]
+execute commit s k = address s.ax λ d. k (record s { sp = d })
+execute (spill n) s k = address s.bp λ d. k (write s (d + n) s.ax)
+execute (reload n) s k = address s.bp λ d. read s (d + n) λ u v. k (record u { ax = v })
+execute (to_di n) s k = address s.bp λ d. read s (d + n) λ u v. k (record u { di = v })
+execute (to_si n) s k = address s.bp λ d. read s (d + n) λ u v. k (record u { si = v })
+execute (immediate n) s k = k (record s { ax = number n })
+execute store8 s k = address s.di λ d. elim s.ax [
+  | number n ↦ k (record s {
+      mem = put8 s.mem d (n % 256); log = write8 d (n % 256) ∷ s.log
+    })
+  | _ ↦ unsupported
+]
+execute alias s k = k (record s { ax = s.si })
+execute load8 s k = address s.si λ d. elim (get8 s.mem d) [
+  | some n ↦ k (record s { ax = number n; log = read8 d n ∷ s.log })
+  | none ↦ unsupported
+]
+execute reset s k = address s.bp λ d. cond (leb 8 d) (k (record s { sp = d - 8 })) unsupported
+execute restore s k = address s.bp λ d. read s d λ u v. k (record u { bp = v })
+execute ret s k = read s s.sp λ u v. elim v [
+  | code target ↦ k (record u { pc = target; sp = s.sp - 8 })
+  | _ ↦ unsupported
+]
+execute exit_arg s k = k (record s { di = s.ax })
+execute syscall s _ = elim s.ax [
+  | number n ↦ cond (eqb n 231) (elim s.di [
+      | number status ↦ cond (eqb s.sp 0) (elim s.bp [
+          | saved ↦ exited (status % 256) s.mem s.log
+          | _ ↦ unsupported
+        ]) unsupported
+      | _ ↦ unsupported
+    ]) unsupported
+  | _ ↦ unsupported
+]
+execute stop s _ = trap s.mem s.log
+
+abbrev pub run : Image → ℕ → Cpu → Path
+run _ zero _ = unsupported
+run image (suc n) s = elim (decode image s.pc) [
+  | none ↦ unsupported
+  | some pair ↦ execute pair.0 (record s { pc = pair.1 }) (run image n)
+]
+
+abbrev pub predict : Image → Path
+predict image = run image 28 (entry image)
+
+abbrev pub first : Memory
+first = put64 (put64 empty 8 (code 622)) 16 saved
+
+abbrev pub prefix : Log
+prefix = [ write64 16 saved, write64 8 (code 622) ]
+
+abbrev pub complete : ℕ → Memory
+complete v = let m = put64 first 48 (stack 120) in
+    put64 (put8 (put64 (put8 m 120 2) 56 (stack 120)) 120 v) 40 (number v)
+
+abbrev pub history : ℕ → Log
+history v =
+    let p = stack 120 in let x = number v in
+    [ read64 8 (code 622), read64 16 saved, read64 40 x, write64 40 x,
+      read8 120 v, read64 48 p, write8 120 v, read64 56 p, write64 56 p,
+      read64 48 p, write8 120 2, read64 48 p, write64 48 p,
+      write64 16 saved, write64 8 (code 622) ]
+
+abbrev pub full : ℕ → Path
+full v = guard 128 (exited v (complete v) (history v)) (trap first prefix)
+
+abbrev pub reduced : ℕ → Path
+reduced v = exited v (put64 empty 8 (code 542)) [ read64 8 (code 542), write64 8 (code 542) ]
+
+pub baseline : predict original ≡ full 3
+baseline = refl
+
+pub folded : predict optimized ≡ reduced 3
+folded = refl
+
+pub control : predict (record original { main = changed }) ≡ full 4
+control = refl
+
+pub changed_return : predict (record optimized { main = changed_folded }) ≡ reduced 4
+changed_return = refl

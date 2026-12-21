@@ -7,3 +7,4 @@ bash lab/proofs/check
 bash lab/determinism/domain/check
 bash lab/determinism/runs/check
 bash lab/determinism/storage/check
+bash lab/determinism/native-byte/check

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Diagnostic images for this fixture only. No general compilation interface.
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$out/3" "$out/4"
+args=()
+while read -r dep; do
+  args+=(--interface "$MIR_BASE/$dep.interface" --codegen-interface "$MIR_BASE/$dep.codegen-interface")
+done <"$MIR_BASE/dependencies"
+rattle object --baseline --crate-name verified "${args[@]}" --output "$work/plain.object" \
+  "$PWD/rattle/compiler/cli/verified/src/main.rt"
+rattle link --unproved --crate-name verified --output "$work/plain" \
+  "$work/plain.object" "$MIR_BASE"/*.object
+chmod +x "$work/plain"
+
+proof=lab/determinism/storage/src/Input.antt
+for value in 3 4; do
+  case $value in
+    3) fixture=storage; key=MIR ;;
+    4) fixture=control; key=CONTROL ;;
+  esac
+  sed "s/\\*p = 3;/\\*p = $value;/" lab/determinism/mir/storage.rt >"$work/main.rt"
+  tar --format=ustar --dereference --hard-dereference -cf - -C "$MIR_CORE" src -C "$work" main.rt |
+    "$MIR_FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core >"$work/input.mir"
+  luajit lab/determinism/mir/extract.lua "$work/input.mir" "$proof" "$fixture"
+  digest=$(sed -n "s/^-- $key SHA256 //p" "$proof")
+  [[ $digest =~ ^[0-9a-f]{64}$ ]]
+  echo "$digest  $work/input.mir" | sha256sum -c -
+  status=0
+  "$MIR_FILTER" compile --unproved --baseline <"$work/input.mir" >"$work/denied" 2>"$work/refusal" || status=$?
+  test "$status" = 1
+  test ! -s "$work/denied"
+  grep -Fx 'restriction rejected app::main: unsupported statement' "$work/refusal"
+  "$work/plain" compile --unproved --baseline <"$work/input.mir" >"$out/$value/baseline.elf"
+  "$work/plain" compile --unproved -O3 <"$work/input.mir" >"$out/$value/optimized.elf"
+done

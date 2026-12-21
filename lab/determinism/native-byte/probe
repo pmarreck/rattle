@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Run only independently checked spans, with private stack backing.
+set -euo pipefail
+ulimit -c 0
+export LC_ALL=C
+expected() {
+  case $1:$2 in
+    baseline:3) echo 3192363801da3fde9c9bfefa9acee64675aedf5924ef0ee72fd1caa3a3269b01 ;;
+    optimized:3) echo 75d5824efb33cf855933fa6d54636d6108510674c001b7edf279b3196ee59ee1 ;;
+    baseline:4) echo e415d29d931679084f31fa9103f076545f3ec6cb871f07f25547ce82bb2a364c ;;
+    optimized:4) echo 1a24acb86cbf265686a4bdb5f1bb37a43932ddfcb275af0c4cb3a4c987f1a413 ;;
+    *) exit 1 ;;
+  esac
+}
+proof="$PWD/lab/determinism/native-byte/src/Image.antt"
+images=$(realpath "$1")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+
+matches() {
+  local path=$1 name=$2 at=$3 len=$4 line="$2 = [ " sep='' byte
+  for byte in $(od -An -v -tu1 -j "$at" -N "$len" "$path"); do
+    line+="$sep$byte"
+    sep=', '
+  done
+  grep -Fxq "$line ]" "$proof"
+}
+# Read the mapped bytes independently of the section table. Corrupt a
+# single instruction byte in a separate file. Never run that copy.
+span() {
+  local name=$1 at=$2 len=$3
+  cmp -n "$len" -i "$at:$((off+at))" section "$file"
+  matches section "$name" "$at" "$len"
+  { head -c "$at" section; printf '\0'; tail -c "+$((at+2))" section; } >wrong
+  if cmp -s section wrong; then echo "No-op span mutation for $name" >&2; exit 1; fi
+  if matches wrong "$name" "$at" "$len"; then exit 1; fi
+}
+check_offsets() {
+  local rec=$1 main=$2 invoke=$3 start=$4 trap=$5
+  local expected="$rec = record { main = $main; invoke = $invoke; start = $start; trap = $trap }"
+  grep -Fxq "$expected" "$proof"
+  sed "s/start = $start;/start = $((start + 1));/" "$proof" >wrong-proof
+  if cmp -s "$proof" wrong-proof || grep -Fxq "$expected" wrong-proof; then exit 1; fi
+  sed "s/trap = $trap }/trap = $((trap + 1)) }/" "$proof" >wrong-proof
+  if cmp -s "$proof" wrong-proof || grep -Fxq "$expected" wrong-proof; then exit 1; fi
+}
+trial() {
+  local mode=$1 n=$2 file=$3 size off call trap folded delta h expected status inspect name invoke rec addr len
+  echo "$(expected "$mode" "$n")  $file" | sha256sum -c -
+  case $mode in
+    baseline) size=93; off=94208; call=617; trap=640; folded=0; name=baseline; invoke=caller; rec=original
+              if [[ $n == 4 ]]; then name=changed; fi ;;
+    optimized) size=6; off=12288; call=537; trap=560; folded=1; name=folded; invoke=tail_call; rec=optimized
+               if [[ $n == 4 ]]; then name=changed_folded; fi ;;
+  esac
+  if [[ $n == 3 ]]; then check_offsets "$rec" "$name" "$invoke" "$call" "$trap"; fi
+  readelf -Ws "$file" >symbols
+  readelf -Wl "$file" >segments
+  readelf -Wr "$file" >relocations
+  grep -Fq 'There are no relocations' relocations
+  printf -v addr '%016x' "$off"
+  printf -v len '%06x' "$off"
+  grep -Eq "^ +LOAD +0x$len +0x$addr +0x$addr +0x00a000 +0x00a000 +R E +0x1000$" segments
+  grep -Eq " +$addr +$size FUNC +GLOBAL +DEFAULT +[0-9]+ app::main$" symbols
+  printf -v addr '%016x' "$((off+trap))"
+  grep -Eq " +$addr +3 FUNC +GLOBAL +DEFAULT +[0-9]+ _overflow$" symbols
+  objcopy -O binary -j .text "$file" section
+  span "$name" 0 "$size"
+  span "$invoke" "$call" 20
+  span overflow "$trap" 3
+  cat >probe.s <<'ASM'
+.text
+.incbin "section",0,body
+.org caller
+# The first mode takes the original exit_group path. A second one keeps
+# the original CALL and checks the returned registers and changed bytes.
+entry:
+.if inspect
+.incbin "section",caller,5
+    jmp verify
+.else
+.incbin "section",caller,20
+.endif
+.org trap
+.incbin "section",trap,3
+.global _start
+_start:
+    sub $delta,%rsp
+    mov %rsp,%r12
+    lea -gap(%rsp),%r15
+    mov $0x123456,%ebp
+    lea -160(%rsp),%rdi
+    mov $160,%ecx
+    mov $0xa5,%eax
+    rep stosb
+    jmp entry
+verify:
+    cmp $value,%rax
+    jne broken
+    cmp %r12,%rsp
+    jne broken
+    cmp $0x123456,%rbp
+    jne broken
+    lea entry+5(%rip),%rcx
+    cmp %rcx,-8(%rsp)
+    jne broken
+    # Restore only the expected writes after checking their contents.
+    movabs $0xa5a5a5a5a5a5a5a5,%rax
+    mov %rax,-8(%rsp)
+.if !folded
+    cmpq $0x123456,-16(%rsp)
+    jne broken
+    cmpq $value,-40(%rsp)
+    jne broken
+    lea -120(%rsp),%rdx
+    cmp %rdx,-48(%rsp)
+    jne broken
+    cmp %rdx,-56(%rsp)
+    jne broken
+    cmpb $value,-120(%rsp)
+    jne broken
+    mov %rax,-16(%rsp)
+    mov %rax,-40(%rsp)
+    mov %rax,-48(%rsp)
+    mov %rax,-56(%rsp)
+    mov %al,-120(%rsp)
+.endif
+    mov $20,%ecx
+    lea -160(%rsp),%rdi
+    repe scasq
+    jne broken
+    mov $value,%edi
+    jmp leave
+broken:
+    mov $101,%edi
+leave:
+    mov $60,%eax
+    syscall
+    ud2
+ASM
+  for delta in 0 256; do
+    for h in 0 1 2 127 128 129; do
+      for inspect in 0 1; do
+        if (( !folded && h < 128 && inspect )); then continue; fi
+        expected=$n
+        if (( !folded && h < 128 )); then expected=133; fi
+        as --64 --defsym "body=$size" --defsym "caller=$call" --defsym "trap=$trap" \
+          --defsym "gap=$h" --defsym "delta=$delta" --defsym "folded=$folded" \
+          --defsym "value=$n" --defsym "inspect=$inspect" probe.s -o probe.o
+        ld -m elf_x86_64 -z noexecstack probe.o -o probe
+        status=0
+        { ./probe || status=$?; } 2>diagnostic
+        echo "$mode $n shift=$delta gap=$h inspect=$inspect expected=$expected got=$status"
+        [[ "$status" == "$expected" ]] || { cat diagnostic >&2; exit 1; }
+      done
+    done
+  done
+}
+for mode in baseline optimized; do
+  trial "$mode" 3 "$images/3/$mode.elf"
+  trial "$mode" 4 "$images/4/$mode.elf"
+done

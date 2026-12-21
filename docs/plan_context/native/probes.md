@@ -7,6 +7,41 @@ These are measured function calls with synthetic callers on amd64 Linux,
 for all writes. Neither passes a logical quota. A native guard cannot by
 itself implement the [two-site MIR rule](storage.md).
 
+[The checked amd64 model](../../../lab/determinism/native-byte/src/Lib.antt)
+(`ByteCode`, 96 declarations across six modules) binds both linked images
+for both stored constants (`3` and `4`) to the [MIR storage proof](storage.md):
+
+- **Decoded model and byte memory.**
+  [Image](../../../lab/determinism/native-byte/src/Image.antt) carries the
+  exact linked spans and relative offsets (`start = 617, trap = 640` for
+  baseline; `start = 537, trap = 560` for `-O3`).
+  [Decode](../../../lab/determinism/native-byte/src/Decode.antt) checks
+  signed displacements, relative CALL/JL targets, and instruction lengths.
+  [Memory](../../../lab/determinism/native-byte/src/Memory.antt) tracks
+  individual bytes and all eight little-endian fragments of symbolic stack
+  words with fail-closed torn reads (`torn`).
+  [Run](../../../lab/determinism/native-byte/src/Run.antt) executes CALL,
+  body, return, and exit or trap with exact read/write logs (`baseline`,
+  `folded`, `control`, `changed_return`).
+- **Funded equivalence and missing logical quota.**
+  [Bridge](../../../lab/determinism/native-byte/src/Bridge.antt) proves
+  signed `JL` agrees with `128 ≤ sp - floor` under `Backed sp floor`
+  (`compare`). For every funded MIR execution (`Q ≥ 2`) and backed native
+  call (`gap ≥ 128`), both the baseline and folded images agree with the
+  exact MIR outcome and empty public event list (`funded` for `3`,
+  `funded_changed` for `4`), while separating physical bytes by code base,
+  pre-call RSP, and incoming RBP (`owners`, `links`, `folded_link`,
+  `byte_only`, `early`, `erased`, `untouched`). At `gap = 127` the two
+  images diverge (`different`). At logical `Q = 1`, neither a backed
+  baseline call (`missing`, `missing_changed`) nor the folded body
+  (`missing_folded`, `missing_folded_changed`) produces the MIR
+  `stack_overflow` outcome: both lack a logical quota precheck.
+- **Scope and assumptions.** This is a restricted symbolic stack-depth
+  model covering the linked spans under explicit assumptions on stack
+  backing, non-wrapping addresses, immutable code mappings, instruction
+  semantics, and `exit_group`. There is no verified ELF loader, startup,
+  or full process proof, and no logical precheck wrapper on either image.
+
 | Measured gap | Baseline | Folded |
 |---|---|---|
 | 0, 1, 2, 127 | Trap, shell status 133 | Return the stored value |
@@ -43,11 +78,39 @@ outside this test.
 
 ## Repeat the measurement
 
-Use the Bash procedure in [recovery](IMPLEMENTATION.md#0-recover-the-exact-input)
-through both builds, keeping its variables in the same shell. Use an
-amd64 Linux host with GNU binutils. This additional diagnostic is separate
-from the acceptance suite. Run the following in a subshell at repository
-root. Only the freshly created directory is used for outputs.
+The capture, probe and AnTT proof are automated and isolated in Nix
+([nix/native-byte.nix](../../../nix/native-byte.nix),
+[nix/units.nix](../../../nix/units.nix),
+[nix/boundaries.nix](../../../nix/boundaries.nix)):
+
+- `./dev native-byte` (or `nix build --no-link .#checks.x86_64-linux.native-byte`)
+  runs [lab/determinism/native-byte/check](../../../lab/determinism/native-byte/check):
+  uncached AnTT verification of all 96 declarations in `ByteCode` (6
+  modules, 126 dependencies, 1,707 native-extension kernel items) plus
+  17 semantic negative controls (rejecting Parse/Layout/Scope errors and
+  requiring failure inside each named theorem). ARM64 Linux and macOS
+  include the same standalone AnTT proof check (`checks.aarch64-*.native-byte`).
+- `./dev native-probe` (or `nix build --no-link .#checks.x86_64-linux.native-byte-probe`)
+  independently builds the four diagnostic ELFs via
+  [lab/determinism/native-byte/capture](../../../lab/determinism/native-byte/capture)
+  (confirming both MIR digests and both `MIR_FILTER` refusals, keeping
+  the diagnostic ELFs non-executable) and runs
+  [lab/determinism/native-byte/probe](../../../lab/determinism/native-byte/probe).
+  The probe checks all four ELF SHA-256 digests, `app::main` and
+  `_overflow` symbols, executable segment bounds, zero relocations, exact
+  byte spans and record offsets (`start`, `trap`) against
+  [Image.antt](../../../lab/determinism/native-byte/src/Image.antt)
+  (including offline byte-corruption and shifted-offset negative checks),
+  and executes all 80 synthetic-caller trials (16 traps, 32 direct exits,
+  32 register/link/160-byte stack inspections).
+- Source boundaries keep `capture` separate from `probe` and the AnTT
+  proof, and keep all three scripts out of compiler inputs.
+
+To run the same measurement manually outside Nix, use the Bash procedure
+in [recovery](IMPLEMENTATION.md#0-recover-the-exact-input) through both
+builds, keeping its variables in the same shell on an amd64 Linux host
+with GNU binutils. Run the following in a subshell at repository root.
+Only the freshly created directory is used for outputs.
 
 ```bash
 (

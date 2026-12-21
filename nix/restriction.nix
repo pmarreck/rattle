@@ -51,4 +51,4 @@ let
     unset MIR_CORE MIR_FILTER
     exec bash lab/determinism/mir/check
   '';
-in { inherit base deterministic check launcher filterFiles lab corpus; }
+in { inherit base core filter deterministic check launcher filterFiles lab corpus; }

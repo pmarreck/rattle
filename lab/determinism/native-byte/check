@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/determinism/native-byte
+mkdir -p "$work/$project/src"
+ln -s "$PWD/lab/determinism/domain" "$PWD/lab/determinism/runs" "$PWD/lab/determinism/storage" "$work/$project/.."
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src
+
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" original
+  sed "$change" original >"src/$module.antt"
+  if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
+  antt check -j 2 --no-cache "src/$module.antt" >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^(Parse|Layout|Scope)' error || ! grep -Fq "in \`$theorem\`" error; then
+    cat error >&2
+    exit 1
+  fi
+  echo "Rejected mutation at $theorem"
+  mv original "src/$module.antt"
+}
+# Different images and individual decoder/model errors must fail independently.
+refuse Image '/^changed =/s/184, 4,/184, 3,/' changed_store
+refuse Image '/^changed_folded =/s/184, 4,/184, 3,/' changed_return
+refuse Decode '/^    (alt (tag 15 (alt (tag 140/s/pc + 6/pc + 5/' branch
+refuse Decode '/^    (alt (tag 232 /s/pc + 5/pc + 6/' link
+refuse Decode '/^               (alt (tag 182 /s/tag 6/tag 7/' through_owner
+refuse Memory '/^  | piece v zero/s/all_below 8/all_below 4/' torn
+refuse Run '/^execute (lea n)/s/d + n/d + n + 1/' baseline
+refuse Run '/^execute alias /s/s.si/s.bp/' baseline
+refuse Run '/^execute (to_si n)/s/d + n/d + n + 8/' baseline
+refuse Run '/^execute (call dest)/{n;s/code s.pc/code (s.pc + 1)/;}' folded
+refuse Run '/^    let d = s.sp + 8/s/s.sp + 8/s.sp + 16/' baseline
+refuse Run '/^    \[ read64 8/s/read64 40/read64 48/' baseline
+refuse Bridge '/^select gap (guard/s/leb d gap/ltb d gap/' enough
+refuse Bridge '/^pub missing :/s/expected 3 1/expected 3 2/' missing
+refuse Bridge '/^pub missing_folded :/s/expected 3 1/expected 3 2/' missing_folded
+refuse Bridge '/^pub missing_changed :/s/expected 4 1/expected 4 2/' missing_changed
+refuse Bridge '/^bits b (stack d)/s/b.sp - d/b.sp + d/' owners

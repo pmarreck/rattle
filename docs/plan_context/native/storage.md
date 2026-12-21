@@ -149,13 +149,31 @@ for new operations, escaping pointers or a changed ABI.
 
 The measured gap and logical Q are independent. A fully backed baseline
 body can still return at Q = 1 if the caller never checks Q. The folded
-body has no local limit check at all. Separate a host backing condition
-from a logical precheck, preserve the failure site and cursor, and
-require the same MIR observation for both native implementations.
+body has no local limit check at all. [The checked amd64 model](probes.md)
+(`lab/determinism/native-byte/`) now binds both linked images for both
+stored values (`3` and `4`) to `Storage.Agreement` on funded runs
+(`Q ≥ 2`, `gap ≥ 128`) and formally witnesses the missing logical
+shortfall at `Q = 1` (`missing`, `missing_folded`, `missing_changed`,
+`missing_folded_changed`, and `different` at `gap = 127`).
 
-For an initial conditional amd64 model allow 20–65 min of active work
-(4–12 decoding linked spans, 8–30 tracking byte writes, guards and return
-links, 8–23 differential controls and comparison with the MIR result).
-This revises the first part of the 3–12 h baseline estimate. Retain the
-paper's separate estimates for startup, the loader, a real precheck,
-optimized erasure, ARM and SIMD until there is comparable evidence.
+### Conditional amd64 model: estimates vs actuals
+
+2026-12-21 EST, one agent with warm tools. Active work intervals exclude
+the handoff pause and full acceptance suite waits.
+
+| Work | Original estimate | Observed interval |
+|---|---|---|
+| Decode, memory, execution, funded bridge and byte lanes (initial prototype) | 20–65 min total (4–12 decode, 8–30 memory/guard, 8–23 comparisons/controls) | 15:10:39–15:16:17 (**5m38s**; decode 15:11:08, memory 15:11:38, run 15:12:21, funded bridge 15:13:35, byte lanes 15:13:52, 15 controls + probe 15:16:17) |
+| Integration, value-4 bridge, offset/semantic controls, `capture` and Nix isolation | Included in 20–65 min | 15:58:35–16:04:16 (**5m41s** active work; 96 declarations, 17 AnTT controls in 26.7 s, 5 isolated Nix derivations including fresh `capture` and 80 sandboxed probes in 2m45.5 s; `./dev native-byte` 45.3 s and `./dev native-probe` 1m57.9 s at 16:04:46–16:07:29) |
+| **Active total (excl. full suite)** | **20–65 min** | **11m19s** (plus 2m43s launcher checks) |
+| Full amd64 acceptance suite (`./test`) | 30–60 min warm | 16:07:48–16:30:58 (**23m10s**, Verdict workspace `verdict.wz0Wg4IH`, empty axiom allowances, `Storage` 133 decls / 17 controls, `ByteCode` 96 decls / 17 controls, `native-byte-probe`, packed decoded proof + controls, pilot/packed refusals) |
+
+The next unanswered proof boundary is an actual logical precheck with the
+exact early-failure prefix (`Q = 0` at cursor 0, `Q = 1` at cursor 1)
+for both baseline and folded images, while preserving the current
+counterexamples for unchecked binaries. After that, move to a
+caller-visible output buffer, both ARM64 ABIs (ELF/Linux and
+Mach-O/macOS with reserved `x18`), Apple Silicon extensions and SIMD.
+Retain the paper's separate estimates for startup, the loader, a real
+precheck, optimized erasure, ARM and SIMD until there is comparable
+evidence.

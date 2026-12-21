@@ -31,6 +31,8 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
 | `./dev runs` | [Serialized MIR, decoded amd64 execution](plan_context/transport/results.md), [startup bounds](plan_context/transport/launch.md) and 30 controls |
 | `./dev storage` | [Live-byte MIR proof](plan_context/native/storage.md), linked static memory, exact refusal sites and 17 controls |
+| `./dev native-byte` | [Decoded amd64 live-byte proof](plan_context/native/probes.md), funded MIR equivalence, missing-quota counterexamples and 17 controls |
+| `./dev native-probe` | Independently capture both amd64 live-byte image pairs, check spans/offsets and run 80 stack probes |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
@@ -97,8 +99,12 @@ observed in actual failing launches.
 `./dev mir` also checks two complete MIR digests for the live-byte
 experiment and compares both application records with the AnTT inputs.
 Both programs must still be refused with empty output. `./dev storage`
-checks the proofs without rebuilding the compiler. Separate [amd64
-probes](plan_context/native/probes.md) show how the native cutoffs differ.
+checks the MIR proofs without rebuilding the compiler. `./dev native-byte`
+checks the decoded amd64 model and funded equivalence against MIR, and
+`./dev native-probe` independently captures the four diagnostic ELFs,
+verifies their spans and offsets against `Image.antt`, and runs the 80
+[amd64 stack probes](plan_context/native/probes.md) showing how the
+native cutoffs differ.
 
 ## Bootstrapping
 

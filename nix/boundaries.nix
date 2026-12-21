@@ -1,6 +1,6 @@
 # Compare source membership, independent of the current Nix store cache.
 # These are direct inputs. A changed compiler also invalidates its consumers.
-{ pkgs, sources, units, restriction }:
+{ pkgs, sources, units, restriction, nativeByte }:
 let
   inherit (pkgs) lib;
   inputs = units.files // {
@@ -11,6 +11,8 @@ let
     pilot = sources.pilotFiles;
     filter = restriction.filterFiles;
     corpus = restriction.corpus;
+    nativeCapture = nativeByte.captureFiles;
+    nativeProbe = nativeByte.probeFiles;
   };
   select = path: lib.attrNames (lib.filterAttrs (_: files:
     lib.fileset.toList (lib.fileset.intersection files (../. + "/${path}")) != []
@@ -21,25 +23,32 @@ let
     "lab/codec/bytewise.lua" = [ "codec" "growth" ];
     "lab/codec/character_map.txt" = [ "codec" "growth" "proofs" ];
     "lab/codec/measure.lua" = [ "growth" ];
-    "lab/determinism/domain/src/Entry.antt" = [ "domain" "runs" "storage" ];
+    "lab/determinism/domain/src/Entry.antt" = [ "domain" "native-byte" "runs" "storage" ];
     "lab/determinism/domain/src/Packed.antt" = [ "domain" "runs" ];
     "lab/determinism/runs/src/Budget.antt" = [ "runs" ];
     "lab/determinism/runs/src/Image.antt" = [ "corpus" "runs" ];
     "lab/determinism/runs/src/Startup.antt" = [ "corpus" "runs" ];
-    "lab/determinism/runs/src/Fixture.antt" = [ "corpus" "runs" "storage" ];
-    "lab/determinism/runs/src/Serialized.antt" = [ "corpus" "runs" "storage" ];
-    "lab/determinism/runs/src/Statics.antt" = [ "runs" "storage" ];
-    "lab/determinism/mir/extract.lua" = [ "corpus" ];
-    "lab/determinism/storage/src/Input.antt" = [ "corpus" "storage" ];
-    "lab/determinism/storage/src/Agreement.antt" = [ "storage" ];
+    "lab/determinism/runs/src/Fixture.antt" = [ "corpus" "native-byte" "runs" "storage" ];
+    "lab/determinism/runs/src/Serialized.antt" = [ "corpus" "native-byte" "runs" "storage" ];
+    "lab/determinism/runs/src/Statics.antt" = [ "native-byte" "runs" "storage" ];
+    "lab/determinism/mir/extract.lua" = [ "corpus" "nativeCapture" ];
+    "lab/determinism/mir/storage.rt" = [ "corpus" "nativeCapture" ];
+    "lab/determinism/storage/src/Input.antt" = [ "corpus" "native-byte" "nativeCapture" "storage" ];
+    "lab/determinism/storage/src/Agreement.antt" = [ "native-byte" "storage" ];
     "lab/determinism/storage/check" = [ "storage" ];
-    "rattle/logic/guarantees/src/Crates.antt" = compiler ++ [ "runs" "storage" ];
-    "lab/determinism/runs/src/Policy.antt" = [ "runs" "storage" ];
+    "lab/determinism/native-byte/capture" = [ "nativeCapture" ];
+    "lab/determinism/native-byte/probe" = [ "nativeProbe" ];
+    "lab/determinism/native-byte/check" = [ "native-byte" ];
+    "lab/determinism/native-byte/src/Image.antt" = [ "native-byte" "nativeProbe" ];
+    "lab/determinism/native-byte/src/Bridge.antt" = [ "native-byte" ];
+    "rattle/logic/guarantees/src/Crates.antt" = compiler ++ [ "native-byte" "runs" "storage" ];
+    "lab/determinism/runs/src/Policy.antt" = [ "native-byte" "runs" "storage" ];
     "lab/determinism/mir/stack" = [ "corpus" ];
-    "rattle/logic/semantics/machine/src/Machine.antt" = compiler ++ [ "runs" "storage" ];
-    "rattle/third_party/minirust/logic/semantics/memory/src/Memory.antt" = compiler ++ [ "runs" "storage" ];
-    "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "domain" "early" "late" "runs" "storage" ];
-    "rattle/third_party/lean4/logic/semantics/integers/src/Integer.antt" = [ "domain" "early" "late" "runs" "storage" ];
+    "rattle/logic/semantics/machine/src/Machine.antt" = compiler ++ [ "native-byte" "runs" "storage" ];
+    "rattle/third_party/minirust/logic/semantics/memory/src/Memory.antt" = compiler ++ [ "native-byte" "runs" "storage" ];
+    "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "domain" "early" "late" "native-byte" "runs" "storage" ];
+    "rattle/third_party/lean4/logic/semantics/integers/src/Integer.antt" = [ "domain" "early" "late" "native-byte" "runs" "storage" ];
+    "rattle/compiler/cli/verified/src/main.rt" = [ "early" "filter" "late" "nativeCapture" ];
     "lab/determinism/admit.lua" = [ "effects" ];
     "lab/determinism/schedules.lua" = [ "schedules" ];
     "lab/determinism/mir/restrict.rt" = [ "corpus" "filter" ];

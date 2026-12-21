@@ -1,0 +1,173 @@
+from ByteCode.Image use Image, original, optimized, changed, changed_folded
+from ByteCode.Run use Path, predict, reduced, prefix, first as saved_frame, history,
+    complete, baseline, folded, control, changed_return, trap, guard, exited
+from ByteCode.Memory use Memory, Word, saved, unknown, number, stack, code,
+    piece, octet, old, get8, empty, put64
+from Storage.Input use Context, program
+from Storage.Proof use control as control_cert
+from Storage.Agreement use agreement, only, expected, report
+from Storage.Cell use Legal
+from Storage.Witness use first
+from Storage.Paths use Metered, audit
+from Deterministic.Scalar use byte
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌/◌, ◌%◌, ◌^◌
+from RattleDenotation.Platform use Event
+from RattleIntegers.Integer use pos
+from RattleMachine.Machine use Outcome, Steps, halted, returned
+from native.Bool use leb, ltb
+from std.Bool use true, false, cond
+from std.List use List, []
+from std.Option use Option, some, none
+from std.Path use sym, ap, ◌∙◌, refl, ◌≡◌
+
+-- The physical guard is signed JL. In this region both operands are
+-- positive signed addresses, and the 128-byte subtraction cannot wrap.
+abbrev pub Backed : ℕ → ℕ → Type 0
+Backed sp floor = (128 < sp) × (sp < 9223372036854775808) × (0 < floor) × (floor ≤ sp)
+
+pub compare : (sp floor : ℕ) → Backed sp floor →
+    ltb (sp - 128) floor ≡ cond (leb 128 (sp - floor)) false true
+compare sp floor h = grind_qf (h.0, h.3)
+
+-- Materialize a symbolic byte at depth i under an independent code base
+-- and pre-call stack pointer. The saved RBP can be any 64-bit pattern.
+pub record Bases : Type 0 where
+  pub text : ℕ
+  pub sp : ℕ
+  pub bp : ℕ
+  pub prior : ℕ → ℕ
+
+abbrev pub bits : Bases → Word → ℕ
+bits b saved = b.bp
+bits b unknown = 0
+bits b (number n) = n
+bits b (stack d) = b.sp - d
+bits b (code pc) = b.text + pc
+
+abbrev pub physical : Bases → Memory → ℕ → ℕ
+physical b m i = elim (m i) [
+  | old ↦ b.prior i
+  | octet n ↦ n
+  | piece v j ↦ (bits b v / (256 ^ j)) % 256
+]
+
+pub local : (b : Bases) → physical b (complete 3) 120 ≡ 3
+local b = refl
+
+pub read : get8 (complete 3) 120 ≡ some 3
+read = refl
+
+pub byte_only : (b : Bases) (i : ℕ) → 56 < i → (i ≡ 120 → ⊥) →
+    physical b (complete 3) i ≡ b.prior i
+byte_only b i low other = grind_qf (low, other)
+
+pub early : (b : Bases) (i : ℕ) → 16 < i → physical b saved_frame i ≡ b.prior i
+early b i h = grind_qf h
+
+pub erased : (b : Bases) (i : ℕ) → 8 < i → physical b (put64 empty 8 (code 542)) i ≡ b.prior i
+erased b i h = grind_qf h
+
+abbrev pub select : ℕ → Path → Path
+select gap (guard d pass fail) = cond (leb d gap) (select gap pass) (select gap fail)
+select _ x = x
+
+pub enough : (gap : ℕ) → 128 ≤ gap →
+    select gap (predict original) ≡ exited 3 (complete 3) (history 3)
+enough gap h = (ap (select gap) baseline) ∙ grind_qf h
+
+pub short : (gap : ℕ) → gap < 128 →
+    select gap (predict original) ≡ trap saved_frame prefix
+short gap h = (ap (select gap) baseline) ∙ grind_qf h
+
+pub no_check : (gap : ℕ) → select gap (predict optimized) ≡ reduced 3
+no_check gap = rw folded refl
+
+-- Native traps remain distinct from logical exhaustion. The two images
+-- contain no quota check. Only compare the normal return on funded runs.
+abbrev pub result : Path → Option Outcome
+result (exited v _ _) = some (returned (byte (pos v)))
+result _ = none
+
+pub different : result (select 127 (predict original)) ≡ none ×
+    result (select 127 (predict optimized)) ≡ some (expected 3 2)
+different = (refl, refl)
+
+pub missing : result (select 128 (predict original)) ≡ some (expected 3 1) → ⊥
+missing h = grind_qf h
+
+pub missing_folded : result (select 0 (predict optimized)) ≡ some (expected 3 1) → ⊥
+missing_folded h = grind_qf h
+
+pub funded : (ctx : Context) (q gap : ℕ) → 2 ≤ q → 128 ≤ gap →
+    (o : Outcome) (xs : List Event) (p : Steps (program ctx 3) (first ctx) (halted o xs)) →
+    Metered q p → (xs ≡ []) × (result (select gap (predict original)) ≡ some o)
+      × (result (select gap (predict optimized)) ≡ some o)
+      × ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 3 q a))
+funded ctx zero gap bad _ _ _ _ _ = absurd omega
+funded ctx (suc zero) gap bad _ _ _ _ _ = absurd omega
+funded ctx (suc (suc n)) gap _ ok o xs p paid =
+    let h = agreement ctx (suc (suc n)) _ o xs p refl paid
+    in (h.0, ap result (enough gap ok) ∙ ap some (sym h.1),
+        ap result (no_check gap) ∙ ap some (sym h.1), h.2)
+
+-- Each of these words is checked for all eight offsets. They are
+-- composed out of bytes even on the early, refusing path.
+abbrev pub lane : ℕ → ℕ → ℕ
+lane n j = (n / (256 ^ j)) % 256
+
+pub owners : (b : Bases) (j : ℕ) → j < 8 →
+    (physical b (complete 3) (48 - j) ≡ lane (b.sp - 120) j) ×
+    (physical b (complete 3) (56 - j) ≡ lane (b.sp - 120) j)
+owners b j h = (grind_qf h, grind_qf h)
+
+pub links : (b : Bases) (j : ℕ) → j < 8 →
+    (physical b saved_frame (8 - j) ≡ lane (b.text + 622) j) ×
+    (physical b saved_frame (16 - j) ≡ lane b.bp j)
+links b j h = (grind_qf h, grind_qf h)
+
+pub folded_link : (b : Bases) (j : ℕ) → j < 8 →
+    physical b (put64 empty 8 (code 542)) (8 - j) ≡ lane (b.text + 542) j
+folded_link b j h = grind_qf h
+
+pub untouched : (b : Bases) (i : ℕ) → 16 < i → i ≤ 32 →
+    physical b (complete 3) i ≡ b.prior i
+untouched b i h k = grind_qf (h, k)
+
+-- Also bind the changed-value images (4) to the same MIR semantics.
+abbrev pub original_changed : Image
+original_changed = record original { main = changed }
+
+abbrev pub optimized_changed : Image
+optimized_changed = record optimized { main = changed_folded }
+
+pub enough_changed : (gap : ℕ) → 128 ≤ gap →
+    select gap (predict original_changed) ≡ exited 4 (complete 4) (history 4)
+enough_changed gap h = (ap (select gap) control) ∙ grind_qf h
+
+pub short_changed : (gap : ℕ) → gap < 128 →
+    select gap (predict original_changed) ≡ trap saved_frame prefix
+short_changed gap h = (ap (select gap) control) ∙ grind_qf h
+
+pub no_check_changed : (gap : ℕ) → select gap (predict optimized_changed) ≡ reduced 4
+no_check_changed gap = rw changed_return refl
+
+pub local_changed : (b : Bases) → physical b (complete 4) 120 ≡ 4
+local_changed b = refl
+
+pub missing_changed : result (select 128 (predict original_changed)) ≡ some (expected 4 1) → ⊥
+missing_changed h = grind_qf h
+
+pub missing_folded_changed : result (select 0 (predict optimized_changed)) ≡ some (expected 4 1) → ⊥
+missing_folded_changed h = grind_qf h
+
+pub funded_changed : (ctx : Context) (q gap : ℕ) → 2 ≤ q → 128 ≤ gap →
+    (o : Outcome) (xs : List Event) (p : Steps (program ctx 4) (first ctx) (halted o xs)) →
+    Metered q p → (xs ≡ []) × (result (select gap (predict original_changed)) ≡ some o)
+      × (result (select gap (predict optimized_changed)) ≡ some o)
+      × ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 4 q a))
+funded_changed ctx zero gap bad _ _ _ _ _ = absurd omega
+funded_changed ctx (suc zero) gap bad _ _ _ _ _ = absurd omega
+funded_changed ctx (suc (suc n)) gap _ ok o xs p paid =
+    let h = only ctx 4 (suc (suc n)) (control_cert ctx (suc (suc n))) _ o xs p refl paid
+    in (h.0, ap result (enough_changed gap ok) ∙ ap some (sym h.1),
+        ap result (no_check_changed gap) ∙ ap some (sym h.1), h.2)

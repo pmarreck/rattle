@@ -1,0 +1,79 @@
+from ByteCode.Image use Image, original, optimized, overflow
+from Execution.Reader use Bytes, Read, bind, byte, emit, fail, tag, word
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use ltb
+from native.List use drop, length
+from std.Bool use cond
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub data Op : Type 0 where
+  save setup compare commit alias store8 load8 reset restore ret stop exit_arg syscall : Op
+  call jl lea spill reload to_di to_si immediate : ℕ → Op
+
+abbrev alt : Read Op → Read Op → Read Op
+alt a b xs = elim (a xs) [ none ↦ b xs | some x ↦ some x ]
+
+-- Only a negative disp8 is legal here. RBP + 0 and +8 are handled
+-- separately. Reject any relative target below the captured base.
+abbrev negative : (ℕ → Op) → Read Op
+negative make = bind byte (λ b. cond (ltb b 128) fail (emit (make (256 - b))))
+
+abbrev relative : ℕ → (ℕ → Op) → Read Op
+relative next make = bind (word 4) (λ d.
+    cond (ltb d 2147483648) (emit (make (next + d)))
+      (cond (ltb (next + d) 4294967296) fail (emit (make (next + d - 4294967296)))))
+
+abbrev below : Op → Read Op
+below x = tag 108 (tag 36 (tag 248 (emit x)))
+
+abbrev mov : Read Op
+mov = alt (tag 224 (emit commit))
+    (alt (tag 125 (negative to_di)) (alt (tag 117 (negative to_si))
+    (alt (tag 69 (negative reload)) (alt (tag 109 (tag 0 (emit restore)))
+     (tag 248 (emit exit_arg))))))
+
+abbrev address : Read Op
+address = alt (below setup) (alt (tag 69 (negative lea))
+    (alt (tag 6 (emit alias)) (tag 101 (tag 8 (emit reset)))))
+
+abbrev wide : Read Op
+wide = alt (tag 137 (alt (below save) (tag 69 (negative spill))))
+    (alt (tag 141 address) (tag 139 mov))
+
+abbrev instruction : ℕ → Read Op
+instruction pc = alt (tag 72 wide)
+    (alt (tag 73 (tag 59 (tag 199 (emit compare))))
+    (alt (tag 15 (alt (tag 140 (relative (pc + 6) jl))
+               (alt (tag 182 (tag 6 (emit load8))) (tag 5 (emit syscall)))))
+    (alt (tag 136 (tag 7 (emit store8)))
+    (alt (tag 184 (bind (word 4) (λ n. emit (immediate n))))
+    (alt (tag 232 (relative (pc + 5) call))
+    (alt (tag 195 (emit ret)) (tag 204 (emit stop))))))))
+
+abbrev fetch : Image → ℕ → Bytes
+fetch image pc = cond (ltb pc image.start) (drop pc image.main)
+    (cond (ltb pc image.trap) (drop (pc - image.start) image.invoke)
+     (drop (pc - image.trap) overflow))
+
+-- Each result carries the next PC from the number of bytes actually read.
+abbrev pub decode : Image → ℕ → Option (Op × ℕ)
+decode image pc = let xs = fetch image pc in elim (instruction pc xs) [
+  | some x ↦ some (x.0, pc + (length xs - length x.1))
+  | none ↦ none
+]
+
+pub link : decode original 617 ≡ some (call 0, 622)
+link = refl
+
+pub short_link : decode optimized 537 ≡ some (call 0, 542)
+short_link = refl
+
+pub branch : decode original 17 ≡ some (jl 640, 23)
+branch = refl
+
+pub through_owner : decode original 71 ≡ some (load8, 74)
+through_owner = refl
+
+pub no_gap : decode original 93 ≡ none
+no_gap = refl

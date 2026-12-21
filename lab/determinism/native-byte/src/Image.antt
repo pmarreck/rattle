@@ -1,0 +1,47 @@
+from Execution.Reader use Bytes
+from Prim.Native.Nat use ℕ
+from native.List use take, drop
+from std.List use [], ◌∷◌, ◌++◌
+from std.Path use refl, ◌≡◌
+
+-- All offsets are relative to the start of app::main. The gap from
+-- the end of the body to the caller is intentionally absent.
+
+abbrev pub baseline : Bytes
+baseline = [ 72, 137, 108, 36, 248, 72, 141, 108, 36, 248, 72, 141, 69, 144, 73, 59, 199, 15, 140, 105, 2, 0, 0, 72, 139, 224, 72, 141, 69, 152, 72, 137, 69, 224, 72, 139, 125, 224, 184, 2, 0, 0, 0, 136, 7, 72, 139, 117, 224, 72, 141, 6, 72, 137, 69, 216, 72, 139, 125, 216, 184, 3, 0, 0, 0, 136, 7, 72, 139, 117, 224, 15, 182, 6, 72, 137, 69, 232, 72, 139, 69, 232, 72, 141, 101, 8, 72, 139, 109, 0, 195, 15, 11 ]
+
+abbrev pub caller : Bytes
+caller = [ 232, 146, 253, 255, 255, 72, 139, 248, 184, 231, 0, 0, 0, 15, 5, 233, 3, 0, 0, 0 ]
+
+abbrev pub folded : Bytes
+folded = [ 184, 3, 0, 0, 0, 195 ]
+
+abbrev pub tail_call : Bytes
+tail_call = [ 232, 226, 253, 255, 255, 72, 139, 248, 184, 231, 0, 0, 0, 15, 5, 233, 3, 0, 0, 0 ]
+
+abbrev pub overflow : Bytes
+overflow = [ 204, 15, 11 ]
+
+abbrev pub changed : Bytes
+changed = [ 72, 137, 108, 36, 248, 72, 141, 108, 36, 248, 72, 141, 69, 144, 73, 59, 199, 15, 140, 105, 2, 0, 0, 72, 139, 224, 72, 141, 69, 152, 72, 137, 69, 224, 72, 139, 125, 224, 184, 2, 0, 0, 0, 136, 7, 72, 139, 117, 224, 72, 141, 6, 72, 137, 69, 216, 72, 139, 125, 216, 184, 4, 0, 0, 0, 136, 7, 72, 139, 117, 224, 15, 182, 6, 72, 137, 69, 232, 72, 139, 69, 232, 72, 141, 101, 8, 72, 139, 109, 0, 195, 15, 11 ]
+
+abbrev pub changed_folded : Bytes
+changed_folded = [ 184, 4, 0, 0, 0, 195 ]
+
+pub changed_store : changed ≡ take 61 baseline ++ (4 ∷ drop 62 baseline)
+changed_store = refl
+
+pub changed_return : changed_folded ≡ take 1 folded ++ (4 ∷ drop 2 folded)
+changed_return = refl
+
+pub record Image : Type 0 where
+  pub main : Bytes
+  pub invoke : Bytes
+  pub start : ℕ
+  pub trap : ℕ
+
+abbrev pub original : Image
+original = record { main = baseline; invoke = caller; start = 617; trap = 640 }
+
+abbrev pub optimized : Image
+optimized = record { main = folded; invoke = tail_call; start = 537; trap = 560 }

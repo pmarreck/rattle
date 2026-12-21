@@ -43,6 +43,16 @@ let
       tools = [ bootstrap.antt ];
       run = "bash lab/determinism/storage/check";
     };
+    native-byte = {
+      # Keep image capture and host probes outside the standalone AnTT proof.
+      paths = lib.subtractLists [ "lab/determinism/storage" ] components.storage.paths
+        ++ modules "storage" [ "Agreement" "Cell" "Input" "Launch" "Paths" "Proof" "Witness" ]
+        ++ [ "lab/determinism/native-byte/antt-project.json"
+             "lab/determinism/native-byte/check"
+             "lab/determinism/native-byte/src" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/determinism/native-byte/check";
+    };
     effects = {
       paths = [ "lab/determinism/admit.lua" "lab/determinism/check.lua" ];
       tools = [ lua ];

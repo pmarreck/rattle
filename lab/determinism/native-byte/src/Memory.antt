@@ -1,0 +1,66 @@
+from Prim.Native.Nat use ℕ, zero, ◌-◌, ◌≤◌, ◌<◌, ◌+◌
+from native.Bool use eqb, leb, ltb, all_below
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Addresses are depths below pre-call RSP. A stack pointer at depth d
+-- names the physical byte SP - d. A link is an offset from main.
+pub data Word : Type 0 where
+  saved unknown : Word
+  number stack code : ℕ → Word
+
+pub data Part : Type 0 where
+  old : Part
+  octet : ℕ → Part
+  piece : Word → ℕ → Part
+
+abbrev pub Memory : Type 0
+Memory = ℕ → Part
+
+abbrev pub empty : Memory
+empty _ = old
+
+abbrev pub put8 : Memory → ℕ → ℕ → Memory
+put8 m d n i = cond (eqb i d) (octet n) (m i)
+
+abbrev pub get8 : Memory → ℕ → Option ℕ
+get8 m d = elim (m d) [ octet n ↦ some n | _ ↦ none ]
+
+abbrev pub put64 : Memory → ℕ → Word → Memory
+put64 m d v i = cond (leb i d && ltb d (i + 8)) (piece v (d - i)) (m i)
+
+abbrev same : Word → Word → Bool
+same saved saved = true
+same (number x) (number y) = eqb x y
+same (stack x) (stack y) = eqb x y
+same (code x) (code y) = eqb x y
+same _ _ = false
+
+-- Reject partially overwritten or unsupported reads. Check each of
+-- the eight fragments, in little-endian order, before using a value.
+abbrev intact : Memory → ℕ → Word → ℕ → Bool
+intact m d v j = elim (m (d - j)) [
+  | piece x k ↦ same x v && eqb k j
+  | _ ↦ false
+]
+
+abbrev pub get64 : Memory → ℕ → Option Word
+get64 m d = elim (m d) [
+  | piece v zero ↦ cond (leb 8 d && all_below 8 (intact m d v)) (some v) none
+  | _ ↦ none
+]
+
+pub other : (m : Memory) (d n i : ℕ) → (i ≡ d → ⊥) → put8 m d n i ≡ m i
+other m d n i h = grind_qf h
+
+pub outside : (m : Memory) (d : ℕ) (v : Word) (i : ℕ) → d < i →
+    put64 m d v i ≡ m i
+outside m d v i h = grind_qf h
+
+pub before : (m : Memory) (d : ℕ) (v : Word) (i : ℕ) → i + 8 ≤ d →
+    put64 m d v i ≡ m i
+before m d v i h = grind_qf h
+
+pub torn : get64 (put8 (put64 empty 48 (stack 120)) 42 3) 48 ≡ none
+torn = refl
