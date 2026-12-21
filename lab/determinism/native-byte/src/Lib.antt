@@ -3,3 +3,4 @@ pub mod Decode
 pub mod Memory
 pub mod Run
 pub mod Bridge
+pub mod Wrapper

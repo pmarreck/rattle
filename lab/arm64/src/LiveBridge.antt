@@ -1,0 +1,127 @@
+use Leaf.Storage as Arm
+from ByteCode.Image use original, optimized
+from ByteCode.Bridge use select, original_changed, optimized_changed
+from ByteCode.Wrapper use Site, at_frame, at_cell, funded_ok,
+    wpredict, outcome, site, mir_site, baseline_step, changed_step,
+    wrapped_agrees, wrapped_agrees_changed
+from Storage.Input use Context, program
+from Storage.Agreement use expected, report, cursor
+from Storage.Cell use Legal
+from Storage.Witness use first
+from Storage.Paths use Metered, audit
+from Deterministic.Scalar use byte
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌
+from RattleDenotation.Platform use Event
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use stack_overflow
+from RattleMachine.Machine use Outcome, Steps, halted, aborted, returned
+from native.Bool use eqb
+from std.Bool use cond, ◌||◌
+from std.List use List, []
+from std.Option use Option, some, none
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- Project ARM64 return register W0 to MIR Outcome and logical refusal site.
+-- W0 = 258 is physical backing exhaustion (distinct from logical Q).
+abbrev pub arm_outcome : ℕ → Option Outcome
+arm_outcome w =
+    cond (eqb w 256 || eqb w 257) (some (aborted stack_overflow))
+    (cond (eqb w 258) none (some (returned (byte (pos w)))))
+
+abbrev pub arm_site : ℕ → Option (Site × ℕ)
+arm_site w =
+    cond (eqb w 256) (some (at_frame, 0))
+    (cond (eqb w 257) (some (at_cell, 1))
+    (cond (eqb w 258) none (some (funded_ok, 0))))
+
+pub arm_entry_step : (q gap : ℕ) → 16 ≤ gap →
+    (s : Arm.State) × (Arm.run Arm.entry_words 20 (Arm.start q gap) ≡ some s) ×
+    (s.sp ≡ 0) × (s.peak ≤ gap) ×
+    (arm_outcome s.x0 ≡ some (expected 3 q)) ×
+    (arm_site s.x0 ≡ some (mir_site q))
+arm_entry_step zero gap _ =
+    (Arm.refused_frame gap, Arm.entry_q0 gap, refl, omega, refl, refl)
+arm_entry_step (suc zero) gap _ =
+    (Arm.refused_cell gap, Arm.entry_q1 gap, refl, omega, refl, refl)
+arm_entry_step (suc (suc n)) gap ok =
+    (Arm.completed 3 gap, Arm.entry_funded n gap ok, refl, ok, refl, refl)
+
+pub arm_changed_step : (q gap : ℕ) → 16 ≤ gap →
+    (s : Arm.State) × (Arm.run Arm.changed_words 20 (Arm.start q gap) ≡ some s) ×
+    (s.sp ≡ 0) × (s.peak ≤ gap) ×
+    (arm_outcome s.x0 ≡ some (expected 4 q)) ×
+    (arm_site s.x0 ≡ some (mir_site q))
+arm_changed_step zero gap _ =
+    (Arm.refused_frame gap, Arm.changed_q0 gap, refl, omega, refl, refl)
+arm_changed_step (suc zero) gap _ =
+    (Arm.refused_cell gap, Arm.changed_q1 gap, refl, omega, refl, refl)
+arm_changed_step (suc (suc n)) gap ok =
+    (Arm.completed 4 gap, Arm.changed_funded n gap ok, refl, ok, refl, refl)
+
+-- Physical backing shortage (gap < 16 when Q >= 2) stays distinct from
+-- logical exhaustion and writes zero stack bytes.
+pub arm_physical_short : (n gap : ℕ) → gap < 16 →
+    (s : Arm.State) × (Arm.run Arm.entry_words 20 (Arm.start (suc (suc n)) gap) ≡ some s) ×
+    (s.peak ≡ 0) × (s.mem ≡ Arm.blank) × (arm_outcome s.x0 ≡ none)
+arm_physical_short n gap low =
+    (Arm.refused_gap gap, Arm.entry_short_gap n gap low, refl, refl, refl)
+
+-- Four-way cross-architecture agreement for EVERY logical quota Q (0, 1, >= 2):
+-- upstream MIR, wrapped amd64 baseline, wrapped amd64 -O3 folded, and
+-- x18-free ARM64 ELF/Mach-O all agree on Outcome, empty public events,
+-- logical refusal site, and exact MIR ledger cursor.
+pub four_way : (ctx : Context) (q xgap agap : ℕ) → 128 ≤ xgap → 16 ≤ agap →
+    (o : Outcome) (xs : List Event) (p : Steps (program ctx 3) (first ctx) (halted o xs)) →
+    Metered q p →
+    (xs ≡ []) ×
+    (s : Arm.State) × (Arm.run Arm.entry_words 20 (Arm.start q agap) ≡ some s) ×
+    (s.sp ≡ 0) × (s.peak ≤ agap) ×
+    (arm_outcome s.x0 ≡ some o) ×
+    (outcome (select xgap (wpredict original q)) ≡ arm_outcome s.x0) ×
+    (outcome (select xgap (wpredict optimized q)) ≡ arm_outcome s.x0) ×
+    (arm_site s.x0 ≡ some (mir_site q)) ×
+    (site (select xgap (wpredict original q)) ≡ arm_site s.x0) ×
+    (site (select xgap (wpredict optimized q)) ≡ arm_site s.x0) ×
+    ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 3 q a) × ((mir_site q).1 ≡ cursor (audit p [])))
+four_way ctx q xgap agap xok aok o xs p paid =
+    let w = wrapped_agrees ctx q xgap xok o xs p paid
+    in let a = arm_entry_step q agap aok
+    in let mir_eq : some o ≡ some (expected 3 q) =
+        sym w.1 ∙ (baseline_step q xgap xok).0
+    in let arm_o : arm_outcome a.0.x0 ≡ some o = a.4 ∙ sym mir_eq
+    in (w.0, a.0, a.1, a.2, a.3,
+        arm_o,
+        w.1 ∙ sym arm_o,
+        w.2 ∙ sym arm_o,
+        a.5,
+        w.3 ∙ sym a.5,
+        w.4 ∙ sym a.5,
+        w.5)
+
+pub four_way_changed : (ctx : Context) (q xgap agap : ℕ) → 128 ≤ xgap → 16 ≤ agap →
+    (o : Outcome) (xs : List Event) (p : Steps (program ctx 4) (first ctx) (halted o xs)) →
+    Metered q p →
+    (xs ≡ []) ×
+    (s : Arm.State) × (Arm.run Arm.changed_words 20 (Arm.start q agap) ≡ some s) ×
+    (s.sp ≡ 0) × (s.peak ≤ agap) ×
+    (arm_outcome s.x0 ≡ some o) ×
+    (outcome (select xgap (wpredict original_changed q)) ≡ arm_outcome s.x0) ×
+    (outcome (select xgap (wpredict optimized_changed q)) ≡ arm_outcome s.x0) ×
+    (arm_site s.x0 ≡ some (mir_site q)) ×
+    (site (select xgap (wpredict original_changed q)) ≡ arm_site s.x0) ×
+    (site (select xgap (wpredict optimized_changed q)) ≡ arm_site s.x0) ×
+    ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 4 q a) × ((mir_site q).1 ≡ cursor (audit p [])))
+four_way_changed ctx q xgap agap xok aok o xs p paid =
+    let w = wrapped_agrees_changed ctx q xgap xok o xs p paid
+    in let a = arm_changed_step q agap aok
+    in let mir_eq : some o ≡ some (expected 4 q) =
+        sym w.1 ∙ (changed_step q xgap xok).0
+    in let arm_o : arm_outcome a.0.x0 ≡ some o = a.4 ∙ sym mir_eq
+    in (w.0, a.0, a.1, a.2, a.3,
+        arm_o,
+        w.1 ∙ sym arm_o,
+        w.2 ∙ sym arm_o,
+        a.5,
+        w.3 ∙ sym a.5,
+        w.4 ∙ sym a.5,
+        w.5)

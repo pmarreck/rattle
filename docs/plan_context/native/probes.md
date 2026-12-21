@@ -8,8 +8,10 @@ for all writes. Neither passes a logical quota. A native guard cannot by
 itself implement the [two-site MIR rule](storage.md).
 
 [The checked amd64 model](../../../lab/determinism/native-byte/src/Lib.antt)
-(`ByteCode`, 96 declarations across six modules) binds both linked images
-for both stored constants (`3` and `4`) to the [MIR storage proof](storage.md):
+(`ByteCode`, 140 declarations across seven modules) binds both linked
+images for both stored constants (`3` and `4`) to the
+[MIR storage proof](storage.md), both unchecked (exposing the shortfall)
+and with an executable 33-byte logical precheck wrapper:
 
 - **Decoded model and byte memory.**
   [Image](../../../lab/determinism/native-byte/src/Image.antt) carries the
@@ -23,7 +25,7 @@ for both stored constants (`3` and `4`) to the [MIR storage proof](storage.md):
   [Run](../../../lab/determinism/native-byte/src/Run.antt) executes CALL,
   body, return, and exit or trap with exact read/write logs (`baseline`,
   `folded`, `control`, `changed_return`).
-- **Funded equivalence and missing logical quota.**
+- **Unchecked shortfall (preserved counterexamples).**
   [Bridge](../../../lab/determinism/native-byte/src/Bridge.antt) proves
   signed `JL` agrees with `128 ≤ sp - floor` under `Backed sp floor`
   (`compare`). For every funded MIR execution (`Q ≥ 2`) and backed native
@@ -32,15 +34,41 @@ for both stored constants (`3` and `4`) to the [MIR storage proof](storage.md):
   `funded_changed` for `4`), while separating physical bytes by code base,
   pre-call RSP, and incoming RBP (`owners`, `links`, `folded_link`,
   `byte_only`, `early`, `erased`, `untouched`). At `gap = 127` the two
-  images diverge (`different`). At logical `Q = 1`, neither a backed
-  baseline call (`missing`, `missing_changed`) nor the folded body
-  (`missing_folded`, `missing_folded_changed`) produces the MIR
-  `stack_overflow` outcome: both lack a logical quota precheck.
-- **Scope and assumptions.** This is a restricted symbolic stack-depth
-  model covering the linked spans under explicit assumptions on stack
-  backing, non-wrapping addresses, immutable code mappings, instruction
-  semantics, and `exit_group`. There is no verified ELF loader, startup,
-  or full process proof, and no logical precheck wrapper on either image.
+  images diverge (`different`). At logical `Q = 1`, neither an unchecked
+  baseline call (`missing`, `missing_changed`) nor the unchecked folded
+  body (`missing_folded`, `missing_folded_changed`) produces the MIR
+  `stack_overflow` outcome.
+- **Executable logical precheck and four-way ARM64 agreement.**
+  [Wrapper](../../../lab/determinism/native-byte/src/Wrapper.antt) decodes
+  a literal 33-byte x86-64 precheck placed at `image.start - 33` right
+  before the unchanged linked `caller` / `tail_call` span. Checking
+  unsigned `%rdi` (`Q`) against `1` and `2`, it exits `254` (`at_frame`,
+  cursor `0`) on `Q = 0` and `255` (`at_cell`, cursor `1`) on `Q = 1` with
+  zero stack writes (`zero_writes`), and jumps to `image.start` for
+  `Q ≥ 2`. `wrapped_agrees` and `wrapped_agrees_changed` prove agreement
+  across **all** `Q : ℕ` between MIR, wrapped amd64 baseline (`gap ≥ 128`),
+  and wrapped amd64 `-O3` folded (any `gap`) on `Outcome`, empty events,
+  logical refusal site, and MIR cursor.
+  [ARM64 Storage](../../../lab/arm64/src/Storage.antt) and
+  [LiveBridge](../../../lab/arm64/src/LiveBridge.antt) (`Leaf`, 111
+  declarations across eight modules) add a hand-written `x18`-free
+  AArch64 routine ([storage.s](../../../lab/arm64/storage.s), identical
+  176-byte ELF and Mach-O text sections for `3` and `4`) taking `(x0 = Q,
+  x1 = gap)`, proving byte-level memory isolation (`other_bytes`,
+  `zero_writes`), physical backing separation (`arm_physical_short` at
+  `gap < 16` returning `258`), and four-way agreement (`four_way`,
+  `four_way_changed`) across MIR, wrapped amd64 baseline, wrapped amd64
+  folded, and ARM64 ELF/Mach-O for every `Q : ℕ`.
+- **Scope and assumptions.** This remains a restricted symbolic
+  stack-depth model covering the linked spans and hand-assembled wrapper /
+  ARM64 leaf under explicit assumptions on stack backing, non-wrapping
+  addresses, immutable code mappings, instruction semantics, and
+  `exit_group`. There is no verified ELF/Mach-O loader, startup, general
+  ARM64 compiler, or full process proof. On amd64 Linux, the ARM64 check
+  cross-assembles both targets and checks all proofs and 19 refusal
+  controls; native execution of
+  [storage_test.c](../../../lab/arm64/storage_test.c) requires an ARM64
+  Linux or macOS host.
 
 | Measured gap | Baseline | Folded |
 |---|---|---|
@@ -85,9 +113,9 @@ The capture, probe and AnTT proof are automated and isolated in Nix
 
 - `./dev native-byte` (or `nix build --no-link .#checks.x86_64-linux.native-byte`)
   runs [lab/determinism/native-byte/check](../../../lab/determinism/native-byte/check):
-  uncached AnTT verification of all 96 declarations in `ByteCode` (6
-  modules, 126 dependencies, 1,707 native-extension kernel items) plus
-  17 semantic negative controls (rejecting Parse/Layout/Scope errors and
+  uncached AnTT verification of all 140 declarations in `ByteCode` (7
+  modules, 126 dependencies, 1,775 native-extension kernel items) plus
+  21 semantic negative controls (rejecting Parse/Layout/Scope errors and
   requiring failure inside each named theorem). ARM64 Linux and macOS
   include the same standalone AnTT proof check (`checks.aarch64-*.native-byte`).
 - `./dev native-probe` (or `nix build --no-link .#checks.x86_64-linux.native-byte-probe`)
@@ -99,10 +127,20 @@ The capture, probe and AnTT proof are automated and isolated in Nix
   The probe checks all four ELF SHA-256 digests, `app::main` and
   `_overflow` symbols, executable segment bounds, zero relocations, exact
   byte spans and record offsets (`start`, `trap`) against
-  [Image.antt](../../../lab/determinism/native-byte/src/Image.antt)
+  [Image.antt](../../../lab/determinism/native-byte/src/Image.antt), the
+  33-byte assembled precheck against
+  [Wrapper.antt](../../../lab/determinism/native-byte/src/Wrapper.antt)
   (including offline byte-corruption and shifted-offset negative checks),
-  and executes all 80 synthetic-caller trials (16 traps, 32 direct exits,
-  32 register/link/160-byte stack inspections).
+  and executes 256 synthetic-caller trials (80 unchecked + 176 wrapped,
+  including 48 zero-stack-write 160-byte canary checks on `Q = 0` and
+  `Q = 1`).
+- `nix build --no-link .#checks.x86_64-linux.arm64` (or `./test` on ARM64
+  Linux / macOS) checks `Leaf` (111 declarations across 8 modules, 139
+  dependencies, 2,050 kernel items, 19 semantic refusal controls),
+  cross-assembles identical ELF and Mach-O objects for `xor.s`,
+  `shared.s`, and `storage.s` (176 bytes), and on native ARM64 hosts
+  verifies linked executable bytes and runs all 84 live-byte + 32-byte
+  stack canary trials in [storage_test.c](../../../lab/arm64/storage_test.c).
 - Source boundaries keep `capture` separate from `probe` and the AnTT
   proof, and keep all three scripts out of compiler inputs.
 

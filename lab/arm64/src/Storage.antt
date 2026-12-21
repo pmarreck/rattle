@@ -1,0 +1,214 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from native.Bool use eqb, ltb
+from native.List use get_or, take, drop
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+-- The driver checks both 88-byte routines against ELF and Mach-O objects
+-- (176 bytes total) and, on ARM hosts, against the linked native binaries.
+abbrev pub entry_words : List ℕ
+entry_words = [ 4043310111, 1409286627, 4043311135, 1409286627, 4043325503, 1409286627, 3506455551, 2432697314, 1384120388, 956301380, 2852258787, 1384120420, 956301412, 960495680, 2432713727, 3596551104, 1384128512, 3596551104, 1384128544, 3596551104, 1384128576, 3596551104 ]
+
+abbrev pub changed_words : List ℕ
+changed_words = [ 4043310111, 1409286627, 4043311135, 1409286627, 4043325503, 1409286627, 3506455551, 2432697314, 1384120388, 956301380, 2852258787, 1384120452, 956301412, 960495680, 2432713727, 3596551104, 1384128512, 3596551104, 1384128544, 3596551104, 1384128576, 3596551104 ]
+
+pub changed_diff : changed_words ≡ take 11 entry_words ++ (1384120452 ∷ drop 12 entry_words)
+changed_diff = refl
+
+-- Only x0, x1, x2, x3, w4, sp, and flags appear in decoded operations.
+-- Platform-reserved x18 and callee-saved x19..x30 are unreachable.
+pub data Op : Type 0 where
+  cmp_q : ℕ → Op
+  cmp_gap : ℕ → Op
+  b_lo : ℕ → Op
+  sub_sp : ℕ → Op
+  add_sp : ℕ → Op
+  mov_x2_sp : Op
+  mov_x3_x2 : Op
+  mov_w4 : ℕ → Op
+  mov_w0 : ℕ → Op
+  strb_x2 : Op
+  strb_x3 : Op
+  ldrb_x2 : Op
+  ret : Op
+  invalid : Op
+
+abbrev pub decode : ℕ → Op
+decode w =
+    cond (eqb (w / 4194304) 964 && eqb (w % 1024) 31) (cmp_q (w / 1024 % 4096))
+    (cond (eqb (w / 4194304) 964 && eqb (w % 1024) 63) (cmp_gap (w / 1024 % 4096))
+    (cond (eqb (w / 8388608) 168 && eqb (w % 32) 3) (b_lo (w / 32 % 524288))
+    (cond (eqb (w / 4194304) 836 && eqb (w % 1024) 1023) (sub_sp (w / 1024 % 4096))
+    (cond (eqb (w / 4194304) 580 && eqb (w % 1024) 1023) (add_sp (w / 1024 % 4096))
+    (cond (eqb w 2432697314) mov_x2_sp
+    (cond (eqb w 2852258787) mov_x3_x2
+    (cond (eqb (w / 2097152) 660 && eqb (w % 32) 4) (mov_w4 (w / 32 % 65536))
+    (cond (eqb (w / 2097152) 660 && eqb (w % 32) 0) (mov_w0 (w / 32 % 65536))
+    (cond (eqb w 956301380) strb_x2
+    (cond (eqb w 956301412) strb_x3
+    (cond (eqb w 960495680) ldrb_x2
+    (cond (eqb w 3596551104) ret invalid))))))))))))
+
+-- Byte-addressable stack memory indexed by depth below incoming SP.
+abbrev pub Mem : Type 0
+Mem = ℕ → Option ℕ
+
+abbrev pub blank : Mem
+blank _ = none
+
+abbrev pub put : Mem → ℕ → ℕ → Mem
+put m d v i = cond (eqb i d) (some (v % 256)) (m i)
+
+abbrev pub physical : (ℕ → ℕ) → Mem → ℕ → ℕ
+physical prior m i = elim (m i) [ none ↦ prior i | some b ↦ b ]
+
+pub data Access : Type 0 where
+  w8 r8 : ℕ → ℕ → Access
+
+pub record State : Type 0 where
+  pub pc : ℕ
+  pub x0 : ℕ
+  pub x1 : ℕ
+  pub x2 : Option ℕ
+  pub x3 : Option ℕ
+  pub w4 : ℕ
+  pub sp : ℕ
+  pub peak : ℕ
+  pub lo : Bool
+  pub mem : Mem
+  pub log : List Access
+
+abbrev pub start : ℕ → ℕ → State
+start q gap = record {
+  pc = 0; x0 = q; x1 = gap; x2 = none; x3 = none; w4 = 0;
+  sp = 0; peak = 0; lo = false; mem = blank; log = []
+}
+
+abbrev step : Op → State → (State → Option State) → Option State
+step (cmp_q n) s next = next (record s { pc = suc s.pc; lo = ltb s.x0 n })
+step (cmp_gap n) s next = next (record s { pc = suc s.pc; lo = ltb s.x1 n })
+step (b_lo n) s next =
+    cond s.lo (next (record s { pc = s.pc + n })) (next (record s { pc = suc s.pc }))
+step (sub_sp n) s next =
+    let d = s.sp + n in
+    next (record s { pc = suc s.pc; sp = d; peak = cond (ltb s.peak d) d s.peak })
+step (add_sp n) s next =
+    cond (ltb s.sp n) none (next (record s { pc = suc s.pc; sp = s.sp - n }))
+step mov_x2_sp s next = next (record s { pc = suc s.pc; x2 = some s.sp })
+step mov_x3_x2 s next = next (record s { pc = suc s.pc; x3 = s.x2 })
+step (mov_w4 n) s next = next (record s { pc = suc s.pc; w4 = n })
+step (mov_w0 n) s next = next (record s { pc = suc s.pc; x0 = n })
+step strb_x2 s next = elim s.x2 [
+  | none ↦ none
+  | some d ↦ next (record s { pc = suc s.pc; mem = put s.mem d s.w4; log = w8 d (s.w4 % 256) ∷ s.log })
+]
+step strb_x3 s next = elim s.x3 [
+  | none ↦ none
+  | some d ↦ next (record s { pc = suc s.pc; mem = put s.mem d s.w4; log = w8 d (s.w4 % 256) ∷ s.log })
+]
+step ldrb_x2 s next = elim s.x2 [
+  | none ↦ none
+  | some d ↦ elim (s.mem d) [
+      | none ↦ none
+      | some b ↦ next (record s { pc = suc s.pc; x0 = b; log = r8 d b ∷ s.log })
+    ]
+]
+step ret s _ = some s
+step invalid _ _ = none
+
+abbrev pub run : List ℕ → ℕ → State → Option State
+run _ zero _ = none
+run prog (suc fuel) s = step (decode (get_or prog s.pc 0)) s (run prog fuel)
+
+abbrev pub final_mem : ℕ → Mem
+final_mem v = put (put blank 16 2) 16 v
+
+abbrev pub funded_log : ℕ → List Access
+funded_log v = [ r8 16 v, w8 16 v, w8 16 2 ]
+
+abbrev pub refused_frame : ℕ → State
+refused_frame gap = record (start 256 gap) { pc = 17; lo = true }
+
+abbrev pub refused_cell : ℕ → State
+refused_cell gap = record (start 257 gap) { pc = 19; lo = true }
+
+abbrev pub refused_gap : ℕ → State
+refused_gap gap = record (start 258 gap) { pc = 21; lo = true }
+
+abbrev pub completed : ℕ → ℕ → State
+completed v gap = record (start v gap) {
+  pc = 15; x2 = some 16; x3 = some 16; w4 = v; sp = 0; peak = 16;
+  lo = false; mem = final_mem v; log = funded_log v
+}
+
+pub entry_q0 : (gap : ℕ) → run entry_words 20 (start 0 gap) ≡ some (refused_frame gap)
+entry_q0 gap = refl
+
+pub entry_q1 : (gap : ℕ) → run entry_words 20 (start 1 gap) ≡ some (refused_cell gap)
+entry_q1 gap = refl
+
+pub entry_short_gap : (n gap : ℕ) → gap < 16 →
+    run entry_words 20 (start (suc (suc n)) gap) ≡ some (refused_gap gap)
+entry_short_gap n gap low =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in let h3 : ltb gap 16 ≡ true = grind_qf low
+    in rw (h1, h2, h3) refl
+
+pub entry_funded : (n gap : ℕ) → 16 ≤ gap →
+    run entry_words 20 (start (suc (suc n)) gap) ≡ some (completed 3 gap)
+entry_funded n gap ok =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in let h3 : ltb gap 16 ≡ false = grind_qf ok
+    in rw (h1, h2, h3) refl
+
+pub changed_q0 : (gap : ℕ) → run changed_words 20 (start 0 gap) ≡ some (refused_frame gap)
+changed_q0 gap = refl
+
+pub changed_q1 : (gap : ℕ) → run changed_words 20 (start 1 gap) ≡ some (refused_cell gap)
+changed_q1 gap = refl
+
+pub changed_short_gap : (n gap : ℕ) → gap < 16 →
+    run changed_words 20 (start (suc (suc n)) gap) ≡ some (refused_gap gap)
+changed_short_gap n gap low =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in let h3 : ltb gap 16 ≡ true = grind_qf low
+    in rw (h1, h2, h3) refl
+
+pub changed_funded : (n gap : ℕ) → 16 ≤ gap →
+    run changed_words 20 (start (suc (suc n)) gap) ≡ some (completed 4 gap)
+changed_funded n gap ok =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in let h3 : ltb gap 16 ≡ false = grind_qf ok
+    in rw (h1, h2, h3) refl
+
+-- Memory preservation: only depth 16 changes on funded execution;
+-- zero bytes change on any refusal.
+pub local_byte : (prior : ℕ → ℕ) (v : ℕ) → v < 256 →
+    physical prior (final_mem v) 16 ≡ v
+local_byte prior v bound = grind_qf bound
+
+pub other_bytes : (prior : ℕ → ℕ) (v i : ℕ) → (i ≡ 16 → ⊥) →
+    physical prior (final_mem v) i ≡ prior i
+other_bytes prior v i ne = grind_qf ne
+
+pub zero_writes : (prior : ℕ → ℕ) (i : ℕ) → physical prior blank i ≡ prior i
+zero_writes prior i = refl
+
+-- Uniform safety: for all logical budgets Q and physical gaps, both routines
+-- terminate within 20 instructions, restore SP = 0, and keep peak <= gap.
+pub safe_entry : (q gap : ℕ) →
+    (s : State) × (run entry_words 20 (start q gap) ≡ some s) × (s.sp ≡ 0) × (s.peak ≤ gap)
+safe_entry zero gap = (refused_frame gap, entry_q0 gap, refl, omega)
+safe_entry (suc zero) gap = (refused_cell gap, entry_q1 gap, refl, omega)
+safe_entry (suc (suc n)) gap = split (ltb gap 16) refl
+  where
+    split : (low : Bool) → ltb gap 16 ≡ low →
+        (s : State) × (run entry_words 20 (start (suc (suc n)) gap) ≡ some s) × (s.sp ≡ 0) × (s.peak ≤ gap)
+    split true h = (refused_gap gap, entry_short_gap n gap grind_qf, refl, omega)
+    split false h = (completed 3 gap, entry_funded n gap grind_qf, refl, grind_qf)

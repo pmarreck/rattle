@@ -4,8 +4,10 @@ set -uo pipefail
 cd lab/arm64 || exit 1
 export ANTT_CACHE_DIR="$TMPDIR/leaf-cache"
 
-# Pin the hand-transcribed source fixture. A change requires review.
+# Pin the hand-transcribed source fixtures. A change requires review.
 echo "7196853818142ba019d2f5a14fc5f4152dba2bc8fd7913f3cb56cc9dd3de96bd  ../determinism/mir/shared.rt" |
+  sha256sum -c - || exit 1
+echo "8b60024e131a168eecc40cf043ae67749da2bfeea33fac0df97968dd64a6a004  ../determinism/mir/storage.rt" |
   sha256sum -c - || exit 1
 
 assemble() {
@@ -17,13 +19,20 @@ assemble() {
   cmp "$f.bin" "$f-mac.bin" && test "$(wc -c <"$f.bin")" -eq "$size" || return 1
   llvm-objdump -d "$f-linux.o" "$f-darwin.o"
 }
-assemble xor 20 && assemble shared 76 || exit 1
+assemble xor 20 && assemble shared 76 && assemble storage 176 || exit 1
+llvm-mc -triple=aarch64-linux-musl -filetype=obj storage_probe.s -o storage_probe-linux.o &&
+  llvm-mc -triple=arm64-apple-macos14.0 -filetype=obj storage_probe.s -o storage_probe-darwin.o || exit 1
 
 # The proofs see each entire text section, including every RET.
 bytes=$(od -An -v -tu1 -w20 xor.bin | awk '{$1=$1; print}' OFS=', ') || exit 1
 grep -Fx "code = [ $bytes ]" src/Machine.antt || exit 1
 words=$(od -An -v --endian=little -tu4 -w76 shared.bin | awk '{$1=$1; print}' OFS=', ') || exit 1
 grep -Fx "words = [ $words ]" src/Stack.antt || exit 1
+head -c 88 storage.bin >storage-entry.bin && tail -c +89 storage.bin >storage-changed.bin || exit 1
+entry_words=$(od -An -v --endian=little -tu4 -w88 storage-entry.bin | awk '{$1=$1; print}' OFS=', ') || exit 1
+grep -Fx "entry_words = [ $entry_words ]" src/Storage.antt || exit 1
+changed_words=$(od -An -v --endian=little -tu4 -w88 storage-changed.bin | awk '{$1=$1; print}' OFS=', ') || exit 1
+grep -Fx "changed_words = [ $changed_words ]" src/Storage.antt || exit 1
 antt check -j 2 --no-cache src || exit 1
 
 # Recover the function by its native C symbol, independently for each
@@ -88,6 +97,12 @@ case "$1" in
       linked budget "$prefix"scalar_entry shared.bin 1 128 124 &&
       linked budget "$prefix"scalar_entry shared.bin 16 64 96 &&
       linked budget "$prefix"scalar_entry shared.bin 52 3 5 && ./budget || exit 1
+    # Check both live-byte storage routines: lower Q=2 guard, lower gap=16 guard, swap 3<->4.
+    "${cc[@]}" storage_test.c "storage_probe-$1.o" "storage-$1.o" -o storage &&
+      linked storage "$prefix"storage_entry storage-entry.bin 9 8 4 &&
+      linked storage "$prefix"storage_entry storage-entry.bin 17 64 60 &&
+      linked storage "$prefix"storage_entry storage-entry.bin 44 100 132 &&
+      linked storage "$prefix"storage_changed storage-changed.bin 44 132 100 && ./storage || exit 1
     ;;
   cross) echo "Assembly and proof only. Native execution requires ARM64." ;;
   *) exit 2 ;;
@@ -100,7 +115,7 @@ refuse() {
   cp "$file" original && sed "$change" original >"$file" || return 1
   antt check -j 2 --no-cache "$file" >error 2>&1 || status=$?
   cp original "$file" || return 1
-  if [[ $status != 1 ]] || ! grep -Fq "in \`$theorem\`" error; then
+  if [[ $status != 1 ]] || grep -Eq '^(Parse|Layout|Scope)' error || ! grep -Fq "in \`$theorem\`" error; then
     cat error >&2
     return 1
   fi
@@ -125,3 +140,10 @@ refuse '/^observe w = /s/pos w/pos 43/' linked src/Bridge.antt || exit 1
 # Raw byte budgets are not interchangeable between the two layouts.
 refuse '/X64.observe (X64.path m)/s/X64.path m/X64.path (allowance m)/' both src/Bridge.antt || exit 1
 refuse '/^    × (Startup.result /s/Startup.launch gap size/Startup.launch 0 size/' startup src/Bridge.antt || exit 1
+# ARM64 live-byte routine and four-way bridge negative controls.
+refuse '/^entry_words = /s/4043311135/4043310111/' entry_q1 src/Storage.antt || exit 1
+refuse '/^entry_words = /s/1384120420/1384120452/' entry_funded src/Storage.antt || exit 1
+refuse '/^entry_words = /s/4043325503/4043324479/' entry_short_gap src/Storage.antt || exit 1
+refuse '/^changed_words = /s/1384120452/1384120420/' changed_diff src/Storage.antt || exit 1
+refuse '/cond (eqb w 256)/s/(at_frame, 0)/(at_cell, 1)/' arm_entry_step src/LiveBridge.antt || exit 1
+refuse '/cond (eqb w 258)/s/none/(some (aborted stack_overflow))/' arm_physical_short src/LiveBridge.antt || exit 1

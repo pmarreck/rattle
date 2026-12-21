@@ -40,6 +40,7 @@ let
     "lab/determinism/native-byte/probe" = [ "nativeProbe" ];
     "lab/determinism/native-byte/check" = [ "native-byte" ];
     "lab/determinism/native-byte/src/Image.antt" = [ "native-byte" "nativeProbe" ];
+    "lab/determinism/native-byte/src/Wrapper.antt" = [ "native-byte" "nativeProbe" ];
     "lab/determinism/native-byte/src/Bridge.antt" = [ "native-byte" ];
     "rattle/logic/guarantees/src/Crates.antt" = compiler ++ [ "native-byte" "runs" "storage" ];
     "lab/determinism/runs/src/Policy.antt" = [ "native-byte" "runs" "storage" ];

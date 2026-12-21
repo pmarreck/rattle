@@ -1,0 +1,299 @@
+from ByteCode.Image use Image, original, optimized
+from ByteCode.Memory use Word, saved, unknown, number, empty
+from ByteCode.Run use Path, Cpu, run, full, reduced, unsupported, exited
+from ByteCode.Bridge use Bases, physical, select, original_changed, optimized_changed
+from Execution.Reader use Bytes, Read, bind, byte, emit, fail, tag, word
+from Storage.Input use Context, program
+from Storage.Proof use control as control_cert
+from Storage.Agreement use agreement, only, expected, report, cursor
+from Storage.Cell use Legal
+from Storage.Witness use first
+from Storage.Paths use Metered, audit
+from Deterministic.Scalar use byte as mir_byte
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
+from RattleDenotation.Platform use Event
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use stack_overflow
+from RattleMachine.Machine use Outcome, Steps, halted, returned, aborted
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Literal 33-byte x86-64 logical precheck placed immediately before
+-- image.invoke (at image.start - 33). Checks unsigned %rdi (logical
+-- quota Q) against 1 and 2 before invoking the linked caller.
+--   Q = 0 -> exit_group(254) (frame refusal, cursor 0, zero stack writes)
+--   Q = 1 -> exit_group(255) (cell refusal, cursor 1, zero stack writes)
+--   Q >= 2 -> jmp image.start (unchanged linked caller + app::main)
+abbrev pub precheck : Bytes
+precheck = [ 72, 131, 255, 1, 114, 8, 72, 131, 255, 2, 114, 9, 235, 19, 191, 254, 0, 0, 0, 235, 5, 191, 255, 0, 0, 0, 184, 231, 0, 0, 0, 15, 5 ]
+
+pub data WOp : Type 0 where
+  cmp_di : ℕ → WOp
+  jb : ℕ → WOp
+  jmp : ℕ → WOp
+  imm_di : ℕ → WOp
+  imm_ax : ℕ → WOp
+  wsys : WOp
+
+abbrev walt : Read WOp → Read WOp → Read WOp
+walt a b xs = elim (a xs) [ none ↦ b xs | some x ↦ some x ]
+
+abbrev rel8 : ℕ → (ℕ → WOp) → Read WOp
+rel8 next make = bind byte (λ d. cond (ltb d 128) (emit (make (next + d))) fail)
+
+abbrev imm8 : (ℕ → WOp) → Read WOp
+imm8 make = bind byte (λ b. cond (ltb b 128) (emit (make b)) fail)
+
+abbrev winst : ℕ → Read WOp
+winst pc =
+    walt (tag 72 (tag 131 (tag 255 (imm8 cmp_di))))
+    (walt (tag 114 (rel8 (pc + 2) jb))
+    (walt (tag 235 (rel8 (pc + 2) jmp))
+    (walt (tag 191 (bind (word 4) (λ n. emit (imm_di n))))
+    (walt (tag 184 (bind (word 4) (λ n. emit (imm_ax n))))
+          (tag 15 (tag 5 (emit wsys)))))))
+
+abbrev pub wdecode : Image → ℕ → Option (WOp × ℕ)
+wdecode image pc =
+    let base = image.start - 33 in
+    cond (ltb pc base) none
+      (cond (ltb pc image.start)
+        (let xs = drop (pc - base) precheck in elim (winst pc xs) [
+          | some x ↦ some (x.0, pc + (length xs - length x.1))
+          | none ↦ none
+        ]) none)
+
+pub precheck_len : length precheck ≡ 33
+precheck_len = refl
+
+pub decode_cmp1 : wdecode original 584 ≡ some (cmp_di 1, 588)
+decode_cmp1 = refl
+
+pub decode_jb_frame : wdecode original 588 ≡ some (jb 598, 590)
+decode_jb_frame = refl
+
+pub decode_cmp2 : wdecode original 590 ≡ some (cmp_di 2, 594)
+decode_cmp2 = refl
+
+pub decode_jb_cell : wdecode original 594 ≡ some (jb 605, 596)
+decode_jb_cell = refl
+
+pub decode_jmp_entry : wdecode original 596 ≡ some (jmp 617, 598)
+decode_jmp_entry = refl
+
+pub decode_jmp_folded : wdecode optimized 516 ≡ some (jmp 537, 518)
+decode_jmp_folded = refl
+
+pub record Pre : Type 0 where
+  pub pc : ℕ
+  pub ax : Word
+  pub di : Word
+  pub cf : Bool
+
+abbrev pre_entry : Image → ℕ → Pre
+pre_entry image q = record { pc = image.start - 33; ax = unknown; di = number q; cf = false }
+
+-- Once the precheck jumps to image.start, hand off with the exact same
+-- clean stack, saved RBP, and empty memory/log to Run.run.
+abbrev handoff : Image → Word → Cpu
+handoff image di = record {
+  pc = image.start; sp = 0; bp = saved; ax = unknown; di = di; si = unknown;
+  cmp = none; mem = empty; log = []
+}
+
+abbrev wstep : Image → WOp → Pre → (Pre → Path) → Path
+wstep _ (cmp_di n) s k = elim s.di [
+  | number q ↦ k (record s { cf = ltb q n })
+  | _ ↦ unsupported
+]
+wstep _ (jb dest) s k = cond s.cf (k (record s { pc = dest })) (k s)
+wstep _ (jmp dest) s k = k (record s { pc = dest })
+wstep _ (imm_di n) s k = k (record s { di = number n })
+wstep _ (imm_ax n) s k = k (record s { ax = number n })
+wstep _ wsys s _ = elim s.ax [
+  | number n ↦ cond (eqb n 231) (elim s.di [
+      | number status ↦ exited status empty []
+      | _ ↦ unsupported
+    ]) unsupported
+  | _ ↦ unsupported
+]
+
+abbrev pub wrun : Image → ℕ → Pre → Path
+wrun _ zero _ = unsupported
+wrun image (suc n) s =
+    cond (eqb s.pc image.start) (run image 28 (handoff image s.di))
+      (elim (wdecode image s.pc) [
+        | none ↦ unsupported
+        | some pair ↦ wstep image pair.0 (record s { pc = pair.1 }) (wrun image n)
+      ])
+
+abbrev pub wpredict : Image → ℕ → Path
+wpredict image q = wrun image 10 (pre_entry image q)
+
+pub baseline_q0 : wpredict original 0 ≡ exited 254 empty []
+baseline_q0 = refl
+
+pub baseline_q1 : wpredict original 1 ≡ exited 255 empty []
+baseline_q1 = refl
+
+pub baseline_funded : (n : ℕ) → wpredict original (suc (suc n)) ≡ full 3
+baseline_funded n =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in rw (h1, h2) refl
+
+pub folded_q0 : wpredict optimized 0 ≡ exited 254 empty []
+folded_q0 = refl
+
+pub folded_q1 : wpredict optimized 1 ≡ exited 255 empty []
+folded_q1 = refl
+
+pub folded_funded : (n : ℕ) → wpredict optimized (suc (suc n)) ≡ reduced 3
+folded_funded n =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in rw (h1, h2) refl
+
+pub changed_q0 : wpredict original_changed 0 ≡ exited 254 empty []
+changed_q0 = refl
+
+pub changed_q1 : wpredict original_changed 1 ≡ exited 255 empty []
+changed_q1 = refl
+
+pub changed_funded : (n : ℕ) → wpredict original_changed (suc (suc n)) ≡ full 4
+changed_funded n =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in rw (h1, h2) refl
+
+pub changed_folded_q0 : wpredict optimized_changed 0 ≡ exited 254 empty []
+changed_folded_q0 = refl
+
+pub changed_folded_q1 : wpredict optimized_changed 1 ≡ exited 255 empty []
+changed_folded_q1 = refl
+
+pub changed_folded_funded : (n : ℕ) → wpredict optimized_changed (suc (suc n)) ≡ reduced 4
+changed_folded_funded n =
+    let h1 : ltb (suc (suc n)) 1 ≡ false = grind_qf
+    in let h2 : ltb (suc (suc n)) 2 ≡ false = grind_qf
+    in rw (h1, h2) refl
+
+-- Zero stack bytes written on any logical refusal.
+pub zero_writes : (b : Bases) (i : ℕ) → physical b empty i ≡ b.prior i
+zero_writes b i = refl
+
+-- Exact observation and logical refusal site + ledger cursor projection.
+pub data Site : Type 0 where
+  at_frame at_cell funded_ok : Site
+
+abbrev pub outcome : Path → Option Outcome
+outcome (exited n _ _) =
+    cond (eqb n 254 || eqb n 255) (some (aborted stack_overflow))
+      (some (returned (mir_byte (pos n))))
+outcome _ = none
+
+abbrev pub site : Path → Option (Site × ℕ)
+site (exited n _ _) =
+    cond (eqb n 254) (some (at_frame, 0))
+    (cond (eqb n 255) (some (at_cell, 1)) (some (funded_ok, 0)))
+site _ = none
+
+abbrev pub mir_site : ℕ → Site × ℕ
+mir_site zero = (at_frame, 0)
+mir_site (suc zero) = (at_cell, 1)
+mir_site (suc (suc _)) = (funded_ok, 0)
+
+pub site_cursor : (ctx : Context) (v q a : ℕ) →
+    (mir_site q).1 ≡ cursor (report ctx v q a)
+site_cursor ctx v zero a = refl
+site_cursor ctx v (suc zero) a = refl
+site_cursor ctx v (suc (suc _)) a = refl
+
+pub baseline_step : (q gap : ℕ) → 128 ≤ gap →
+    (outcome (select gap (wpredict original q)) ≡ some (expected 3 q)) ×
+    (site (select gap (wpredict original q)) ≡ some (mir_site q))
+baseline_step zero gap _ = (refl, refl)
+baseline_step (suc zero) gap _ = (refl, refl)
+baseline_step (suc (suc n)) gap ok =
+    let p : select gap (wpredict original (suc (suc n))) ≡ select gap (full 3) =
+        ap (select gap) (baseline_funded n)
+    in let g : leb 128 gap ≡ true = grind_qf ok
+    in (rw (p, g) refl, rw (p, g) refl)
+
+pub folded_step : (q gap : ℕ) →
+    (outcome (select gap (wpredict optimized q)) ≡ some (expected 3 q)) ×
+    (site (select gap (wpredict optimized q)) ≡ some (mir_site q))
+folded_step zero gap = (refl, refl)
+folded_step (suc zero) gap = (refl, refl)
+folded_step (suc (suc n)) gap =
+    let p : select gap (wpredict optimized (suc (suc n))) ≡ reduced 3 =
+        ap (select gap) (folded_funded n)
+    in (rw p refl, rw p refl)
+
+pub changed_step : (q gap : ℕ) → 128 ≤ gap →
+    (outcome (select gap (wpredict original_changed q)) ≡ some (expected 4 q)) ×
+    (site (select gap (wpredict original_changed q)) ≡ some (mir_site q))
+changed_step zero gap _ = (refl, refl)
+changed_step (suc zero) gap _ = (refl, refl)
+changed_step (suc (suc n)) gap ok =
+    let p : select gap (wpredict original_changed (suc (suc n))) ≡ select gap (full 4) =
+        ap (select gap) (changed_funded n)
+    in let g : leb 128 gap ≡ true = grind_qf ok
+    in (rw (p, g) refl, rw (p, g) refl)
+
+pub changed_folded_step : (q gap : ℕ) →
+    (outcome (select gap (wpredict optimized_changed q)) ≡ some (expected 4 q)) ×
+    (site (select gap (wpredict optimized_changed q)) ≡ some (mir_site q))
+changed_folded_step zero gap = (refl, refl)
+changed_folded_step (suc zero) gap = (refl, refl)
+changed_folded_step (suc (suc n)) gap =
+    let p : select gap (wpredict optimized_changed (suc (suc n))) ≡ reduced 4 =
+        ap (select gap) (changed_folded_funded n)
+    in (rw p refl, rw p refl)
+
+-- For EVERY logical quota Q (0, 1, or >= 2) and backed gap >= 128,
+-- both wrapped baseline and wrapped folded images agree with MIR on
+-- outcome, empty public events, logical failure site, and ledger cursor.
+pub wrapped_agrees : (ctx : Context) (q gap : ℕ) → 128 ≤ gap →
+    (o : Outcome) (xs : List Event) (p : Steps (program ctx 3) (first ctx) (halted o xs)) →
+    Metered q p →
+    (xs ≡ []) ×
+    (outcome (select gap (wpredict original q)) ≡ some o) ×
+    (outcome (select gap (wpredict optimized q)) ≡ some o) ×
+    (site (select gap (wpredict original q)) ≡ some (mir_site q)) ×
+    (site (select gap (wpredict optimized q)) ≡ some (mir_site q)) ×
+    ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 3 q a) × ((mir_site q).1 ≡ cursor (audit p [])))
+wrapped_agrees ctx q gap ok o xs p paid =
+    let h = agreement ctx q _ o xs p refl paid
+    in let b = baseline_step q gap ok
+    in let f = folded_step q gap
+    in (h.0,
+        b.0 ∙ ap some (sym h.1),
+        f.0 ∙ ap some (sym h.1),
+        b.1,
+        f.1,
+        (h.2.0, h.2.1, h.2.2, site_cursor ctx 3 q h.2.0 ∙ ap cursor (sym h.2.2)))
+
+pub wrapped_agrees_changed : (ctx : Context) (q gap : ℕ) → 128 ≤ gap →
+    (o : Outcome) (xs : List Event) (p : Steps (program ctx 4) (first ctx) (halted o xs)) →
+    Metered q p →
+    (xs ≡ []) ×
+    (outcome (select gap (wpredict original_changed q)) ≡ some o) ×
+    (outcome (select gap (wpredict optimized_changed q)) ≡ some o) ×
+    (site (select gap (wpredict original_changed q)) ≡ some (mir_site q)) ×
+    (site (select gap (wpredict optimized_changed q)) ≡ some (mir_site q)) ×
+    ((a : ℕ) × Legal ctx.mem a × (audit p [] ≡ report ctx 4 q a) × ((mir_site q).1 ≡ cursor (audit p [])))
+wrapped_agrees_changed ctx q gap ok o xs p paid =
+    let h = only ctx 4 q (control_cert ctx q) _ o xs p refl paid
+    in let b = changed_step q gap ok
+    in let f = changed_folded_step q gap
+    in (h.0,
+        b.0 ∙ ap some (sym h.1),
+        f.0 ∙ ap some (sym h.1),
+        b.1,
+        f.1,
+        (h.2.0, h.2.1, h.2.2, site_cursor ctx 4 q h.2.0 ∙ ap cursor (sym h.2.2)))

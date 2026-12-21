@@ -14,6 +14,7 @@ let
   probeFiles = lib.fileset.unions [
     ../lab/determinism/native-byte/probe
     ../lab/determinism/native-byte/src/Image.antt
+    ../lab/determinism/native-byte/src/Wrapper.antt
   ];
   captureTools = with pkgs; [ bash coreutils gnutar gnugrep gnused luajit bootstrap.rattle ];
   probeTools = with pkgs; [ bash coreutils diffutils gnugrep gnused binutils-unwrapped ];

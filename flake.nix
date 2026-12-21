@@ -18,7 +18,12 @@
       units = import ./nix/units.nix { inherit pkgs lua profiler bootstrap experiments; };
       nativeByte = import ./nix/native-byte.nix { inherit pkgs bootstrap restriction; };
       boundaries = import ./nix/boundaries.nix { inherit pkgs sources units restriction nativeByte; };
-      arm64 = import ./nix/arm64.nix { inherit pkgs; antt = bootstrap.antt; runsFiles = units.files.runs; };
+      arm64 = import ./nix/arm64.nix {
+        inherit pkgs;
+        antt = bootstrap.antt;
+        runsFiles = units.files.runs;
+        nativeByteFiles = units.files.native-byte;
+      };
       locks = import ./nix/locks.nix { inherit pkgs sources; };
       restriction = import ./nix/restriction.nix { inherit pkgs sources bootstrap; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];

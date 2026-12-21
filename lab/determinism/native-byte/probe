@@ -13,19 +13,49 @@ expected() {
   esac
 }
 proof="$PWD/lab/determinism/native-byte/src/Image.antt"
+wrapper_proof="$PWD/lab/determinism/native-byte/src/Wrapper.antt"
 images=$(realpath "$1")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 
 matches() {
-  local path=$1 name=$2 at=$3 len=$4 line="$2 = [ " sep='' byte
+  local path=$1 name=$2 at=$3 len=$4 target=${5:-$proof} line="$2 = [ " sep='' byte
   for byte in $(od -An -v -tu1 -j "$at" -N "$len" "$path"); do
     line+="$sep$byte"
     sep=', '
   done
-  grep -Fxq "$line ]" "$proof"
+  grep -Fxq "$line ]" "$target"
 }
+# Assemble the 33-byte logical precheck and verify it matches Wrapper.antt
+# byte-for-byte, with an offline single-byte corruption negative control.
+cat >precheck.s <<'ASM'
+.text
+precheck:
+    cmp $1, %rdi
+    jb refuse_frame
+    cmp $2, %rdi
+    jb refuse_cell
+    jmp entry
+refuse_frame:
+    mov $254, %edi
+    jmp leave_refuse
+refuse_cell:
+    mov $255, %edi
+leave_refuse:
+    mov $231, %eax
+    syscall
+entry:
+ASM
+as --64 precheck.s -o precheck.o
+objcopy -O binary -j .text precheck.o precheck.bin
+test "$(wc -c <precheck.bin)" -eq 33
+matches precheck.bin precheck 0 33 "$wrapper_proof"
+{ printf '\0'; tail -c +2 precheck.bin; } >wrong-precheck
+if cmp -s precheck.bin wrong-precheck || matches wrong-precheck precheck 0 33 "$wrapper_proof"; then
+  echo "Failed precheck negative check" >&2
+  exit 1
+fi
 # Read the mapped bytes independently of the section table. Corrupt a
 # single instruction byte in a separate file. Never run that copy.
 span() {
@@ -153,6 +183,123 @@ ASM
         { ./probe || status=$?; } 2>diagnostic
         echo "$mode $n shift=$delta gap=$h inspect=$inspect expected=$expected got=$status"
         [[ "$status" == "$expected" ]] || { cat diagnostic >&2; exit 1; }
+      done
+    done
+  done
+
+  # Wrapped probes: place the exact 33-byte precheck immediately before caller.
+  # Q=0 exits 254 (frame refusal, 0 writes); Q=1 exits 255 (cell refusal, 0 writes);
+  # Q>=2 enters the unchanged linked caller.
+  cat >wrapped.s <<'ASM'
+.text
+.incbin "section",0,body
+.org caller - 33
+precheck:
+.if inspect
+.incbin "precheck.bin",0,26
+    jmp verify_refuse
+.else
+.incbin "precheck.bin",0,33
+.endif
+.org caller
+entry:
+.if inspect
+.incbin "section",caller,5
+    jmp verify_funded
+.else
+.incbin "section",caller,20
+.endif
+.org trap
+.incbin "section",trap,3
+.global _start
+_start:
+    sub $delta,%rsp
+    mov %rsp,%r12
+    lea -gap(%rsp),%r15
+    mov $0x123456,%ebp
+    lea -160(%rsp),%rdi
+    mov $160,%ecx
+    mov $0xa5,%eax
+    rep stosb
+    mov $quota,%rdi
+    jmp precheck
+verify_refuse:
+    cmp %r12,%rsp
+    jne broken
+    cmp $0x123456,%rbp
+    jne broken
+    mov %edi,%ebx
+    movabs $0xa5a5a5a5a5a5a5a5,%rax
+    mov $20,%ecx
+    lea -160(%rsp),%rdi
+    repe scasq
+    jne broken
+    mov %ebx,%edi
+    jmp leave
+verify_funded:
+    cmp $value,%rax
+    jne broken
+    cmp %r12,%rsp
+    jne broken
+    cmp $0x123456,%rbp
+    jne broken
+    lea entry+5(%rip),%rcx
+    cmp %rcx,-8(%rsp)
+    jne broken
+    movabs $0xa5a5a5a5a5a5a5a5,%rax
+    mov %rax,-8(%rsp)
+.if !folded
+    cmpq $0x123456,-16(%rsp)
+    jne broken
+    cmpq $value,-40(%rsp)
+    jne broken
+    lea -120(%rsp),%rdx
+    cmp %rdx,-48(%rsp)
+    jne broken
+    cmp %rdx,-56(%rsp)
+    jne broken
+    cmpb $value,-120(%rsp)
+    jne broken
+    mov %rax,-16(%rsp)
+    mov %rax,-40(%rsp)
+    mov %rax,-48(%rsp)
+    mov %rax,-56(%rsp)
+    mov %al,-120(%rsp)
+.endif
+    mov $20,%ecx
+    lea -160(%rsp),%rdi
+    repe scasq
+    jne broken
+    mov $value,%edi
+    jmp leave
+broken:
+    mov $101,%edi
+leave:
+    mov $60,%eax
+    syscall
+    ud2
+ASM
+  local q
+  for delta in 0 256; do
+    for q in 0 1 2 3; do
+      for h in 0 127 128; do
+        for inspect in 0 1; do
+          if (( q >= 2 && !folded && h < 128 && inspect )); then continue; fi
+          if (( q == 0 )); then expected=254
+          elif (( q == 1 )); then expected=255
+          elif (( !folded && h < 128 )); then expected=133
+          else expected=$n
+          fi
+          as --64 --defsym "body=$size" --defsym "caller=$call" --defsym "trap=$trap" \
+            --defsym "gap=$h" --defsym "delta=$delta" --defsym "folded=$folded" \
+            --defsym "value=$n" --defsym "quota=$q" --defsym "inspect=$inspect" \
+            wrapped.s -o wrapped.o
+          ld -m elf_x86_64 -z noexecstack wrapped.o -o wrapped
+          status=0
+          { ./wrapped || status=$?; } 2>diagnostic
+          echo "wrapped $mode $n shift=$delta q=$q gap=$h inspect=$inspect expected=$expected got=$status"
+          [[ "$status" == "$expected" ]] || { cat diagnostic >&2; exit 1; }
+        done
       done
     done
   done

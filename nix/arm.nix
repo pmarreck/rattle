@@ -96,6 +96,10 @@ in {
   checks = {
     inherit (units.checks) proofs domain runs storage native-byte;
     simd = import ./arm-simd.nix { inherit pkgs; };
-    arm64 = import ./arm64.nix { inherit pkgs antt; runsFiles = units.files.runs; };
+    arm64 = import ./arm64.nix {
+      inherit pkgs antt;
+      runsFiles = units.files.runs;
+      nativeByteFiles = units.files.native-byte;
+    };
   };
 }

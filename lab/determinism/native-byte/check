@@ -44,3 +44,7 @@ refuse Bridge '/^pub missing :/s/expected 3 1/expected 3 2/' missing
 refuse Bridge '/^pub missing_folded :/s/expected 3 1/expected 3 2/' missing_folded
 refuse Bridge '/^pub missing_changed :/s/expected 4 1/expected 4 2/' missing_changed
 refuse Bridge '/^bits b (stack d)/s/b.sp - d/b.sp + d/' owners
+refuse Wrapper '/^precheck = /s/72, 131, 255, 2,/72, 131, 255, 1,/' baseline_q1
+refuse Wrapper '/^precheck = /s/191, 254, 0, 0, 0,/191, 255, 0, 0, 0,/' baseline_q0
+refuse Wrapper '/^mir_site (suc zero)/s/(at_cell, 1)/(at_cell, 0)/' site_cursor
+refuse Wrapper '/^    (cond (eqb n 255)/s/(at_cell, 1)/(at_frame, 0)/' baseline_step

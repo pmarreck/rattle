@@ -167,13 +167,17 @@ the handoff pause and full acceptance suite waits.
 | Integration, value-4 bridge, offset/semantic controls, `capture` and Nix isolation | Included in 20–65 min | 15:58:35–16:04:16 (**5m41s** active work; 96 declarations, 17 AnTT controls in 26.7 s, 5 isolated Nix derivations including fresh `capture` and 80 sandboxed probes in 2m45.5 s; `./dev native-byte` 45.3 s and `./dev native-probe` 1m57.9 s at 16:04:46–16:07:29) |
 | **Active total (excl. full suite)** | **20–65 min** | **11m19s** (plus 2m43s launcher checks) |
 | Full amd64 acceptance suite (`./test`) | 30–60 min warm | 16:07:48–16:30:58 (**23m10s**, Verdict workspace `verdict.wz0Wg4IH`, empty axiom allowances, `Storage` 133 decls / 17 controls, `ByteCode` 96 decls / 17 controls, `native-byte-probe`, packed decoded proof + controls, pilot/packed refusals) |
+| Logical precheck wrapper (amd64) + `x18`-free ARM64 live-byte routine & four-way bridge | 25–65 min active (8–20 amd64 wrapper, 10–25 ARM64 + four-way bridge, 4–12 Nix + focused checks, 3–8 docs) | 16:48:18–16:58:50 (**10m32s** active work through focused Nix checks: `ByteCode` 140 decls / 21 controls, 256 amd64 probes, `Leaf` 111 decls / 19 controls, identical 176-byte ARM64 ELF/Mach-O objects, 4 isolated derivations in 4m07.8s); full amd64 `./test` 16:59:24–17:23:49 (**24m24s**, Verdict workspace `verdict.QpR0SNSA`, empty axioms, 0 warnings); native `m4max` macOS baseline at `9a3794b39` passed all 7 checks in **97 s** |
 
-The next unanswered proof boundary is an actual logical precheck with the
-exact early-failure prefix (`Q = 0` at cursor 0, `Q = 1` at cursor 1)
-for both baseline and folded images, while preserving the current
-counterexamples for unchecked binaries. After that, move to a
-caller-visible output buffer, both ARM64 ABIs (ELF/Linux and
-Mach-O/macOS with reserved `x18`), Apple Silicon extensions and SIMD.
-Retain the paper's separate estimates for startup, the loader, a real
-precheck, optimized erasure, ARM and SIMD until there is comparable
-evidence.
+The logical precheck and four-way cross-architecture agreement for one
+live byte (`Q = 0` at cursor 0, `Q = 1` at cursor 1, `Q ≥ 2` funded) are
+now proved across MIR, wrapped amd64 baseline, wrapped amd64 `-O3`
+folded, and `x18`-free ARM64 ELF/Mach-O, while preserving the unchecked
+amd64 counterexamples. Native ARM64 execution of `storage_test.c` still
+awaits a run on ARM64 Linux and Apple Silicon macOS. The next proof
+boundary is a **caller-visible output buffer** (a live store that
+survives `-O3` optimization) across MIR, amd64, and both ARM64 ABIs,
+followed by live-buffer SIMD (16-byte XOR + partial tails + overlap)
+and Apple Silicon feature dispatch. Retain the paper's separate
+estimates for startup, the loader, general ARM64 code generation, and
+SIMD until there is comparable evidence.
