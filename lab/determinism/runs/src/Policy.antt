@@ -1,0 +1,108 @@
+from Execution.Fixture use program, outer_id
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌, ◌<◌
+from Execution.Calls use demand, drive
+from Execution.Fair use ends, unlocked
+from Execution.Invariant use invariant, answer, Good, Valid, advance, begins, guarded, next
+from Execution.Link use entry
+from Execution.Observe use Enough, Room
+from RattleDenotation.Operations use for_frame, reserve
+from RattleDenotation.Platform use Event
+from RattleMachine.Machine use Deadlocked, runs_out, Outcome, Starts, State, Step, Steps, exhausts, first_step, halted,
+    moves, no_steps, returned, running, schedules
+from RattleMachine.Thread use Thread, at_node, reserves
+from RattleLanguage.Syntax use AbortKind
+from RattleMachine.Fairness use Run, IsFair, NeverHalts
+from std.Bool use false
+from Execution.Return use witness
+from RattleMachine.World use World
+from RattleTrees.Node use op, ret
+from native.Bool use leb
+from RattleTrees.Tree use root
+from native.List use get_elem?
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- Derive a byte test for reserve vs exhausts, instead of assuming
+-- every frame succeeds. Other transitions retain their upstream rules.
+abbrev Short : ℕ → Thread → Type 0
+Short limit (at_node (op (inl (reserve for_frame)) _) ks) = limit < demand ks
+Short _ _ = Unit
+
+abbrev pub Charged : ℕ → {a b : State} → Step program a b → Type 0
+Charged limit (schedules _ _ _ _ _ _ (moves (reserves for_frame _ ks))) = demand ks ≤ limit
+Charged limit (schedules _ _ _ _ _ _ (exhausts t _)) = Short limit t
+Charged _ _ = Unit
+
+pub selected : (n : ℕ) (ts : List Thread) (w : World) (i : ℕ) (t : Thread)
+    → get_elem? ts i ≡ some t → Valid n (running ts w) → Good n t
+selected n ts w zero t found g = subst (Good n)
+    (some-injective g.0 t (sym (ap (λ xs. get_elem? xs 0) g.1) ∙ found)) g.3
+selected n ts w (suc _) _ found g = grind_qf (g.1, found)
+
+pub fits : (n : ℕ) (t : Thread) → Good n t → (limit : ℕ) → 320 ≤ limit →
+    (kind : AbortKind) → runs_out t ≡ some kind →
+    Short limit t → ⊥
+fits zero (at_node _ _) g _ _ _ _ _ = none-ne-some _ g
+fits (suc n) (at_node (op (inl (reserve for_frame)) k) ks) g limit bound _ _ low =
+    grind_qf (guarded (leb (demand ks) 320) (drive n (root (k tt)) ks) g).0
+fits (suc n) (at_node (op (inr _) _) _) _ _ _ _ h _ = none-ne-some _ h
+fits (suc n) (at_node (ret _) _) _ _ _ _ h _ = none-ne-some _ h
+fits (suc n) (at_node _ _) g _ _ _ _ _ = none-ne-some _ g
+
+pub sound : (limit : ℕ) {a b : State} (step : Step program a b) (n : ℕ)
+    → 320 ≤ limit → Valid n a → Charged limit step → Room step
+sound limit (schedules ts w i t found _ (exhausts _ reason)) n bound g ok =
+    absurd (fits n t (selected n ts w i t found g) limit bound _ reason ok)
+sound _ _ _ _ _ _ = tt
+
+abbrev pub Metered : ℕ → {a b : State} → Steps program a b → Type 0
+Metered _ (no_steps _) = Unit
+Metered limit (first_step step rest) = Charged limit step × Metered limit rest
+
+pub safe : (limit : ℕ) {a b : State} (path : Steps program a b) (n : ℕ)
+    → 320 ≤ limit → Valid n a → Metered limit path → Enough path
+safe _ (no_steps _) _ _ _ _ = tt
+safe l (first_step s rest) n bound g h =
+    (sound l s n bound g h.0,
+     safe l rest (next s n) bound (advance s n (sound l s n bound g h.0) g) h.1)
+
+pub result : (limit : ℕ) (s : State) (o : Outcome) (xs : List Event)
+    (path : Steps program s (halted o xs)) → 320 ≤ limit → (start : Starts program (entry outer_id) s)
+    → Metered limit path → (o ≡ returned answer) × (xs ≡ [])
+result l s o xs path bound start h = (invariant (halted o xs)
+    (s, start, (path, safe l path 13 bound (begins s start) h))).1
+
+pub paid : (limit : ℕ) {a b : State} (step : Step program a b) (n : ℕ)
+    → 320 ≤ limit → Valid n a → Room step → Charged limit step
+paid limit (schedules ts w i t found _ (moves (reserves for_frame k ks))) zero bound g _ =
+    absurd (none-ne-some _ (selected 0 ts w i t found g))
+paid limit (schedules ts w i t found _ (moves (reserves for_frame k ks))) (suc n) bound g _ =
+    grind_qf (guarded (leb (demand ks) 320) (drive n (root (k tt)) ks)
+       (selected (suc n) ts w i t found g)).0
+paid _ (schedules _ _ _ _ _ _ (exhausts _ _)) _ _ _ bad = absurd bad
+paid _ _ _ _ _ _ = tt
+
+pub cover : (limit : ℕ) {a b : State} (path : Steps program a b) (n : ℕ)
+    → 320 ≤ limit → Valid n a → Enough path → Metered limit path
+cover _ (no_steps _) _ _ _ _ = tt
+cover l (first_step s rest) n bound g h =
+    (paid l s n bound g h.0, cover l rest (next s n) bound (advance s n h.0 g) h.1)
+
+pub possible : (l : ℕ) → 320 ≤ l → Metered l witness.2.0
+possible l bound = cover l witness.2.0 13 bound (begins witness.0 witness.1) witness.2.1
+
+mod _ (l : ℕ) (bound : 320 ≤ l) (a : Run program) (start : Starts program (entry outer_id) (a.state 0))
+    (funded : (i : ℕ) → Charged l (a.step i)) where
+  pub progress : (i : ℕ) → (n : ℕ) × Valid n (a.state i)
+  progress zero = (13, begins _ start)
+  progress (suc i) = (next (a.step i) (progress i).0, advance (a.step i) (progress i).0
+      (sound l (a.step i) (progress i).0 bound (progress i).1 (funded i)) (progress i).1)
+
+  pub terminates : IsFair (λ _. false) a → NeverHalts a → ⊥
+  terminates fair never = ends a (start, fair, (λ i. sound l (a.step i) (progress i).0 bound
+      (progress i).1 (funded i)), never, λ i. impossible i)
+    where
+      impossible : (i : ℕ) → Deadlocked (a.state i) → ⊥
+      impossible i dead = unlocked (a.state i) (progress i).0 (progress i).1 dead

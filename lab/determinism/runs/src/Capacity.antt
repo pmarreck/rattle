@@ -1,0 +1,95 @@
+from Execution.Fixture use program, outer_id, twice_id, flip_id
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Execution.Calls use Head, initial
+from Execution.Invariant use answer
+from RattleDenotation.Operations use Invocation, call, for_frame, reserve
+from RattleDenotation.Program use enter
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Caller
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node, trigger-bind
+from RattleTrees.Tree use root
+from native.Bool use leb, eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+pub data Event : Type 0 where
+  push : ℕ → Event
+  pop : Event
+
+abbrev pub Trace : Type 0
+Trace = List Event
+abbrev pub Log : Type 0
+Log = Option (Value × Trace)
+
+abbrev emit : Event → Log → Log
+emit e none = none
+emit e (some (v, es)) = some (v, e ∷ es)
+
+abbrev ident : Invocation → ℕ
+ident (call c _ _) = c.id
+
+-- Derive nesting from the actual MIR continuations. The synthetic
+-- outer continuation returns to the initial machine thread.
+abbrev pub record_calls : ℕ → Head → List Caller → Log
+record_calls zero _ _ = none
+record_calls (suc _) (ret v) [] = some (v, [])
+record_calls (suc n) (ret v) (k ∷ ks) = emit pop (record_calls n (root (k v)) ks)
+record_calls (suc n) (op (inr i) k) ks =
+    emit (push (ident i)) (record_calls n (root (enter program i)) (k ∷ ks))
+record_calls (suc n) (op (inl (reserve for_frame)) k) ks = record_calls n (root (k tt)) ks
+record_calls _ _ _ = none
+
+abbrev pub events : Trace
+events = [ push outer_id, push twice_id, push flip_id, pop, push flip_id, pop, pop, pop ]
+
+pub observed : record_calls 13 initial [] ≡ some (answer, events)
+observed = simp (pure-bind, trigger-bind, root-bind, root-node)
+
+-- The two pushes by CALL and the frame prologue precede the guard.
+-- Count from immediately before the call. Unknown IDs fail closed.
+abbrev pub frame : ℕ → Option ℕ
+frame id =
+    cond (eqb id flip_id) (some (8 + 8 + 96))
+    (cond (eqb id twice_id) (some (8 + 8 + 96))
+    (cond (eqb id outer_id) (some (8 + 8 + 80)) none))
+
+pub data Decision : Type 0 where
+  fits : Decision
+  short : (callee needed : ℕ) → Decision
+  invalid : Decision
+
+abbrev pub check : (limit used : ℕ) → List ℕ → Trace → Decision
+check _ zero [] [] = fits
+check _ _ _ [] = invalid
+check _ _ [] (pop ∷ _) = invalid
+check limit _ (prior ∷ rest) (pop ∷ es) = check limit prior rest es
+check limit used stack (push f ∷ es) = elim (frame f) [
+  | none ↦ invalid
+  | some size ↦ cond (leb (used + size) limit)
+      (check limit (used + size) (used ∷ stack) es) (short f (used + size))
+]
+
+abbrev pub capacity : ℕ → Decision
+capacity limit = elim (record_calls 13 initial []) [
+  | none ↦ invalid
+  | some (_, es) ↦ check limit 0 [] es
+]
+
+pub exact : (limit : ℕ) → capacity limit ≡
+    cond (leb 96 limit)
+      (cond (leb 208 limit) (cond (leb 320 limit) fits (short flip_id 320)) (short twice_id 208))
+      (short outer_id 96)
+exact limit = rw observed grind_qf
+
+pub sufficient : (limit : ℕ) → 320 ≤ limit → capacity limit ≡ fits
+sufficient limit h = rw (exact limit) grind_qf
+
+pub necessary : (limit : ℕ) → capacity limit ≡ fits → 320 ≤ limit
+necessary limit h = grind_qf (exact limit, h)
+
+pub boundary : capacity 319 ≡ short flip_id 320
+boundary = rw (exact 319) refl

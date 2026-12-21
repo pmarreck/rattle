@@ -1,0 +1,179 @@
+from Execution.Fixture use program, outer_id
+from Prim.Native.Nat use suc, zero, ℕ
+from Execution.Calls use demand
+from Execution.Capacity use capacity, exact, fits
+from Execution.Fair use ends, unlocked
+from Execution.Invariant use Valid, answer, empty, begins, advance, next
+from Execution.Link use entry
+from Execution.Observe use Room
+from Execution.Policy use Charged, Metered
+from Execution.Return use witness
+from RattleDenotation.Operations use for_frame, reserve
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use enter
+from RattleLanguage.Syntax use stack_overflow
+from RattleMachine.Fairness use Run, IsFair, NeverHalts
+from RattleMachine.Machine use
+    Deadlocked, Outcome, State, Step, StepBy, Steps, Starts, aborted, returned, halted, running,
+    schedules, exhausts, halts, moves, cleans_up, pauses, wakes_up, first_step, no_steps, is_asleep
+from RattleMachine.Thread use Thread, at_node, new_thread, calls, reserves, returns
+from RattleMachine.World use World
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node, trigger-bind
+from RattleTrees.Tree use root
+from native.Bool use leb
+from native.List use get_elem?
+from std.Bool use Bool, false, true, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some, none, Option, none-ne-some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Predict the first missing frame or the final return. Prove the
+-- prediction against the machine, including paths that end early.
+abbrev pub expected : ℕ → Outcome
+expected l = cond (leb 320 l) (returned answer) (aborted stack_overflow)
+
+abbrev pub predict : ℕ → ℕ → Thread → Option Outcome
+predict _ zero _ = none
+predict _ (suc _) (at_node (ret v) []) = some (returned v)
+predict l (suc n) (at_node (ret v) (k ∷ ks)) = predict l n (at_node (root (k v)) ks)
+predict l (suc n) (at_node (op (inr i) k) ks) =
+    predict l n (at_node (root (enter program i)) (k ∷ ks))
+predict l (suc n) (at_node (op (inl (reserve for_frame)) k) ks) =
+    cond (leb (demand ks) l) (predict l n (at_node (root (k tt)) ks)) (some (aborted stack_overflow))
+predict _ _ _ = none
+
+pub cutoff : (l : ℕ) → predict l 13 (new_thread (entry outer_id)) ≡ some (expected l)
+cutoff l = simp (pure-bind, trigger-bind, root-bind, root-node) grind_qf
+
+abbrev Path : ℕ → Thread → Outcome → Type 0
+Path l t o = (path : Steps program (running [ t ] empty) (halted o [])) × Metered l path
+
+pub realize : (l n : ℕ) (t : Thread) (o : Outcome) → predict l n t ≡ some o → Path l t o
+realize _ zero _ _ h = absurd (none-ne-some _ h)
+realize l (suc n) (at_node (ret v) []) o h =
+    (first_step (schedules _ empty 0 _ refl refl (halts _ o h)) (no_steps _), (tt, tt))
+realize l (suc n) (at_node (ret v) (k ∷ ks)) o h =
+    (first_step (schedules _ empty 0 _ refl refl (moves (returns v k ks))) (realize l n _ o h).0,
+      (tt, (realize l n _ o h).1))
+realize l (suc n) (at_node (op (inr i) k) ks) o h =
+    (first_step (schedules _ empty 0 _ refl refl (moves (calls i k ks))) (realize l n _ o h).0,
+      (tt, (realize l n _ o h).1))
+realize l (suc n) (at_node (op (inl (reserve for_frame)) k) ks) o h =
+    decide (leb (demand ks) l) refl h (realize l n (at_node (root (k tt)) ks) o)
+  where
+    decide : (b : Bool) → leb (demand ks) l ≡ b →
+        cond b (predict l n (at_node (root (k tt)) ks)) (some (aborted stack_overflow)) ≡ some o →
+        (predict l n (at_node (root (k tt)) ks) ≡ some o → Path l (at_node (root (k tt)) ks) o) →
+        Path l (at_node (op (inl (reserve for_frame)) k) ks) o
+    decide true paid h go =
+        (first_step (schedules _ empty 0 _ refl refl (moves (reserves for_frame k ks)))
+          (go h).0, (grind_qf paid, (go h).1))
+    decide false short h _ =
+        subst (Path l (at_node (op (inl (reserve for_frame)) k) ks)) (some-injective _ _ h)
+          (first_step (schedules _ empty 0 (at_node (op (inl (reserve for_frame)) k) ks)
+            refl refl (exhausts _ refl)) (no_steps _), (grind_qf short, tt))
+realize _ (suc _) (at_node _ _) _ h = absurd (none-ne-some _ h)
+
+pub exists : (l : ℕ) → (s : State) × Starts program (entry outer_id) s ×
+    ((p : Steps program s (halted (expected l) [])) × Metered l p)
+exists l = (running [ new_thread (entry outer_id) ] empty, (witness.1.0, refl),
+    realize l 13 _ _ (cutoff l))
+
+abbrev Knows : ℕ → ℕ → State → Type 0
+Knows l n (running ts w) = (t : Thread) × (ts ≡ [ t ]) × (w ≡ empty)
+    × (predict l n t ≡ some (expected l))
+Knows l _ (halted o xs) = (o ≡ expected l) × (xs ≡ [])
+
+pub turn : (l n : ℕ) (ts : List Thread) (w : World) {t : Thread} {after : State}
+    (found : get_elem? ts 0 ≡ some t) (awake : is_asleep w 0 ≡ false)
+    (step : StepBy program ts w 0 t after)
+    → Charged l (schedules ts w 0 t found awake step)
+    → ts ≡ [ t ] → w ≡ empty → predict l (suc n) t ≡ some (expected l) → Knows l n after
+turn l n ts w f a (moves (calls i k ks)) _ one clean h = (_, rw one refl, clean, h)
+turn l n ts w f a (moves (returns v k ks)) _ one clean h = (_, rw one refl, clean, h)
+turn l n ts w f a (moves (reserves for_frame k ks)) paid one clean h =
+    (at_node (root (k tt)) ks, rw one refl, clean, rw ok at h)
+  where
+    ok : leb (demand ks) l ≡ true
+    ok = grind_qf paid
+turn l n ts w f a (moves _) _ _ _ h = absurd (none-ne-some _ h)
+turn l n ts w f a (halts (at_node (ret v) []) o e) _ _ clean h =
+    (some-injective _ _ (sym e ∙ h), rw clean refl)
+turn l n ts w f a (halts (at_node (ret _) (_ ∷ _)) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+turn l n ts w f a (halts (at_node (op (inr _) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+turn l n ts w f a (halts (at_node (op (inl (reserve for_frame)) _) _) _ e) _ _ _ _ = absurd (none-ne-some _ e)
+turn l n ts w f a (halts (at_node _ _) _ _) _ _ _ h = absurd (none-ne-some _ h)
+turn l n ts w f a (exhausts (at_node (op (inl (reserve for_frame)) k) ks) e) short _ clean h =
+    (sym (ap aborted (some-injective _ _ e)) ∙ some-injective _ _ (rw ok at h), rw clean refl)
+  where
+    ok : leb (demand ks) l ≡ false
+    ok = grind_qf short
+turn l n ts w f a (exhausts (at_node (op (inr _) _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+turn l n ts w f a (exhausts (at_node (ret _) _) e) _ _ _ _ = absurd (none-ne-some _ e)
+turn l n ts w f a (exhausts (at_node _ _) _) _ _ _ h = absurd (none-ne-some _ h)
+turn l n ts w f a (cleans_up v id o e) _ _ clean _ = grind_qf (clean, e)
+turn l n ts w f a _ _ _ _ h = absurd (none-ne-some _ h)
+
+pub preserve : (l n : ℕ) {a b : State} (s : Step program a b)
+    → Charged l s → Knows l n a → Knows l (next s n) b
+preserve _ _ (pauses _) _ g = g
+preserve _ _ (wakes_up _ _ _ h) _ g = grind_qf (g.2, h)
+preserve _ _ (schedules _ _ (suc _) _ f _ _) _ g = grind_qf (g.1, f)
+preserve l zero (schedules _ _ zero _ _ _ _) _ g = absurd (none-ne-some _ g.3)
+preserve l (suc n) (schedules ts w zero t f a s) paid g =
+    turn l n ts w f a s paid (g.1 ∙ ap (λ u. [ u ]) actual) g.2
+      (subst (λ u. predict l (suc n) u ≡ some (expected l)) actual g.3)
+  where
+    actual : g.0 ≡ t
+    actual = some-injective _ _ (sym (ap (λ xs. get_elem? xs 0) g.1) ∙ f)
+
+pub walk : (l n : ℕ) {a b : State} (p : Steps program a b)
+    → Metered l p → Knows l n a → (m : ℕ) × Knows l m b
+walk l n (no_steps _) _ g = (n, g)
+walk l n (first_step s p) h g = walk l (next s n) p h.1 (preserve l n s h.0 g)
+
+pub prefix : (l : ℕ) (s b : State) (p : Steps program s b) → Starts program (entry outer_id) s
+    → Metered l p → (m : ℕ) × Knows l m b
+prefix l s b p start h = walk l 13 p h begin
+  where
+    begin : Knows l 13 s
+    begin = subst (Knows l 13) (some-injective (running [ new_thread (entry outer_id) ] empty) s start.1)
+        (new_thread (entry outer_id), refl, refl, cutoff l)
+
+-- An exhaustion step halts. Therefore every still-running prefix enjoys
+-- the old invariant even when the next frame will be refused.
+pub active : {a b : State} (s : Step program a b) (ts : List Thread) (w : World)
+    → b ≡ running ts w → Room s
+active (schedules _ _ _ _ _ _ (exhausts _ _)) _ _ bad = grind_qf bad
+active _ _ _ _ = tt
+
+pub finite : (a : Run program) → Starts program (entry outer_id) (a.state 0)
+    → IsFair (λ _. false) a → NeverHalts a → ⊥
+finite a start fair never = ends a (start, fair, funded, never,
+    λ i. unlocked (a.state i) (progress i).0 (progress i).1)
+  where
+    funded : (i : ℕ) → Room (a.step i)
+    funded i = active (a.step i) (never (suc i)).0 (never (suc i)).1 (never (suc i)).2
+    progress : (i : ℕ) → (n : ℕ) × Valid n (a.state i)
+    progress zero = (13, begins _ start)
+    progress (suc i) = (next (a.step i) (progress i).0, advance (a.step i) (progress i).0
+        (funded i) (progress i).1)
+
+pub live : (l : ℕ) (s b : State) (p : Steps program s b) → Starts program (entry outer_id) s
+    → Metered l p → Deadlocked b → ⊥
+live _ _ (halted _ _) _ _ _ bad = bad
+live l s (running ts w) p start h bad = grind_qf (g.1, g.2, bad 0 g.0)
+  where
+    g : Knows l (prefix l s (running ts w) p start h).0 (running ts w)
+    g = (prefix l s (running ts w) p start h).1
+
+pub outcome : (l : ℕ) (s : State) (o : Outcome) (xs : List Event)
+    (p : Steps program s (halted o xs)) → Starts program (entry outer_id) s
+    → Metered l p → (o ≡ expected l) × (xs ≡ [])
+outcome l s o xs p start h = (prefix l s _ p start h).1
+
+pub agrees : (l : ℕ) → (capacity l ≡ fits → expected l ≡ returned answer)
+    × (expected l ≡ returned answer → capacity l ≡ fits)
+agrees l = rw (exact l) (λ h. grind_qf h, λ h. grind_qf h)

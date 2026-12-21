@@ -1,0 +1,93 @@
+from Prim.Native.Nat use ℕ
+from Deterministic.Admission use FunctionOK
+from Deterministic.Closure use Admitted, Child, Graph, Units, matches, unique
+from Deterministic.Entry use flip
+from Deterministic.Witness use byte
+from Execution.Link use Linked
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleLanguage.Syntax use
+    Function, Ty, call, constant, copy, function, non_null, raw_pointer, return, skip, u32, unit, usize, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from native.Bool use eqb
+from std.Bool use true, false, Bool, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, ◌≡◌
+
+-- Projection of the reachable functions decoded from shared.rt. The
+-- fixture test pins the full serialized file before baseline codegen.
+-- MIR SHA256 d1fc1e3d963ce8640ec653bfe4919a4a54e348c9c40218a5262e6bed932fd6a6
+abbrev pub outer_id : ℕ
+outer_id = 12930405624297993497
+abbrev pub twice_id : ℕ
+twice_id = 12737980428323728824
+abbrev pub flip_id : ℕ
+flip_id = 2336932497912388111
+
+abbrev unused : List Ty
+unused = [ non_null, non_null, usize, Ty.int u32, unit, raw_pointer, non_null, non_null ]
+
+abbrev pub leaf : Function
+leaf = record flip { variables = byte ∷ unused }
+
+abbrev pub twice : Function
+twice = record flip {
+  variables = byte ∷ byte ∷ unused;
+  body = call 2 (function flip_id []) [ copy 0 ] ⨾ call 1 (function flip_id []) [ copy 2 ]
+    ⨾ return (copy 1) ⨾ skip;
+}
+
+abbrev pub start : Function
+start = record leaf {
+  parameters = [];
+  body = call 0 (function twice_id []) [ constant byte 42 ] ⨾ return (copy 0) ⨾ skip;
+}
+
+abbrev pub app : CrateCode
+app = record {
+  types = []; impls = []; statics = []; thread_locals = [];
+  functions = [ (flip_id, leaf), (twice_id, twice), (outer_id, start) ];
+}
+
+abbrev pub units : Units
+units = [ app.functions ]
+
+abbrev pub program : Program
+program = link x86_64 (record { max_type_depth = 128 }) (λ _. none) [ app ]
+
+abbrev pub graph : Graph
+graph = record {
+  marked = λ i. eqb i flip_id || eqb i twice_id || eqb i outer_id;
+  rank = λ i. i;
+}
+
+-- Only this fixture happens to have IDs in call-rank order.
+pub cases : (P : ℕ → Type 0) → P flip_id → P twice_id → P outer_id →
+    (i : ℕ) → graph.marked i ≡ true → P i
+cases P a b c i h = split (eqb i flip_id) (eqb i twice_id) refl refl
+  where
+    split : (x y : Bool) → eqb i flip_id ≡ x → eqb i twice_id ≡ y → P i
+    split true _ p _ = subst P (grind_qf p) a
+    split false true _ q = subst P (grind_qf q) b
+    split false false p q = subst P (grind_qf (h, p, q)) c
+
+unfoldable pub admitted : Admitted units outer_id
+admitted = record {
+  graph = graph; main = start; start = refl; found = refl; inputs = refl; output = refl;
+  closed = cases (λ i. (f : Function) × (matches i units ≡ [ f ]) × FunctionOK (Child graph i) f)
+    (leaf, refl, (refl, (refl, tt), refl,
+     (((byte, refl, refl), (refl, refl, refl, (byte, refl, refl), refl)), ((byte, refl, refl), tt))))
+    (twice, refl, (refl, (refl, tt), refl,
+     (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)),
+      (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)), ((byte, refl, refl), tt)))))
+    (start, refl, (refl, tt, refl,
+     (((byte, refl, refl), (refl, omega), (refl, tt)), ((byte, refl, refl), tt))));
+}
+
+pub linked : Linked units outer_id admitted program
+unfolding admitted
+linked i marked = cases (λ j. (f : Function) → matches j units ≡ [ f ] → program.functions j ≡ some f)
+    (λ f h. ap some (unique units flip_id leaf f refl h))
+    (λ f h. ap some (unique units twice_id twice f refl h))
+    (λ f h. ap some (unique units outer_id start f refl h)) i marked

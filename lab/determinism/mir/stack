@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Only used on the compiler's own shared.rt fixture. Compare every byte
+# before reusing any code in the local stack probe.
+set -euo pipefail
+export LC_ALL=C
+binary=$(realpath "$1")
+proof=$PWD/lab/determinism/runs/src/Image.antt
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+readelf -Ws "$binary" >symbols
+readelf -Wl "$binary" >segments
+objcopy -O binary -j .text "$binary" section
+# Pin this PIE layout. The executable segment and .text start at flip.
+grep -Eq '^ +LOAD +0x017000 +0x0000000000017000 .* R E ' segments
+objdump -h "$binary" >headers
+grep -Eq '^ +[0-9]+ +\.text +[[:xdigit:]]+ +0000000000017000 +[[:xdigit:]]+ +00017000 ' headers
+matches() {
+  local path=$1 name=$2 off=$3 size=$4 byte sep='' line
+  line="$name = [ "
+  for byte in $(od -An -v -tu1 -j "$off" -N "$size" "$path"); do
+    line+="$sep$byte"
+    sep=', '
+  done
+  grep -Fxq "$line ]" "$proof"
+}
+symbol() {
+  local sym=$1 name=$2 off=$3 size=$4 addr
+  printf -v addr '%016x' "$((0x17000 + off))"
+  grep -Eq " +$addr +$size FUNC +GLOBAL +DEFAULT +[0-9]+ $sym$" symbols
+  matches section "$name" "$off" "$size"
+  # Confirm that the section really contains the load segment bytes.
+  cmp -n "$size" -i "$off:$((0x17000 + off))" section "$binary"
+}
+symbol app::flip flip 0 63
+symbol app::twice twice 64 83
+symbol app::main main 160 58
+symbol _overflow trap 768 3
+
+# Change the second rel32 call target and shrink only the main reservation.
+mutate() {
+  local at=$1 byte=$2 name=$3 off=$4 size=$5
+  { head -c "$at" section; printf '%b' "$byte"; tail -c "+$((at + 2))" section; } >bad
+  if matches bad "$name" "$off" "$size"; then exit 1; fi
+}
+mutate 121 '\x84' twice 64 83
+mutate 173 '\xc0' main 160 58
+
+# Preserve all relative addresses, omitting unrelated startup and padding.
+# The process stack backs the experiment even for deliberately short
+# logical budgets. A one-time check can reject them before CALL stores.
+cat >probe.s <<'ASM'
+.text
+fixture:
+.incbin "section", 0, 63
+.org 64
+.incbin "section", 64, 83
+.org 160
+main:
+.incbin "section", 160, 58
+.org 768
+.incbin "section", 768, 3
+
+.global _start
+_start:
+    mov %rsp, %r12
+    mov %rsp, %r15
+    sub $budget, %r15
+    mov $12345, %ebp
+    movq $12345, -328(%rsp)
+.if preflight
+    mov %r12, %rax
+    sub %r15, %rax
+    cmp $320, %rax
+    jb reject
+.endif
+    call main
+    mov %rax, %rdi
+    cmp %r12, %rsp
+    jne broken
+    cmp $12345, %rbp
+    jne broken
+    cmpq $12345, -328(%rsp)
+    jne broken
+    jmp exit
+reject:
+    mov $100, %edi
+    jmp exit
+broken:
+    mov $101, %edi
+exit:
+    mov $60, %eax
+    syscall
+    ud2
+ASM
+ulimit -c 0
+test_budget() {
+  local budget=$1 preflight=$2 expected=$3 status=0
+  as --64 --defsym "budget=$budget" --defsym "preflight=$preflight" -o probe.o probe.s
+  ld -m elf_x86_64 -z noexecstack -o probe probe.o
+  { ./probe || status=$?; } 2>diagnostic
+  [[ $status == "$expected" ]] || {
+    cat diagnostic >&2
+    echo "budget=$budget preflight=$preflight expected=$expected observed=$status" >&2
+    exit 1
+  }
+}
+for budget in 0 95 96 207 208 319; do
+  test_budget "$budget" 0 133  # INT3 in the compiler's overflow handler
+  test_budget "$budget" 1 100
+done
+for budget in 320 321 1024; do
+  test_budget "$budget" 0 42
+  test_budget "$budget" 1 42
+done
+echo 'All three linked functions and overflow handler match. Peak reservation 320 bytes. Both mutations detected. 18 native probes passed.'

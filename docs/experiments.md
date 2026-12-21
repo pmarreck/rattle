@@ -29,11 +29,11 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
-| `./dev runs` | [Read and assignment proofs, two possible endings and five controls](plan_context/domain/results.md#one-program-two-endings) |
+| `./dev runs` | [Whole-program agreement, stack accounting and 14 controls](plan_context/runs/results.md) |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
-| `./dev mir` | Typed restriction, emitted programs and refusal controls |
+| `./dev mir` | Typed restriction, emitted programs, stack probes and refusal controls |
 | `./dev trial --only glyph` | Quick pilot proof trial, optional prefix |
 | `./dev pilot` | Incremental Bazel build and execution |
 | `./dev simd` | [Packed XOR](plan_context/simd/results.md) Rattle contracts and executable |
@@ -87,6 +87,7 @@ Use `./dev mir` to test an edit to the rule or the fixtures, or
 This tool uses the reference compiler. The release snapshot remains intact.
 The standalone `answer.rt` case also checks the linked main, stack guard,
 trap and exit sequence, then rejects a changed conditional branch.
+The [nested-call case](plan_context/runs/results.md#what-the-executable-adds) checks all three linked application functions and runs 18 controlled stack probes.
 
 ## Bootstrapping
 

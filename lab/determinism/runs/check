@@ -34,3 +34,18 @@ refuse Observe '/^Room (schedules/s/= ⊥/= Unit/' no_room
 refuse Observe '/^Room _ = /s/= Unit/= ⊥/' constrained
 # A binary operator must use its right operand.
 refuse Rule '/^    (λ a. bind (read c s y)/s/read c s y/read c s x/' law
+
+# Exercise both branches, unwind the wrong depth, lose the second
+# continuation, then falsify the frame and the linked second call.
+refuse Control '/^  body = assign/s/u8) 7/u8) 8/' all
+refuse Control '/^    → run_statement.*block.*pure (exiting depth/s/exiting depth/exiting (suc depth)/' bubble
+refuse Calls '/^drive (suc n) (ret v)/s/root (k v)/root (k (byte (pos 43)))/' example
+refuse Capacity '/^    (cond (eqb id twice_id)/s/+ 96/+ 80/' exact
+refuse Image '/^twice = /s/232, 131, 255/232, 132, 255/' nested
+# Charging one byte too much or admitting spurious exhaustion must fail.
+refuse Calls '/^demand (_ ∷ rest) = /s/96 +/97 +/' example
+refuse Policy '/^Short limit /s/limit < demand ks/limit ≤ demand ks/' fits
+# Accepting a single byte too little must disagree with the machine.
+refuse Cutoff '/^expected l = /s/leb 320/leb 319/' cutoff
+# Both inputs are well typed. Reading slot 0 again must break the answer.
+refuse Fixture '/^  body = call 2 /s/copy 2/copy 0/' example

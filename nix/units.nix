@@ -23,6 +23,9 @@ let
     runs = {
       paths = components.domain.paths ++ [ "lab/determinism/runs"
         "rattle/third_party/minirust/logic/semantics/memory"
+        "rattle/logic/guarantees/antt-project.json" "rattle/logic/guarantees/src/Crates.antt"
+        "rattle/logic/guarantees/src/Lib.antt"
+        "rattle/logic/guarantees/typecheck/antt-project.json"
         "rattle/logic/semantics/machine" "rattle/logic/semantics/memory" ];
       tools = [ bootstrap.antt ];
       run = "bash lab/determinism/runs/check";

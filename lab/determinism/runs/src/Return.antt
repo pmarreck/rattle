@@ -1,0 +1,49 @@
+from Execution.Fixture use program, outer_id
+from Prim.Native.Nat use suc, zero, ℕ
+from Execution.Calls use example
+from Execution.Invariant use Good, answer, empty, guarded
+from Execution.Link use entry
+from Execution.Observe use Enough, Reaches
+from RattleDenotation.Operations use for_frame, reserve
+from RattleMachine.Machine use State, Steps, first_step, halted, halts, moves, no_steps,
+    returned, running, schedules
+from RattleMachine.Statics use Placement
+from RattleMachine.Thread use Thread, at_node, calls, new_thread, reserves, returns
+from RattleTrees.Node use op, ret
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some-injective
+from std.Path use refl, subst, sym
+
+abbrev pub finish : State
+finish = halted (returned answer) []
+
+abbrev Path : Thread → Type 0
+Path t = (steps : Steps program (running [ t ] empty) finish) × Enough steps
+
+pub complete : (n : ℕ) (t : Thread) → Good n t → Path t
+complete zero (at_node _ _) g = absurd (none-ne-some _ g)
+complete (suc n) (at_node (ret v) []) g =
+    subst (λ x. Path (at_node (ret x) [])) (sym (some-injective v answer g))
+      (first_step (schedules _ empty 0 (at_node (ret answer) []) refl refl
+        (halts _ (returned answer) refl)) (no_steps _), (tt, tt))
+complete (suc n) (at_node (ret v) (k ∷ ks)) g =
+    (first_step (schedules _ empty 0 _ refl refl (moves (returns v k ks)))
+       (complete n _ g).0, (tt, (complete n _ g).1))
+complete (suc n) (at_node (op (inr i) k) ks) g =
+    (first_step (schedules _ empty 0 _ refl refl (moves (calls i k ks)))
+       (complete n _ g).0, (tt, (complete n _ g).1))
+complete (suc n) (at_node (op (inl (reserve for_frame)) k) ks) g =
+    (first_step (schedules _ empty 0 _ refl refl (moves (reserves for_frame k ks)))
+       (complete n _ (guarded _ _ g).1).0, (tt, (complete n _ (guarded _ _ g).1).1))
+complete (suc n) (at_node _ _) g = absurd (none-ne-some _ g)
+
+abbrev placement : Placement program.declarations.target
+placement = record {
+  of_static = λ _. 0; of_nans = λ _. 0;
+  of_function = λ _ _. (0, omega); of_table = λ _ _. (0, omega);
+}
+
+pub witness : Reaches program (entry outer_id) finish
+witness = (running [ new_thread (entry outer_id) ] empty, (placement, refl),
+    complete 13 (new_thread (entry outer_id)) example)

@@ -1,0 +1,67 @@
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from Deterministic.Entry use amd64, flip
+from Deterministic.Scalar use byte
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use
+    Flow, and_then, exiting, normally, returning, run_body, run_function, run_statement
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Tables use late_method
+from RattleIntegers.Integer use pos, eqb_ℤ
+from RattleLanguage.Syntax use
+    Body, Function, Operand, Statement, Ty, assign, binary, block, constant, copy, eq, return, skip, u8, ◌⨾◌
+from RattleLanguage.Value use Value, bool
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+pub sequence : (c : Context) (types : List Ty) (s : Locals) (first : Statement)
+    (rest : Body) (flow : Flow) → late_method first ≡ none
+    → run_statement c types first s ≡ pure flow
+    → run_body c types (first ⨾ rest) s ≡ and_then (run_body c types rest) flow
+sequence c types s first rest flow ordinary step = rw (ordinary, step, pure-bind) refl
+
+pub branch : (c : Context) (types : List Ty) (s : Locals) (test : Operand)
+    (left right : Body) (b : Bool) → read c s test ≡ some (bool b)
+    → run_statement c types (Statement.cond test left right) s
+      ≡ cond b (run_body c types left s) (run_body c types right s)
+branch c types s test left right b value = rw (value, pure-bind) refl
+
+pub leave : (c : Context) (types : List Ty) (s t : Locals) (body : Body)
+    → run_body c types body s ≡ pure (exiting 0 t)
+    → run_statement c types (block body) s ≡ pure (normally t)
+leave c types s t body inner = rw (inner, pure-bind) refl
+
+pub bubble : (c : Context) (types : List Ty) (s t : Locals) (body : Body) (depth : ℕ)
+    → run_body c types body s ≡ pure (exiting (suc depth) t)
+    → run_statement c types (block body) s ≡ pure (exiting depth t)
+bubble c types s t body depth inner = rw (inner, pure-bind) refl
+
+pub early : (c : Context) (types : List Ty) (s : Locals) (x : Operand) (v : Value) (tail : Body)
+    → read c s x ≡ some v → run_body c types (return x ⨾ tail) s ≡ pure (returning v)
+early c types s x v tail input = rw (input, pure-bind) refl
+
+-- A semantic version of select in branch.rt. The condition is read back
+-- from the boolean slot written by the comparison.
+abbrev pub select : Function
+select = record flip {
+  variables = [ Ty.bool ];
+  body = assign 1 (binary eq (Ty.int u8) (copy 0) (constant (Ty.int u8) 7))
+    ⨾ Statement.cond (copy 1)
+        (return (constant (Ty.int u8) 13) ⨾ skip)
+        (return (constant (Ty.int u8) 31) ⨾ skip)
+    ⨾ skip;
+}
+
+pub all : (n : ℕ) → n < 256 → run_function amd64 select [ byte (pos n) ]
+    ≡ pure (byte (pos (cond (eqb_ℤ (pos n) (pos 7)) 13 31)))
+all n small = cases (eqb_ℤ (pos n) (pos 7)) refl
+  where
+    input : has_type amd64 (byte (pos n)) (Ty.int u8) ≡ true
+    input = grind_qf
+    cases : (b : Bool) → eqb_ℤ (pos n) (pos 7) ≡ b → run_function amd64 select [ byte (pos n) ]
+        ≡ pure (byte (pos (cond b 13 31)))
+    cases true h = simp (input, h, pure-bind)
+    cases false h = simp (input, h, pure-bind)

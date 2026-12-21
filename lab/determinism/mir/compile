@@ -6,4 +6,11 @@ trap 'rm -rf -- "$work"' EXIT
 cat >"$work/main.rt"
 tar --format=ustar --dereference --hard-dereference -cf - -C "$MIR_CORE" src -C "$work" main.rt |
   "$MIR_FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core >"$work/input.mir"
+# The corpus can require the exact serialized input used to write a proof.
+if (( $# )); then
+  printf "%s  %s\n" "$1" "$work/input.mir" | sha256sum -c --status - || {
+    echo "MIR changed. Recheck the reachable functions against Fixture.antt." >&2
+    exit 1
+  }
+fi
 "$MIR_FILTER" compile --unproved --baseline <"$work/input.mir"

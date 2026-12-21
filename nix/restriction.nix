@@ -4,6 +4,8 @@ let
   base = import ./mir.nix { inherit pkgs sources bootstrap; };
   src = paths: lib.fileset.toSource { root = ../.; fileset = lib.fileset.unions paths; };
   lab = ../lab/determinism/mir;
+  corpus = lib.fileset.unions [ lab ../lab/determinism/runs/src/Image.antt
+    ../lab/determinism/runs/src/Fixture.antt ];
   # Core imports files by relative symlink from vendored libraries.
   vendors = ../rattle/library/third_party;
   core = src ([ ../rattle/library/core/src ] ++ map
@@ -30,7 +32,7 @@ let
     nativeBuildInputs = tools ++ [ pkgs.binutils-unwrapped pkgs.diffutils ];
     MIR_CORE = "${core}/rattle/library/core";
     MIR_FILTER = "${filter}/bin/filter";
-    src = src [ lab ];
+    src = src [ corpus ];
   } ''
     cd "$src"
     bash lab/determinism/mir/check
@@ -47,4 +49,4 @@ let
     unset MIR_CORE MIR_FILTER
     exec bash lab/determinism/mir/check
   '';
-in { inherit base deterministic check launcher filterFiles lab; }
+in { inherit base deterministic check launcher filterFiles lab corpus; }

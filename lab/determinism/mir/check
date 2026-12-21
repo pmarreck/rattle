@@ -9,11 +9,11 @@ if [[ -z ${MIR_FILTER:-} ]]; then
 fi
 export MIR_CORE="${MIR_CORE:-$PWD/rattle/library/core}"
 compile() {
-  bash lab/determinism/mir/compile >"$work/program"
+  bash lab/determinism/mir/compile "$@" >"$work/program"
 }
 allow() {
   local status=0
-  compile <"$1"
+  compile "${@:3}" <"$1"
   test -s "$work/program"
   chmod +x "$work/program"
   "$work/program" || status=$?
@@ -35,7 +35,10 @@ deny "$cases/storage.rt" 'app::main: unsupported statement'
 deny "$cases/generic.rt" 'app::main: generic call'
 allow "$cases/answer.rt" 42
 bash "$cases/frame" "$work/program"
-allow "$cases/shared.rt" 42
+digest=$(sed -n "s/^-- MIR SHA256 //p" lab/determinism/runs/src/Fixture.antt)
+[[ $digest =~ ^[0-9a-f]{64}$ ]]
+allow "$cases/shared.rt" 42 "$digest"
+bash "$cases/stack" "$work/program"
 allow "$cases/branch.rt" 13
 deny "$cases/cycle.rt" 'app::left: recursive call'
 deny "$cases/nested.rt" 'app::spin: loop'

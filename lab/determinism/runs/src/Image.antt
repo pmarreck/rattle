@@ -1,0 +1,63 @@
+from Execution.Fixture use outer_id, twice_id, flip_id
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌
+from Execution.Capacity use frame
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- These literal lists are compared to the linked symbols by mir/stack.
+-- Offsets are relative to app::flip. This is a fixed encoding check.
+abbrev Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub flip : Bytes
+flip = [ 72, 137, 108, 36, 248, 72, 141, 108, 36, 248, 72, 141, 69, 160, 73, 59, 199, 15, 140, 233, 2, 0, 0, 72, 139, 224, 72, 139, 199, 15, 182, 192, 72, 137, 69, 232, 72, 139, 69, 232, 72, 131, 240, 1, 72, 137, 69, 224, 72, 139, 69, 224, 72, 141, 101, 8, 72, 139, 109, 0, 195, 15, 11 ]
+
+abbrev pub twice : Bytes
+twice = [ 72, 137, 108, 36, 248, 72, 141, 108, 36, 248, 72, 141, 69, 160, 73, 59, 199, 15, 140, 169, 2, 0, 0, 72, 139, 224, 72, 139, 199, 15, 182, 192, 72, 137, 69, 232, 72, 139, 125, 232, 232, 147, 255, 255, 255, 15, 182, 192, 72, 137, 69, 216, 72, 139, 125, 216, 232, 131, 255, 255, 255, 15, 182, 192, 72, 137, 69, 224, 72, 139, 69, 224, 72, 141, 101, 8, 72, 139, 109, 0, 195, 15, 11 ]
+
+abbrev pub main : Bytes
+main = [ 72, 137, 108, 36, 248, 72, 141, 108, 36, 248, 72, 141, 69, 176, 73, 59, 199, 15, 140, 73, 2, 0, 0, 72, 139, 224, 191, 42, 0, 0, 0, 232, 124, 255, 255, 255, 15, 182, 192, 72, 137, 69, 232, 72, 139, 69, 232, 72, 141, 101, 8, 72, 139, 109, 0, 195, 15, 11 ]
+
+abbrev pub trap : Bytes
+trap = [ 204, 15, 11 ]
+
+abbrev dword : ℕ → Bytes
+dword n = [ n % 256, n / 256 % 256, n / 65536 % 256, n / 16777216 % 256 ]
+
+-- RBP save, RBP := RSP-8, RAX := RBP-local, compare to R15, JL to
+-- _overflow at 768, then RSP := RAX. The next PC after JL is at +23.
+abbrev guard : ℕ → ℕ → Bytes
+guard start local =
+    [ 72, 137, 108, 36, 248, 72, 141, 108, 36, 248, 72, 141, 69, 256 - local,
+      73, 59, 199, 15, 140 ] ++ dword (768 - (start + 23)) ++ [ 72, 139, 224 ]
+
+abbrev invoke : ℕ → ℕ → Bytes
+invoke pc target = [ 232 ] ++ dword (4294967296 + target - (pc + 5)) ++ [ 15, 182, 192 ]
+
+abbrev leave : Bytes
+leave = [ 72, 141, 101, 8, 72, 139, 109, 0, 195, 15, 11 ]
+
+abbrev arg : Bytes
+arg = [ 72, 139, 199, 15, 182, 192, 72, 137, 69, 232 ]
+
+abbrev spill : ℕ → Bytes
+spill slot = [ 72, 137, 69, 256 - slot, 72, 139, 69, 256 - slot ]
+
+abbrev pub Matches : ℕ → ℕ → ℕ → Bytes → Bytes → Type 0
+Matches id start local bytes body =
+    (local ≤ 128) × (frame id ≡ some (8 + 8 + local)) × (bytes ≡ guard start local ++ body ++ leave)
+
+pub leaf : Matches flip_id 0 96 flip (arg ++ [ 72, 139, 69, 232, 72, 131, 240, 1 ] ++ spill 32)
+leaf = (omega, refl, refl)
+
+pub nested : Matches twice_id 64 96 twice
+    (arg ++ [ 72, 139, 125, 232 ] ++ invoke (64 + 40) 0 ++
+     [ 72, 137, 69, 216, 72, 139, 125, 216 ] ++ invoke (64 + 56) 0 ++ spill 32)
+nested = (omega, refl, refl)
+
+pub outer : Matches outer_id 160 80 main ([ 191 ] ++ dword 42 ++ invoke (160 + 31) 64 ++ spill 24)
+outer = (omega, refl, refl)
+
+pub overflow : trap ≡ [ 204, 15, 11 ]
+overflow = refl

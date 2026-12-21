@@ -119,3 +119,18 @@ computation and a valid destination. The [actual timings](domain/results.md#furt
 replace the remaining domain allowance above. The next comparable local
 rules have estimates in minutes. Keep the larger induction and compiler
 estimates provisional until the first composed call and checker link.
+
+## A deterministic resource policy
+
+For [one nested program](runs/results.md) the upstream machine now has
+a proved outcome for every natural stack budget under a specific policy.
+A reservation must succeed exactly when the live frames fit. Every fair
+execution returns 42 with at least 320 bytes and reports stack overflow
+with less. We also prove that each predicted outcome is reachable.
+
+The [amd64 probes](runs/results.md#what-the-executable-adds) measure the
+guard boundary in code emitted by the experimental compiler. The
+[ARM routine](arm64/stack.md) checks its own 32-byte requirement before
+any write. The caller must justify the budget. A complete compiler proof
+still needs the exact backend input, a certified frame layout, the
+entry contract and a proof that the linked instructions implement it.

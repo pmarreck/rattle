@@ -1,0 +1,45 @@
+from Execution.Fixture use program, outer_id
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌
+from Deterministic.Scalar use byte
+from Execution.Link use entry
+from RattleDenotation.Operations use Call, Op, for_frame, reserve
+from RattleDenotation.Program use enter
+from RattleIntegers.Integer use pos
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Caller, Computation
+from RattleTrees.Node use Node, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node, trigger-bind
+from RattleTrees.Tree use pure, root
+from native.List use length
+from native.Bool use leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Head : Type 0
+Head = Node (Op ⊕ Call) Value Computation
+
+-- At each reserve the caller list already includes the new frame.
+-- This layout is specific to the checked main, twice and flip call tree.
+abbrev pub demand : List Caller → ℕ
+demand [] = 0
+demand (_ ∷ rest) = 96 + 112 * length rest
+
+-- Only follow the three internal transition forms used here. Exhausting
+-- proof fuel or encountering an unmodeled node yields no certificate.
+abbrev pub drive : ℕ → Head → List Caller → Option Value
+drive zero _ _ = none
+drive (suc _) (ret v) [] = some v
+drive (suc n) (ret v) (k ∷ ks) = drive n (root (k v)) ks
+drive (suc n) (op (inr i) k) ks = drive n (root (enter program i)) (k ∷ ks)
+drive (suc n) (op (inl (reserve for_frame)) k) ks =
+    cond (leb (demand ks) 320) (drive n (root (k tt)) ks) none
+drive _ _ _ = none
+
+abbrev pub initial : Head
+initial = op (inr (entry outer_id)) pure
+
+pub example : drive 13 initial [] ≡ some (byte (pos 42))
+example = simp (pure-bind, trigger-bind, root-bind, root-node)

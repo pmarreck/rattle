@@ -1,6 +1,7 @@
 {
   "name": "Execution",
   "mounts": {
+    "RattleGuarantees": "../../../rattle/logic/guarantees",
     "Deterministic": "../domain",
     "RattleDenotation": "../../../rattle/logic/semantics/denotation",
     "RattleIeee": "../../../rattle/logic/semantics/ieee",

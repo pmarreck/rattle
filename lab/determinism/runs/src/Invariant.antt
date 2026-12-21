@@ -1,0 +1,101 @@
+from Execution.Fixture use program, outer_id
+from Prim.Native.Nat use suc, zero, ℕ
+from Deterministic.Scalar use byte
+from Execution.Calls use drive, example
+from Execution.Observe use Room, Enough, Reaches
+from Execution.Link use entry
+from RattleDenotation.Operations use for_frame, reserve
+from RattleIntegers.Integer use pos
+from RattleLanguage.Value use Value
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use
+    Outcome, State, Step, Steps, Starts, StepBy, first_step, no_steps, pauses, wakes_up, cleans_up, ending, exhausts, halted, halts, is_asleep,
+    moves, returned, running, schedules
+from RattleMachine.Thread use Thread, ThreadStep, new_thread, at_node, calls, reserves, returns
+from RattleMachine.World use World
+from RattleTrees.Node use op, ret
+from native.List use get_elem?
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub answer : Value
+answer = byte (pos 42)
+
+abbrev pub empty : World
+empty = record { memory = []; history = empty_history; sleepers = []; trace = [] }
+
+abbrev pub Good : ℕ → Thread → Type 0
+Good n (at_node node stack) = drive n node stack ≡ some answer
+
+abbrev pub Valid : ℕ → State → Type 0
+Valid n (running ts w) = (t : Thread) × (ts ≡ [ t ]) × (w ≡ empty) × Good n t
+Valid _ (halted o events) = (o ≡ returned answer) × (events ≡ [])
+
+pub guarded : (b : Bool) (x : Option Value) → cond b x none ≡ some answer
+    → (b ≡ true) × (x ≡ some answer)
+guarded true x h = (refl, h)
+guarded false x h = absurd (none-ne-some _ h)
+
+pub moved : (n : ℕ) {a b : Thread} → ThreadStep program a b → Good (suc n) a → Good n b
+moved n (calls _ _ _) g = g
+moved n (reserves for_frame _ _) g = (guarded _ _ g).1
+moved n (returns _ _ _) g = g
+moved n _ g = absurd (none-ne-some _ g)
+
+pub finished : (n : ℕ) (t : Thread) (o : Outcome) → Good (suc n) t
+    → ending 0 t ≡ some o → o ≡ returned answer
+finished n (at_node (ret v) []) o g e = sym (some-injective _ _ e) ∙ ap returned (some-injective _ _ g)
+finished n (at_node (ret _) (_ ∷ _)) _ _ e = absurd (none-ne-some _ e)
+finished n (at_node (op (inr _) _) _) _ _ e = absurd (none-ne-some _ e)
+finished n (at_node (op (inl (reserve for_frame)) _) _) _ _ e = absurd (none-ne-some _ e)
+finished n _ _ g _ = absurd (none-ne-some _ g)
+
+pub scheduled : (n : ℕ) (ts : List Thread) (w : World) {t : Thread} {after : State}
+    (found : get_elem? ts 0 ≡ some t) (awake : is_asleep w 0 ≡ false)
+    (step : StepBy program ts w 0 t after)
+    → Room (schedules ts w 0 t found awake step)
+    → ts ≡ [ t ] → w ≡ empty → Good (suc n) t → Valid n after
+scheduled n ts w found awake (moves {after = u} step) _ one clean g =
+    (u, rw one refl, clean, moved n step g)
+scheduled n ts w found awake (halts t o e) _ one clean g =
+    (finished n t o g e, rw clean refl)
+scheduled n ts w found awake (exhausts _ _) room _ _ _ = absurd room
+scheduled n ts w found awake (cleans_up v id o e) _ one clean g =
+    grind_qf (clean, e)
+scheduled n ts w found awake _ _ _ _ g = absurd (none-ne-some _ g)
+
+abbrev pub next : {a b : State} → Step program a b → ℕ → ℕ
+next (schedules _ _ _ _ _ _ _) (suc n) = n
+next _ n = n
+
+pub advance : {a b : State} (step : Step program a b) (n : ℕ)
+    → Room step → Valid n a → Valid (next step n) b
+advance (pauses _) n _ g = g
+advance (wakes_up ts w id h) n _ g = grind_qf (g.2, h)
+advance (schedules ts w (suc id) t found awake step) n room g = grind_qf (g.1, found)
+advance (schedules ts w zero t found awake step) zero room g = absurd (empty_fuel g.0 g.3)
+  where
+    empty_fuel : (u : Thread) → Good 0 u → ⊥
+    empty_fuel (at_node _ _) h = none-ne-some _ h
+advance (schedules ts w zero t found awake step) (suc n) room g =
+    scheduled n ts w found awake step room (g.1 ∙ ap (λ u. [ u ]) actual) g.2
+      (subst (Good (suc n)) actual g.3)
+  where
+    actual : g.0 ≡ t
+    actual = some-injective _ _ (sym (ap (λ xs. get_elem? xs 0) g.1) ∙ found)
+
+pub begins : (s : State) → Starts program (entry outer_id) s → Valid 13 s
+begins s h = subst (Valid 13) (some-injective (running [ new_thread (entry outer_id) ] empty) s h.1)
+    (new_thread (entry outer_id), refl, refl, example)
+
+pub reachable : {a b : State} (path : Steps program a b) (n : ℕ)
+    → Enough path → Valid n a → (m : ℕ) × Valid m b
+reachable (no_steps _) n _ g = (n, g)
+reachable (first_step step path) n ok g =
+    reachable path (next step n) ok.1 (advance step n ok.0 g)
+
+pub invariant : (s : State) → Reaches program (entry outer_id) s → (n : ℕ) × Valid n s
+invariant s h = reachable h.2.0 13 h.2.1 (begins h.0 h.1)

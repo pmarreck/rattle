@@ -51,6 +51,14 @@ model can report a stack overflow before the first instruction of the
 function body. Any stronger promise has to explain why there is enough
 stack space.
 
+For [one complete program with nested calls](docs/plan_context/runs/results.md),
+we proved that 320 bytes of modeled stack space suffice to return 42
+on every fair run under a policy that reserves a frame exactly when
+it fits. With any smaller budget, the same model always
+reports stack overflow. The compiled amd64 routines returned 42 with 320
+bytes and trapped with 319 in a controlled test. The proof covers the
+program in MIR. Connecting it formally to the executable remains open.
+
 The AnTT proof checker runs natively on [ARM64 Linux and macOS](docs/plan_context/arm/results.md).
 The [first SIMD experiments](docs/plan_context/simd/results.md) process 16
 bytes at once on ARM and up to 32 on x86-64. Rattle itself still targets

@@ -1,0 +1,101 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌-◌, ◌^◌
+use Prim.Native.Nat as Nat
+from Deterministic.Admission use allowed, scalar
+from Deterministic.Entry use amd64
+from Deterministic.Scalar use byte
+from Execution.Live use Ready, Writable
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use Locals, read_as, update
+from RattleIntegers.Integer use pos, ℤ, eqb_ℤ, ltb_ℤ, leb_ℤ
+from RattleLanguage.Operators use binary_value, bitwise, unary_value
+from RattleLanguage.Proofs.Value use eqb_IntTy_refl, fits-from_bits, to_bits-lt
+from RattleLanguage.Syntax use
+    BinaryOp, IntTy, Local, Ty, UnaryOp, bit_and, bit_or, bit_xor, constant, u8, copy, eq, ge, gt, le, lt, ne
+from RattleLanguage.Value use Value, bool, fits, from_bits, int, to_bits, width
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, not, false, false≢true, true
+from std.List use List, []
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev pub Initialized : Context → List Ty → Locals → Local → Ty → Type 0
+Initialized c types s i ty = (get_elem? types i ≡ some ty) × (scalar ty ≡ true)
+    × ((v : Value) × (s i ≡ some v) × (has_type c v ty ≡ true))
+
+pub copy_ready : (c : Context) (types : List Ty) (s : Locals) (i : Local) (ty : Ty)
+    → Initialized c types s i ty → Ready c types s (copy i) ty
+copy_ready c types s i ty h =
+    ((ty, h.0, h.1), h.1, (h.2.0, rw (h.2.1, h.2.2) refl))
+
+pub written : (c : Context) (types : List Ty) (s : Locals) (i : Local) (v : Value)
+    → (ok : Writable c types i v) → Initialized c types (update s i v) i ok.0
+written c types s i v ok = (ok.1, ok.2, (v, rw self refl, ok.3))
+  where
+    self : eqb i i ≡ true
+    self = grind_qf
+
+pub kept : (c : Context) (types : List Ty) (s : Locals) (i j : Local) (ty : Ty) (v : Value)
+    → j ≢ i → Initialized c types s j ty → Initialized c types (update s i v) j ty
+kept c types s i j ty v diff h = (h.0, h.1, (h.2.0, rw other h.2.1, h.2.2))
+  where
+    other : eqb j i ≡ false
+    other = grind_qf
+
+abbrev pub IntegerResult : IntTy → Value → Type 0
+IntegerResult ty (int t n) = (t ≡ ty) × (fits ty n ≡ true)
+IntegerResult _ _ = ⊥
+
+abbrev pub Result : BinaryOp → IntTy → Value → Type 0
+Result bit_and ty v = IntegerResult ty v
+Result bit_or ty v = IntegerResult ty v
+Result bit_xor ty v = IntegerResult ty v
+Result _ _ (bool _) = Unit
+Result _ _ _ = ⊥
+
+pub complement : (t : IntTy) (a : ℤ)
+    → (v : Value) × (unary_value UnaryOp.not (int t a) ≡ some v) × IntegerResult t v
+complement t a = (int t (from_bits t (2 ^ width t - 1 - to_bits t a)), refl,
+    (refl, fits-from_bits t _ (omega (two-pow-pos (width t)))))
+
+pub total : (op : BinaryOp) (t : IntTy) (a b : ℤ) → allowed op ≡ true →
+    (v : Value) × (binary_value op (int t a) (int t b) ≡ some v) × Result op t v
+total bit_and t a b _ = (int t (bitwise Nat.bit_and t a b), rw (eqb_IntTy_refl t) refl,
+    (refl, fits-from_bits t _ (omega (bit_and-le_left (to_bits t a) (to_bits t b), to_bits-lt t a))))
+total bit_or t a b _ = (int t (bitwise Nat.bit_or t a b), rw (eqb_IntTy_refl t) refl,
+    (refl, fits-from_bits t _ (bit_or-lt-two-pow _ _ _ (to_bits-lt t a) (to_bits-lt t b))))
+total bit_xor t a b _ = (int t (bitwise Nat.bit_xor t a b), rw (eqb_IntTy_refl t) refl,
+    (refl, fits-from_bits t _ (bit_xor-lt-two-pow _ _ _ (to_bits-lt t a) (to_bits-lt t b))))
+total eq t a b _ = (bool (eqb_ℤ a b), rw (eqb_IntTy_refl t) refl, tt)
+total ne t a b _ = (bool (not (eqb_ℤ a b)), rw (eqb_IntTy_refl t) refl, tt)
+total lt t a b _ = (bool (ltb_ℤ a b), rw (eqb_IntTy_refl t) refl, tt)
+total le t a b _ = (bool (leb_ℤ a b), rw (eqb_IntTy_refl t) refl, tt)
+total gt t a b _ = (bool (ltb_ℤ b a), rw (eqb_IntTy_refl t) refl, tt)
+total ge t a b _ = (bool (leb_ℤ b a), rw (eqb_IntTy_refl t) refl, tt)
+total _ _ _ _ h = absurd (false≢true h)
+
+pub bool_not : (a : Bool) → unary_value UnaryOp.not (bool a) ≡ some (bool (not a))
+bool_not a = refl
+
+pub boolean : (op : BinaryOp) (a b : Bool) → allowed op ≡ true →
+    (v : Bool) × (binary_value op (bool a) (bool b) ≡ some (bool v))
+boolean bit_and a b _ = (_, refl)
+boolean bit_or a b _ = (_, refl)
+boolean bit_xor a b _ = (_, refl)
+boolean eq a b _ = (_, refl)
+boolean ne a b _ = (_, refl)
+boolean lt a b _ = (_, refl)
+boolean le a b _ = (_, refl)
+boolean gt a b _ = (_, refl)
+boolean ge a b _ = (_, refl)
+boolean _ _ _ h = absurd (false≢true h)
+
+pub literal : (s : Locals) (n : ℕ) → n < 256
+    → read_as amd64 s (Ty.int u8) (constant (Ty.int u8) n) ≡ some (byte (pos n))
+literal s n bound = grind_qf
+
+pub constant_ready : (s : Locals) (n : ℕ) → n < 256
+    → Ready amd64 [] s (constant (Ty.int u8) n) (Ty.int u8)
+constant_ready s n bound = (refl, refl, (byte (pos n), literal s n bound))

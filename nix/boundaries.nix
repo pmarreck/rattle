@@ -10,7 +10,7 @@ let
     lean = sources.leanFiles;
     pilot = sources.pilotFiles;
     filter = restriction.filterFiles;
-    corpus = restriction.lab;
+    corpus = restriction.corpus;
   };
   select = path: lib.attrNames (lib.filterAttrs (_: files:
     lib.fileset.toList (lib.fileset.intersection files (../. + "/${path}")) != []
@@ -24,6 +24,11 @@ let
     "lab/determinism/domain/src/Entry.antt" = [ "domain" "runs" ];
     "lab/determinism/domain/src/Packed.antt" = [ "domain" "runs" ];
     "lab/determinism/runs/src/Budget.antt" = [ "runs" ];
+    "lab/determinism/runs/src/Image.antt" = [ "corpus" "runs" ];
+    "lab/determinism/runs/src/Fixture.antt" = [ "corpus" "runs" ];
+    "rattle/logic/guarantees/src/Crates.antt" = compiler ++ [ "runs" ];
+    "lab/determinism/runs/src/Policy.antt" = [ "runs" ];
+    "lab/determinism/mir/stack" = [ "corpus" ];
     "rattle/logic/semantics/machine/src/Machine.antt" = compiler ++ [ "runs" ];
     "rattle/third_party/minirust/logic/semantics/memory/src/Memory.antt" = compiler ++ [ "runs" ];
     "rattle/logic/semantics/denotation/src/Vectors.antt" = [ "domain" "early" "late" "runs" ];

@@ -1,6 +1,7 @@
 # PLAN
 
 Provisional agent work hours. See the [proof target and timing protocol](../soundness.md).
+The [first whole program](results.md) has an exact stack bound under a metered policy. The estimates below still cover generalizing to arbitrary admitted programs.
 
 ## From statements to runs
 - Choose induction measures for nested syntax (4 h) and acyclic call depth (4 h). (ETC: 8, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a2937a8c437e809a093cdea220b25a)
