@@ -1,10 +1,7 @@
 # PLAN
 
 The fork maintainer owns these experiments in priority order. See [intent](INTENT.md) and the [qualification record for e08e7b451](docs/results.md).
-
-## Agent timing
-
-- [x] How long would one agent take? Answer: Allow 20–45 minutes for another simple exact-contract proof, 12–36 hours for a small MIR restriction, 120–600 hours for its soundness proof, 4–16 hours for native ARM AnTT and 40–144 hours for initial ARM scalar code. Elapsed ranges include checks. Only the simple proof has a comparable measurement. (context: docs/plan_context/estimates.md, impact: 5, exposure: 5, upfront: 1, carrying: 1, id: 01a28f90ada0733ab25c6ef328e85eb7, done: 2026-12-19T13:29:53.421792986-05:00)
+For native determinism work, start with the [research handoff](docs/plan_context/native/RESUME.md).
 
 ## Rebuild isolation
 
@@ -25,6 +22,8 @@ The fork maintainer owns these experiments in priority order. See [intent](INTEN
 - Require [end-to-end evidence](docs/plan_context/soundness.md#extending-the-guarantee) for every supported deterministic compilation path. Keep unproved paths closed. Estimate coverage after the first verified executable. (impact: 10, exposure: 10, upfront: 10, carrying: 6, id: 01a2937c103571f1b34e467f48493d3e)
 - [x] Prove [the nested scalar program](docs/plan_context/runs/results.md) under a metered stack policy and check the linked amd64 and [ARM64 routines](docs/plan_context/arm64/stack.md) at the boundary. (ETC: 6, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a295b184f772f88996cd16d8f2ba2c, done: 2026-12-20T19:15:09.418203290-05:00)
 - [x] Connect the [serialized MIR proof](docs/plan_context/transport/results.md) to decoded amd64 and [ARM64](docs/plan_context/arm64/bridge.md) routines for every paired stack budget. (ETC: 6, impact: 10, exposure: 5, upfront: 6, carrying: 3, id: 01a297456e49773595cbd191cc52e07f, done: 2026-12-21T01:24:10.583989092-05:00)
+- [x] Research [deterministic native execution](docs/plan_context/native/RESUME.md) and test whether a fresh reader can reconstruct the next Rattle proof from the compressed paper. Allow 10–20 min for research, 10–25 min to write, 5–15 min for review and corrections. (ETC: 1, impact: 10, exposure: 5, upfront: 4, carrying: 2, id: 01a29922cfdf757ba0815eb09b962c1d, done: 2026-12-21T10:56:22.468485913-05:00)
+- Test the [live-byte proof](docs/plan_context/native/IMPLEMENTATION.md) in isolation once its MIR charge sites are known. Keep the ordinary filter refusal, vary actual placements and require the same live byte, exact failure prefix and independent changed-store controls. (impact: 10, exposure: 5, upfront: 5, carrying: 2, id: 01a29937a269704ebe984e6049e61170)
 
 ## ARM compatibility
 
