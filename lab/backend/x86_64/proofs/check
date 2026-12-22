@@ -67,3 +67,26 @@ refuse CrossArch '/^  pub exit_codes_equal :/s/a64\.final\.regs x0/a64.final.reg
 refuse CrossArch '/^    ((eval_admitted adm c_x64 (x64_cost units)).peak + 16/s/+ 16/+ 32/' cross_arch_bounds
 refuse Examples '/^pub shared_runs_unguarded :/{n;s/≡ 42/≡ 43/;}' shared_runs_unguarded
 refuse Examples '/^pub shared_underfunded_111 :/{n;s/exec_trap/exec_fault/;}' shared_underfunded_111
+
+# Storage, fuel-bounded loops, hardware fault checks, and retired-instruction Cost
+refuse MemMachine '/^mapped base len (xm_load_byte pr _) st =/s/base + len/base/' x64_expr_ok
+refuse MemMachine '/^mapped base len (xm_store_byte _ pr) st =/s/base + len/base/' x64_fill_loop_ok
+refuse MemMachine '/^mapped base len (xm_store_byte _ pr) st =/s/leb base/true \&\& leb base/; s/ltb (st\.regs pr) (base + len)/true/' x64_oob_store_faults
+refuse MemMachine '/^run_x64m_while _ _ zero _ =/s/exec_fault/exec_trap/' x64_too_little_fuel
+refuse MemMachine '/^step_x64m (xm_load_byte pr dr) st =/{n;s/% 256/% 128/;}' x64_expr_ok
+refuse MemMachine '/^step_x64m (xm_store_byte sr pr) st =/{n;n;s/write_byte st\.mem (st\.regs pr) (st\.regs sr)/st.mem/;}' x64_fill_loop_ok
+refuse MemMachine '/^lower_binop mb_lt  =/s/cc_b/cc_a/' lower_binop_sound
+refuse MemMachine '/^x64_binop_insts mb_lt =/s/= 3/= 2/' lower_binop_sound
+refuse MemMachine '/^x64_expr_insts (me_load_byte idx) =/s/+ 3/+ 2/' x64_expr_ok
+refuse MemMachine '/^x64_stmt_insts len (ms_for limit body) =/{n;s/11 +/10 +/;}' x64_stmt_ok
+refuse MemMachine '/^x64_cost_map len s =/{n;s/inst_per_step = 11/inst_per_step = 10/;}' x64_cost_scaled
+refuse MemLoop '/^    base + len < 2 \^ 64 → len < fuel →/s/len < fuel → //' x64_mem_loop_sound
+refuse MemLoop '/^    (x64_after 4096 16 17 fill_and_xor_stmt (λ s\. s\.frame (loc 0)) ≡ 32)/s/32/33/' x64_fill_xor_exact
+refuse MemLoop '/^    ((x64_static_cost 16 fill_and_xor_stmt)\.peak_mem ≡ 32)/s/32/40/' x64_fill_xor_exact
+refuse MemLoop '/^    exec_x64_mem_stmt 4096 16 17 (ms_store_byte (me_const 16) (me_const 9)) x64_init_4096 ≡ exec_fault/s/16) (me_const 9)/15) (me_const 9)/' x64_oob_store_faults
+refuse MemLoop '/^    exec_x64_mem_stmt 4096 16 16 fill_and_xor_stmt x64_init_4096 ≡ exec_fault/s/16 16/16 17/' x64_too_little_fuel
+
+# Cross-architecture storage & bounded-loop equivalence (x86-64 4 KiB vs M4 Max 16 KiB)
+refuse CrossArchMem '/^  pub same_locals_out :/s/frame (a64_loc i)/frame (a64_loc i) + 1/' cross_arch_mem_loop_equivalent
+refuse CrossArchMem '/^    (xout\.mem (4096 + 15) ≡ 52)/s/52/53/' fill_and_xor_x64_vs_m4_exact
+refuse CrossArchMem '/^    (xout\.mem_bytes ≡ 48)/s/48/49/' fill_and_xor_x64_vs_m4_exact

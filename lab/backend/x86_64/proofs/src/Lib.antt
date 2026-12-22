@@ -4,5 +4,9 @@ pub mod Machine
 pub mod Ops
 pub mod EvalExpr
 pub mod Lower
+pub mod MemMachine
+pub mod MemExprs
+pub mod MemLoop
 pub mod CrossArch
+pub mod CrossArchMem
 pub mod Examples

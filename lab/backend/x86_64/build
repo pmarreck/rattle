@@ -7,6 +7,9 @@ base=$MIR_BASE
 mkdir -p "$target/src"
 ln -s "$PWD/rattle/compiler/cli/verified/src/streams.rt" \
   "$PWD/lab/backend/x86_64/main.rt" \
+  "$PWD/lab/backend/x86_64/types.rt" \
+  "$PWD/lab/backend/x86_64/bounds.rt" \
+  "$PWD/lab/backend/x86_64/cost.rt" \
   "$PWD/lab/backend/x86_64/dag.rt" \
   "$PWD/lab/backend/x86_64/inst.rt" \
   "$PWD/lab/backend/x86_64/emit.rt" \

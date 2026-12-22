@@ -35,12 +35,16 @@
           (pkgs.lib.fileset.difference ./lab (pkgs.lib.fileset.unions [
             ./lab/determinism/mir ./lab/determinism/native-byte/capture
             ./lab/determinism/native-byte/probe ./lab/backend/arm64/build
-            ./lab/backend/arm64/check ./lab/backend/arm64/dag.rt
-            ./lab/backend/arm64/inst.rt ./lab/backend/arm64/emit.rt
-            ./lab/backend/arm64/main.rt ./lab/backend/arm64/run-native
-            ./lab/backend/arm64/fixtures
+            ./lab/backend/arm64/check ./lab/backend/arm64/types.rt
+            ./lab/backend/arm64/bounds.rt ./lab/backend/arm64/cost.rt
+            ./lab/backend/arm64/dag.rt ./lab/backend/arm64/inst.rt
+            ./lab/backend/arm64/mem.rt ./lab/backend/arm64/emit.rt
+            ./lab/backend/arm64/main.rt ./lab/backend/arm64/count.c
+            ./lab/backend/arm64/run-native ./lab/backend/arm64/fixtures
             ./lab/backend/x86_64/build ./lab/backend/x86_64/check
-            ./lab/backend/x86_64/dag.rt ./lab/backend/x86_64/inst.rt ./lab/backend/x86_64/emit.rt
+            ./lab/backend/x86_64/types.rt ./lab/backend/x86_64/cost.rt
+            ./lab/backend/x86_64/bounds.rt ./lab/backend/x86_64/dag.rt
+            ./lab/backend/x86_64/inst.rt ./lab/backend/x86_64/emit.rt
             ./lab/backend/x86_64/main.rt
             ./lab/simd/arm ./lab/arm64
           ]))

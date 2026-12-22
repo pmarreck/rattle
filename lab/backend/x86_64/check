@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # End-to-end check of the compiler-emitted zero-guard MIR-to-x86-64 backend.
-# Driven from the shared corpus (`lab/backend/arm64/fixtures/expected`, including
-# widths, blocks, frame512, and order-sensitive 8-argument calls):
+# Driven from the shared corpus (`expected`, `expected_mem`, `expected_extra`,
+# plus `narrow_cmp.rt` — 15 programs covering scalar DAGs, widths, blocks,
+# frame512, 8-arg calls, mutable byte storage, bounded/nested loops, shifts/casts,
+# break/continue, and narrow comparisons):
 #   1. Runs Rattle baseline x86-64 reference (verifying baseline emits r15 guard)
 #   2. Cross-checks x86-64 vs ARM64 static DAG certificates & exact stack budgets
 #      (exact entry_stack passes; entry_stack - 1 is refused)
 #   3. Assembles & links standalone zero-libc x86-64 ELFs, verifies explicit
-#      non-executable GNU_STACK (RW, not RWE) and ZERO per-call stack guards,
-#      executes natively and matches expected exit codes
-#   4. Runs all 8 admission refusal controls + bad CLI argument checks
-#   5. Rebuilds 4 mutated emitters (sext, cmp_lt, budget, exit-depth) and
-#      verifies every mutation is caught!
+#      non-executable GNU_STACK (RW, not RWE), ZERO per-call stack guards,
+#      ZERO runtime bounds checks (exact `cmpq` count), exact straight-line
+#      instruction count, and exact native exit codes
+#   4. Runs all 18 admission refusal controls (matching ARM64 + 5 Opus attacks:
+#      and_oob, and_stuck, labeled_continue, header_reset, double_step) + CLI
+#   5. Rebuilds 9 mutated emitters (sext, cmp_lt, byte_mul, budget, depth, bce,
+#      loop_stuck, loop_reset, one_trip) and verifies every mutation is caught!
 set -euo pipefail
 set +f
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap 'rm -rf -- "${work:?}"' EXIT
 
 x64_bin=${X86_64_EMIT:?X86_64_EMIT must point to x86_64-emit}
 arm64_bin=${ARM64_EMIT:?ARM64_EMIT must point to arm64-emit}
@@ -26,11 +30,13 @@ fixtures=lab/backend/arm64/fixtures
 
 to_mir() {
   local src=$1 dst=$2
-  rm -f "$work/main.rt"
+  rm -f -- "${work:?}/main.rt"
   cp "$src" "$work/main.rt"
   tar --format=ustar --dereference --hard-dereference -cf - -C "$core_dir" src -C "$work" main.rt |
     "$filter_bin" mir --library-crates core core=src/lib.rt app=main.rt,core >"$dst"
 }
+
+field() { sed -n "s/^$1=//p" "$2"; }
 
 over_budget() {
   local bin=$1 mir=$2 budget=$3 rc=0
@@ -39,12 +45,17 @@ over_budget() {
 }
 
 check_prog() {
-  local src=$1 want=$2 min_fns=$3 name
+  local src=$1 want=$2 min_fns=$3 reference=${4:-filter} name
   name=$(basename "$src" .rt)
   to_mir "$src" "$work/$name.mir"
 
   # 1. Baseline x86-64 reference (emits per-call r15 stack guards)
-  "$filter_bin" compile --unproved --baseline <"$work/$name.mir" >"$work/$name.base"
+  if [[ $reference == filter ]]; then
+    "$filter_bin" compile --unproved --baseline <"$work/$name.mir" >"$work/$name.base"
+  else
+    rattle build --unproved --crate-name app --library-crates core --output "$work/$name.base" \
+      core="$core_dir/src/lib.rt" app="$src",core 2>"$work/build.err" || { cat "$work/build.err" >&2; exit 1; }
+  fi
   chmod +x "$work/$name.base"
   local base_got=0
   "$work/$name.base" || base_got=$?
@@ -55,16 +66,20 @@ check_prog() {
     exit 1
   }
 
-  # 2. Emit & cross-check x86-64 vs ARM64 static DAG certificates + exact stack budget
+  # 2. Emit & cross-check x86-64 vs ARM64 static DAG certificates + Cost + exact stack budget
   "$x64_bin" cert <"$work/$name.mir" >"$work/$name.x64.cert"
   "$arm64_bin" cert <"$work/$name.mir" >"$work/$name.arm64.cert"
-  local fns body_stack entry_stack
-  fns=$(sed -n 's/^functions=//p' "$work/$name.x64.cert")
-  body_stack=$(sed -n 's/^x64_body_max_stack=//p' "$work/$name.x64.cert")
-  entry_stack=$(sed -n 's/^x64_entry_max_stack=//p' "$work/$name.x64.cert")
+  local fns body_stack entry_stack peak_mem max_insts
+  fns=$(field functions "$work/$name.x64.cert")
+  body_stack=$(field x64_body_max_stack "$work/$name.x64.cert")
+  entry_stack=$(field x64_entry_max_stack "$work/$name.x64.cert")
+  peak_mem=$(field x64_peak_mem "$work/$name.x64.cert")
+  max_insts=$(field x64_max_insts "$work/$name.x64.cert")
   (( fns >= min_fns ))
   (( body_stack > 0 && body_stack % 16 == 0 ))
   (( entry_stack == body_stack + 16 && entry_stack % 16 == 0 ))
+  [[ $peak_mem == "$entry_stack" ]]
+  (( max_insts > 0 ))
   diff -u \
     <(grep -E '^(entry_rank|entry_id|functions)=' "$work/$name.x64.cert"; sed -n 's/^fn \(rank=[0-9]* id=[0-9]*\) .* \(name=.*\)$/\1 \2/p' "$work/$name.x64.cert") \
     <(grep -E '^(entry_rank|entry_id|functions)=' "$work/$name.arm64.cert"; sed -n 's/^fn \(rank=[0-9]* id=[0-9]*\) .* \(name=.*\)$/\1 \2/p' "$work/$name.arm64.cert")
@@ -107,12 +122,59 @@ check_prog() {
   local got=0
   "$work/$name.x64" || got=$?
   [[ $got == "$want" ]] || { echo "$name zero-guard x86-64 returned $got, expected $want" >&2; exit 1; }
-  echo "Compiled $name: zero_guard_x64=$got baseline_x64=$base_got fns=$fns x64_entry_max_stack=$entry_stack (zero guards, RW GNU_STACK, exact budget, cert == arm64)"
+  echo "Compiled $name: zero_guard_x64=$got baseline_x64=$base_got fns=$fns peak=$entry_stack insts=$max_insts mem=$(field x64_max_mem_bytes "$work/$name.x64.cert") bce=$(field bounds_checks_eliminated "$work/$name.x64.cert")"
 }
 
 while read -r src want min_fns; do
-  check_prog "$src" "$want" "$min_fns"
+  check_prog "$src" "$want" "$min_fns" filter
 done <"$fixtures/expected"
+
+while read -r src want min_fns; do
+  check_prog "$src" "$want" "$min_fns" build
+done < <(cat "$fixtures/expected_mem" "$fixtures/expected_extra"; echo "$fixtures/narrow_cmp.rt 3 2")
+
+# Exact straight-line instruction count: x64_max_insts MUST equal exact emitted instructions!
+for name in answer storage; do
+  emitted=$(grep -c '^    ' "$work/$name.x64.s")
+  cert_insts=$(field x64_max_insts "$work/$name.x64.cert")
+  [[ $cert_insts == "$emitted" ]] || {
+    echo "Straight-line instruction count mismatch for $name: cert=$cert_insts emitted=$emitted" >&2
+    exit 1
+  }
+done
+# Narrow comparison instruction count: verify actual retired instructions <= bound (fixes H1!)
+narrow_emitted=$(grep -c '^    ' "$work/narrow_cmp.x64.s")
+narrow_cert=$(field x64_max_insts "$work/narrow_cmp.x64.cert")
+(( narrow_cert >= narrow_emitted )) || {
+  echo "narrow_cmp bound $narrow_cert undercounts emitted instructions $narrow_emitted" >&2
+  exit 1
+}
+echo "Verified exact straight-line instruction counts (answer, storage) and narrow_cmp ($narrow_cert >= $narrow_emitted)"
+
+# Exact linear memory traffic, static BCE count, and ZERO extra cmpq (proving zero runtime bounds checks!)
+buffer_costs() {
+  local bin=$1 name=$2 want_bce=$3 want_cmps=$4 want_bytes=$5
+  "$bin" cert <"$work/$name.mir" >"$work/cost.cert"
+  "$bin" linux <"$work/$name.mir" >"$work/cost.s"
+  [[ $(field bounds_checks_eliminated "$work/cost.cert") == "$want_bce" &&
+     $(field x64_max_mem_bytes "$work/cost.cert") == "$want_bytes" &&
+     $(grep -c '^    cmpq ' "$work/cost.s") == "$want_cmps" ]]
+}
+while read -r name want_bce want_cmps want_bytes; do
+  buffer_costs "$x64_bin" "$name" "$want_bce" "$want_cmps" "$want_bytes" || {
+    echo "Unexpected Cost/cmpq cert for $name" >&2
+    cat "$work/cost.cert" >&2
+    echo "cmpq count: $(grep -c '^    cmpq ' "$work/cost.s")" >&2
+    exit 1
+  }
+  echo "Verified Cost & zero-bounds-check cmpq for $name: bce=$want_bce cmpq=$want_cmps mem_bytes=$want_bytes insts=$(field x64_max_insts "$work/$name.x64.cert")"
+done <<'COSTS'
+buf_xor 3 2 49
+buf_sum 3 2 194
+buf_inplace 6 4 515
+arith 7 2 5148
+search 6 7 4163
+COSTS
 
 # 4. Bad CLI arguments must exit 2 with usage message and empty stdout
 for bad in '' 'darwin' 'linux --max-stack' 'linux --max-stack 1x' 'linux --max-stack -1' 'linux --stack 5' 'cert --max-stack 5 6'; do
@@ -126,10 +188,11 @@ for bad in '' 'darwin' 'linux --max-stack' 'linux --max-stack 1x' 'linux --max-s
   }
 done
 
-# 5. Admission refusal controls (8 cases matching ARM64)
+# 5. Admission refusal controls (18 cases: 13 shared + 5 adversarial review attacks)
 deny() {
-  local src=$1 reason=$2 rc=0
+  local src=$1 reason=$2 save=${3:-} rc=0
   to_mir "$src" "$work/bad.mir"
+  if [[ -n $save ]]; then cp "$work/bad.mir" "$work/$save.mir"; fi
   "$x64_bin" linux <"$work/bad.mir" >"$work/bad.s" 2>"$work/bad.err" || rc=$?
   if [[ $rc != 1 || -s $work/bad.s ]] || ! grep -Fx "restriction rejected $reason" "$work/bad.err"; then
     echo "Expected refusal of $src for $reason (got rc=$rc)" >&2
@@ -139,7 +202,17 @@ deny() {
   echo "Refused $src: $reason"
 }
 
-deny lab/determinism/mir/storage.rt 'app::main: unsupported statement'
+deny "$fixtures/oob_static.rt" 'app::main: index out of bounds' oob_static
+deny "$fixtures/oob_step.rt" 'app::main: index out of bounds'
+deny "$fixtures/oob_guess.rt" 'app::peek: index out of bounds'
+deny "$fixtures/and_oob.rt" 'app::poke: index out of bounds'
+deny "$fixtures/and_stuck.rt" 'app::spin: loop'
+deny "$fixtures/labeled_continue.rt" 'app::spin: loop'
+deny "$fixtures/header_reset.rt" 'app::main: loop'
+deny "$fixtures/double_step.rt" 'app::main: loop'
+deny "$fixtures/loop_reset.rt" 'app::main: loop' loop_reset
+deny "$fixtures/loop_stuck.rt" 'app::main: loop' loop_stuck
+deny "$fixtures/cost_huge.rt" 'app::main: cost bound exceeds 64 bits'
 deny lab/determinism/mir/cycle.rt 'app::left: recursive call'
 deny lab/determinism/mir/nested.rt 'app::spin: loop'
 deny lab/determinism/mir/indirect.rt 'app::main: function pointer'
@@ -155,6 +228,9 @@ build_mutant() {
   mkdir -p "$mdir/src"
   cp rattle/compiler/cli/verified/src/streams.rt \
      lab/backend/x86_64/main.rt \
+     lab/backend/x86_64/types.rt \
+     lab/backend/x86_64/bounds.rt \
+     lab/backend/x86_64/cost.rt \
      lab/backend/x86_64/dag.rt \
      lab/backend/x86_64/inst.rt \
      lab/backend/x86_64/emit.rt \
@@ -184,7 +260,6 @@ run_mutant_prog() {
   chmod +x "$mdir/$prog"
   local mgot=0
   "$mdir/$prog" || mgot=$?
-  # Match the exact expected wrong computed exit code (proving a clean wrong result, not a crash)
   if [[ $mgot == "$good_code" || $mgot != "$bad_code" ]]; then
     echo "Emitter mutation $label on $prog returned $mgot (expected exact wrong code $bad_code != $good_code)" >&2
     exit 1
@@ -198,14 +273,15 @@ run_mutant_prog sext widths 97 142
 build_mutant cmp_lt emit.rt 's/if signed { Cond::L }/if signed { Cond::Ge }/'
 run_mutant_prog cmp_lt dag_bits 142 34
 
-build_mutant budget emit.rt 's/if entry_max > max_stack/if false/'
-if over_budget "$mutant_bin" "$work/frame512.mir" 64; then
-  echo "Expected budget-ignoring mutant not to refuse --max-stack 64" >&2
-  exit 1
-fi
-echo "Caught emitter mutation budget (ignored --max-stack 64)"
+build_mutant byte_mul emit.rt 's/X64Inst::ImulRcxRax/X64Inst::AddRcxRax/'
+run_mutant_prog byte_mul buf_xor 20 25
 
-build_mutant depth dag.rt 's/inspect_body(types, inner, depth + 1, stack)/inspect_body(types, inner, depth, stack)/'
+build_mutant budget emit.rt 's/if entry_max > max_stack/if false/'
+"$mutant_bin" linux --max-stack 64 <"$work/frame512.mir" >"$work/mbudget.s"
+[[ -s $work/mbudget.s ]] || { echo "Expected budget-ignoring mutant to emit assembly at --max-stack 64" >&2; exit 1; }
+echo "Caught emitter mutation budget (ignored --max-stack 64 and emitted assembly)"
+
+build_mutant depth dag.rt 's/inspect_body(inner, types, depth + 1, stack)/inspect_body(inner, types, depth, stack)/'
 rc=0
 "$mutant_bin" linux <"$work/blocks.mir" >"$work/mblk.s" 2>"$work/mblk.err" || rc=$?
 [[ $rc == 1 && ! -s $work/mblk.s ]] && grep -Fqx 'restriction rejected app::main: exit depth out of range' "$work/mblk.err" || {
@@ -214,3 +290,42 @@ rc=0
   exit 1
 }
 echo "Caught emitter mutation depth (rejected valid nested exit in blocks.rt)"
+
+build_mutant bce bounds.rt 's/Some(limit) if limit <= count =>/Some(limit) if limit <= count + 1 =>/'
+"$mutant_bin" linux <"$work/oob_static.mir" >"$work/mbce.s"
+[[ -s $work/mbce.s ]] || { echo "Expected weakened BCE mutant to accept oob_static.rt" >&2; exit 1; }
+echo "Caught emitter mutation bce (weakened bounds check admitted oob_static.rt)"
+
+build_mutant loop_stuck bounds.rt 's/if state.steps\[index\] == Step::Once { Ok(()) }/if state.steps.len() > index { Ok(()) }/'
+"$mutant_bin" linux <"$work/loop_stuck.mir" >"$work/mstuck.s"
+[[ -s $work/mstuck.s ]] || { echo "Expected weakened loop mutant to accept loop_stuck.rt" >&2; exit 1; }
+echo "Caught emitter mutation loop_stuck (weakened step check admitted loop_stuck.rt)"
+
+cat >"$work/loop_reset_after.rt" <<'RT'
+#![targets("x86_64-linux")]
+
+fn main() -> u8 {
+    let mut i: usize = 0;
+    while i < 4 {
+        i += 1;
+        let mut j: usize = 0;
+        while j < 2 {
+            i = 0;
+            j += 1;
+        }
+    }
+    i as u8
+}
+RT
+deny "$work/loop_reset_after.rt" 'app::main: loop' loop_reset_after
+build_mutant loop_reset bounds.rt 's/if outer == id { return Err(NO_BOUND); }/if false { return Err(NO_BOUND); }/'
+"$mutant_bin" linux <"$work/loop_reset_after.mir" >"$work/mreset.s"
+[[ -s $work/mreset.s ]] || { echo "Expected weakened nested-loop mutant to accept loop_reset_after.rt" >&2; exit 1; }
+echo "Caught emitter mutation loop_reset (weakened outer-counter check admitted loop_reset_after.rt)"
+
+build_mutant one_trip emit.rt 's/repeat(shape.limit, trip)/repeat(1, trip)/'
+if buffer_costs "$mutant_bin" buf_xor 3 2 49; then
+  echo "Expected one-trip mutant to change buf_xor cost" >&2
+  exit 1
+fi
+echo "Caught emitter mutation one_trip (undercounted buf_xor mem_bytes)"

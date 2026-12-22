@@ -1,4 +1,4 @@
-// Structured x86-64 machine instruction IR mirroring X64Codegen.Inst 1-for-1.
+// Structured x86-64 machine instruction IR mirroring X64Codegen.{Inst,MemLoop} 1-for-1.
 // Enforces slot-offset and 16-byte stack-alignment invariants before printing.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,6 +129,18 @@ pub enum X64Inst {
     MovAbs(Reg, u64),
     MovLoadRbp(Reg, u64),
     MovStoreRbp(Reg, u64),
+    LeaRbp(Reg, u64),
+    MovLoadByte(Reg, Reg),
+    MovStoreByte(Reg, Reg),
+    AddRcxRax,
+    SubRcxRax,
+    ImulRcxRax,
+    AddImm(Reg, u64),
+    SubImm(Reg, u64),
+    AndImm(Reg, u64),
+    ShlClRax,
+    ShrClRax,
+    SarClRax,
     NotRax,
     AndImm1(Reg),
     XorImm1(Reg),
@@ -146,6 +158,7 @@ pub enum X64Inst {
     PopRbp,
     TestBit0Rax,
     Je(String),
+    Jne(String),
     Jmp(String),
     CallFn(usize),
     Label(String),
@@ -176,29 +189,84 @@ pub fn print_insts(out: &mut String, insts: &[X64Inst]) -> Result<(), String> {
                 }
                 push_line(out, format!("    movq {}, -{off}(%rbp)", src.name64()).as_str());
             }
+            X64Inst::LeaRbp(dst, off) => {
+                if *off < 16 || *off % 16 != 0 || *off > 2147483648 {
+                    return Err(String::from("internal error: invalid stack storage offset"));
+                }
+                push_line(out, format!("    leaq -{off}(%rbp), {}", dst.name64()).as_str());
+            }
+            X64Inst::MovLoadByte(ptr, dst) => {
+                push_line(
+                    out,
+                    format!("    movzbq ({}), {}", ptr.name64(), dst.name64()).as_str(),
+                );
+            }
+            X64Inst::MovStoreByte(src, ptr) => {
+                push_line(
+                    out,
+                    format!("    movb {}, ({})", src.name8(), ptr.name64()).as_str(),
+                );
+            }
+            X64Inst::AddRcxRax => push_line(out, "    addq %rcx, %rax"),
+            X64Inst::SubRcxRax => push_line(out, "    subq %rcx, %rax"),
+            X64Inst::ImulRcxRax => push_line(out, "    imulq %rcx, %rax"),
+            X64Inst::AddImm(dst, imm) => {
+                push_line(out, format!("    addq ${imm}, {}", dst.name64()).as_str());
+            }
+            X64Inst::SubImm(dst, imm) => {
+                push_line(out, format!("    subq ${imm}, {}", dst.name64()).as_str());
+            }
+            X64Inst::AndImm(dst, imm) => {
+                push_line(out, format!("    andq ${imm}, {}", dst.name64()).as_str());
+            }
+            X64Inst::ShlClRax => push_line(out, "    shlq %cl, %rax"),
+            X64Inst::ShrClRax => push_line(out, "    shrq %cl, %rax"),
+            X64Inst::SarClRax => push_line(out, "    sarq %cl, %rax"),
             X64Inst::NotRax => push_line(out, "    notq %rax"),
-            X64Inst::AndImm1(dst) => push_line(out, format!("    andq $1, {}", dst.name64()).as_str()),
-            X64Inst::XorImm1(dst) => push_line(out, format!("    xorq $1, {}", dst.name64()).as_str()),
+            X64Inst::AndImm1(dst) => {
+                push_line(out, format!("    andq $1, {}", dst.name64()).as_str());
+            }
+            X64Inst::XorImm1(dst) => {
+                push_line(out, format!("    xorq $1, {}", dst.name64()).as_str());
+            }
             X64Inst::AndRcxRax => push_line(out, "    andq %rcx, %rax"),
             X64Inst::OrRcxRax => push_line(out, "    orq %rcx, %rax"),
             X64Inst::XorRcxRax => push_line(out, "    xorq %rcx, %rax"),
             X64Inst::Zext(dst, Width::W8) => {
-                push_line(out, format!("    movzbq {}, {}", dst.name8(), dst.name64()).as_str());
+                push_line(
+                    out,
+                    format!("    movzbq {}, {}", dst.name8(), dst.name64()).as_str(),
+                );
             }
             X64Inst::Zext(dst, Width::W16) => {
-                push_line(out, format!("    movzwq {}, {}", dst.name16(), dst.name64()).as_str());
+                push_line(
+                    out,
+                    format!("    movzwq {}, {}", dst.name16(), dst.name64()).as_str(),
+                );
             }
             X64Inst::Zext(dst, Width::W32) => {
-                push_line(out, format!("    movl {}, {}", dst.name32(), dst.name32()).as_str());
+                push_line(
+                    out,
+                    format!("    movl {}, {}", dst.name32(), dst.name32()).as_str(),
+                );
             }
             X64Inst::Sext(dst, Width::W8) => {
-                push_line(out, format!("    movsbq {}, {}", dst.name8(), dst.name64()).as_str());
+                push_line(
+                    out,
+                    format!("    movsbq {}, {}", dst.name8(), dst.name64()).as_str(),
+                );
             }
             X64Inst::Sext(dst, Width::W16) => {
-                push_line(out, format!("    movswq {}, {}", dst.name16(), dst.name64()).as_str());
+                push_line(
+                    out,
+                    format!("    movswq {}, {}", dst.name16(), dst.name64()).as_str(),
+                );
             }
             X64Inst::Sext(dst, Width::W32) => {
-                push_line(out, format!("    movslq {}, {}", dst.name32(), dst.name64()).as_str());
+                push_line(
+                    out,
+                    format!("    movslq {}, {}", dst.name32(), dst.name64()).as_str(),
+                );
             }
             X64Inst::CmpRcxRax => push_line(out, "    cmpq %rcx, %rax"),
             X64Inst::SetccRax(cc) => {
@@ -209,7 +277,9 @@ pub fn print_insts(out: &mut String, insts: &[X64Inst]) -> Result<(), String> {
             X64Inst::MovRspRbp => push_line(out, "    movq %rsp, %rbp"),
             X64Inst::SubRsp(n) => {
                 if *n % 16 != 0 || *n > 2147483632 {
-                    return Err(String::from("internal error: unaligned or oversized stack frame decrement"));
+                    return Err(String::from(
+                        "internal error: unaligned or oversized stack frame decrement",
+                    ));
                 }
                 if *n > 0 {
                     push_line(out, format!("    subq ${n}, %rsp").as_str());
@@ -219,6 +289,7 @@ pub fn print_insts(out: &mut String, insts: &[X64Inst]) -> Result<(), String> {
             X64Inst::PopRbp => push_line(out, "    popq %rbp"),
             X64Inst::TestBit0Rax => push_line(out, "    testb $1, %al"),
             X64Inst::Je(lbl) => push_line(out, format!("    je {}", lbl.as_str()).as_str()),
+            X64Inst::Jne(lbl) => push_line(out, format!("    jne {}", lbl.as_str()).as_str()),
             X64Inst::Jmp(lbl) => push_line(out, format!("    jmp {}", lbl.as_str()).as_str()),
             X64Inst::CallFn(idx) => push_line(out, format!("    call _rattle_fn_{idx}").as_str()),
             X64Inst::Label(lbl) => push_line(out, format!("{}:", lbl.as_str()).as_str()),

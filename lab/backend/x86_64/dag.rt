@@ -1,97 +1,129 @@
-// Admitted 64-bit MIR restriction + topological call-DAG analysis + static
-// 16-byte-aligned x86-64 frame/peak stack bound calculation (internal 8-reg ABI).
-// Enforces Rules.Machine.BackendAdmitted: scalar64, <= 8 params/args,
-// generics.terms == [], and well-scoped Exit depths during admission.
+// Admitted 64-bit MIR restriction, topological call-DAG analysis, static
+// 16-byte-aligned x86-64 frame/peak stack calculation, and compile-time
+// bounded-loop + bounds-check-elimination dispatch.
 use base::ItemId;
 use codegen::Unit;
+use crate::bounds;
+use crate::types::{self, Kind, Types, fits, is_byte, is_integer, is_scalar};
 use mir::{
-    AllStatements, BinaryOp, Body, Entry, Function, FunctionRef, IntTy, Operand, Rvalue, Statement,
-    Ty, UnaryOp,
+    BinaryOp, Body, Entry, Function, FunctionRef, IntTy, Intrinsic, Mode, Operand, Place,
+    Projection, Rvalue, Statement, Ty, UnaryOp,
 };
 
 #[derive(Drop)]
 pub struct Plan {
     pub order: Vec<ItemId>,
     pub locs: Vec<(usize, usize)>,
+    pub locals: Vec<usize>,
     pub frames: Vec<u64>,
     pub peaks: Vec<u64>,
+    pub storage: Vec<u64>,
+    pub types: Vec<Types>,
+    pub proved: u64,
     pub main_idx: usize,
 }
 
-pub fn scalar64(ty: Ty) -> bool {
-    match ty {
-        Ty::Int(IntTy::U128) | Ty::Int(IntTy::I128) => false,
-        Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Usize | Ty::Isize => true,
-        _ => false,
+fn place_kind(types: &Types, place: Place<'_>) -> Kind {
+    let mut kind = types.kind(place.ty);
+    if types.operand(place.pointer) != Kind::Pointer {
+        return Kind::Other;
+    }
+    let mut first = true;
+    for projection in place.projections {
+        let (Projection::Element(index), Kind::Bytes(_), true) = (projection, kind, first) else {
+            return Kind::Other;
+        };
+        if types.operand(index) != Kind::Scalar(Ty::Usize) {
+            return Kind::Other;
+        }
+        kind = Kind::Scalar(Ty::Int(IntTy::U8));
+        first = false;
+    }
+    if is_byte(kind) || matches!(kind, Kind::Bytes(_)) { kind } else { Kind::Other }
+}
+
+fn binary_kind(op: BinaryOp, kind: Kind) -> Kind {
+    match op {
+        BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => kind,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            Kind::Scalar(Ty::Bool)
+        }
+        BinaryOp::Add(Mode::Wrapping | Mode::Strict)
+        | BinaryOp::Sub(Mode::Wrapping | Mode::Strict)
+        | BinaryOp::Mul(Mode::Wrapping | Mode::Strict)
+        | BinaryOp::Shl(Mode::Wrapping | Mode::Strict)
+        | BinaryOp::Shr(Mode::Wrapping | Mode::Strict)
+            if is_integer(kind) => kind,
+        _ => Kind::Other,
     }
 }
 
-pub fn is_signed(ty: Ty) -> bool {
-    match ty {
-        Ty::Int(i) => i.is_signed(),
-        Ty::Isize => true,
-        _ => false,
-    }
-}
-
-fn local_ok(types: &[Ty], id: u32) -> bool {
-    matches!(types.get(id as usize), Some(ty) if scalar64(*ty))
-}
-
-fn operand_ok(types: &[Ty], value: Operand) -> bool {
-    match value {
-        Operand::Copy(id) => local_ok(types, id),
-        Operand::Constant(ty, _) => scalar64(ty),
-        Operand::WideConstant(ty, bits) => scalar64(ty) && bits <= u64::MAX as u128,
-    }
-}
-
-fn expression_ok(types: &[Ty], value: Rvalue<'_>) -> Result<(), &'static str> {
-    let allowed = match value {
-        Rvalue::Operand(x) => operand_ok(types, x),
-        Rvalue::Unary(UnaryOp::Not, ty, x) => scalar64(ty) && operand_ok(types, x),
-        Rvalue::Binary(op, ty, x, y) => {
-            let known = matches!(
-                op,
-                BinaryOp::BitAnd
-                    | BinaryOp::BitOr
-                    | BinaryOp::BitXor
-                    | BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Lt
-                    | BinaryOp::Le
-                    | BinaryOp::Gt
-                    | BinaryOp::Ge
-            );
-            known && scalar64(ty) && operand_ok(types, x) && operand_ok(types, y)
+fn expression_kind(types: &Types, value: Rvalue<'_>) -> Result<Kind, &'static str> {
+    let kind = match value {
+        Rvalue::Operand(x) => types.operand(x),
+        Rvalue::Unary(UnaryOp::Not, ty, x) if types.is_scalar_operand(x) => types.kind(ty),
+        Rvalue::Binary(op, ty, x, y) if types.is_scalar_operand(x) && types.is_scalar_operand(y) => {
+            let kind = types.kind(ty);
+            if is_scalar(kind) { binary_kind(op, kind) } else { Kind::Other }
+        }
+        Rvalue::Cast(from, to, x) | Rvalue::TruncatingCast(from, to, x) if types.is_scalar_operand(x) => {
+            let from = types.kind(from);
+            let to = types.kind(to);
+            if is_integer(to) && (is_integer(from) || from == Kind::Scalar(Ty::Bool)) {
+                to
+            } else {
+                Kind::Other
+            }
+        }
+        Rvalue::Load(place) if place.projections.len() == 0 => {
+            let kind = place_kind(types, place);
+            if is_byte(kind) { kind } else { Kind::Other }
+        }
+        Rvalue::AddressOf(place) => {
+            if place_kind(types, place) == Kind::Other { Kind::Other } else { Kind::Pointer }
+        }
+        Rvalue::Intrinsic(Intrinsic::Repeat(ty), mut args) => {
+            let kind = types.kind(ty);
+            let filled = matches!(args.next(), Some(x) if is_byte(types.operand(x)));
+            if filled && args.next().is_none() && matches!(kind, Kind::Bytes(_)) {
+                kind
+            } else {
+                Kind::Other
+            }
         }
         Rvalue::FunctionPointer(_) => return Err("function pointer"),
         Rvalue::Intrinsic(_, _) => return Err("intrinsic"),
-        _ => false,
+        Rvalue::ChooseBits(_, _) => return Err("ChooseBits"),
+        _ => Kind::Other,
     };
-    if allowed {
-        Ok(())
-    } else {
+    if kind == Kind::Other {
         Err("unsupported expression")
+    } else {
+        Ok(kind)
     }
 }
 
 fn inspect_body(
-    types: &[Ty],
     body: Body<'_>,
+    types: &Types,
     depth: u32,
     stack: &mut Vec<(ItemId, bool)>,
 ) -> Result<(), &'static str> {
     for statement in body {
         match statement {
             Statement::Assign(id, value) => {
-                expression_ok(types, value)?;
-                if !local_ok(types, id) {
+                let kind = expression_kind(types, value)?;
+                if !fits(kind, types.local(id)) {
                     return Err("non-scalar assignment");
                 }
             }
+            Statement::Store(place, value) => {
+                if place.projections.len() != 0 || !fits(types.operand(value), place_kind(types, place)) {
+                    return Err("unsupported store");
+                }
+            }
             Statement::Call(dest, target, args) => {
-                if !local_ok(types, dest) {
+                if !is_scalar(types.local(dest)) {
                     return Err("non-scalar call result");
                 }
                 let FunctionRef::Function(id, terms) = target else {
@@ -104,67 +136,117 @@ fn inspect_body(
                     return Err("more than 8 call arguments");
                 }
                 for arg in args {
-                    if !operand_ok(types, arg) {
+                    let kind = types.operand(arg);
+                    if !is_scalar(kind) && kind != Kind::Pointer {
                         return Err("non-scalar argument");
                     }
                 }
                 stack.push((id, false));
             }
-            Statement::Cond(x, on_true, on_false) => {
-                if !operand_ok(types, x) {
+            Statement::Return(x) => {
+                if !types.is_scalar_operand(x) {
                     return Err("non-scalar operand");
                 }
-                inspect_body(types, on_true, depth, stack)?;
-                inspect_body(types, on_false, depth, stack)?;
             }
-            Statement::Block(inner) => {
-                inspect_body(types, inner, depth + 1, stack)?;
+            Statement::Cond(x, on_true, on_false) => {
+                if !types.is_scalar_operand(x) {
+                    return Err("non-scalar operand");
+                }
+                inspect_body(on_true, types, depth, stack)?;
+                inspect_body(on_false, types, depth, stack)?;
             }
-            Statement::Exit(d) => {
-                if d >= depth {
+            Statement::WithStorage(pointer, ty, inner) => {
+                let kind = types.kind(ty);
+                if types.local(pointer) != Kind::Pointer || !(is_byte(kind) || matches!(kind, Kind::Bytes(_))) {
+                    return Err("unsupported storage");
+                }
+                inspect_body(inner, types, depth, stack)?;
+            }
+            Statement::Block(inner) => inspect_body(inner, types, depth + 1, stack)?,
+            Statement::Loop(inner) => {
+                if bounds::header(inner.clone()).is_none() {
+                    return Err(bounds::NO_BOUND);
+                }
+                inspect_body(inner, types, depth + 1, stack)?;
+            }
+            Statement::Exit(target) => {
+                if target >= depth {
                     return Err("exit depth out of range");
                 }
             }
-            Statement::Return(x) => {
-                if !operand_ok(types, x) {
-                    return Err("non-scalar operand");
-                }
-            }
-            Statement::Loop(_) => return Err("loop"),
             _ => return Err("unsupported statement"),
         }
     }
     Ok(())
 }
 
-fn inspect_fn(function: &Function<'_>, stack: &mut Vec<(ItemId, bool)>) -> Result<(), &'static str> {
-    if function.generics.parameter_count != 0 || !matches!(function.entry, Entry::Start) {
-        return Err("generic or resumable function");
-    }
+fn inspect_fn(function: &Function<'_>, types: &Types, stack: &mut Vec<(ItemId, bool)>) -> Result<(), &'static str> {
     if function.parameters.len() > 8 {
         return Err("more than 8 parameters");
     }
-    for statement in AllStatements::new(function.body.clone()) {
-        if let Statement::Assign(_, Rvalue::ChooseBits(_, _)) = statement {
-            return Err("ChooseBits");
-        }
-    }
-    let mut locals = Vec::new();
-    for ty in function.parameters.clone() {
-        if !scalar64(ty) {
+    let mut index: usize = 0;
+    while index < function.parameters.len() {
+        let kind = types.local(index as u32);
+        if !is_scalar(kind) && kind != Kind::Pointer {
             return Err("non-scalar parameter");
         }
-        locals.push(ty);
+        index += 1;
     }
-    for ty in function.variables.clone() {
-        locals.push(ty);
-    }
-    inspect_body(locals.as_slice(), function.body.clone(), 0, stack)?;
-    if !scalar64(function.result) {
+    inspect_body(function.body.clone(), types, 0, stack)?;
+    if !is_scalar(types.kind(function.result)) {
         return Err("non-scalar result");
     }
-    if function.generics.terms.len() != 0 {
-        return Err("generic terms require tables");
+    if !types.all_ground() {
+        return Err("unsupported generic term");
+    }
+    Ok(())
+}
+
+fn is_adder(function: &Function<'_>) -> bool {
+    let mut params = function.parameters.clone();
+    if params.next() != Some(Ty::Usize) || params.next() != Some(Ty::Usize) || params.next().is_some() {
+        return false;
+    }
+    if function.result != Ty::Usize {
+        return false;
+    }
+    let mut body = function.body.clone();
+    let Some(Statement::Assign(sum, Rvalue::Binary(BinaryOp::Add(Mode::Wrapping | Mode::Strict), Ty::Usize, Operand::Copy(0), Operand::Copy(1)))) = body.next() else {
+        return false;
+    };
+    let Some(Statement::Return(Operand::Copy(given))) = body.next() else {
+        return false;
+    };
+    given == sum && body.next().is_none()
+}
+
+fn inspect_calls(body: Body<'_>, types: &Types, order: &[ItemId], known: &[Types], arity: &[usize]) -> Result<(), &'static str> {
+    for statement in body {
+        match statement {
+            Statement::Call(_, FunctionRef::Function(id, _), args) => {
+                let Some(callee) = index_of(order, id) else {
+                    return Err("unresolved callee");
+                };
+                if args.len() != arity[callee] {
+                    return Err("wrong number of arguments");
+                }
+                let mut index: u32 = 0;
+                for arg in args {
+                    if !fits(types.operand(arg), known[callee].local(index)) {
+                        return Err("argument of another kind");
+                    }
+                    index += 1;
+                }
+            }
+            Statement::Cond(_, on_true, on_false) => {
+                inspect_calls(on_true, types, order, known, arity)?;
+                inspect_calls(on_false, types, order, known, arity)?;
+            }
+            Statement::Block(inner) | Statement::Loop(inner) | Statement::WithStorage(_, _, inner) => {
+                inspect_calls(inner, types, order, known, arity)?;
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -203,14 +285,36 @@ pub fn index_of(ids: &[ItemId], target: ItemId) -> Option<usize> {
     None
 }
 
-// 16-byte-aligned x86-64 frame: 8B return address + 8B saved rbp + padded locals.
+fn round16(bytes: u64) -> u64 {
+    ((bytes + 15) / 16) * 16
+}
+
 pub fn locals_bytes(n_locals: usize) -> u64 {
-    let raw = (n_locals as u64) * 8;
-    ((raw + 15) / 16) * 16
+    round16((n_locals as u64) * 8)
 }
 
 pub fn frame_size(n_locals: usize) -> u64 {
     16 + locals_bytes(n_locals)
+}
+
+pub fn storage_size(kind: Kind) -> u64 {
+    match kind {
+        Kind::Bytes(count) => round16(count),
+        _ => 16,
+    }
+}
+
+fn body_storage(body: Body<'_>, types: &Types) -> u64 {
+    let mut total: u64 = 0;
+    for stmt in body {
+        total += match stmt {
+            Statement::WithStorage(_, ty, inner) => storage_size(types.kind(ty)) + body_storage(inner, types),
+            Statement::Cond(_, on_true, on_false) => body_storage(on_true, types) + body_storage(on_false, types),
+            Statement::Block(inner) | Statement::Loop(inner) => body_storage(inner, types),
+            _ => 0,
+        };
+    }
+    total
 }
 
 fn body_max_callee(body: Body<'_>, order: &[ItemId], peaks: &[u64]) -> Result<u64, String> {
@@ -228,7 +332,9 @@ fn body_max_callee(body: Body<'_>, order: &[ItemId], peaks: &[u64]) -> Result<u6
                 let b = body_max_callee(on_false, order, peaks)?;
                 if a > b { a } else { b }
             }
-            Statement::Block(inner) => body_max_callee(inner, order, peaks)?,
+            Statement::Block(inner) | Statement::Loop(inner) | Statement::WithStorage(_, _, inner) => {
+                body_max_callee(inner, order, peaks)?
+            }
             _ => 0,
         };
         if cur > best {
@@ -243,6 +349,7 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
     let mut order: Vec<ItemId> = Vec::new();
     let mut locs: Vec<(usize, usize)> = Vec::new();
     let mut stack: Vec<(ItemId, bool)> = Vec::new();
+    let mut proved: u64 = 0;
     stack.push((main, false));
     while let Some((id, leaving)) = stack.pop() {
         if leaving {
@@ -269,22 +376,56 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
         if id == main && (function.parameters.len() != 0 || function.result != Ty::Int(IntTy::U8)) {
             return Err(String::from("restriction requires main() -> u8"));
         }
-        if let Err(reason) = inspect_fn(&function, &mut stack) {
+        if function.generics.parameter_count != 0 || !matches!(function.entry, Entry::Start) {
+            return Err(format!("restriction rejected {name}: generic or resumable function"));
+        }
+        let types = types::of_function(&function);
+        let first = stack.len();
+        if let Err(reason) = inspect_fn(&function, &types, &mut stack) {
             return Err(format!("restriction rejected {name}: {reason}"));
+        }
+        let mut adders: Vec<ItemId> = Vec::new();
+        let mut at = first;
+        while at < stack.len() {
+            let callee = stack[at].0;
+            let (unit, index) = find_fn(crates, callee)?;
+            if is_adder(&crates[unit].functions()[index].item().get()) {
+                adders.push(callee);
+            }
+            at += 1;
+        }
+        match bounds::check(function.body.clone(), &types, adders.as_slice()) {
+            Ok(count) => proved += count,
+            Err(reason) => return Err(format!("restriction rejected {name}: {reason}")),
         }
     }
 
+    let mut locals: Vec<usize> = Vec::new();
     let mut frames: Vec<u64> = Vec::new();
     let mut peaks: Vec<u64> = Vec::new();
+    let mut storage: Vec<u64> = Vec::new();
+    let mut known: Vec<Types> = Vec::new();
+    let mut arity: Vec<usize> = Vec::new();
     let mut i: usize = 0;
     while i < order.len() {
         let (ui, fi) = locs[i];
-        let function = crates[ui].functions()[fi].item().get();
+        let item = &crates[ui].functions()[fi];
+        let function = item.item().get();
+        let types = types::of_function(&function);
+        if let Err(reason) = inspect_calls(function.body.clone(), &types, order.as_slice(), known.as_slice(), arity.as_slice()) {
+            let name = item.name().as_str();
+            return Err(format!("restriction rejected {name}: {reason}"));
+        }
         let n_locals = function.parameters.len() + function.variables.len();
-        let fsz = frame_size(n_locals);
+        let sbytes = body_storage(function.body.clone(), &types);
+        let fsz = frame_size(n_locals) + sbytes;
         let child = body_max_callee(function.body.clone(), order.as_slice(), peaks.as_slice())?;
+        locals.push(n_locals);
         frames.push(fsz);
         peaks.push(fsz + child);
+        storage.push(sbytes);
+        known.push(types);
+        arity.push(function.parameters.len());
         i += 1;
     }
 
@@ -294,8 +435,12 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
     Ok(Plan {
         order,
         locs,
+        locals,
         frames,
         peaks,
+        storage,
+        types: known,
+        proved,
         main_idx,
     })
 }

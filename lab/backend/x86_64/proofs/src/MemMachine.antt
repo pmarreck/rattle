@@ -1,0 +1,450 @@
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from Rules.Cost use Cost, CostLe, MachineCostMap, scale_cost
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    ByteMem, IdxInBounds, LoopIdxOk, MemBinOp, MemExpr, MemState, MemStmt,
+    eval_binop, eval_expr, mb_add, mb_and, mb_eq, mb_ge, mb_gt,
+    mb_le, mb_lt, mb_mul, mb_ne, mb_or, mb_shl, mb_shr, mb_sub, mb_xor,
+    me_bin, me_cast_u8, me_const, me_idx, me_load_byte, me_local, me_not_u8,
+    ms_assign, ms_fill_buf, ms_for, ms_if, ms_nop, ms_seq, ms_store_byte,
+    static_expr_cost, static_stmt_cost, write_byte
+from X64Codegen.Ir use
+    RFlags, Reg, X64Cond, cc_a, cc_ae, cc_b, cc_be, cc_e, cc_ne,
+    cmp64_flags, eqb_Reg, eval_cond, rax, rcx, rdx
+from native.Bits use bit_and-div-two-pow, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_and
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Slot-based x86-64 byte-buffer & fuel-bounded loop machine model for Rules.MemLoop kernels.
+-- Mirrors `lab/backend/x86_64/{inst,emit}.rt`'s real instructions (`movabsq`, `movq -off(%rbp)`,
+-- `addq`/`subq`/`imulq`/`shlq`/`shrq`, `notq`, `movzbq`, `cmpq`, `setcc` + `movzbq`, `movb`),
+-- faults on any unmapped byte access outside `[base, base + len)`, and uses real fuel-bounded
+-- test-and-branch loops (`xmc_while_bit0`, `xmc_do_nz_rdx`) so termination is PROVED, not assumed.
+-- Note: this proves the AnTT kernel compiler over `Rules.MemLoop`; `lab/backend/x86_64/*.rt`
+-- follows the same lowering scheme and is separately verified by differential execution & mutants.
+
+pub data Slot : Type 0 where
+  loc tmp ctr : ℕ → Slot
+  ptr : Slot
+
+abbrev pub same_slot : Slot → Slot → Bool
+same_slot (loc i) (loc j) = eqb i j
+same_slot (tmp i) (tmp j) = eqb i j
+same_slot (ctr i) (ctr j) = eqb i j
+same_slot ptr ptr = true
+same_slot _ _ = false
+
+abbrev pub set_slot : (Slot → ℕ) → Slot → ℕ → Slot → ℕ
+set_slot frame p v q = cond (same_slot q p) (v % (2 ^ 64)) (frame q)
+
+-- Every constructor retires EXACTLY 1 x86-64 hardware instruction (`insts + 1`).
+-- `SetccRax` in `inst.rt` prints `setcc %al; movzbq %al, %rax` = `xm_setcc_al cc ∷ xm_zext_u8 rax`.
+pub data X64MemInst : Type 0 where
+  xm_movabs       : Reg → ℕ → X64MemInst
+  xm_load_slot    : Reg → Slot → X64MemInst
+  xm_store_slot   : Reg → Slot → X64MemInst
+  xm_add_rcx_rax  : X64MemInst
+  xm_sub_rcx_rax  : X64MemInst
+  xm_imul_rcx_rax : X64MemInst
+  xm_and_rcx_rax  : X64MemInst
+  xm_or_rcx_rax   : X64MemInst
+  xm_xor_rcx_rax  : X64MemInst
+  xm_shl_cl_rax   : X64MemInst
+  xm_shr_cl_rax   : X64MemInst
+  xm_not_rax      : X64MemInst
+  xm_zext_u8      : Reg → X64MemInst
+  xm_add_imm      : Reg → ℕ → X64MemInst
+  xm_sub_imm      : Reg → ℕ → X64MemInst
+  xm_cmp_rcx_rax  : X64MemInst
+  xm_setcc_al     : X64Cond → X64MemInst
+  xm_load_byte    : (ptr_r dst_r : Reg) → X64MemInst
+  xm_store_byte   : (src_r ptr_r : Reg) → X64MemInst
+
+pub data X64MemCode : Type 0 where
+  xmc_insts      : List X64MemInst → X64MemCode
+  xmc_seq        : X64MemCode → X64MemCode → X64MemCode
+  -- testb $1, %al; je .Lelse; then; jmp .Lend; .Lelse: else
+  xmc_if_bit0    : (on_true on_false : X64MemCode) → X64MemCode
+  -- .Lloop: test; testb $1, %al; je .Lend; body; jmp .Lloop; .Lend:
+  xmc_while_bit0 : (test body : X64MemCode) → X64MemCode
+  -- .Lfill: body; jne .Lfill  (continues while rdx != 0)
+  xmc_do_nz_rdx  : X64MemCode → X64MemCode
+
+pub record X64MemState : Type 0 where
+  pub regs      : Reg → ℕ
+  pub flags     : RFlags
+  pub frame     : Slot → ℕ
+  pub mem       : ByteMem
+  pub insts     : ℕ
+  pub mem_bytes : ℕ
+
+abbrev pub set_mreg : X64MemState → Reg → ℕ → X64MemState
+set_mreg st r v = record st {
+  regs = λ r'. cond (eqb_Reg r' r) (v % (2 ^ 64)) (st.regs r');
+}
+
+abbrev pub retire : ℕ → X64MemState → X64MemState
+retire n st = record st { insts = st.insts + n }
+
+abbrev pub step_x64m : X64MemInst → X64MemState → X64MemState
+step_x64m (xm_movabs dst v) st = retire 1 (set_mreg st dst v)
+step_x64m (xm_load_slot dst p) st = retire 1 (set_mreg st dst (st.frame p))
+step_x64m (xm_store_slot src p) st =
+    retire 1 (record st { frame = set_slot st.frame p (st.regs src) })
+step_x64m xm_add_rcx_rax st = retire 1 (set_mreg st rax (st.regs rax + st.regs rcx))
+step_x64m xm_sub_rcx_rax st =
+    retire 1 (set_mreg st rax (st.regs rax % (2 ^ 64) + 2 ^ 64 - st.regs rcx % (2 ^ 64)))
+step_x64m xm_imul_rcx_rax st = retire 1 (set_mreg st rax (st.regs rax * st.regs rcx))
+step_x64m xm_and_rcx_rax st =
+    retire 1 (set_mreg st rax (Nat.bit_and (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64))))
+step_x64m xm_or_rcx_rax st =
+    retire 1 (set_mreg st rax (Nat.bit_or (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64))))
+step_x64m xm_xor_rcx_rax st =
+    retire 1 (set_mreg st rax (Nat.bit_xor (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64))))
+step_x64m xm_shl_cl_rax st =
+    retire 1 (set_mreg st rax ((st.regs rax % (2 ^ 64)) * 2 ^ (st.regs rcx % 64)))
+step_x64m xm_shr_cl_rax st =
+    retire 1 (set_mreg st rax ((st.regs rax % (2 ^ 64)) / (2 ^ (st.regs rcx % 64))))
+step_x64m xm_not_rax st =
+    retire 1 (set_mreg st rax (2 ^ 64 - 1 - (st.regs rax % (2 ^ 64))))
+step_x64m (xm_zext_u8 dst) st = retire 1 (set_mreg st dst (st.regs dst % 256))
+step_x64m (xm_add_imm dst imm) st = retire 1 (set_mreg st dst (st.regs dst + imm))
+step_x64m (xm_sub_imm dst imm) st =
+    retire 1 (set_mreg st dst (st.regs dst % (2 ^ 64) + 2 ^ 64 - imm % (2 ^ 64)))
+step_x64m xm_cmp_rcx_rax st =
+    retire 1 (record st { flags = cmp64_flags (st.regs rax) (st.regs rcx) })
+step_x64m (xm_setcc_al cc) st =
+    retire 1 (set_mreg st rax (cond (eval_cond cc st.flags) 1 0))
+step_x64m (xm_load_byte pr dr) st =
+    record (set_mreg st dr (st.mem (st.regs pr) % 256)) {
+      insts = st.insts + 1;
+      mem_bytes = st.mem_bytes + 1;
+    }
+step_x64m (xm_store_byte sr pr) st =
+    record st {
+      mem = write_byte st.mem (st.regs pr) (st.regs sr);
+      insts = st.insts + 1;
+      mem_bytes = st.mem_bytes + 1;
+    }
+
+-- Hardware memory fault check: ONLY `[base, base + len)` is mapped; any out-of-bounds
+-- `movzbq`/`movb` faults immediately (`exec_fault`). Lowered code emits ZERO bounds checks!
+abbrev pub mapped : (base len : ℕ) → X64MemInst → X64MemState → Bool
+mapped base len (xm_load_byte pr _) st = leb base (st.regs pr) && ltb (st.regs pr) (base + len)
+mapped base len (xm_store_byte _ pr) st = leb base (st.regs pr) && ltb (st.regs pr) (base + len)
+mapped _ _ _ _ = true
+
+abbrev pub run_x64m_insts : (base len : ℕ) → List X64MemInst → X64MemState → ExecResult X64MemState
+run_x64m_insts _ _ [] st = exec_ok st
+run_x64m_insts base len (i ∷ rest) st =
+    cond (mapped base len i st) (run_x64m_insts base len rest (step_x64m i st)) exec_fault
+
+abbrev pub and_exec : ExecResult X64MemState → (X64MemState → ExecResult X64MemState) → ExecResult X64MemState
+and_exec r f = elim r [
+  | exec_ok st ↦ f st
+  | exec_trap ↦ exec_trap
+  | exec_fault ↦ exec_fault
+]
+
+-- Fuel-bounded hardware `while` loop (`test; testb $1, %al; je .Lend; body; jmp .Lloop`).
+abbrev pub run_x64m_while :
+    (test body : X64MemState → ExecResult X64MemState) (fuel : ℕ) →
+    X64MemState → ExecResult X64MemState
+run_x64m_while _ _ zero _ = exec_fault
+run_x64m_while test body (suc n) st =
+    and_exec (test st) (λ t.
+      cond (eqb (t.regs rax % 2) 1)
+        (and_exec (body (retire 2 t)) (λ a. run_x64m_while test body n (retire 1 a)))
+        (exec_ok (retire 2 t)))
+
+-- Fuel-bounded hardware `do-while` fill loop (`body; jne .Lfill` on `%rdx != 0`).
+abbrev pub run_x64m_do_rdx :
+    (body : X64MemState → ExecResult X64MemState) (fuel : ℕ) →
+    X64MemState → ExecResult X64MemState
+run_x64m_do_rdx _ zero _ = exec_fault
+run_x64m_do_rdx body (suc n) st =
+    and_exec (body st) (λ a.
+      cond (eqb (a.regs rdx) 0)
+        (exec_ok (retire 1 a))
+        (run_x64m_do_rdx body n (retire 1 a)))
+
+abbrev pub exec_x64m : (base len fuel : ℕ) → X64MemCode → X64MemState → ExecResult X64MemState
+exec_x64m base len _ (xmc_insts is) st = run_x64m_insts base len is st
+exec_x64m base len fuel (xmc_seq a b) st =
+    and_exec (exec_x64m base len fuel a st) (exec_x64m base len fuel b)
+exec_x64m base len fuel (xmc_if_bit0 t f) st =
+    cond (eqb (st.regs rax % 2) 1)
+      (and_exec (exec_x64m base len fuel t (retire 2 st)) (λ r. exec_ok (retire 1 r)))
+      (exec_x64m base len fuel f (retire 2 st))
+exec_x64m base len fuel (xmc_while_bit0 test body) st =
+    run_x64m_while (exec_x64m base len fuel test) (exec_x64m base len fuel body) fuel st
+exec_x64m base len fuel (xmc_do_nz_rdx body) st =
+    run_x64m_do_rdx (exec_x64m base len fuel body) fuel st
+
+-- Lowering from `Rules.MemLoop` to slot-based, zero-bounds-check x86-64 machine code!
+abbrev pub lower_binop : MemBinOp → List X64MemInst
+lower_binop mb_add = xm_add_rcx_rax ∷ []
+lower_binop mb_sub = xm_sub_rcx_rax ∷ []
+lower_binop mb_mul = xm_imul_rcx_rax ∷ []
+lower_binop mb_and = xm_and_rcx_rax ∷ []
+lower_binop mb_or  = xm_or_rcx_rax ∷ []
+lower_binop mb_xor = xm_xor_rcx_rax ∷ []
+lower_binop mb_shl = xm_shl_cl_rax ∷ []
+lower_binop mb_shr = xm_shr_cl_rax ∷ []
+lower_binop mb_eq  = xm_cmp_rcx_rax ∷ xm_setcc_al cc_e  ∷ xm_zext_u8 rax ∷ []
+lower_binop mb_ne  = xm_cmp_rcx_rax ∷ xm_setcc_al cc_ne ∷ xm_zext_u8 rax ∷ []
+lower_binop mb_lt  = xm_cmp_rcx_rax ∷ xm_setcc_al cc_b  ∷ xm_zext_u8 rax ∷ []
+lower_binop mb_le  = xm_cmp_rcx_rax ∷ xm_setcc_al cc_be ∷ xm_zext_u8 rax ∷ []
+lower_binop mb_gt  = xm_cmp_rcx_rax ∷ xm_setcc_al cc_a  ∷ xm_zext_u8 rax ∷ []
+lower_binop mb_ge  = xm_cmp_rcx_rax ∷ xm_setcc_al cc_ae ∷ xm_zext_u8 rax ∷ []
+
+abbrev pub lower_x64_expr : (d t : ℕ) → MemExpr → X64MemCode
+lower_x64_expr _ _ (me_const k) = xmc_insts (xm_movabs rax k ∷ [])
+lower_x64_expr _ _ (me_local i) = xmc_insts (xm_load_slot rax (loc i) ∷ [])
+lower_x64_expr d _ me_idx = xmc_insts (xm_load_slot rax (ctr d) ∷ [])
+lower_x64_expr d t (me_cast_u8 e) =
+    xmc_seq (lower_x64_expr d t e) (xmc_insts (xm_zext_u8 rax ∷ []))
+lower_x64_expr d t (me_not_u8 e) =
+    xmc_seq (lower_x64_expr d t e) (xmc_insts (xm_not_rax ∷ xm_zext_u8 rax ∷ []))
+lower_x64_expr d t (me_bin op x y) =
+    xmc_seq (lower_x64_expr d t x)
+      (xmc_seq (xmc_insts (xm_store_slot rax (tmp t) ∷ []))
+        (xmc_seq (lower_x64_expr d (suc t) y)
+          (xmc_seq (xmc_insts (xm_store_slot rax (tmp (suc t)) ∷ xm_load_slot rax (tmp t) ∷ xm_load_slot rcx (tmp (suc t)) ∷ []))
+            (xmc_insts (lower_binop op)))))
+lower_x64_expr d t (me_load_byte idx) =
+    xmc_seq (lower_x64_expr d t idx)
+      (xmc_insts (xm_load_slot rcx ptr ∷ xm_add_rcx_rax ∷ xm_load_byte rax rax ∷ []))
+
+abbrev pub fill_body_code : X64MemCode
+fill_body_code = xmc_insts (xm_store_byte rcx rax ∷ xm_add_imm rax 1 ∷ xm_sub_imm rdx 1 ∷ [])
+
+abbrev pub fill_code : ℕ → X64MemCode
+fill_code zero = xmc_insts []
+fill_code (suc n) =
+    xmc_seq (xmc_insts (xm_load_slot rcx (tmp 0) ∷ xm_load_slot rax ptr ∷ xm_movabs rdx (suc n) ∷ []))
+      (xmc_do_nz_rdx fill_body_code)
+
+abbrev pub test_code : (d limit : ℕ) → X64MemCode
+test_code d limit =
+    xmc_insts (xm_load_slot rax (ctr d) ∷ xm_movabs rcx limit ∷ xm_cmp_rcx_rax ∷ xm_setcc_al cc_b ∷ xm_zext_u8 rax ∷ [])
+
+abbrev pub next_code : ℕ → X64MemCode
+next_code d =
+    xmc_insts (xm_load_slot rax (ctr d) ∷ xm_add_imm rax 1 ∷ xm_store_slot rax (ctr d) ∷ [])
+
+abbrev pub lower_x64_stmt : (len d : ℕ) → MemStmt → X64MemCode
+lower_x64_stmt _ _ ms_nop = xmc_insts []
+lower_x64_stmt _ d (ms_assign dst e) =
+    xmc_seq (lower_x64_expr d 0 e) (xmc_insts (xm_store_slot rax (loc dst) ∷ []))
+lower_x64_stmt _ d (ms_store_byte idx val) =
+    xmc_seq (lower_x64_expr d 0 idx)
+      (xmc_seq (xmc_insts (xm_load_slot rcx ptr ∷ xm_add_rcx_rax ∷ xm_store_slot rax (tmp 0) ∷ []))
+        (xmc_seq (lower_x64_expr d 1 val)
+          (xmc_insts (xm_store_slot rax (tmp 1) ∷ xm_load_slot rcx (tmp 1) ∷ xm_load_slot rax (tmp 0) ∷ xm_store_byte rcx rax ∷ []))))
+lower_x64_stmt len d (ms_fill_buf val) =
+    xmc_seq (lower_x64_expr d 0 val)
+      (xmc_seq (xmc_insts (xm_store_slot rax (tmp 0) ∷ [])) (fill_code len))
+lower_x64_stmt len d (ms_if c t f) =
+    xmc_seq (lower_x64_expr d 0 c) (xmc_if_bit0 (lower_x64_stmt len d t) (lower_x64_stmt len d f))
+lower_x64_stmt len d (ms_seq a b) =
+    xmc_seq (lower_x64_stmt len d a) (lower_x64_stmt len d b)
+lower_x64_stmt len d (ms_for limit body) =
+    xmc_seq (xmc_insts (xm_movabs rax 0 ∷ xm_store_slot rax (ctr (suc d)) ∷ []))
+      (xmc_while_bit0 (test_code (suc d) limit) (xmc_seq (lower_x64_stmt len (suc d) body) (next_code (suc d))))
+
+-- Exact static retired-instruction, byte-traffic, and scratch-slot Cost bounds!
+abbrev pub x64_binop_insts : MemBinOp → ℕ
+x64_binop_insts mb_eq = 3
+x64_binop_insts mb_ne = 3
+x64_binop_insts mb_lt = 3
+x64_binop_insts mb_le = 3
+x64_binop_insts mb_gt = 3
+x64_binop_insts mb_ge = 3
+x64_binop_insts _     = 1
+
+abbrev pub x64_expr_insts : MemExpr → ℕ
+x64_expr_insts (me_const _) = 1
+x64_expr_insts (me_local _) = 1
+x64_expr_insts me_idx = 1
+x64_expr_insts (me_cast_u8 e) = x64_expr_insts e + 1
+x64_expr_insts (me_not_u8 e) = x64_expr_insts e + 2
+x64_expr_insts (me_bin op x y) = x64_expr_insts x + x64_expr_insts y + 4 + x64_binop_insts op
+x64_expr_insts (me_load_byte idx) = x64_expr_insts idx + 3
+
+abbrev pub x64_fill_insts : ℕ → ℕ
+x64_fill_insts zero = 0
+x64_fill_insts (suc n) = 3 + suc n * 4
+
+abbrev pub x64_stmt_insts : ℕ → MemStmt → ℕ
+x64_stmt_insts _ ms_nop = 0
+x64_stmt_insts _ (ms_assign _ e) = x64_expr_insts e + 1
+x64_stmt_insts _ (ms_store_byte idx v) = x64_expr_insts idx + x64_expr_insts v + 7
+x64_stmt_insts len (ms_fill_buf v) = x64_expr_insts v + 1 + x64_fill_insts len
+x64_stmt_insts len (ms_if c t f) =
+    x64_expr_insts c + 3 + max (x64_stmt_insts len t) (x64_stmt_insts len f)
+x64_stmt_insts len (ms_seq a b) = x64_stmt_insts len a + x64_stmt_insts len b
+x64_stmt_insts len (ms_for limit body) =
+    limit * (11 + x64_stmt_insts len body) + 9
+
+abbrev pub expr_temps : MemExpr → ℕ
+expr_temps (me_cast_u8 e) = expr_temps e
+expr_temps (me_not_u8 e) = expr_temps e
+expr_temps (me_bin _ x y) = max (expr_temps x) (max 2 (suc (expr_temps y)))
+expr_temps (me_load_byte idx) = expr_temps idx
+expr_temps _ = 0
+
+abbrev pub stmt_temps : MemStmt → ℕ
+stmt_temps ms_nop = 0
+stmt_temps (ms_assign _ e) = expr_temps e
+stmt_temps (ms_store_byte idx v) = max (expr_temps idx) (max 2 (suc (expr_temps v)))
+stmt_temps (ms_fill_buf v) = max 1 (expr_temps v)
+stmt_temps (ms_if c t f) = max (expr_temps c) (max (stmt_temps t) (stmt_temps f))
+stmt_temps (ms_seq a b) = max (stmt_temps a) (stmt_temps b)
+stmt_temps (ms_for _ body) = stmt_temps body
+
+abbrev pub stmt_loops : MemStmt → ℕ
+stmt_loops (ms_if _ t f) = max (stmt_loops t) (stmt_loops f)
+stmt_loops (ms_seq a b) = max (stmt_loops a) (stmt_loops b)
+stmt_loops (ms_for _ body) = suc (stmt_loops body)
+stmt_loops _ = 0
+
+abbrev pub x64_scratch_bytes : MemStmt → ℕ
+x64_scratch_bytes s = 8 * (stmt_temps s + stmt_loops s)
+
+abbrev pub x64_static_cost : ℕ → MemStmt → Cost
+x64_static_cost len s = record {
+  steps = x64_stmt_insts len s;
+  mem_bytes = (static_stmt_cost len s).mem_bytes;
+  peak_mem = x64_scratch_bytes s;
+}
+
+abbrev pub x64_cost_map : ℕ → MemStmt → MachineCostMap
+x64_cost_map len s = record {
+  inst_per_step = 11;
+  overhead_insts = 4 * (static_stmt_cost len s).mem_bytes;
+  frame_overhead = x64_scratch_bytes s;
+}
+
+-- Scaling law bridging MIR Cost to exact x86-64 retired instructions & scratch bytes!
+x64_expr_scaled : (e : MemExpr) → x64_expr_insts e ≤ 11 * (static_expr_cost e).steps
+x64_expr_scaled (me_const _) = omega
+x64_expr_scaled (me_local _) = omega
+x64_expr_scaled me_idx = omega
+x64_expr_scaled (me_cast_u8 e) = omega (x64_expr_scaled e)
+x64_expr_scaled (me_not_u8 e) = omega (x64_expr_scaled e)
+x64_expr_scaled (me_bin op x y) =
+    omega (x64_expr_scaled x, x64_expr_scaled y, bin_le op)
+  where
+    bin_le : (o : MemBinOp) → x64_binop_insts o ≤ 3
+    bin_le mb_eq = omega
+    bin_le mb_ne = omega
+    bin_le mb_lt = omega
+    bin_le mb_le = omega
+    bin_le mb_gt = omega
+    bin_le mb_ge = omega
+    bin_le _     = omega
+x64_expr_scaled (me_load_byte idx) = omega (x64_expr_scaled idx)
+
+trips_scaled : (n body steps bytes : ℕ) → body ≤ 11 * steps + 4 * bytes →
+    n * (11 + body) ≤ 11 * (n * (1 + steps)) + 4 * (n * bytes)
+trips_scaled zero _ _ _ _ = omega
+trips_scaled (suc n) body steps bytes h = omega (trips_scaled n body steps bytes h, h)
+
+repeat_eq : (n : ℕ) (c : Cost) →
+    ((Rules.Cost.cost_repeat n c).steps ≡ n * c.steps) ×
+    ((Rules.Cost.cost_repeat n c).mem_bytes ≡ n * c.mem_bytes)
+repeat_eq zero _ = (omega, omega)
+repeat_eq (suc _) _ = (refl, refl)
+
+x64_stmt_scaled : (len : ℕ) (s : MemStmt) →
+    x64_stmt_insts len s ≤ 11 * (static_stmt_cost len s).steps + 4 * (static_stmt_cost len s).mem_bytes
+x64_stmt_scaled _ ms_nop = omega
+x64_stmt_scaled _ (ms_assign _ e) = omega (x64_expr_scaled e)
+x64_stmt_scaled _ (ms_store_byte idx v) = omega (x64_expr_scaled idx, x64_expr_scaled v)
+x64_stmt_scaled zero (ms_fill_buf v) = omega (x64_expr_scaled v)
+x64_stmt_scaled (suc n) (ms_fill_buf v) = omega (x64_expr_scaled v)
+x64_stmt_scaled len (ms_if c t f) = grind_qf (x64_expr_scaled c, x64_stmt_scaled len t, x64_stmt_scaled len f)
+x64_stmt_scaled len (ms_seq a b) = omega (x64_stmt_scaled len a, x64_stmt_scaled len b)
+x64_stmt_scaled len (ms_for limit body) =
+    let inner = static_stmt_cost len body in
+    let r = repeat_eq limit (Rules.Cost.cost_seq Rules.Cost.cost_step inner) in
+    omega (r.0, r.1, trips_scaled limit (x64_stmt_insts len body) inner.steps inner.mem_bytes (x64_stmt_scaled len body))
+
+pub x64_cost_scaled : (len : ℕ) (s : MemStmt) →
+    CostLe (x64_static_cost len s) (scale_cost (x64_cost_map len s) (static_stmt_cost len s))
+x64_cost_scaled len s = (x64_stmt_scaled len s, omega, omega)
+
+-- Shared helper lemmas
+pub bit_and_lt_64 : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Nat.bit_and a b < 2 ^ 64
+bit_and_lt_64 a b ha _ =
+    let ha0 : a / (2 ^ 64) ≡ 0 = grind_qf ha in
+    let hdiv : Nat.bit_and a b / (2 ^ 64) ≡ 0 =
+        bit_and-div-two-pow 64 a b ∙ rw ha0 (zero-bit_and _) in
+    grind_qf hdiv
+
+pub binop_lt_64 : (op : MemBinOp) (u w : ℕ) → eval_binop op u w < 2 ^ 64
+binop_lt_64 mb_add _ _ = grind_qf
+binop_lt_64 mb_sub _ _ = grind_qf
+binop_lt_64 mb_mul _ _ = grind_qf
+binop_lt_64 mb_and u w = bit_and_lt_64 (u % (2 ^ 64)) (w % (2 ^ 64)) grind_qf grind_qf
+binop_lt_64 mb_or  u w = bit_or-lt-two-pow 64 (u % (2 ^ 64)) (w % (2 ^ 64)) grind_qf grind_qf
+binop_lt_64 mb_xor u w = bit_xor-lt-two-pow 64 (u % (2 ^ 64)) (w % (2 ^ 64)) grind_qf grind_qf
+binop_lt_64 mb_shl _ _ = grind_qf
+binop_lt_64 mb_shr _ _ = grind_qf
+binop_lt_64 mb_eq  _ _ = grind_qf
+binop_lt_64 mb_ne  _ _ = grind_qf
+binop_lt_64 mb_lt  _ _ = grind_qf
+binop_lt_64 mb_le  _ _ = grind_qf
+binop_lt_64 mb_gt  _ _ = grind_qf
+binop_lt_64 mb_ge  _ _ = grind_qf
+
+pub lower_binop_sound : (base len : ℕ) (op : MemBinOp) (st : X64MemState) →
+    (out : X64MemState) ×
+    (run_x64m_insts base len (lower_binop op) st ≡ exec_ok out) ×
+    (out.regs rax ≡ eval_binop op (st.regs rax) (st.regs rcx)) ×
+    (out.frame ≡ st.frame) ×
+    (out.mem ≡ st.mem) ×
+    (out.insts ≡ st.insts + x64_binop_insts op) ×
+    (out.mem_bytes ≡ st.mem_bytes)
+lower_binop_sound _ _ mb_add st = (_, refl, refl, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_sub st = (_, refl, refl, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_mul st = (_, refl, refl, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_and st =
+    let h = bit_and_lt_64 (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64)) grind_qf grind_qf in
+    (_, refl, grind_qf h, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_or st =
+    let h = bit_or-lt-two-pow 64 (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64)) grind_qf grind_qf in
+    (_, refl, grind_qf h, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_xor st =
+    let h = bit_xor-lt-two-pow 64 (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64)) grind_qf grind_qf in
+    (_, refl, grind_qf h, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_shl st = (_, refl, refl, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_shr st = (_, refl, grind_qf, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_eq st = (_, refl, grind_qf, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_ne st = (_, refl, grind_qf, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_lt st = (_, refl, grind_qf, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_le st = (_, refl, grind_qf, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_gt st = (_, refl, grind_qf, refl, refl, omega, refl)
+lower_binop_sound _ _ mb_ge st = (_, refl, grind_qf, refl, refl, omega, refl)
+
+pub idx_lt_from_safe : (len iv : ℕ) (b : Option ℕ) (e : MemExpr) (v : ℕ) (c : Cost)
+    (base : ℕ) (mst : MemState) →
+    len < 2 ^ 64 → LoopIdxOk b iv → IdxInBounds len b e →
+    eval_expr false base len iv mst e ≡ exec_ok (v, c) → v < len
+idx_lt_from_safe len _ _ (me_const k) v _ _ _ l64 _ hk h =
+    let eq : k % (2 ^ 64) ≡ v = ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ v | exec_fault ↦ v ]) h in
+    grind_qf (l64, hk, eq)
+idx_lt_from_safe len iv (some limit) me_idx v _ _ _ l64 hiv hle h =
+    let eq : iv % (2 ^ 64) ≡ v = ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ v | exec_fault ↦ v ]) h in
+    grind_qf (l64, hiv, hle, eq)
+idx_lt_from_safe _ _ none me_idx _ _ _ _ _ _ bad _ = absurd bad
+idx_lt_from_safe _ _ _ (me_local _) _ _ _ _ _ _ bad _ = absurd bad
+idx_lt_from_safe _ _ _ (me_cast_u8 _) _ _ _ _ _ _ bad _ = absurd bad
+idx_lt_from_safe _ _ _ (me_not_u8 _) _ _ _ _ _ _ bad _ = absurd bad
+idx_lt_from_safe _ _ _ (me_bin _ _ _) _ _ _ _ _ _ bad _ = absurd bad
+idx_lt_from_safe _ _ _ (me_load_byte _) _ _ _ _ _ _ bad _ = absurd bad

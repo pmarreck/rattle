@@ -6,6 +6,9 @@ let
   compilerFiles = lib.fileset.unions [
     ../lab/backend/x86_64/build
     ../lab/backend/x86_64/main.rt
+    ../lab/backend/x86_64/types.rt
+    ../lab/backend/x86_64/bounds.rt
+    ../lab/backend/x86_64/cost.rt
     ../lab/backend/x86_64/dag.rt
     ../lab/backend/x86_64/inst.rt
     ../lab/backend/x86_64/emit.rt

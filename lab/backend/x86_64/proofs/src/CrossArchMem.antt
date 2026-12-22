@@ -1,0 +1,143 @@
+from Arm64Codegen.MemExprs use Rep
+from Arm64Codegen.MemInst use A64MemState, loc as a64_loc
+from Arm64Codegen.MemLoop use
+    A64MemOutcome, a64_mem_loop_sound, a64_mem_start, a64_mem_start_rep, a64_run_cost,
+    exec_a64_mem_stmt
+from Arm64Codegen.MemLower use a64_cost_map, a64_static_cost, a64_stmt_insts
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Cost use CostLe, scale_cost
+from Rules.Machine use exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    MemState, MemStmt, OutsidePreserved, SameBuf, StmtSafe, eval_stmt_sound,
+    fill_and_xor_safe, fill_and_xor_stmt, static_stmt_cost
+from X64Codegen.MemExprs use X64Rep
+from X64Codegen.MemLoop use
+    X64MemOutcome, exec_x64_mem_stmt, x64_init_4096, x64_mem_loop_sound,
+    x64_mem_start_rep, x64_run_cost, x64_zero_kernel
+from X64Codegen.MemMachine use
+    X64MemState, loc as x64_loc, x64_cost_map, x64_static_cost, x64_stmt_insts
+from std.Bool use false
+from std.Option use none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Cross-architecture storage, fuel-bounded loop, hardware-fault-free, and Cost equivalence:
+-- For ANY statically safe byte-buffer/loop kernel (`StmtSafe len none stmt`) and ANY two
+-- distinct 64-bit buffer base addresses (`base_x64` e.g. x86-64 4 KiB page, `base_a64`
+-- e.g. Apple Silicon M4 Max 16 KiB page), BOTH slot-based, fault-checked, fuel-bounded
+-- machine models (x86-64 and AArch64):
+--   1. Execute with ZERO runtime bounds checks and ZERO hardware faults/traps;
+--   2. Produce BIT-FOR-BIT IDENTICAL buffer bytes (`SameBuf`) and locals;
+--   3. Preserve ALL memory outside each target's buffer (`OutsidePreserved`);
+--   4. Satisfy exact retired-instruction, byte-traffic, peak scratch-space, and scaled `Cost` bounds!
+
+same_ok : {A : Type 0} {a b : A} → exec_ok a ≡ exec_ok b → a ≡ b
+same_ok {a = a} e = ap (elim [ exec_ok x ↦ x | exec_trap ↦ a | exec_fault ↦ a ]) e
+
+pub record CrossArchMemOutcome
+    (base_x64 base_a64 len fuel_x64 fuel_a64 : ℕ)
+    (mst_x64 mst_a64 : MemState)
+    (st_x64 : X64MemState) (st_a64 : A64MemState)
+    (stmt : MemStmt) : Type 0 where
+  pub x64             : X64MemOutcome base_x64 base_x64 len fuel_x64 0 mst_x64 st_x64 stmt
+  pub a64             : A64MemOutcome base_a64 base_a64 len fuel_a64 0 mst_a64 st_a64 stmt
+  pub same_buf_out    : SameBuf x64.out.mem base_x64 a64.out.mem base_a64 len
+  pub same_locals_out : (i : ℕ) → x64.out.frame (x64_loc i) ≡ a64.out.frame (a64_loc i)
+  pub x64_outside     : OutsidePreserved st_x64.mem x64.out.mem base_x64 len
+  pub a64_outside     : OutsidePreserved st_a64.mem a64.out.mem base_a64 len
+  pub x64_insts_le    : x64.out.insts ≤ st_x64.insts + x64_stmt_insts len stmt
+  pub a64_insts_le    : a64.out.insts_retired ≤ st_a64.insts_retired + a64_stmt_insts len stmt
+  pub x64_cost_le     : CostLe (x64_run_cost stmt st_x64 x64.out) (x64_static_cost len stmt)
+  pub a64_cost_le     : CostLe (a64_run_cost stmt st_a64 a64.out) (a64_static_cost len stmt)
+  pub x64_scaled_le   : CostLe (x64_run_cost stmt st_x64 x64.out) (scale_cost (x64_cost_map len stmt) (static_stmt_cost len stmt))
+  pub a64_scaled_le   : CostLe (a64_run_cost stmt st_a64 a64.out) (scale_cost (a64_cost_map len stmt) (static_stmt_cost len stmt))
+
+pub cross_arch_mem_loop_equivalent :
+    (base_x64 base_a64 len fuel_x64 fuel_a64 : ℕ) (stmt : MemStmt)
+    (mst_x64 mst_a64 : MemState) (st_x64 : X64MemState) (st_a64 : A64MemState) →
+    base_x64 + len < 2 ^ 64 →
+    base_a64 + len < 2 ^ 64 →
+    len < fuel_x64 →
+    len < fuel_a64 →
+    StmtSafe len none stmt →
+    ((i : ℕ) → mst_x64.locals i ≡ mst_a64.locals i) →
+    SameBuf mst_x64.mem base_x64 mst_a64.mem base_a64 len →
+    X64Rep base_x64 base_x64 len 0 0 none mst_x64 st_x64 →
+    Rep base_a64 base_a64 len 0 0 none mst_a64 st_a64 →
+    CrossArchMemOutcome base_x64 base_a64 len fuel_x64 fuel_a64 mst_x64 mst_a64 st_x64 st_a64 stmt
+cross_arch_mem_loop_equivalent base_x64 base_a64 len fuel_x64 fuel_a64 stmt
+    mst_x64 mst_a64 st_x64 st_a64 h64x h64a hfx hfa ok hloc_m hbuf_m rep_x rep_a =
+    let hx = x64_mem_loop_sound base_x64 base_x64 len fuel_x64 0 none mst_x64 st_x64 stmt
+               h64x hfx tt ok rep_x in
+    let ha = a64_mem_loop_sound base_a64 base_a64 len fuel_a64 0 none mst_a64 st_a64 stmt
+               h64a hfa tt ok rep_a in
+    let hk = eval_stmt_sound base_x64 base_a64 len 0 none mst_x64 mst_a64 stmt
+               (omega h64x) tt ok hloc_m hbuf_m in
+    let eq1 : (hx.st_out, hx.cost) ≡ (hk.out1, hk.cost) =
+        same_ok (sym hx.unchecked ∙ hk.unchk1) in
+    let eq2 : (ha.st_out, ha.cost) ≡ (hk.out2, hk.cost) =
+        same_ok (sym ha.unchecked ∙ hk.unchk2) in
+    record {
+      x64 = hx;
+      a64 = ha;
+      same_buf_out = λ i ilt.
+          hx.buffer i ilt
+          ∙ ap (λ p. p.0.mem (base_x64 + i)) eq1
+          ∙ hk.same_buf i ilt
+          ∙ sym (ap (λ p. p.0.mem (base_a64 + i)) eq2)
+          ∙ sym (ha.buffer i ilt);
+      same_locals_out = λ i.
+          hx.locals i
+          ∙ ap (λ p. p.0.locals i % (2 ^ 64)) eq1
+          ∙ ap (λ v. v % (2 ^ 64)) (hk.same_locals i)
+          ∙ sym (ap (λ p. p.0.locals i % (2 ^ 64)) eq2)
+          ∙ sym (ha.locals i);
+      x64_outside = hx.outside;
+      a64_outside = ha.outside;
+      x64_insts_le = hx.insts_le;
+      a64_insts_le = ha.insts_le;
+      x64_cost_le = hx.cost_le;
+      a64_cost_le = ha.cost_le;
+      x64_scaled_le = hx.scaled_le;
+      a64_scaled_le = ha.scaled_le;
+    }
+
+-- Concrete end-to-end witness on `fill_and_xor_stmt`:
+--   * x86-64 Linux buffer at 4 KiB page (`4096`)
+--   * Apple Silicon M4 Max buffer at 16 KiB page (`16384`)
+abbrev pub a64_init_16384 : A64MemState
+a64_init_16384 =
+    a64_mem_start 16384 (λ _. 0)
+      (record { negative = false; zeroed = false; carry = false; overflow = false })
+      x64_zero_kernel
+
+pub fill_and_xor_cross_arch :
+    CrossArchMemOutcome 4096 16384 16 17 17 x64_zero_kernel x64_zero_kernel
+      x64_init_4096 a64_init_16384 fill_and_xor_stmt
+fill_and_xor_cross_arch =
+    cross_arch_mem_loop_equivalent 4096 16384 16 17 17 fill_and_xor_stmt
+      x64_zero_kernel x64_zero_kernel x64_init_4096 a64_init_16384
+      omega omega omega omega fill_and_xor_safe
+      (λ _. refl) (λ _ _. refl)
+      (x64_mem_start_rep 4096 16 _ _ x64_zero_kernel)
+      (a64_mem_start_rep 16384 16 _ _ x64_zero_kernel)
+
+pub fill_and_xor_x64_vs_m4_exact :
+    let xout : X64MemState = elim (exec_x64_mem_stmt 4096 16 17 fill_and_xor_stmt x64_init_4096) [
+      | exec_ok s ↦ s
+      | exec_trap ↦ x64_init_4096
+      | exec_fault ↦ x64_init_4096
+    ] in
+    let aout : A64MemState = elim (exec_a64_mem_stmt 16384 16 17 fill_and_xor_stmt a64_init_16384) [
+      | exec_ok s ↦ s
+      | exec_trap ↦ a64_init_16384
+      | exec_fault ↦ a64_init_16384
+    ] in
+    (xout.frame (x64_loc 0) ≡ aout.frame (a64_loc 0)) ×
+    (xout.frame (x64_loc 0) ≡ 32) ×
+    (xout.mem (4096 + 15) ≡ aout.mem (16384 + 15)) ×
+    (xout.mem (4096 + 15) ≡ 52) ×
+    (xout.mem_bytes ≡ aout.mem_bytes) ×
+    (xout.mem_bytes ≡ 48) ×
+    (xout.insts ≡ (x64_static_cost 16 fill_and_xor_stmt).steps) ×
+    (aout.insts_retired ≡ (a64_static_cost 16 fill_and_xor_stmt).steps)
+fill_and_xor_x64_vs_m4_exact = (refl, refl, refl, refl, refl, refl, refl, refl)

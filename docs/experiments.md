@@ -29,15 +29,15 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
-| `./dev rules` | [General MIR rule/DAG determinism (`pointer_size`-only), static stack bounds & `Rules.Machine`](plan_context/rules/results.md) and 10 controls |
+| `./dev rules` | [General MIR rule/DAG determinism (`pointer_size`-only), static stack bounds, `Cost` monoid, `MemLoop` & `Rules.Machine`](plan_context/rules/results.md) (155 decls) and 16 controls |
 | `./dev runs` | [Serialized MIR, decoded amd64 execution](plan_context/transport/results.md), [startup bounds](plan_context/transport/launch.md) and 30 controls |
 | `./dev storage` | [Live-byte MIR proof](plan_context/native/storage.md), linked static memory, exact refusal sites and 17 controls |
 | `./dev native-byte` | [Decoded amd64 live-byte proof](plan_context/native/probes.md), executable precheck wrapper and 21 controls |
 | `./dev native-probe` | Independently capture both amd64 live-byte image pairs, check spans/offsets and run 256 stack/canary probes |
-| `./dev arm64-codegen` | [Machine-level AArch64 compiler soundness & zero-guard proofs](plan_context/arm64/compiler.md) (290 decls) and 41 controls |
-| `./dev arm64-emit` | [Compiler-emitted MIR-to-AArch64 backend](plan_context/arm64/compiler.md) (Mach-O + ELF, x18-free, exact budgets, 6 emitter mutants) and 8 refusal controls |
-| `./dev x64-codegen` | [Machine-level x86-64 compiler soundness & cross-arch machine equivalence](plan_context/transport/x64_compiler.md) (165 decls) and 24 controls |
-| `./dev x86_64-emit` | [Compiler-emitted zero-guard MIR-to-x86-64 backend](plan_context/transport/x64_compiler.md) (native zero-libc ELFs, RW stack, exact budgets, 4 emitter mutants) and 8 refusal controls |
+| `./dev arm64-codegen` | [Machine-level AArch64 compiler soundness, byte-storage/bounded-loop & `Cost` proofs](plan_context/arm64/compiler.md) (427 decls) and 67 controls |
+| `./dev arm64-emit` | [Compiler-emitted MIR-to-AArch64 backend](plan_context/arm64/compiler.md) (15 fixtures, Mach-O + ELF, zero BCE/stack guards, `Cost` certs, 18 refusal controls, emitter mutants) |
+| `./dev x64-codegen` | [Machine-level x86-64 compiler soundness, byte-storage/bounded-loop, `Cost` & cross-arch machine equivalence (`CrossArch` + `CrossArchMem`)](plan_context/transport/x64_compiler.md) (249 decls) and 43 controls |
+| `./dev x86_64-emit` | [Compiler-emitted zero-guard MIR-to-x86-64 backend](plan_context/transport/x64_compiler.md) (15 native zero-libc ELFs, zero BCE/stack guards, `Cost` certs, 19 refusal controls, 9 emitter mutants) |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |

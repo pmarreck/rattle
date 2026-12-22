@@ -1,0 +1,248 @@
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Cost use Cost, cost_mem, cost_seq, cost_step
+from Rules.Machine use exec_ok
+from Rules.MemLoop use
+    ExprSafe, LoopIdxOk, MemExpr, MemState, SameBuf, eval_binop, eval_expr,
+    fill_bytes, me_bin, me_cast_u8, me_const, me_idx, me_load_byte, me_local,
+    me_not_u8
+from X64Codegen.Ir use rax, rcx, rdx
+from X64Codegen.MemMachine use
+    Slot, X64MemState, binop_lt_64, ctr, exec_x64m, expr_temps, fill_body_code,
+    idx_lt_from_safe, loc, lower_binop_sound, lower_x64_expr, ptr, retire,
+    run_x64m_do_rdx, set_slot, step_x64m, tmp, x64_expr_insts, xm_add_imm,
+    xm_add_rcx_rax, xm_load_byte, xm_load_slot, xm_movabs, xm_not_rax,
+    xm_store_byte, xm_store_slot, xm_sub_imm, xm_zext_u8
+from native.Bool use eqb, leb, ltb
+from std.Bool use false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- Representation, slot-isolation, expression soundness, and counted fill-loop
+-- soundness for the slot-based, fault-checked, fuel-bounded x86-64 machine model.
+
+abbrev pub IndexAt : Option ℕ → (d iv : ℕ) → X64MemState → Type 0
+IndexAt none _ _ _ = Unit
+IndexAt (some _) d iv s = s.frame (ctr d) ≡ iv % (2 ^ 64)
+
+pub record X64Rep (base rbase len d iv : ℕ) (b : Option ℕ) (st : MemState) (s : X64MemState) : Type 0 where
+  pub locals  : (i : ℕ) → s.frame (loc i) ≡ st.locals i % (2 ^ 64)
+  pub index   : IndexAt b d iv s
+  pub pointer : s.frame ptr ≡ base
+  pub buffer  : SameBuf s.mem base st.mem rbase len
+
+abbrev pub Spared : (t n : ℕ) → Slot → Type 0
+Spared t n (tmp j) = (j < t) ⊎ (t + n ≤ j)
+Spared _ _ _ = Unit
+
+abbrev pub Unused : (d temps loops : ℕ) → Slot → Type 0
+Unused _ _ _ (loc _) = ⊥
+Unused _ temps _ (tmp j) = temps ≤ j
+Unused d _ loops (ctr j) = (j ≤ d) ⊎ (d + loops < j)
+Unused _ _ _ ptr = Unit
+
+pub rep_spared : {base rbase len d iv : ℕ} {b : Option ℕ} {st : MemState} {s t : X64MemState}
+    (from n : ℕ) → X64Rep base rbase len d iv b st s → t.mem ≡ s.mem →
+    ((q : Slot) → Spared from n q → t.frame q ≡ s.frame q) →
+    X64Rep base rbase len d iv b st t
+rep_spared {d = d} {iv = iv} {b = b} {s = s} {t = t} _ _ rep hmem hkept = record {
+  locals = λ i. hkept (loc i) tt ∙ rep.locals i;
+  index = idx b rep.index;
+  pointer = hkept ptr tt ∙ rep.pointer;
+  buffer = λ i ilt. ap (λ m. m _) hmem ∙ rep.buffer i ilt;
+}
+  where
+    idx : (b' : Option ℕ) → IndexAt b' d iv s → IndexAt b' d iv t
+    idx none _ = tt
+    idx (some _) at = hkept (ctr d) tt ∙ at
+
+pub unused_less : (d : ℕ) {t1 t2 l1 l2 : ℕ} (q : Slot) →
+    t1 ≤ t2 → l1 ≤ l2 → Unused d t2 l2 q → Unused d t1 l1 q
+unused_less _ (loc _) _ _ h = h
+unused_less _ (tmp _) ht _ h = omega (ht, h)
+unused_less _ (ctr _) _ hl h = elim h [ inl a ↦ inl a | inr b ↦ inr (omega (hl, b)) ]
+unused_less _ ptr _ _ _ = tt
+
+pub unused_spared : (d : ℕ) {t1 t2 l : ℕ} (q : Slot) → t1 ≤ t2 → Unused d t2 l q → Spared 0 t1 q
+unused_spared _ (loc _) _ _ = tt
+unused_spared _ (tmp _) ht h = inr (omega (ht, h))
+unused_spared _ (ctr _) _ _ = tt
+unused_spared _ ptr _ _ = tt
+
+pub saved_other : (f : Slot → ℕ) (t n m k v : ℕ) (q : Slot) →
+    (k ≡ t) ⊎ (k ≡ suc t) →
+    Spared t (max n (max 2 (suc m))) q → set_slot f (tmp k) v q ≡ f q
+saved_other _ t _ _ k _ (tmp j) hk h =
+    let ne : eqb j k ≡ false = elim hk [ inl e ↦ grind_qf (e, h) | inr e ↦ grind_qf (e, h) ] in
+    rw ne refl
+saved_other _ _ _ _ _ _ (loc _) _ _ = refl
+saved_other _ _ _ _ _ _ (ctr _) _ _ = refl
+saved_other _ _ _ _ _ _ ptr _ _ = refl
+
+pub spared_l : (t n m : ℕ) (q : Slot) → Spared t (max n (max 2 (suc m))) q → Spared t n q
+spared_l _ _ _ (tmp _) h = grind_qf h
+spared_l _ _ _ (loc _) _ = tt
+spared_l _ _ _ (ctr _) _ = tt
+spared_l _ _ _ ptr _ = tt
+
+pub spared_r : (t n m : ℕ) (q : Slot) → Spared t (max n (max 2 (suc m))) q → Spared (suc t) m q
+spared_r _ _ _ (tmp _) h = grind_qf h
+spared_r _ _ _ (loc _) _ = tt
+spared_r _ _ _ (ctr _) _ = tt
+spared_r _ _ _ ptr _ = tt
+
+-- 1. Expression soundness (slot-based, hardware-mapped fault checks, exact retired instructions).
+pub record X64ExprRun (base rbase len fuel d t iv : ℕ) (st : MemState) (s : X64MemState)
+    (e : MemExpr) : Type 0 where
+  pub val   : ℕ
+  pub small : val < 2 ^ 64
+  pub cost  : Cost
+  pub to    : X64MemState
+  pub eval  : eval_expr false rbase len iv st e ≡ exec_ok (val, cost)
+  pub run   : exec_x64m base len fuel (lower_x64_expr d t e) s ≡ exec_ok to
+  pub at    : to.regs rax ≡ val
+  pub mem   : to.mem ≡ s.mem
+  pub kept  : (q : Slot) → Spared t (expr_temps e) q → to.frame q ≡ s.frame q
+  pub insts : to.insts ≡ s.insts + x64_expr_insts e
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + cost.mem_bytes
+
+pub x64_expr_ok : (base rbase len fuel d t iv : ℕ) (b : Option ℕ)
+    (st : MemState) (s : X64MemState) (e : MemExpr) →
+    base + len < 2 ^ 64 → LoopIdxOk b iv → ExprSafe len b e →
+    X64Rep base rbase len d iv b st s →
+    X64ExprRun base rbase len fuel d t iv st s e
+x64_expr_ok _ _ _ _ _ _ _ _ _ s (me_const k) _ _ _ _ = record {
+  val = k % (2 ^ 64); small = omega; cost = cost_step;
+  to = step_x64m (xm_movabs rax k) s;
+  eval = refl; run = refl; at = refl; mem = refl;
+  kept = λ _ _. refl; insts = refl; bytes = omega;
+}
+x64_expr_ok _ _ _ _ _ _ _ _ st s (me_local i) _ _ _ rep = record {
+  val = st.locals i % (2 ^ 64); small = omega; cost = cost_step;
+  to = step_x64m (xm_load_slot rax (loc i)) s;
+  eval = refl; run = refl; at = rw (rep.locals i) grind_qf; mem = refl;
+  kept = λ _ _. refl; insts = refl; bytes = omega;
+}
+x64_expr_ok _ _ _ _ d _ iv (some _) _ s me_idx _ _ _ rep = record {
+  val = iv % (2 ^ 64); small = omega; cost = cost_step;
+  to = step_x64m (xm_load_slot rax (ctr d)) s;
+  eval = refl; run = refl; at = rw rep.index grind_qf; mem = refl;
+  kept = λ _ _. refl; insts = refl; bytes = omega;
+}
+x64_expr_ok _ _ _ _ _ _ _ none _ _ me_idx _ _ bad _ = absurd bad
+x64_expr_ok base rbase len fuel d t iv b st s (me_cast_u8 e) room hiv ok rep =
+    let a = x64_expr_ok base rbase len fuel d t iv b st s e room hiv ok rep in
+    record {
+      val = a.val % 256; small = omega; cost = cost_seq a.cost cost_step;
+      to = step_x64m (xm_zext_u8 rax) a.to;
+      eval = rw a.eval refl; run = rw a.run refl;
+      at = rw a.at grind_qf; mem = a.mem; kept = a.kept;
+      insts = omega a.insts; bytes = omega a.bytes;
+    }
+x64_expr_ok base rbase len fuel d t iv b st s (me_not_u8 e) room hiv ok rep =
+    let a = x64_expr_ok base rbase len fuel d t iv b st s e room hiv ok rep in
+    let flipped = step_x64m xm_not_rax a.to in
+    record {
+      val = 255 - a.val % 256; small = omega; cost = cost_seq a.cost cost_step;
+      to = step_x64m (xm_zext_u8 rax) flipped;
+      eval = rw a.eval refl; run = rw a.run refl;
+      at = rw a.at (grind_qf a.small); mem = a.mem; kept = a.kept;
+      insts = omega a.insts; bytes = omega a.bytes;
+    }
+x64_expr_ok base rbase len fuel d t iv b st s (me_bin op x y) room hiv ok rep =
+    let nx = expr_temps x in
+    let ny = expr_temps y in
+    let rx = x64_expr_ok base rbase len fuel d t iv b st s x room hiv ok.0 rep in
+    let s1 = step_x64m (xm_store_slot rax (tmp t)) rx.to in
+    let h1 : (q : Slot) → Spared t (max nx (max 2 (suc ny))) q → s1.frame q ≡ s.frame q =
+        λ q h. saved_other rx.to.frame t nx ny t _ q (inl refl) h ∙ rx.kept q (spared_l t nx ny q h) in
+    let ry = x64_expr_ok base rbase len fuel d (suc t) iv b st s1 y room hiv ok.1
+               (rep_spared t (max nx (max 2 (suc ny))) rep rx.mem h1) in
+    let s2 = step_x64m (xm_store_slot rax (tmp (suc t))) ry.to in
+    let s3 = step_x64m (xm_load_slot rcx (tmp (suc t))) (step_x64m (xm_load_slot rax (tmp t)) s2) in
+    let lb = lower_binop_sound base len op s3 in
+    let ht0 : ry.to.frame (tmp t) ≡ rx.val =
+        ry.kept (tmp t) (inl omega) ∙ rw rx.at (grind_qf rx.small) in
+    let hrax : s3.regs rax ≡ rx.val =
+        let ne : eqb t (suc t) ≡ false = grind_qf in
+        rw (ne, ht0) (grind_qf rx.small) in
+    let hrcx : s3.regs rcx ≡ ry.val =
+        let eq : eqb (suc t) (suc t) ≡ true = grind_qf in
+        rw (eq, ry.at) (grind_qf ry.small) in
+    record {
+      val = eval_binop op rx.val ry.val;
+      small = binop_lt_64 op rx.val ry.val;
+      cost = cost_seq (cost_seq rx.cost ry.cost) cost_step;
+      to = lb.0;
+      eval = rw (rx.eval, ry.eval) refl;
+      run = rw (rx.run, ry.run, lb.1) refl;
+      at = lb.2 ∙ rw (hrax, hrcx) refl;
+      mem = lb.4 ∙ ry.mem ∙ rx.mem;
+      kept = λ q h. ap (λ f. f q) lb.3
+                    ∙ saved_other ry.to.frame t nx ny (suc t) _ q (inr refl) h
+                    ∙ ry.kept q (spared_r t nx ny q h) ∙ h1 q h;
+      insts = omega (lb.5, rx.insts, ry.insts);
+      bytes = omega (lb.6, rx.bytes, ry.bytes);
+    }
+x64_expr_ok base rbase len fuel d t iv b st s (me_load_byte idx) room hiv ok rep =
+    let ri = x64_expr_ok base rbase len fuel d t iv b st s idx room hiv ok.0 rep in
+    let ilt : ri.val < len = idx_lt_from_safe len iv b idx ri.val ri.cost rbase st (omega room) hiv ok.1 ri.eval in
+    let s1 = step_x64m (xm_load_slot rcx ptr) ri.to in
+    let s2 = step_x64m xm_add_rcx_rax s1 in
+    let hptr : ri.to.frame ptr ≡ base = ri.kept ptr tt ∙ rep.pointer in
+    let haddr : s2.regs rax ≡ base + ri.val = rw (ri.at, hptr) (grind_qf (room, ilt)) in
+    let hmap : (leb base (s2.regs rax) && ltb (s2.regs rax) (base + len)) ≡ true =
+        rw haddr (grind_qf (room, ilt)) in
+    let s3 = step_x64m (xm_load_byte rax rax) s2 in
+    record {
+      val = st.mem (rbase + ri.val) % 256; small = omega;
+      cost = cost_seq ri.cost (cost_mem 1);
+      to = s3;
+      eval = rw ri.eval refl;
+      run = rw (ri.run, hmap) refl;
+      at = rw haddr (ap (λ m. m (base + ri.val) % 256 % (2 ^ 64)) ri.mem
+                     ∙ ap (λ v. v % 256 % (2 ^ 64)) (rep.buffer ri.val ilt) ∙ grind_qf);
+      mem = ri.mem; kept = ri.kept;
+      insts = omega ri.insts; bytes = omega ri.bytes;
+    }
+
+-- 2. Counted fill-loop soundness (fuel-bounded, hardware-mapped, exact instruction count).
+pub record X64FillRun (base len fuel : ℕ) (s : X64MemState) (at count v : ℕ) : Type 0 where
+  pub to    : X64MemState
+  pub run   : run_x64m_do_rdx (exec_x64m base len fuel fill_body_code) fuel s ≡ exec_ok to
+  pub mem   : (a : ℕ) → to.mem a ≡ fill_bytes s.mem at count v a
+  pub frame : to.frame ≡ s.frame
+  pub insts : to.insts ≡ s.insts + count * 4
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + count
+
+pub x64_fill_loop_ok : (base len fuel k n v : ℕ) (s : X64MemState) →
+    base + len < 2 ^ 64 → k + suc n ≤ len → n < fuel →
+    s.regs rax ≡ base + k → s.regs rcx ≡ v → s.regs rdx ≡ suc n →
+    X64FillRun base len fuel s (base + k) (suc n) v
+x64_fill_loop_ok _ _ zero _ _ _ _ _ _ hfuel _ _ _ = absurd (omega hfuel)
+x64_fill_loop_ok base len (suc fuel) k zero v s room fits _ hrax hrcx hrdx =
+    let hmap : (leb base (s.regs rax) && ltb (s.regs rax) (base + len)) ≡ true =
+        rw hrax (grind_qf (room, fits)) in
+    let s1 = step_x64m (xm_sub_imm rdx 1) (step_x64m (xm_add_imm rax 1) (step_x64m (xm_store_byte rcx rax) s)) in
+    let hdone : eqb (s1.regs rdx) 0 ≡ true = rw hrdx refl in
+    record {
+      to = retire 1 s1;
+      run = rw (hmap, hdone) refl;
+      mem = λ a. rw (hrax, hrcx) grind_qf;
+      frame = refl; insts = omega; bytes = refl;
+    }
+x64_fill_loop_ok base len (suc fuel) k (suc n) v s room fits hfuel hrax hrcx hrdx =
+    let hmap : (leb base (s.regs rax) && ltb (s.regs rax) (base + len)) ≡ true =
+        rw hrax (grind_qf (room, fits)) in
+    let s1 = step_x64m (xm_sub_imm rdx 1) (step_x64m (xm_add_imm rax 1) (step_x64m (xm_store_byte rcx rax) s)) in
+    let hrdx1 : s1.regs rdx ≡ suc n = rw hrdx (grind_qf (room, fits)) in
+    let hmore : eqb (s1.regs rdx) 0 ≡ false = rw hrdx1 grind_qf in
+    let s_next = retire 1 s1 in
+    let hrax1 : s_next.regs rax ≡ base + (k + 1) = rw hrax (grind_qf (room, fits)) in
+    let rec = x64_fill_loop_ok base len fuel (k + 1) n v s_next room (omega fits) (omega hfuel) hrax1 hrcx hrdx1 in
+    record {
+      to = rec.to;
+      run = rw (hmap, hmore, rec.run) refl;
+      mem = λ a. rec.mem a ∙ rw (hrax, hrcx) grind_qf;
+      frame = rec.frame; insts = omega rec.insts; bytes = omega rec.bytes;
+    }

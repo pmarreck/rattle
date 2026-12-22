@@ -1,0 +1,153 @@
+// What each local of an admitted function holds. MIR names a type either
+// directly or through one of the function's ground terms, so both resolve here.
+use mir::{Function, IntTy, Operand, Term, Ty};
+
+pub const MAX_BYTES: u64 = 65536;
+
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum Kind {
+    Scalar(Ty),
+    Pointer,
+    // `[u8; N]`. A local can hold one only as the result of `Repeat`, so its
+    // slot has just the byte that all elements share.
+    Bytes(u64),
+    Other,
+}
+
+#[derive(Clone, Copy, Drop)]
+enum Ground {
+    Type(Kind),
+    Const(u64),
+    Unsupported,
+}
+
+#[derive(Drop)]
+pub struct Types {
+    terms: Vec<Ground>,
+    locals: Vec<Kind>,
+}
+
+fn kind_in(terms: &[Ground], ty: Ty) -> Kind {
+    match ty {
+        Ty::Int(IntTy::U128) | Ty::Int(IntTy::I128) => Kind::Other,
+        Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Usize | Ty::Isize => Kind::Scalar(ty),
+        Ty::NonNull | Ty::RawPointer => Kind::Pointer,
+        Ty::Term(index) => match terms.get(index as usize) {
+            Some(Ground::Type(kind)) => *kind,
+            _ => Kind::Other,
+        },
+        _ => Kind::Other,
+    }
+}
+
+fn bytes_of(element: Kind, count: u64) -> Ground {
+    if element == Kind::Scalar(Ty::Int(IntTy::U8)) && count >= 1 && count <= MAX_BYTES {
+        Ground::Type(Kind::Bytes(count))
+    } else {
+        Ground::Unsupported
+    }
+}
+
+fn ground(terms: &[Ground], term: Term<'_>) -> Ground {
+    match term {
+        Term::Type(ty) => match kind_in(terms, ty) {
+            Kind::Other => Ground::Unsupported,
+            kind => Ground::Type(kind),
+        },
+        Term::Const(value) => Ground::Const(value),
+        Term::FixedArray(element, count) => bytes_of(kind_in(terms, element), count),
+        Term::Array(element, length) => match (terms.get(element as usize), terms.get(length as usize)) {
+            (Some(Ground::Type(kind)), Some(Ground::Const(count))) => bytes_of(*kind, *count),
+            _ => Ground::Unsupported,
+        },
+        _ => Ground::Unsupported,
+    }
+}
+
+pub fn of_function(function: &Function<'_>) -> Types {
+    let mut terms: Vec<Ground> = Vec::new();
+    for term in function.generics.terms.clone() {
+        let next = ground(terms.as_slice(), term);
+        terms.push(next);
+    }
+    let mut locals: Vec<Kind> = Vec::new();
+    for ty in function.parameters.clone() {
+        locals.push(kind_in(terms.as_slice(), ty));
+    }
+    for ty in function.variables.clone() {
+        locals.push(kind_in(terms.as_slice(), ty));
+    }
+    Types { terms, locals }
+}
+
+impl Types {
+    pub fn all_ground(&self) -> bool {
+        for &term in self.terms.as_slice() {
+            if matches!(term, Ground::Unsupported) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn kind(&self, ty: Ty) -> Kind {
+        kind_in(self.terms.as_slice(), ty)
+    }
+
+    pub fn count(&self) -> usize {
+        self.locals.len()
+    }
+
+    pub fn local(&self, id: u32) -> Kind {
+        match self.locals.as_slice().get(id as usize) {
+            Some(kind) => *kind,
+            None => Kind::Other,
+        }
+    }
+
+    // There is no constant pointer or array.
+    pub fn operand(&self, value: Operand) -> Kind {
+        let kind = match value {
+            Operand::Copy(id) => return self.local(id),
+            Operand::Constant(ty, _) => self.kind(ty),
+            Operand::WideConstant(ty, bits) => {
+                if bits > u64::MAX as u128 { Kind::Other } else { self.kind(ty) }
+            }
+        };
+        if is_scalar(kind) { kind } else { Kind::Other }
+    }
+
+    pub fn is_scalar_operand(&self, value: Operand) -> bool {
+        is_scalar(self.operand(value))
+    }
+}
+
+pub fn is_scalar(kind: Kind) -> bool {
+    matches!(kind, Kind::Scalar(_))
+}
+
+pub fn is_byte(kind: Kind) -> bool {
+    kind == Kind::Scalar(Ty::Int(IntTy::U8))
+}
+
+pub fn is_integer(kind: Kind) -> bool {
+    matches!(kind, Kind::Scalar(Ty::Int(_)) | Kind::Scalar(Ty::Usize) | Kind::Scalar(Ty::Isize))
+}
+
+pub fn is_signed(ty: Ty) -> bool {
+    match ty {
+        Ty::Int(i) => i.is_signed(),
+        Ty::Isize => true,
+        _ => false,
+    }
+}
+
+// Keeps addresses out of scalars so no program result depends on stack addresses.
+pub fn fits(value: Kind, place: Kind) -> bool {
+    match (value, place) {
+        (Kind::Scalar(_), Kind::Scalar(_)) => true,
+        (Kind::Pointer, Kind::Pointer) => true,
+        (Kind::Bytes(n), Kind::Bytes(m)) => n == m,
+        _ => false,
+    }
+}
