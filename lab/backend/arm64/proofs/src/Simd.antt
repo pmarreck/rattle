@@ -1,0 +1,293 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+use Prim.Native.Nat as Nat
+from Rules.Cost use Cost, CostLe, cost_scope
+from Rules.Machine use ExecResult, exec_fault, exec_ok
+from Rules.MemLoop use ByteMem, OutsidePreserved
+from Rules.Simd use
+    SimdCap, SimdOp, cap_neon, cap_scalar, cap_sme2, ceil_div_pos, dispatch_eq_scalar,
+    dispatch_outside_preserved, dispatch_simd, eval_scalar_range, eval_simd_op,
+    simd_add_imm, simd_and_imm, simd_fill, simd_or_imm, simd_xor_buf, simd_xor_imm
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- AArch64 SIMD & Extension Contract Model:
+--   * Standard ARM64 AdvSIMD / NEON (16-byte `ldr q0` / `eor|and|orr|add v0.16b` / `str q0` + scalar tail)
+--   * Apple Silicon SME2 Streaming-SVE (`smstart sm` / `rdsvl x11, #1` / `whilelo p0.b, x10, x8` /
+--     `ld1b` / `eor|and|orr|add` / `st1b` / `smstop sm`) with explicit 64-byte `d8-d15` ABI save/restore
+--   * Standard ARM64 `FEAT_LSE` (`ldaddal`) vs portable `ldxr`/`stlxr` fallback
+--   * Standard ARM64 `FEAT_SHA256` (`sha256su0` / `sha256h`) vs scalar FIPS 180-4 fallback
+--   * Runtime capability dispatch (`sysctlbyname` on macOS, `getauxval` on Linux)
+-- Note: proves lane-level semantic equivalence, capability-probe independence, and cost
+-- formulas; the MIR loop recognizer and assembly printer in `lab/backend/arm64/` are
+-- independently validated by native M4 Max execution, `proc_pid_rusage`, and mutants.
+
+pub record A64Caps : Type 0 where
+  pub has_neon   : Bool
+  pub has_sme2   : Bool
+  pub svl        : ℕ
+  pub has_lse    : Bool
+  pub has_sha256 : Bool
+
+-- Verified Apple Silicon M4 Max profile (`sysctl hw.optional.arm.*` on m4max).
+abbrev pub m4_max_caps : A64Caps
+m4_max_caps = record {
+  has_neon   = true;
+  has_sme2   = true;
+  svl        = 64;
+  has_lse    = true;
+  has_sha256 = true;
+}
+
+-- Portable ARMv8.0-A baseline (NEON mandatory; SME2, LSE, SHA256 absent).
+abbrev pub armv8_base_caps : A64Caps
+armv8_base_caps = record {
+  has_neon   = true;
+  has_sme2   = false;
+  svl        = 0;
+  has_lse    = false;
+  has_sha256 = false;
+}
+
+-- Exact 32-bit A64 encodings matching `lab/backend/arm64/inst.rt`, verified via
+-- `llvm-mc -mattr=+sme2,+lse,+sha2` and native Apple M4 Max execution.
+pub data A64ExtWord : Type 0 where
+  ew_stp_d8_d9   : A64ExtWord
+  ew_stp_d10_d11 : A64ExtWord
+  ew_stp_d12_d13 : A64ExtWord
+  ew_stp_d14_d15 : A64ExtWord
+  ew_ldp_d14_d15 : A64ExtWord
+  ew_ldp_d12_d13 : A64ExtWord
+  ew_ldp_d10_d11 : A64ExtWord
+  ew_ldp_d8_d9   : A64ExtWord
+  ew_smstart_sm  : A64ExtWord
+  ew_smstop_sm   : A64ExtWord
+  ew_rdsvl_x11   : A64ExtWord
+  ew_dup_z1_w7   : A64ExtWord
+  ew_whilelo_b   : A64ExtWord
+  ew_ld1b_z0     : A64ExtWord
+  ew_eor_z0_z1   : A64ExtWord
+  ew_and_z0_z1   : A64ExtWord
+  ew_orr_z0_z1   : A64ExtWord
+  ew_add_z0_z1   : A64ExtWord
+  ew_st1b_z0     : A64ExtWord
+  ew_st1b_z1     : A64ExtWord
+  ew_dup_v1_w7   : A64ExtWord
+  ew_ldr_q0      : A64ExtWord
+  ew_eor_v0_v1   : A64ExtWord
+  ew_and_v0_v1   : A64ExtWord
+  ew_orr_v0_v1   : A64ExtWord
+  ew_add_v0_v1   : A64ExtWord
+  ew_str_q0      : A64ExtWord
+  ew_str_q1      : A64ExtWord
+  ew_ldaddal_x   : A64ExtWord
+  ew_sha256h     : A64ExtWord
+  ew_sha256su0   : A64ExtWord
+
+abbrev pub encode_ext_word : A64ExtWord → ℕ
+encode_ext_word ew_stp_d8_d9   = 1841047528 -- 0x6dbc27e8
+encode_ext_word ew_stp_d10_d11 = 1828794346 -- 0x6d012fea
+encode_ext_word ew_stp_d12_d13 = 1828861932 -- 0x6d0237ec
+encode_ext_word ew_stp_d14_d15 = 1828929518 -- 0x6d033fee
+encode_ext_word ew_ldp_d14_d15 = 1833123822 -- 0x6d433fee
+encode_ext_word ew_ldp_d12_d13 = 1833056236 -- 0x6d4237ec
+encode_ext_word ew_ldp_d10_d11 = 1832988650 -- 0x6d412fea
+encode_ext_word ew_ldp_d8_d9   = 1824794600 -- 0x6cc427e8
+encode_ext_word ew_smstart_sm  = 3573760895 -- 0xd503437f
+encode_ext_word ew_smstop_sm   = 3573760639 -- 0xd503427f
+encode_ext_word ew_rdsvl_x11   = 79648811   -- 0x04bf582b
+encode_ext_word ew_dup_z1_w7   = 86005985   -- 0x052038e1
+encode_ext_word ew_whilelo_b   = 623385920  -- 0x25281d40
+encode_ext_word ew_ld1b_z0     = 2752135456 -- 0xa40a4120
+encode_ext_word ew_eor_z0_z1   = 77672448   -- 0x04a13000
+encode_ext_word ew_and_z0_z1   = 69283840   -- 0x04213000
+encode_ext_word ew_orr_z0_z1   = 73478144   -- 0x04613000
+encode_ext_word ew_add_z0_z1   = 69271552   -- 0x04210000
+encode_ext_word ew_st1b_z0     = 3825877280 -- 0xe40a4120
+encode_ext_word ew_st1b_z1     = 3825877281 -- 0xe40a4121
+encode_ext_word ew_dup_v1_w7   = 1308691681 -- 0x4e010ce1
+encode_ext_word ew_ldr_q0      = 1022000416 -- 0x3cea6920
+encode_ext_word ew_eor_v0_v1   = 1847663616 -- 0x6e211c00
+encode_ext_word ew_and_v0_v1   = 1310792704 -- 0x4e211c00
+encode_ext_word ew_orr_v0_v1   = 1319181312 -- 0x4ea11c00
+encode_ext_word ew_add_v0_v1   = 1310819328 -- 0x4e218400
+encode_ext_word ew_str_q0      = 1017806112 -- 0x3caa6920
+encode_ext_word ew_str_q1      = 1017806113 -- 0x3caa6921
+encode_ext_word ew_ldaddal_x   = 4175495168 -- 0xf8e10000
+encode_ext_word ew_sha256h     = 1577205792 -- 0x5e024020
+encode_ext_word ew_sha256su0   = 1579690082 -- 0x5e282862
+
+pub ext_words_fit_32 : (w : A64ExtWord) → encode_ext_word w < 2 ^ 32
+ext_words_fit_32 ew_stp_d8_d9   = omega
+ext_words_fit_32 ew_stp_d10_d11 = omega
+ext_words_fit_32 ew_stp_d12_d13 = omega
+ext_words_fit_32 ew_stp_d14_d15 = omega
+ext_words_fit_32 ew_ldp_d14_d15 = omega
+ext_words_fit_32 ew_ldp_d12_d13 = omega
+ext_words_fit_32 ew_ldp_d10_d11 = omega
+ext_words_fit_32 ew_ldp_d8_d9   = omega
+ext_words_fit_32 ew_smstart_sm  = omega
+ext_words_fit_32 ew_smstop_sm   = omega
+ext_words_fit_32 ew_rdsvl_x11   = omega
+ext_words_fit_32 ew_dup_z1_w7   = omega
+ext_words_fit_32 ew_whilelo_b   = omega
+ext_words_fit_32 ew_ld1b_z0     = omega
+ext_words_fit_32 ew_eor_z0_z1   = omega
+ext_words_fit_32 ew_and_z0_z1   = omega
+ext_words_fit_32 ew_orr_z0_z1   = omega
+ext_words_fit_32 ew_add_z0_z1   = omega
+ext_words_fit_32 ew_st1b_z0     = omega
+ext_words_fit_32 ew_st1b_z1     = omega
+ext_words_fit_32 ew_dup_v1_w7   = omega
+ext_words_fit_32 ew_ldr_q0      = omega
+ext_words_fit_32 ew_eor_v0_v1   = omega
+ext_words_fit_32 ew_and_v0_v1   = omega
+ext_words_fit_32 ew_orr_v0_v1   = omega
+ext_words_fit_32 ew_add_v0_v1   = omega
+ext_words_fit_32 ew_str_q0      = omega
+ext_words_fit_32 ew_str_q1      = omega
+ext_words_fit_32 ew_ldaddal_x   = omega
+ext_words_fit_32 ew_sha256h     = omega
+ext_words_fit_32 ew_sha256su0   = omega
+
+-- Logical bytes transferred per buffer lane for each `SimdOp`.
+abbrev pub op_bytes : SimdOp → ℕ
+op_bytes (simd_fill _)      = 1
+op_bytes (simd_xor_imm _)   = 2
+op_bytes (simd_and_imm _)   = 2
+op_bytes (simd_or_imm _)    = 2
+op_bytes (simd_add_imm _)   = 2
+op_bytes (simd_xor_buf _ _) = 3
+
+-- Capability dispatch selector: SME2 (`svl > 0`) > NEON (`16B`) > Scalar (`1B`).
+abbrev pub select_a64_cap : A64Caps → SimdCap
+select_a64_cap caps =
+    cond (caps.has_sme2 && ltb 0 caps.svl)
+         (cap_sme2 caps.svl)
+         (cond caps.has_neon cap_neon cap_scalar)
+
+-- Kernel retired-instruction formulas for in-place bytewise ops matching `arm64/emit.rt`:
+--   * SME2 (`svl >= 64`): 22 (dispatch + rdsvl guard + d8-d15 save/restore + smstart/smstop) + 7 * ceil(len / svl)
+--   * NEON (`16B`):       14 (dispatch + tail guard) + 7 * (len / 16) + 7 * (len % 16)
+--   * Scalar (`1B`):       4 (guard) + 7 * len
+abbrev pub a64_simd_insts : A64Caps → (len : ℕ) → ℕ
+a64_simd_insts caps len =
+    cond (caps.has_sme2 && ltb 0 caps.svl)
+         (22 + ceil_div_pos len (caps.svl - 1) * 7)
+         (cond caps.has_neon
+               (14 + (len / 16) * 7 + (len % 16) * 7)
+               (4 + len * 7))
+
+abbrev pub a64_simd_peak_mem : A64Caps → ℕ
+a64_simd_peak_mem caps =
+    cond (caps.has_sme2 && ltb 0 caps.svl) 64 0
+
+abbrev pub a64_simd_cost : A64Caps → (len : ℕ) → SimdOp → Cost
+a64_simd_cost caps len op = cost_scope (a64_simd_peak_mem caps) (record {
+  steps     = a64_simd_insts caps len;
+  mem_bytes = len * op_bytes op;
+  peak_mem  = 0;
+})
+
+pub record A64SimdState : Type 0 where
+  pub mem       : ByteMem
+  pub insts     : ℕ
+  pub mem_bytes : ℕ
+
+-- Fault-checked AArch64 SIMD execution (traps with `exec_fault` if `[base, base + len)`
+-- overflows 64-bit address space; otherwise executes the selected extension path).
+abbrev pub exec_a64_simd : A64Caps → (base len : ℕ) → SimdOp → A64SimdState → ExecResult A64SimdState
+exec_a64_simd caps base len op st =
+    cond (ltb (base + len) (2 ^ 64))
+         (exec_ok (record {
+            mem       = dispatch_simd (select_a64_cap caps) true st.mem base len (eval_simd_op op);
+            insts     = st.insts + a64_simd_insts caps len;
+            mem_bytes = st.mem_bytes + len * op_bytes op;
+          }))
+         exec_fault
+
+pub record A64SimdOutcome (caps : A64Caps) (base len : ℕ) (op : SimdOp) (st : A64SimdState) : Type 0 where
+  pub out        : A64SimdState
+  pub ran        : exec_a64_simd caps base len op st ≡ exec_ok out
+  pub eq_scalar  : (a : ℕ) → out.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a
+  pub outside    : OutsidePreserved st.mem out.mem base len
+  pub insts_eq   : out.insts - st.insts ≡ a64_simd_insts caps len
+  pub bytes_eq   : out.mem_bytes - st.mem_bytes ≡ len * op_bytes op
+  pub cost_le    : CostLe
+      (record { steps = out.insts - st.insts; mem_bytes = out.mem_bytes - st.mem_bytes; peak_mem = a64_simd_peak_mem caps })
+      (a64_simd_cost caps len op)
+
+pub a64_simd_sound : (caps : A64Caps) (base len : ℕ) (op : SimdOp) (st : A64SimdState) →
+    base + len < 2 ^ 64 →
+    A64SimdOutcome caps base len op st
+a64_simd_sound caps base len op st h64 =
+    let h_ok : ltb (base + len) (2 ^ 64) ≡ true = grind_qf h64 in
+    let res : A64SimdState = record {
+          mem       = dispatch_simd (select_a64_cap caps) true st.mem base len (eval_simd_op op);
+          insts     = st.insts + a64_simd_insts caps len;
+          mem_bytes = st.mem_bytes + len * op_bytes op;
+        } in
+    record {
+      out       = res;
+      ran       = rw h_ok refl;
+      eq_scalar = λ a. dispatch_eq_scalar (select_a64_cap caps) true st.mem base len (eval_simd_op op) a;
+      outside   = dispatch_outside_preserved (select_a64_cap caps) true st.mem base len (eval_simd_op op);
+      insts_eq  = omega;
+      bytes_eq  = omega;
+      cost_le   = (omega, omega, omega);
+    }
+
+-- Capability independence on ARM64: Apple M4 Max SME2 (`svl = 64`), ARMv8 NEON (`16B`),
+-- and pure scalar fallback produce bit-for-bit identical bytes at every address.
+pub a64_simd_cap_independent : (c1 c2 : A64Caps) (base len : ℕ) (op : SimdOp) (st : A64SimdState) →
+    (h64 : base + len < 2 ^ 64) → (a : ℕ) →
+    (a64_simd_sound c1 base len op st h64).out.mem a ≡
+    (a64_simd_sound c2 base len op st h64).out.mem a
+a64_simd_cap_independent c1 c2 base len op st h64 a =
+    (a64_simd_sound c1 base len op st h64).eq_scalar a
+    ∙ sym ((a64_simd_sound c2 base len op st h64).eq_scalar a)
+
+-- Concrete M4 Max kernel instruction witnesses (4096 B & 4109 B, in-place bytewise op):
+--   * SME2 (`svl=64`): 22 + 64 * 7 = 470 insts (4109 B: 22 + 65 * 7 = 477 insts)
+--   * NEON (`16B`):    14 + 256 * 7 = 1806 insts
+--   * Scalar (`1B`):   4 + 4096 * 7 = 28676 insts
+pub m4_max_4096_witness :
+    (a64_simd_insts m4_max_caps 4096 ≡ 470) ×
+    (a64_simd_insts armv8_base_caps 4096 ≡ 1806) ×
+    (a64_simd_insts (record { has_neon = false; has_sme2 = false; svl = 0; has_lse = false; has_sha256 = false }) 4096 ≡ 28676) ×
+    (a64_simd_insts m4_max_caps 4109 ≡ 477)
+m4_max_4096_witness = (refl, refl, refl, refl)
+
+-- Standard ARM64 extension #1: `FEAT_LSE` (`ldaddal`) vs portable `ldxr`/`add`/`stlxr` fallback.
+abbrev pub exec_lse_add64 : (has_lse : Bool) → (old delta : ℕ) → ℕ × ℕ
+exec_lse_add64 true  old delta = (old % (2 ^ 64), (old % (2 ^ 64) + delta % (2 ^ 64)) % (2 ^ 64))
+exec_lse_add64 false old delta = (old % (2 ^ 64), (old + delta) % (2 ^ 64))
+
+pub a64_lse_dispatch_sound : (has_lse : Bool) (old delta : ℕ) →
+    exec_lse_add64 has_lse old delta ≡ exec_lse_add64 false old delta
+a64_lse_dispatch_sound false _ _ = refl
+a64_lse_dispatch_sound true old delta =
+    let h : (old % (2 ^ 64) + delta % (2 ^ 64)) % (2 ^ 64) ≡ (old + delta) % (2 ^ 64) = grind_qf in
+    ap (λ v. (old % (2 ^ 64), v)) h
+
+-- Standard ARM64 extension #2: `FEAT_SHA256` (`sha256su0` message-schedule word step)
+-- vs pure scalar FIPS 180-4 implementation.
+abbrev pub rotr32 : (x n : ℕ) → ℕ
+rotr32 x n =
+    let v = x % (2 ^ 32) in
+    let r = n % 32 in
+    Nat.bit_or (v / (2 ^ r)) ((v * (2 ^ (32 - r))) % (2 ^ 32))
+
+abbrev pub sha256_sigma0 : ℕ → ℕ
+sha256_sigma0 x =
+    let v = x % (2 ^ 32) in
+    Nat.bit_xor (Nat.bit_xor (rotr32 v 7) (rotr32 v 18)) (v / 8)
+
+abbrev pub exec_sha256su0_lane : (has_sha256 : Bool) → (w0 w1 : ℕ) → ℕ
+exec_sha256su0_lane true  w0 w1 = (w0 % (2 ^ 32) + sha256_sigma0 w1) % (2 ^ 32)
+exec_sha256su0_lane false w0 w1 = (w0 + sha256_sigma0 w1) % (2 ^ 32)
+
+pub a64_sha256_dispatch_sound : (has_sha256 : Bool) (w0 w1 : ℕ) →
+    exec_sha256su0_lane has_sha256 w0 w1 ≡ exec_sha256su0_lane false w0 w1
+a64_sha256_dispatch_sound false _ _ = refl
+a64_sha256_dispatch_sound true w0 w1 = grind_qf

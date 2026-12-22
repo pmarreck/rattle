@@ -4,7 +4,7 @@ from Arm64Codegen.MemLoop use
     A64MemOutcome, a64_mem_loop_sound, a64_mem_start, a64_mem_start_rep, a64_run_cost,
     exec_a64_mem_stmt
 from Arm64Codegen.MemLower use a64_cost_map, a64_static_cost, a64_stmt_insts
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rules.Cost use CostLe, scale_cost
 from Rules.Machine use exec_fault, exec_ok, exec_trap
 from Rules.MemLoop use
@@ -28,7 +28,8 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 --   1. Execute with ZERO runtime bounds checks and ZERO hardware faults/traps;
 --   2. Produce BIT-FOR-BIT IDENTICAL buffer bytes (`SameBuf`) and locals;
 --   3. Preserve ALL memory outside each target's buffer (`OutsidePreserved`);
---   4. Satisfy exact retired-instruction, byte-traffic, peak scratch-space, and scaled `Cost` bounds!
+--   4. Satisfy upper-bound retired-instruction, exact linear byte-traffic (`same_bytes_out`),
+--      scratch-slot, and scaled `Cost` bounds!
 
 same_ok : {A : Type 0} {a b : A} → exec_ok a ≡ exec_ok b → a ≡ b
 same_ok {a = a} e = ap (elim [ exec_ok x ↦ x | exec_trap ↦ a | exec_fault ↦ a ]) e
@@ -42,6 +43,7 @@ pub record CrossArchMemOutcome
   pub a64             : A64MemOutcome base_a64 base_a64 len fuel_a64 0 mst_a64 st_a64 stmt
   pub same_buf_out    : SameBuf x64.out.mem base_x64 a64.out.mem base_a64 len
   pub same_locals_out : (i : ℕ) → x64.out.frame (x64_loc i) ≡ a64.out.frame (a64_loc i)
+  pub same_bytes_out  : x64.out.mem_bytes - st_x64.mem_bytes ≡ a64.out.mem_bytes - st_a64.mem_bytes
   pub x64_outside     : OutsidePreserved st_x64.mem x64.out.mem base_x64 len
   pub a64_outside     : OutsidePreserved st_a64.mem a64.out.mem base_a64 len
   pub x64_insts_le    : x64.out.insts ≤ st_x64.insts + x64_stmt_insts len stmt
@@ -91,6 +93,10 @@ cross_arch_mem_loop_equivalent base_x64 base_a64 len fuel_x64 fuel_a64 stmt
           ∙ ap (λ v. v % (2 ^ 64)) (hk.same_locals i)
           ∙ sym (ap (λ p. p.0.locals i % (2 ^ 64)) eq2)
           ∙ sym (ha.locals i);
+      same_bytes_out =
+          let mb1 : hx.cost.mem_bytes ≡ hk.cost.mem_bytes = ap (λ p. p.1.mem_bytes) eq1 in
+          let mb2 : ha.cost.mem_bytes ≡ hk.cost.mem_bytes = ap (λ p. p.1.mem_bytes) eq2 in
+          omega (hx.bytes_exact, ha.bytes_exact, mb1, mb2);
       x64_outside = hx.outside;
       a64_outside = ha.outside;
       x64_insts_le = hx.insts_le;

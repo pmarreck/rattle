@@ -47,3 +47,7 @@ refuse MemLoop '/^IdxInBounds len (some limit) me_idx =/s/limit ≤ len/0 ≤ le
 refuse MemLoop '/^static_stmt_cost len (ms_fill_buf val) =/s/cost_mem len/cost_mem 0/' eval_stmt_sound
 refuse MemLoop '/^pub fill_and_xor_cost_exact :/{n;s/≡ 48/≡ 47/;}' fill_and_xor_cost_exact
 refuse MemLoop '/^pub oob_store_traps :/{n;n;s/exec_trap/exec_fault/;}' oob_store_traps
+refuse Simd '/^abbrev pub ceil_div_pos :/{n;s/(len + w)/len/;}' pred_loop_eq_scalar
+refuse Simd '/^dispatch_simd cap_avx2   true/s/32/31/' dispatch_eq_scalar
+refuse Simd '/^  steps     = (len \/ width) + (len % width);/s/len % width/len/' chunk_simd_cost_le_scalar
+refuse Simd '/^pub witness_4109_tail_steps :/{n;n;n;s/≡ 65/≡ 64/;}' witness_4109_tail_steps

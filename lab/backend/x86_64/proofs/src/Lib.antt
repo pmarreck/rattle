@@ -9,4 +9,6 @@ pub mod MemExprs
 pub mod MemLoop
 pub mod CrossArch
 pub mod CrossArchMem
+pub mod Simd
+pub mod CrossArchSimd
 pub mod Examples

@@ -80,7 +80,7 @@ refuse MemMachine '/^x64_binop_insts mb_lt =/s/= 3/= 2/' lower_binop_sound
 refuse MemMachine '/^x64_expr_insts (me_load_byte idx) =/s/+ 3/+ 2/' x64_expr_ok
 refuse MemMachine '/^x64_stmt_insts len (ms_for limit body) =/{n;s/11 +/10 +/;}' x64_stmt_ok
 refuse MemMachine '/^x64_cost_map len s =/{n;s/inst_per_step = 11/inst_per_step = 10/;}' x64_cost_scaled
-refuse MemLoop '/^    base + len < 2 \^ 64 → len < fuel →/s/len < fuel → //' x64_mem_loop_sound
+refuse MemLoop '/^pub x64_mem_loop_sound :/{n;n;s/len < fuel/len ≤ fuel/;}' x64_mem_loop_sound
 refuse MemLoop '/^    (x64_after 4096 16 17 fill_and_xor_stmt (λ s\. s\.frame (loc 0)) ≡ 32)/s/32/33/' x64_fill_xor_exact
 refuse MemLoop '/^    ((x64_static_cost 16 fill_and_xor_stmt)\.peak_mem ≡ 32)/s/32/40/' x64_fill_xor_exact
 refuse MemLoop '/^    exec_x64_mem_stmt 4096 16 17 (ms_store_byte (me_const 16) (me_const 9)) x64_init_4096 ≡ exec_fault/s/16) (me_const 9)/15) (me_const 9)/' x64_oob_store_faults
@@ -90,3 +90,9 @@ refuse MemLoop '/^    exec_x64_mem_stmt 4096 16 16 fill_and_xor_stmt x64_init_40
 refuse CrossArchMem '/^  pub same_locals_out :/s/frame (a64_loc i)/frame (a64_loc i) + 1/' cross_arch_mem_loop_equivalent
 refuse CrossArchMem '/^    (xout\.mem (4096 + 15) ≡ 52)/s/52/53/' fill_and_xor_x64_vs_m4_exact
 refuse CrossArchMem '/^    (xout\.mem_bytes ≡ 48)/s/48/49/' fill_and_xor_x64_vs_m4_exact
+
+# x86-64 AVX2 & Cross-Architecture SIMD/SME2 equivalence
+refuse Simd '/^    eqb ((xcr0 \/ 2) % 4) 3 &&/s/3/1/' avx2_probe_witness
+refuse Simd '/^    (x64_simd_insts true 4096 ≡ 1039)/s/1039/1038/' x64_avx2_witness
+refuse CrossArchSimd '/^    (a64_simd_insts m4_max_caps 4109 ≡ 477)/s/477/476/' cross_arch_simd_4109_counts
+refuse Simd '/^x64_op_bytes (simd_xor_imm _)/s/= 2/= 3/' op_bytes_agree

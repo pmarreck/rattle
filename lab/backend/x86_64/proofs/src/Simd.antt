@@ -1,0 +1,123 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from Rules.Cost use Cost, CostLe
+from Rules.Machine use ExecResult, exec_fault, exec_ok
+from Rules.MemLoop use ByteMem, OutsidePreserved
+from Rules.Simd use
+    SimdCap, SimdOp, cap_avx2, cap_scalar, dispatch_eq_scalar,
+    dispatch_outside_preserved, dispatch_simd, eval_scalar_range, eval_simd_op,
+    simd_add_imm, simd_and_imm, simd_fill, simd_or_imm, simd_xor_buf, simd_xor_imm
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- x86-64 AVX2 Contract Model & Runtime CPUID+OSXSAVE Capability Dispatch:
+--   * Runtime probe checks CPUID leaf 1 (`ECX[27]` OSXSAVE & `ECX[28]` AVX),
+--     `XGETBV(0)` (`EAX[2:1] == 0b11` XMM+YMM OS-saved state), and
+--     CPUID leaf 7 subleaf 0 (`EBX[5]` AVX2).
+--   * Models 32-byte vector chunks + scalar tail equivalence and dispatch safety;
+--     the MIR recognizer and assembly emitter in `lab/backend/x86_64/` are
+--     independently validated by native AVX2 vs scalar execution, disassembly,
+--     adversarial regression fixtures, and emitter mutants.
+
+abbrev pub x64_avx2_usable : (cpuid1_ecx xcr0 cpuid7_ebx : ℕ) → Bool
+x64_avx2_usable cpuid1_ecx xcr0 cpuid7_ebx =
+    eqb ((cpuid1_ecx / 134217728) % 2) 1 &&
+    eqb ((cpuid1_ecx / 268435456) % 2) 1 &&
+    eqb ((xcr0 / 2) % 4) 3 &&
+    eqb ((cpuid7_ebx / 32) % 2) 1
+
+-- Concrete witness: Threadripper 3990X probe (`OSXSAVE|AVX`, `XCR0=7`, `AVX2`) passes;
+-- missing OS YMM state (`xcr0 = 1`) safely refuses AVX2 and falls back to scalar!
+pub avx2_probe_witness :
+    (x64_avx2_usable (134217728 + 268435456) 7 32 ≡ true) ×
+    (x64_avx2_usable (134217728 + 268435456) 1 32 ≡ false) ×
+    (x64_avx2_usable (134217728 + 268435456) 7 0 ≡ false)
+avx2_probe_witness = (refl, refl, refl)
+
+abbrev pub x64_op_bytes : SimdOp → ℕ
+x64_op_bytes (simd_fill _)      = 1
+x64_op_bytes (simd_xor_imm _)   = 2
+x64_op_bytes (simd_and_imm _)   = 2
+x64_op_bytes (simd_or_imm _)    = 2
+x64_op_bytes (simd_add_imm _)   = 2
+x64_op_bytes (simd_xor_buf _ _) = 3
+
+-- Retired x86-64 instruction upper bounds:
+--   * AVX2:   15 (prologue + CPUID/XGETBV dispatch + vbroadcast + vzeroupper) + 8 * (len / 32) + 8 * (len % 32)
+--   * Scalar: 11 (prologue + dispatch) + 8 * len
+abbrev pub x64_simd_insts : (has_avx2 : Bool) → (len : ℕ) → ℕ
+x64_simd_insts true  len = 15 + (len / 32) * 8 + (len % 32) * 8
+x64_simd_insts false len = 11 + len * 8
+
+abbrev pub x64_simd_cost : (has_avx2 : Bool) → (len : ℕ) → SimdOp → Cost
+x64_simd_cost has_avx2 len op = record {
+  steps     = x64_simd_insts has_avx2 len;
+  mem_bytes = len * x64_op_bytes op;
+  peak_mem  = 0;
+}
+
+pub record X64SimdState : Type 0 where
+  pub mem       : ByteMem
+  pub insts     : ℕ
+  pub mem_bytes : ℕ
+
+abbrev pub select_x64_cap : Bool → SimdCap
+select_x64_cap true  = cap_avx2
+select_x64_cap false = cap_scalar
+
+abbrev pub exec_x64_simd : (has_avx2 : Bool) → (base len : ℕ) → SimdOp → X64SimdState → ExecResult X64SimdState
+exec_x64_simd has_avx2 base len op st =
+    cond (ltb (base + len) (2 ^ 64))
+         (exec_ok (record {
+            mem       = dispatch_simd (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op);
+            insts     = st.insts + x64_simd_insts has_avx2 len;
+            mem_bytes = st.mem_bytes + len * x64_op_bytes op;
+          }))
+         exec_fault
+
+pub record X64SimdOutcome (has_avx2 : Bool) (base len : ℕ) (op : SimdOp) (st : X64SimdState) : Type 0 where
+  pub out       : X64SimdState
+  pub ran       : exec_x64_simd has_avx2 base len op st ≡ exec_ok out
+  pub eq_scalar : (a : ℕ) → out.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a
+  pub outside   : OutsidePreserved st.mem out.mem base len
+  pub insts_eq  : out.insts - st.insts ≡ x64_simd_insts has_avx2 len
+  pub bytes_eq  : out.mem_bytes - st.mem_bytes ≡ len * x64_op_bytes op
+  pub cost_le   : CostLe
+      (record { steps = out.insts - st.insts; mem_bytes = out.mem_bytes - st.mem_bytes; peak_mem = 0 })
+      (x64_simd_cost has_avx2 len op)
+
+pub x64_simd_sound : (has_avx2 : Bool) (base len : ℕ) (op : SimdOp) (st : X64SimdState) →
+    base + len < 2 ^ 64 →
+    X64SimdOutcome has_avx2 base len op st
+x64_simd_sound has_avx2 base len op st h64 =
+    let h_ok : ltb (base + len) (2 ^ 64) ≡ true = grind_qf h64 in
+    let res : X64SimdState = record {
+          mem       = dispatch_simd (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op);
+          insts     = st.insts + x64_simd_insts has_avx2 len;
+          mem_bytes = st.mem_bytes + len * x64_op_bytes op;
+        } in
+    record {
+      out       = res;
+      ran       = rw h_ok refl;
+      eq_scalar = λ a. dispatch_eq_scalar (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op) a;
+      outside   = dispatch_outside_preserved (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op);
+      insts_eq  = omega;
+      bytes_eq  = omega;
+      cost_le   = (omega, omega, omega);
+    }
+
+-- Enabling or disabling AVX2 via CPUID/XGETBV NEVER changes any byte in memory.
+pub x64_simd_cap_independent : (base len : ℕ) (op : SimdOp) (st : X64SimdState) →
+    (h64 : base + len < 2 ^ 64) → (a : ℕ) →
+    (x64_simd_sound true base len op st h64).out.mem a ≡
+    (x64_simd_sound false base len op st h64).out.mem a
+x64_simd_cap_independent base len op st h64 a =
+    (x64_simd_sound true base len op st h64).eq_scalar a
+    ∙ sym ((x64_simd_sound false base len op st h64).eq_scalar a)
+
+-- Concrete 4096 B & 4109 B instruction-count witnesses for x86-64 AVX2 vs scalar.
+pub x64_avx2_witness :
+    (x64_simd_insts true 4096 ≡ 1039) ×
+    (x64_simd_insts false 4096 ≡ 32779) ×
+    (x64_simd_insts true 4109 ≡ 1143)
+x64_avx2_witness = (refl, refl, refl)

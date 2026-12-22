@@ -116,3 +116,9 @@ refuse MemLoop '/^pub a64_mem_loop_sound :/,/^a64_mem_loop_sound/s/StmtSafe len 
 refuse MemLoop '/^  pub outside :/s/base len/(base + 1) (len - 1)/' a64_mem_loop_sound
 refuse MemExamples '/^    ≡ \[ 7, 10/s/52 \]/53 ]/' filled
 refuse MemExamples '/^pub counted :/,/^counted =/s/s.insts_retired) ≡ 838/s.insts_retired) ≡ 837/' counted
+
+# SIMD, Apple SME2, LSE, SHA256, and capability dispatch
+refuse Simd '/^encode_ext_word ew_smstart_sm[[:space:]]*=/s/3573760895/4294967296/' ext_words_fit_32
+refuse Simd '/^    (a64_simd_insts m4_max_caps 4096 ≡ 470)/s/470/469/' m4_max_4096_witness
+refuse Simd '/^exec_lse_add64 true  old delta =/s/delta % (2 \^ 64)/0/' a64_lse_dispatch_sound
+refuse Simd '/^exec_sha256su0_lane true  w0 w1 =/s/sha256_sigma0 w1/0/' a64_sha256_dispatch_sound

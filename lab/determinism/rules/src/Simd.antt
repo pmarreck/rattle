@@ -1,0 +1,411 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from Rules.Cost use Cost, CostLe, cost_scope
+from Rules.MemLoop use
+    ByteMem, ByteValid, OutsidePreserved, SameBuf, write_byte
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Parametric SIMD vector-loop, scalar-tail, predicated streaming-SVE (Apple SME2),
+-- and runtime capability-dispatch soundness over WASM-style linear byte buffers.
+--
+-- Every theorem holds universally over arbitrary buffer base addresses `base`,
+-- arbitrary byte lengths `len` (including non-multiple tails such as 4109 bytes),
+-- arbitrary positive lane widths `width = suc w` (16-byte NEON, 32-byte AVX2,
+-- and runtime-probed `svl = 64`-byte Apple M4 Max SME2), and any pure lane-wise
+-- byte kernel `f : (offset : ℕ) → (old_byte : ℕ) → ℕ`.
+
+abbrev pub LaneFn : Type 0
+LaneFn = ℕ → ℕ → ℕ
+
+-- Concrete bytewise SIMD operations emitted by x86-64 AVX2, ARM64 NEON, and Apple SME2.
+pub data SimdOp : Type 0 where
+  simd_xor_imm : ℕ → SimdOp
+  simd_and_imm : ℕ → SimdOp
+  simd_or_imm  : ℕ → SimdOp
+  simd_add_imm : ℕ → SimdOp
+  simd_fill    : ℕ → SimdOp
+  simd_xor_buf : ByteMem → ℕ → SimdOp
+
+abbrev pub eval_simd_op : SimdOp → LaneFn
+eval_simd_op (simd_xor_imm k) _ b = Nat.bit_xor (b % 256) (k % 256)
+eval_simd_op (simd_and_imm k) _ b = Nat.bit_and (b % 256) (k % 256)
+eval_simd_op (simd_or_imm k)  _ b = Nat.bit_or  (b % 256) (k % 256)
+eval_simd_op (simd_add_imm k) _ b = (b + k) % 256
+eval_simd_op (simd_fill v)    _ _ = v % 256
+eval_simd_op (simd_xor_buf src sbase) i b = Nat.bit_xor (b % 256) (src (sbase + i) % 256)
+
+-- 1. Scalar reference byte loop over `[base + start, base + start + count)`.
+pub eval_scalar_range : ByteMem → (base start count : ℕ) → LaneFn → ByteMem
+eval_scalar_range m _ _ zero _ = m
+eval_scalar_range m base start (suc k) f =
+    eval_scalar_range (write_byte m (base + start) (f start (m (base + start)))) base (suc start) k f
+
+-- Pointwise specification of `eval_scalar_range`: because each byte `base + i`
+-- is written at most once and read only at its own address, the sequential loop
+-- produces the exact pointwise byte transform on `[base + start, base + start + count)`.
+pub scalar_range_spec : (m : ByteMem) (base start count : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_scalar_range m base start count f a ≡
+      cond (leb (base + start) a && ltb a (base + start + count))
+           (f (a - base) (m a) % 256)
+           (m a)
+unfolding eval_scalar_range
+scalar_range_spec m base start zero f a =
+    let h : (leb (base + start) a && ltb a (base + start + 0)) ≡ false = grind_qf in
+    rw h refl
+scalar_range_spec m base start (suc k) f a =
+    let m1 = write_byte m (base + start) (f start (m (base + start))) in
+    let ih = scalar_range_spec m1 base (suc start) k f a in
+    ih ∙ go (eqb a (base + start)) refl
+  where
+    go : (e : Bool) → eqb a (base + start) ≡ e →
+        cond (leb (base + suc start) a && ltb a (base + suc start + k))
+             (f (a - base) (write_byte m (base + start) (f start (m (base + start))) a) % 256)
+             (write_byte m (base + start) (f start (m (base + start))) a) ≡
+        cond (leb (base + start) a && ltb a (base + start + suc k))
+             (f (a - base) (m a) % 256)
+             (m a)
+    go true he =
+        let h_out : (leb (base + suc start) a && ltb a (base + suc start + k)) ≡ false = grind_qf he in
+        let h_in  : (leb (base + start) a && ltb a (base + start + suc k)) ≡ true = grind_qf he in
+        let h_eq  : a ≡ base + start = grind_qf he in
+        let h_sub : a - base ≡ start = grind_qf h_eq in
+        rw (h_out, h_in, he, h_sub) (ap (λ x. f start (m x) % 256) (sym h_eq))
+    go false hne =
+        let h_same : (leb (base + suc start) a && ltb a (base + suc start + k)) ≡
+                     (leb (base + start) a && ltb a (base + start + suc k)) = grind_qf hne in
+        rw (hne, h_same) refl
+
+-- 2. Parallel fixed-width SIMD vector chunk (models 16B NEON and 32B AVX2 loads/ops/stores).
+abbrev pub eval_vec_chunk : ByteMem → (base start width : ℕ) → LaneFn → ByteMem
+eval_vec_chunk m base start width f a =
+    cond (leb (base + start) a && ltb a (base + start + width))
+         (f (a - base) (m a) % 256)
+         (m a)
+
+pub vec_chunk_eq_scalar : (m : ByteMem) (base start width : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_vec_chunk m base start width f a ≡ eval_scalar_range m base start width f a
+vec_chunk_eq_scalar m base start width f a = sym (scalar_range_spec m base start width f a)
+
+pub eval_vec_chunks : ByteMem → (base start chunks width : ℕ) → LaneFn → ByteMem
+eval_vec_chunks m _ _ zero _ _ = m
+eval_vec_chunks m base start (suc c) width f =
+    eval_vec_chunks (eval_vec_chunk m base start width f) base (start + width) c width f
+
+pub vec_chunks_spec : (m : ByteMem) (base start chunks width : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_vec_chunks m base start chunks width f a ≡
+      cond (leb (base + start) a && ltb a (base + start + chunks * width))
+           (f (a - base) (m a) % 256)
+           (m a)
+unfolding eval_vec_chunks
+vec_chunks_spec m base start zero width f a =
+    let h : (leb (base + start) a && ltb a (base + start + 0 * width)) ≡ false = grind_qf in
+    rw h refl
+vec_chunks_spec m base start (suc c) width f a =
+    let m1 = eval_vec_chunk m base start width f in
+    let ih = vec_chunks_spec m1 base (start + width) c width f a in
+    ih ∙ go (leb (base + start + width) a && ltb a (base + start + width + c * width)) refl
+  where
+    go : (in_rest : Bool) →
+        (leb (base + start + width) a && ltb a (base + start + width + c * width)) ≡ in_rest →
+        cond (leb (base + (start + width)) a && ltb a (base + (start + width) + c * width))
+             (f (a - base) (eval_vec_chunk m base start width f a) % 256)
+             (eval_vec_chunk m base start width f a) ≡
+        cond (leb (base + start) a && ltb a (base + start + suc c * width))
+             (f (a - base) (m a) % 256)
+             (m a)
+    go true hr =
+        let h_assoc : (leb (base + (start + width)) a && ltb a (base + (start + width) + c * width)) ≡ true =
+            grind_qf hr in
+        let h_not_first : (leb (base + start) a && ltb a (base + start + width)) ≡ false =
+            grind_qf hr in
+        let h_all : (leb (base + start) a && ltb a (base + start + suc c * width)) ≡ true =
+            grind_qf hr in
+        rw (h_assoc, h_not_first, h_all) refl
+    go false hr =
+        let h_assoc : (leb (base + (start + width)) a && ltb a (base + (start + width) + c * width)) ≡ false =
+            grind_qf hr in
+        let h_eq : (leb (base + start) a && ltb a (base + start + width)) ≡
+                   (leb (base + start) a && ltb a (base + start + suc c * width)) =
+            grind_qf hr in
+        rw (h_assoc, h_eq) refl
+
+-- Vectorized loop with scalar tail for any width `width` (`len / width` vector chunks
+-- followed by `len % width` scalar tail steps).
+abbrev pub eval_simd_loop : ByteMem → (base len width : ℕ) → LaneFn → ByteMem
+eval_simd_loop m base len width f =
+    let full = len / width in
+    let tail = len % width in
+    eval_scalar_range (eval_vec_chunks m base 0 full width f) base (full * width) tail f
+
+-- Core SIMD theorem: for ANY positive lane width `suc w` (e.g. 16B NEON, 32B AVX2)
+-- and ANY buffer length `len` (including arbitrary non-multiple tails), the vector
+-- loop + scalar tail is bit-for-bit identical at every address to the scalar loop.
+pub simd_loop_eq_scalar : (m : ByteMem) (base len w : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_simd_loop m base len (suc w) f a ≡ eval_scalar_range m base 0 len f a
+simd_loop_eq_scalar m base len w f a =
+    let width = suc w in
+    let full = len / width in
+    let tail = len % width in
+    let m1 = eval_vec_chunks m base 0 full width f in
+    let s_tail = scalar_range_spec m1 base (full * width) tail f a in
+    let s_full = vec_chunks_spec m base 0 full width f a in
+    let s_ref  = scalar_range_spec m base 0 len f a in
+    s_tail ∙ go (leb (base + full * width) a && ltb a (base + full * width + tail)) refl ∙ sym s_ref
+  where
+    width : ℕ
+    width = suc w
+    full : ℕ
+    full = len / width
+    tail : ℕ
+    tail = len % width
+    m1 : ByteMem
+    m1 = eval_vec_chunks m base 0 full width f
+    go : (in_tail : Bool) →
+        (leb (base + full * width) a && ltb a (base + full * width + tail)) ≡ in_tail →
+        cond (leb (base + full * width) a && ltb a (base + full * width + tail))
+             (f (a - base) (m1 a) % 256)
+             (m1 a) ≡
+        cond (leb (base + 0) a && ltb a (base + 0 + len))
+             (f (a - base) (m a) % 256)
+             (m a)
+    go true ht =
+        let h_dm : full * width + tail ≡ len = grind_qf in
+        let h_nf : (leb (base + 0) a && ltb a (base + 0 + full * width)) ≡ false = grind_qf ht in
+        let h_in : (leb (base + 0) a && ltb a (base + 0 + len)) ≡ true = grind_qf (ht, h_dm) in
+        let h_m1 : m1 a ≡ m a = vec_chunks_spec m base 0 full width f a ∙ rw h_nf refl in
+        rw (ht, h_in, h_m1) refl
+    go false ht =
+        let h_dm : full * width + tail ≡ len = grind_qf in
+        let h_eq : (leb (base + 0) a && ltb a (base + 0 + full * width)) ≡
+                   (leb (base + 0) a && ltb a (base + 0 + len)) = grind_qf (ht, h_dm) in
+        rw ht (vec_chunks_spec m base 0 full width f a ∙ rw h_eq refl)
+
+-- 3. Predicated streaming-SVE / Apple Silicon SME2 loop (`whilelo p0.b` + `ld1b` + op + `st1b`).
+--    Handles arbitrary runtime streaming vector lengths `svl = suc w` (64B on M4 Max)
+--    and arbitrary non-multiple tails natively via lane predication without a scalar tail.
+abbrev pub eval_pred_chunk : ByteMem → (base start width limit : ℕ) → LaneFn → ByteMem
+eval_pred_chunk m base start width limit f a =
+    cond (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit))
+         (f (a - base) (m a) % 256)
+         (m a)
+
+pub eval_pred_chunks : ByteMem → (base start steps width limit : ℕ) → LaneFn → ByteMem
+eval_pred_chunks m _ _ zero _ _ _ = m
+eval_pred_chunks m base start (suc s) width limit f =
+    eval_pred_chunks (eval_pred_chunk m base start width limit f) base (start + width) s width limit f
+
+pub pred_chunks_spec : (m : ByteMem) (base start steps width limit : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_pred_chunks m base start steps width limit f a ≡
+      cond (leb (base + start) a && ltb a (base + start + steps * width) && ltb a (base + limit))
+           (f (a - base) (m a) % 256)
+           (m a)
+unfolding eval_pred_chunks
+pred_chunks_spec m base start zero width limit f a =
+    let h : (leb (base + start) a && ltb a (base + start + 0 * width) && ltb a (base + limit)) ≡ false = grind_qf in
+    rw h refl
+pred_chunks_spec m base start (suc s) width limit f a =
+    let m1 = eval_pred_chunk m base start width limit f in
+    let ih = pred_chunks_spec m1 base (start + width) s width limit f a in
+    ih ∙ go (leb (base + start + width) a && ltb a (base + start + width + s * width) && ltb a (base + limit)) refl
+  where
+    go : (in_rest : Bool) →
+        (leb (base + start + width) a && ltb a (base + start + width + s * width) && ltb a (base + limit)) ≡ in_rest →
+        cond (leb (base + (start + width)) a && ltb a (base + (start + width) + s * width) && ltb a (base + limit))
+             (f (a - base) (eval_pred_chunk m base start width limit f a) % 256)
+             (eval_pred_chunk m base start width limit f a) ≡
+        cond (leb (base + start) a && ltb a (base + start + suc s * width) && ltb a (base + limit))
+             (f (a - base) (m a) % 256)
+             (m a)
+    go true hr =
+        let h_assoc : (leb (base + (start + width)) a && ltb a (base + (start + width) + s * width) && ltb a (base + limit)) ≡ true =
+            grind_qf hr in
+        let h_nf : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            grind_qf hr in
+        let h_all : (leb (base + start) a && ltb a (base + start + suc s * width) && ltb a (base + limit)) ≡ true =
+            grind_qf hr in
+        rw (h_assoc, h_nf, h_all) refl
+    go false hr =
+        let h_assoc : (leb (base + (start + width)) a && ltb a (base + (start + width) + s * width) && ltb a (base + limit)) ≡ false =
+            grind_qf hr in
+        let h_eq : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡
+                   (leb (base + start) a && ltb a (base + start + suc s * width) && ltb a (base + limit)) =
+            grind_qf hr in
+        rw (h_assoc, h_eq) refl
+
+-- Ceiling division `ceil(len / suc w)`: exact iteration count of a `whilelo p0.b` loop.
+abbrev pub ceil_div_pos : (len w : ℕ) → ℕ
+ceil_div_pos len w = (len + w) / suc w
+
+abbrev pub eval_pred_loop : ByteMem → (base len w : ℕ) → LaneFn → ByteMem
+eval_pred_loop m base len w f =
+    eval_pred_chunks m base 0 (ceil_div_pos len w) (suc w) len f
+
+-- Core SME2 / Streaming-SVE theorem: for ANY runtime streaming vector length `svl = suc w`
+-- (e.g. `svl = 64` on M4 Max) and ANY buffer length `len`, the predicated `whilelo` loop
+-- is bit-for-bit identical at every address to the scalar reference loop.
+pub pred_loop_eq_scalar : (m : ByteMem) (base len w : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_pred_loop m base len w f a ≡ eval_scalar_range m base 0 len f a
+pred_loop_eq_scalar m base len w f a =
+    let s_pred = pred_chunks_spec m base 0 (ceil_div_pos len w) (suc w) len f a in
+    let s_ref  = scalar_range_spec m base 0 len f a in
+    let h_cov : len ≤ ceil_div_pos len w * suc w = grind_qf in
+    let h_eq : (leb (base + 0) a && ltb a (base + 0 + ceil_div_pos len w * suc w) && ltb a (base + len)) ≡
+               (leb (base + 0) a && ltb a (base + 0 + len)) = grind_qf h_cov in
+    s_pred ∙ rw h_eq refl ∙ sym s_ref
+
+-- 4. Runtime capability dispatch with proved deterministic fallback.
+--    Models x86-64 CPUID+OSXSAVE (AVX2), ARM64 AdvSIMD (NEON), and macOS
+--    `sysctlbyname("hw.optional.arm.FEAT_SME2")` + `rdsvl` (Apple SME2).
+pub data SimdCap : Type 0 where
+  cap_scalar : SimdCap
+  cap_neon   : SimdCap
+  cap_avx2   : SimdCap
+  cap_sme2   : (svl : ℕ) → SimdCap
+
+abbrev pub dispatch_simd : SimdCap → (has_cap : Bool) → ByteMem → (base len : ℕ) → LaneFn → ByteMem
+dispatch_simd _ false m base len f = eval_scalar_range m base 0 len f
+dispatch_simd cap_scalar true m base len f = eval_scalar_range m base 0 len f
+dispatch_simd cap_neon   true m base len f = eval_simd_loop m base len 16 f
+dispatch_simd cap_avx2   true m base len f = eval_simd_loop m base len 32 f
+dispatch_simd (cap_sme2 zero)    true m base len f = eval_scalar_range m base 0 len f
+dispatch_simd (cap_sme2 (suc w)) true m base len f = eval_pred_loop m base len w f
+
+-- Every dispatched path (fast path or fallback) equals the scalar reference everywhere.
+pub dispatch_eq_scalar : (cap : SimdCap) (has_cap : Bool)
+    (m : ByteMem) (base len : ℕ) (f : LaneFn) (a : ℕ) →
+    dispatch_simd cap has_cap m base len f a ≡ eval_scalar_range m base 0 len f a
+dispatch_eq_scalar _ false _ _ _ _ _ = refl
+dispatch_eq_scalar cap_scalar true _ _ _ _ _ = refl
+dispatch_eq_scalar cap_neon   true m base len f a = simd_loop_eq_scalar m base len 15 f a
+dispatch_eq_scalar cap_avx2   true m base len f a = simd_loop_eq_scalar m base len 31 f a
+dispatch_eq_scalar (cap_sme2 zero)    true _ _ _ _ _ = refl
+dispatch_eq_scalar (cap_sme2 (suc w)) true m base len f a = pred_loop_eq_scalar m base len w f a
+
+-- Capability-probe independence: flipping `has_cap` from `true` to `false` NEVER alters any byte.
+pub dispatch_cap_independent : (cap : SimdCap)
+    (m : ByteMem) (base len : ℕ) (f : LaneFn) (a : ℕ) →
+    dispatch_simd cap true m base len f a ≡ dispatch_simd cap false m base len f a
+dispatch_cap_independent cap m base len f a = dispatch_eq_scalar cap true m base len f a
+
+-- Outside-buffer isolation: NO SIMD or SME2 path touches any byte outside `[base, base + len)`,
+-- even for non-multiple buffer lengths!
+pub dispatch_outside_preserved : (cap : SimdCap) (has_cap : Bool)
+    (m : ByteMem) (base len : ℕ) (f : LaneFn) →
+    OutsidePreserved m (dispatch_simd cap has_cap m base len f) base len
+dispatch_outside_preserved cap has_cap m base len f a out =
+    let h_out : (leb (base + 0) a && ltb a (base + 0 + len)) ≡ false =
+        elim out [ inl lt ↦ grind_qf lt | inr ge ↦ grind_qf ge ] in
+    dispatch_eq_scalar cap has_cap m base len f a
+    ∙ scalar_range_spec m base 0 len f a
+    ∙ rw h_out refl
+
+-- Cross-architecture SIMD determinism: any two architectures with distinct buffer
+-- bases (`b1` e.g. 4 KiB x86-64 AVX2, `b2` e.g. 16 KiB Apple M4 Max SME2 `svl=64`)
+-- and independent capability probe outcomes produce bit-for-bit identical output bytes!
+pub dispatch_cross_arch_same_buf : (cap1 cap2 : SimdCap) (h1 h2 : Bool)
+    (m1 m2 : ByteMem) (b1 b2 len : ℕ) (f : LaneFn) →
+    SameBuf m1 b1 m2 b2 len →
+    SameBuf (dispatch_simd cap1 h1 m1 b1 len f) b1 (dispatch_simd cap2 h2 m2 b2 len f) b2 len
+dispatch_cross_arch_same_buf cap1 cap2 h1 h2 m1 m2 b1 b2 len f sb i ilt =
+    let in1 : (leb (b1 + 0) (b1 + i) && ltb (b1 + i) (b1 + 0 + len)) ≡ true = grind_qf ilt in
+    let in2 : (leb (b2 + 0) (b2 + i) && ltb (b2 + i) (b2 + 0 + len)) ≡ true = grind_qf ilt in
+    let sub1 : (b1 + i) - b1 ≡ i = grind_qf in
+    let sub2 : (b2 + i) - b2 ≡ i = grind_qf in
+    let lhs : cond (leb (b1 + 0) (b1 + i) && ltb (b1 + i) (b1 + 0 + len))
+                   (f ((b1 + i) - b1) (m1 (b1 + i)) % 256) (m1 (b1 + i)) ≡ f i (m1 (b1 + i)) % 256 =
+        rw (in1, sub1) refl in
+    let rhs : cond (leb (b2 + 0) (b2 + i) && ltb (b2 + i) (b2 + 0 + len))
+                   (f ((b2 + i) - b2) (m2 (b2 + i)) % 256) (m2 (b2 + i)) ≡ f i (m2 (b2 + i)) % 256 =
+        rw (in2, sub2) refl in
+    dispatch_eq_scalar cap1 h1 m1 b1 len f (b1 + i)
+    ∙ scalar_range_spec m1 b1 0 len f (b1 + i)
+    ∙ lhs
+    ∙ ap (λ x. f i x % 256) (sb i ilt)
+    ∙ sym rhs
+    ∙ sym (scalar_range_spec m2 b2 0 len f (b2 + i))
+    ∙ sym (dispatch_eq_scalar cap2 h2 m2 b2 len f (b2 + i))
+
+-- Byte validity preservation for every SIMD/SME2 dispatch path.
+pub dispatch_byte_valid : (cap : SimdCap) (has_cap : Bool)
+    (m : ByteMem) (base len : ℕ) (f : LaneFn) →
+    ByteValid m → ByteValid (dispatch_simd cap has_cap m base len f)
+dispatch_byte_valid cap has_cap m base len f vm a =
+    let eq = dispatch_eq_scalar cap has_cap m base len f a ∙ scalar_range_spec m base 0 len f a in
+    rw eq (go (leb (base + 0) a && ltb a (base + 0 + len)) refl)
+  where
+    go : (b : Bool) → (leb (base + 0) a && ltb a (base + 0 + len)) ≡ b →
+        cond b (f (a - base) (m a) % 256) (m a) < 256
+    go true _ = grind_qf
+    go false _ = vm a
+
+-- 5. Cost monoid proofs for scalar vs chunk+tail SIMD vs predicated SME2.
+--    `op_bytes` is bytes moved per logical lane (1 for fill, 2 for in-place XOR, 3 for 2-src XOR).
+abbrev pub scalar_simd_cost : (len op_bytes : ℕ) → Cost
+scalar_simd_cost len op_bytes = record {
+  steps     = len;
+  mem_bytes = len * op_bytes;
+  peak_mem  = 0;
+}
+
+abbrev pub chunk_simd_cost : (len width op_bytes : ℕ) → Cost
+chunk_simd_cost len width op_bytes = record {
+  steps     = (len / width) + (len % width);
+  mem_bytes = len * op_bytes;
+  peak_mem  = 0;
+}
+
+-- Predicated streaming-SVE / SME2 loop: `ceil(len / svl)` vector steps, identical
+-- linear byte bandwidth, and explicit `save_bytes` transient ABI space (64B for `d8-d15`).
+abbrev pub pred_simd_cost : (len w op_bytes save_bytes : ℕ) → Cost
+pred_simd_cost len w op_bytes save_bytes = cost_scope save_bytes (record {
+  steps     = ceil_div_pos len w;
+  mem_bytes = len * op_bytes;
+  peak_mem  = 0;
+})
+
+-- Chunk + scalar-tail SIMD strictly dominates (≤) scalar cost across all 3 Cost dimensions.
+pub chunk_simd_cost_le_scalar : (len w op_bytes : ℕ) →
+    CostLe (chunk_simd_cost len (suc w) op_bytes) (scalar_simd_cost len op_bytes)
+chunk_simd_cost_le_scalar len w op_bytes = (grind_qf, omega, omega)
+
+mul_le_cancel_r : (a b w : ℕ) → a * suc w ≤ b * suc w → a ≤ b
+mul_le_cancel_r zero _ _ _ = omega
+mul_le_cancel_r (suc _) zero _ h = omega h
+mul_le_cancel_r (suc a) (suc b) w h = omega (mul_le_cancel_r a b w (omega h))
+
+-- Predicated SME2 strictly reduces compute steps (`ceil(len / svl) ≤ len`) with identical bandwidth.
+pub pred_simd_steps_le_scalar : (len w : ℕ) → ceil_div_pos len w ≤ len
+pred_simd_steps_le_scalar zero w = go (ceil_div_pos 0 w) refl
+  where
+    go : (q : ℕ) → ceil_div_pos 0 w ≡ q → q ≤ 0
+    go zero _ = omega
+    go (suc q) hq =
+        let hd : suc q * suc w ≤ 0 + w = grind_qf hq in
+        let hm : suc w ≤ suc q * suc w = grind_qf in
+        omega (hd, hm)
+pred_simd_steps_le_scalar (suc n) w =
+    let h_mul : suc n + w ≤ suc n * suc w = grind_qf in
+    let h_div : ceil_div_pos (suc n) w * suc w ≤ suc n + w = grind_qf in
+    mul_le_cancel_r (ceil_div_pos (suc n) w) (suc n) w (omega (h_mul, h_div))
+
+pub pred_simd_mem_exact : (len w op_bytes save_bytes : ℕ) →
+    (pred_simd_cost len w op_bytes save_bytes).mem_bytes ≡ (scalar_simd_cost len op_bytes).mem_bytes
+pred_simd_mem_exact _ _ _ _ = refl
+
+-- Concrete verified cost witnesses matching M4 Max / Threadripper 4096B & 4109B kernels:
+pub witness_4096_steps :
+    ((scalar_simd_cost 4096 2).steps ≡ 4096) ×
+    ((chunk_simd_cost 4096 16 2).steps ≡ 256) ×
+    ((chunk_simd_cost 4096 32 2).steps ≡ 128) ×
+    ((pred_simd_cost 4096 63 2 64).steps ≡ 64)
+witness_4096_steps = (refl, refl, refl, refl)
+
+pub witness_4109_tail_steps :
+    ((chunk_simd_cost 4109 16 2).steps ≡ 269) ×
+    ((chunk_simd_cost 4109 32 2).steps ≡ 141) ×
+    ((pred_simd_cost 4109 63 2 64).steps ≡ 65) ×
+    ((pred_simd_cost 4109 63 2 64).peak_mem ≡ 64)
+witness_4109_tail_steps = (refl, refl, refl, refl)

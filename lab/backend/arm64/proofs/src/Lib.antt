@@ -21,3 +21,4 @@ pub mod MemFor
 pub mod MemStmts
 pub mod MemLoop
 pub mod MemExamples
+pub mod Simd
