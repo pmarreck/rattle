@@ -1,0 +1,13 @@
+#![targets("x86_64-linux")]
+
+// Statically out-of-bounds index (16 on a 16-byte buffer) MUST be refused
+// at compile time by the bounds-check-elimination pass.
+fn main() -> u8 {
+    let mut buf: [u8; 16] = [0; 16];
+    let mut i: usize = 0;
+    while i < 17 {
+        buf[i] = i as u8;
+        i = i.wrapping_add(1);
+    }
+    buf[0]
+}

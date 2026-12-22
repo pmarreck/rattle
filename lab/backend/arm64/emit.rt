@@ -1,13 +1,21 @@
-// Lowers admitted MIR to A64Inst, clause by clause as Arm64Codegen.Lower does,
-// for macOS Mach-O and Linux ELF. No function checks the stack at run time: the
-// whole program is refused here if its static bound exceeds the budget.
+// Lowers admitted MIR to A64Inst, clause by clause as Arm64Codegen.Lower and
+// Arm64Codegen.MemLoop do, for macOS Mach-O and Linux ELF. No function checks the
+// stack or an index at run time: the whole program is refused here if its static
+// bound exceeds the budget, and in bounds.rt if an index might be out of range.
 use base::ItemId;
 use cli::mir_file::MirFile;
+use codegen::Unit;
+use crate::bounds;
+use crate::cost;
+use crate::cost::{Cost, branch, repeat, seq, straight};
 use crate::dag;
 use crate::dag::Plan;
 use crate::inst;
-use crate::inst::{A64Inst, Label, Reg, extend, mask_to, mov_u64, pop_frame, push_frame};
-use mir::{BinaryOp, Body, Function, FunctionRef, Operand, Rvalue, Statement, Ty, UnaryOp};
+use crate::inst::{A64Inst, Label, Reg, extend, mask_amount, mask_to, mov_u64, pop_frame, push_frame};
+use crate::mem;
+use crate::mem::{load_operand, store_local};
+use crate::types::{Kind, Types};
+use mir::{BinaryOp, Body, Function, FunctionRef, Intrinsic, Mode, Operand, Rvalue, Statement, Ty, UnaryOp};
 
 pub const DEFAULT_MAX_STACK: u64 = 65536;
 
@@ -19,56 +27,80 @@ fn signed(ty: Ty) -> bool {
     }
 }
 
-fn slot(local: u32) -> u64 {
-    16 + (local as u64) * 8
+// Where the code being lowered stands: its function's rank and types, the labels
+// that an exit can reach, the next free label, the next free byte of storage and
+// the end of the frame. `callees` has the cost of each function of a lower rank.
+#[derive(Drop)]
+struct Scope<'t> {
+    rank: usize,
+    types: &'t Types,
+    order: &'t [ItemId],
+    callees: &'t [Cost],
+    targets: Vec<Label>,
+    next: u32,
+    storage: u64,
+    end: u64,
 }
 
-// Leaves the address of a local past the reach of an immediate in x11.
-fn far_slot(code: &mut Vec<A64Inst>, off: u64) {
-    mov_u64(code, Reg::X11, off);
-    code.push(A64Inst::AddFp(Reg::X11, Reg::X11));
+fn fresh(scope: &mut Scope<'_>) -> u32 {
+    let label = scope.next;
+    scope.next += 1;
+    label
 }
 
-fn load_local(code: &mut Vec<A64Inst>, reg: Reg, local: u32) {
-    let off = slot(local);
-    if off <= inst::SLOT_LIMIT {
-        code.push(A64Inst::LdrFp(reg, off));
-    } else {
-        far_slot(code, off);
-        code.push(A64Inst::LdrInd(reg, Reg::X11));
+fn ground(types: &Types, ty: Ty) -> Result<Ty, String> {
+    match types.kind(ty) {
+        Kind::Scalar(ty) => Ok(ty),
+        _ => Err(String::from("internal error: unadmitted type")),
     }
 }
 
-fn store_local(code: &mut Vec<A64Inst>, reg: Reg, local: u32) {
-    let off = slot(local);
-    if off <= inst::SLOT_LIMIT {
-        code.push(A64Inst::StrFp(reg, off));
-    } else {
-        far_slot(code, off);
-        code.push(A64Inst::StrInd(reg, Reg::X11));
+// Both operands are in x9 and x10. The result goes to x9.
+fn lower_binary(code: &mut Vec<A64Inst>, op: BinaryOp, ty: Ty) -> Result<(), String> {
+    let (x9, x10) = (Reg::X9, Reg::X10);
+    // The low bits of this result alone depend on the high bits of an operand.
+    if let BinaryOp::Shr(Mode::Wrapping | Mode::Strict) = op {
+        extend(code, x9, ty);
+        mask_amount(code, x10, ty);
+        code.push(if signed(ty) { A64Inst::AsrReg(x9, x9, x10) } else { A64Inst::LsrReg(x9, x9, x10) });
+        mask_to(code, x9, ty);
+        return Ok(());
     }
-}
-
-fn load_operand(code: &mut Vec<A64Inst>, reg: Reg, value: Operand) -> Result<(), String> {
-    match value {
-        Operand::Copy(local) => load_local(code, reg, local),
-        Operand::Constant(_, bits) => mov_u64(code, reg, bits),
-        Operand::WideConstant(_, bits) => {
-            if bits > u64::MAX as u128 {
-                return Err(String::from("internal error: constant exceeds 64 bits"));
-            }
-            mov_u64(code, reg, bits as u64);
+    let alu = match op {
+        BinaryOp::BitAnd => Some(A64Inst::AndReg(x9, x9, x10)),
+        BinaryOp::BitOr => Some(A64Inst::OrrReg(x9, x9, x10)),
+        BinaryOp::BitXor => Some(A64Inst::EorReg(x9, x9, x10)),
+        BinaryOp::Add(Mode::Wrapping | Mode::Strict) => Some(A64Inst::AddReg(x9, x9, x10)),
+        BinaryOp::Sub(Mode::Wrapping | Mode::Strict) => Some(A64Inst::SubReg(x9, x9, x10)),
+        BinaryOp::Mul(Mode::Wrapping | Mode::Strict) => Some(A64Inst::MulReg(x9, x9, x10)),
+        BinaryOp::Shl(Mode::Wrapping | Mode::Strict) => {
+            mask_amount(code, x10, ty);
+            Some(A64Inst::LslReg(x9, x9, x10))
         }
+        _ => None,
+    };
+    if let Some(alu) = alu {
+        code.push(alu);
+        mask_to(code, x9, ty);
+        return Ok(());
     }
+    let Some(cc) = inst::condition(op, signed(ty)) else {
+        return Err(String::from("internal error: unadmitted operator"));
+    };
+    extend(code, x9, ty);
+    extend(code, x10, ty);
+    code.push(A64Inst::CmpReg(x9, x10));
+    code.push(A64Inst::Cset(x9, cc));
     Ok(())
 }
 
 // Leaves the value in x9.
-fn lower_rvalue(code: &mut Vec<A64Inst>, value: Rvalue<'_>) -> Result<(), String> {
+fn lower_rvalue(code: &mut Vec<A64Inst>, value: Rvalue<'_>, types: &Types) -> Result<(), String> {
     let (x9, x10) = (Reg::X9, Reg::X10);
     match value {
         Rvalue::Operand(x) => load_operand(code, x9, x)?,
         Rvalue::Unary(UnaryOp::Not, ty, x) => {
+            let ty = ground(types, ty)?;
             load_operand(code, x9, x)?;
             if ty == Ty::Bool {
                 code.push(A64Inst::EorImm1(x9, x9));
@@ -78,112 +110,195 @@ fn lower_rvalue(code: &mut Vec<A64Inst>, value: Rvalue<'_>) -> Result<(), String
             }
         }
         Rvalue::Binary(op, ty, x, y) => {
+            let ty = ground(types, ty)?;
             load_operand(code, x9, x)?;
             load_operand(code, x10, y)?;
-            let bitwise = match op {
-                BinaryOp::BitAnd => Some(A64Inst::AndReg(x9, x9, x10)),
-                BinaryOp::BitOr => Some(A64Inst::OrrReg(x9, x9, x10)),
-                BinaryOp::BitXor => Some(A64Inst::EorReg(x9, x9, x10)),
-                _ => None,
+            lower_binary(code, op, ty)?;
+        }
+        Rvalue::Cast(from, to, x) | Rvalue::TruncatingCast(from, to, x) => {
+            load_operand(code, x9, x)?;
+            extend(code, x9, ground(types, from)?);
+            mask_to(code, x9, ground(types, to)?);
+        }
+        Rvalue::AddressOf(place) => mem::place_address(code, place)?,
+        Rvalue::Load(place) => {
+            mem::place_address(code, place)?;
+            code.push(A64Inst::LdrbInd(x9, x9));
+        }
+        // An array's slot holds the byte that fills it, until it is stored.
+        Rvalue::Intrinsic(Intrinsic::Repeat(_), mut args) => {
+            let Some(byte) = args.next() else {
+                return Err(String::from("internal error: unadmitted expression"));
             };
-            if let Some(alu) = bitwise {
-                code.push(alu);
-                mask_to(code, x9, ty);
-            } else {
-                let Some(cc) = inst::condition(op, signed(ty)) else {
-                    return Err(String::from("internal error: unadmitted operator"));
-                };
-                extend(code, x9, ty);
-                extend(code, x10, ty);
-                code.push(A64Inst::CmpReg(x9, x10));
-                code.push(A64Inst::Cset(x9, cc));
-            }
+            load_operand(code, x9, byte)?;
+            code.push(A64Inst::AndImm(x9, x9, 0xff));
         }
         _ => return Err(String::from("internal error: unadmitted expression")),
     }
     Ok(())
 }
 
-// Where the code being lowered stands: its function's rank, the labels of the
-// enclosing blocks, and the next free label.
-#[derive(Drop)]
-struct Scope {
-    rank: usize,
-    blocks: Vec<u32>,
-    next: u32,
+// The cost of a test, and of each way on from it.
+#[derive(Clone, Copy, Drop)]
+struct Split { test: Cost, yes: Cost, no: Cost }
+
+fn lower_cond(
+    code: &mut Vec<A64Inst>,
+    test: Operand,
+    on_true: Body<'_>,
+    on_false: Body<'_>,
+    scope: &mut Scope<'_>,
+) -> Result<Split, String> {
+    let (rank, n) = (scope.rank, fresh(scope));
+    let from = code.len();
+    load_operand(code, Reg::X9, test)?;
+    code.push(A64Inst::AndImm(Reg::X9, Reg::X9, 1));
+    // A conditional branch reaches 1 MiB, but `b` 128 MiB. So the
+    // conditional one only ever skips the instruction after it.
+    code.push(A64Inst::Cbnz(Reg::X9, Label::Then(rank, n)));
+    let test = straight(code.as_slice().split_at(from).1);
+    code.push(A64Inst::B(Label::Else(rank, n)));
+    code.push(A64Inst::Mark(Label::Then(rank, n)));
+    let yes = lower_body(code, on_true, scope)?;
+    code.push(A64Inst::B(Label::End(rank, n)));
+    code.push(A64Inst::Mark(Label::Else(rank, n)));
+    let no = lower_body(code, on_false, scope)?;
+    code.push(A64Inst::Mark(Label::End(rank, n)));
+    Ok(Split { test, yes: seq(yes, cost::insts(1))?, no: seq(cost::insts(1), no)? })
 }
 
-fn fresh(scope: &mut Scope) -> u32 {
-    let label = scope.next;
-    scope.next += 1;
-    label
+// `limit` trips at most, and then the test that fails.
+fn lower_loop(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
+    let Some(shape) = bounds::header(body) else {
+        return Err(String::from("internal error: loop without a bound"));
+    };
+    let top = Label::Loop(scope.rank, fresh(scope));
+    code.push(A64Inst::Mark(top));
+    scope.targets.push(top);
+    let from = code.len();
+    let below = Rvalue::Binary(BinaryOp::Lt, Ty::Usize, Operand::Copy(shape.counter), Operand::Constant(Ty::Usize, shape.limit));
+    lower_rvalue(code, below, scope.types)?;
+    store_local(code, Reg::X9, shape.test);
+    let compare = straight(code.as_slice().split_at(from).1);
+    let split = lower_cond(code, Operand::Copy(shape.test), shape.on_true, shape.on_false, scope)?;
+    code.push(A64Inst::B(top));
+    let _ = scope.targets.pop();
+    let head = seq(compare, split.test)?;
+    let trip = seq(seq(head, split.yes)?, cost::insts(1))?;
+    seq(repeat(shape.limit, trip)?, seq(head, split.no)?)
 }
 
-fn lower_body(code: &mut Vec<A64Inst>, body: Body<'_>, order: &[ItemId], scope: &mut Scope) -> Result<(), String> {
-    let rank = scope.rank;
-    for statement in body {
-        match statement {
-            Statement::Assign(dest, value) => {
-                lower_rvalue(code, value)?;
-                store_local(code, Reg::X9, dest);
-            }
-            Statement::Call(dest, FunctionRef::Function(id, _), args) => {
-                let Some(callee) = dag::index_of(order, id) else {
-                    return Err(String::from("internal error: missing callee rank"));
-                };
-                let mut index: usize = 0;
-                for arg in args {
-                    let Some(reg) = inst::arg_reg(index) else {
-                        return Err(String::from("internal error: more than 8 call arguments"));
-                    };
-                    load_operand(code, Reg::X9, arg)?;
-                    code.push(A64Inst::MovReg(reg, Reg::X9));
-                    index += 1;
-                }
-                code.push(A64Inst::Bl(callee));
-                store_local(code, Reg::X0, dest);
-            }
-            Statement::Cond(test, on_true, on_false) => {
-                let n = fresh(scope);
-                load_operand(code, Reg::X9, test)?;
-                code.push(A64Inst::AndImm(Reg::X9, Reg::X9, 1));
-                // A conditional branch reaches 1 MiB, but `b` 128 MiB. So the
-                // conditional one only ever skips the instruction after it.
-                code.push(A64Inst::Cbnz(Reg::X9, Label::Then(rank, n)));
-                code.push(A64Inst::B(Label::Else(rank, n)));
-                code.push(A64Inst::Mark(Label::Then(rank, n)));
-                lower_body(code, on_true, order, scope)?;
-                code.push(A64Inst::B(Label::End(rank, n)));
-                code.push(A64Inst::Mark(Label::Else(rank, n)));
-                lower_body(code, on_false, order, scope)?;
-                code.push(A64Inst::Mark(Label::End(rank, n)));
-            }
-            Statement::Block(inner) => {
-                let n = fresh(scope);
-                scope.blocks.push(n);
-                lower_body(code, inner, order, scope)?;
-                let _ = scope.blocks.pop();
-                code.push(A64Inst::Mark(Label::Block(rank, n)));
-            }
-            Statement::Exit(depth) => {
-                let depth = depth as usize;
-                if depth >= scope.blocks.len() {
-                    return Err(String::from("internal error: exit depth out of range"));
-                }
-                let target = scope.blocks[scope.blocks.len() - 1 - depth];
-                code.push(A64Inst::B(Label::Block(rank, target)));
-            }
-            Statement::Return(value) => {
-                load_operand(code, Reg::X0, value)?;
-                code.push(A64Inst::B(Label::Epilogue(rank)));
-            }
-            _ => return Err(String::from("internal error: unadmitted statement")),
-        }
+fn lower_store(code: &mut Vec<A64Inst>, value: Operand, kind: Kind, scope: &mut Scope<'_>) -> Result<Cost, String> {
+    let from = code.len();
+    load_operand(code, Reg::X10, value)?;
+    let Kind::Bytes(count) = kind else {
+        code.push(A64Inst::StrbInd(Reg::X10, Reg::X9));
+        return Ok(straight(code.as_slice().split_at(from).1));
+    };
+    mem::fill(code, count, Label::Fill(scope.rank, fresh(scope)));
+    // `straight` has counted one trip.
+    let more = Cost { insts: mem::FILL_TRIP, mem_bytes: 1 };
+    seq(straight(code.as_slice().split_at(from).1), repeat(count - 1, more)?)
+}
+
+fn lower_call(
+    code: &mut Vec<A64Inst>,
+    dest: u32,
+    id: ItemId,
+    args: mir::List<'_, Operand>,
+    scope: &Scope<'_>,
+) -> Result<Cost, String> {
+    let Some(callee) = dag::index_of(scope.order, id) else {
+        return Err(String::from("internal error: missing callee rank"));
+    };
+    let Some(&callee_cost) = scope.callees.get(callee) else {
+        return Err(String::from("internal error: callee not lowered yet"));
+    };
+    let from = code.len();
+    let mut index: usize = 0;
+    for arg in args {
+        let Some(reg) = inst::arg_reg(index) else {
+            return Err(String::from("internal error: more than 8 call arguments"));
+        };
+        load_operand(code, Reg::X9, arg)?;
+        code.push(A64Inst::MovReg(reg, Reg::X9));
+        index += 1;
     }
-    Ok(())
+    code.push(A64Inst::Bl(callee));
+    store_local(code, Reg::X0, dest);
+    seq(straight(code.as_slice().split_at(from).1), callee_cost)
 }
 
-fn lower_fn(function: &Function<'_>, size: u64, rank: usize, order: &[ItemId]) -> Result<Vec<A64Inst>, String> {
+// Gives the most that one run of the code can cost.
+fn lower_statement(code: &mut Vec<A64Inst>, statement: Statement<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
+    let rank = scope.rank;
+    let from = code.len();
+    match statement {
+        Statement::Assign(dest, value) => {
+            lower_rvalue(code, value, scope.types)?;
+            store_local(code, Reg::X9, dest);
+        }
+        Statement::Store(place, value) => {
+            let kind = scope.types.kind(place.ty);
+            mem::place_address(code, place)?;
+            let address = straight(code.as_slice().split_at(from).1);
+            return seq(address, lower_store(code, value, kind, scope)?);
+        }
+        Statement::Call(dest, FunctionRef::Function(id, _), args) => return lower_call(code, dest, id, args, scope),
+        Statement::Cond(test, on_true, on_false) => {
+            let split = lower_cond(code, test, on_true, on_false, scope)?;
+            return seq(split.test, branch(split.yes, split.no));
+        }
+        Statement::WithStorage(pointer, ty, inner) => {
+            let off = scope.storage;
+            scope.storage += dag::storage_size(scope.types.kind(ty));
+            if scope.storage > scope.end {
+                return Err(String::from("internal error: storage past the frame"));
+            }
+            mem::storage_address(code, Reg::X9, off);
+            store_local(code, Reg::X9, pointer);
+            let setup = straight(code.as_slice().split_at(from).1);
+            return seq(setup, lower_body(code, inner, scope)?);
+        }
+        Statement::Block(inner) => {
+            let end = Label::Block(rank, fresh(scope));
+            scope.targets.push(end);
+            let inside = lower_body(code, inner, scope)?;
+            let _ = scope.targets.pop();
+            code.push(A64Inst::Mark(end));
+            return Ok(inside);
+        }
+        Statement::Loop(inner) => return lower_loop(code, inner, scope),
+        Statement::Exit(depth) => {
+            let depth = depth as usize;
+            if depth >= scope.targets.len() {
+                return Err(String::from("internal error: exit depth out of range"));
+            }
+            code.push(A64Inst::B(scope.targets[scope.targets.len() - 1 - depth]));
+        }
+        Statement::Return(value) => {
+            load_operand(code, Reg::X0, value)?;
+            code.push(A64Inst::B(Label::Epilogue(rank)));
+        }
+        _ => return Err(String::from("internal error: unadmitted statement")),
+    }
+    Ok(straight(code.as_slice().split_at(from).1))
+}
+
+fn lower_body(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
+    let mut total = cost::ZERO;
+    for statement in body {
+        let next = lower_statement(code, statement, scope)?;
+        total = seq(total, next)?;
+    }
+    Ok(total)
+}
+
+#[derive(Drop)]
+struct Lowered { code: Vec<A64Inst>, cost: Cost }
+
+fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost]) -> Result<Lowered, String> {
+    let size = plan.frames[rank];
     let mut code: Vec<A64Inst> = Vec::new();
     push_frame(&mut code, size);
     let mut index: usize = 0;
@@ -194,12 +309,50 @@ fn lower_fn(function: &Function<'_>, size: u64, rank: usize, order: &[ItemId]) -
         store_local(&mut code, reg, index as u32);
         index += 1;
     }
-    let mut scope = Scope { rank, blocks: Vec::new(), next: 0 };
-    lower_body(&mut code, function.body.clone(), order, &mut scope)?;
+    let entry = straight(code.as_slice());
+    let mut scope = Scope {
+        rank,
+        types: &plan.types[rank],
+        order: plan.order.as_slice(),
+        callees,
+        targets: Vec::new(),
+        next: 0,
+        storage: dag::frame_size(plan.locals[rank]),
+        end: size,
+    };
+    let body = lower_body(&mut code, function.body.clone(), &mut scope)?;
+    let from = code.len();
     code.push(A64Inst::Mark(Label::Epilogue(rank)));
     pop_frame(&mut code, size);
     code.push(A64Inst::Ret);
-    Ok(code)
+    let exit = straight(code.as_slice().split_at(from).1);
+    Ok(Lowered { code, cost: seq(entry, seq(body, exit)?)? })
+}
+
+// Lowers every function, callees first, so that a call knows what it costs.
+fn lower_all(crates: &[Unit], plan: &Plan) -> Result<(Vec<Vec<A64Inst>>, Vec<Cost>), String> {
+    let mut codes: Vec<Vec<A64Inst>> = Vec::new();
+    let mut costs: Vec<Cost> = Vec::new();
+    let mut rank: usize = 0;
+    while rank < plan.order.len() {
+        let (unit, index) = plan.locs[rank];
+        let item = &crates[unit].functions()[index];
+        match lower_fn(&item.item().get(), plan, rank, costs.as_slice()) {
+            Ok(lowered) => {
+                costs.push(lowered.cost);
+                codes.push(lowered.code);
+            }
+            Err(reason) => {
+                if reason.as_str() != cost::TOO_LARGE {
+                    return Err(reason);
+                }
+                let name = item.name().as_str();
+                return Err(format!("restriction rejected {name}: {}", cost::TOO_LARGE));
+            }
+        }
+        rank += 1;
+    }
+    Ok((codes, costs))
 }
 
 // `_main` is Arm64Codegen.Lower.a64_start. `_start` has no caller to return to.
@@ -240,6 +393,7 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
         return Err(format!("stack budget exceeded: needs {entry_stack} bytes, allowed {max_stack}"));
     }
     let count = plan.order.len();
+    let (codes, costs) = lower_all(crates, &plan)?;
     let mut out = String::new();
     if mode == "cert" {
         push_line(&mut out, format!("entry_rank={}", plan.main_idx).as_str());
@@ -256,6 +410,15 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
             push_line(&mut out, format!("fn rank={rank} id={id} locals={locals} frame={frame} peak={peak} name={name}").as_str());
             rank += 1;
         }
+        // `_main` retires at least as much as `_start`, so its cost bounds both.
+        let start = straight(lower_start(true, plan.main_idx).as_slice());
+        let Ok(total) = seq(start, costs[plan.main_idx]) else {
+            return Err(format!("restriction rejected _main: {}", cost::TOO_LARGE));
+        };
+        push_line(&mut out, format!("arm64_peak_mem={entry_stack}").as_str());
+        push_line(&mut out, format!("arm64_max_insts={}", total.insts).as_str());
+        push_line(&mut out, format!("arm64_max_mem_bytes={}", total.mem_bytes).as_str());
+        push_line(&mut out, format!("bounds_checks_eliminated={}", plan.proved).as_str());
         return Ok(out.into_bytes());
     }
 
@@ -276,8 +439,7 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
         let (frame, peak, name) = (plan.frames[rank], plan.peaks[rank], item.name().as_str());
         push_line(&mut out, format!("// {name} (rank={rank}, frame={frame}, peak={peak})").as_str());
         push_line(&mut out, format!("_rattle_fn_{rank}:").as_str());
-        let code = lower_fn(&item.item().get(), frame, rank, plan.order.as_slice())?;
-        inst::print(&mut out, darwin, code.as_slice())?;
+        inst::print(&mut out, darwin, codes[rank].as_slice())?;
         rank += 1;
     }
     if !darwin {

@@ -1,0 +1,24 @@
+#![targets("x86_64-linux")]
+
+// Caller-visible mutable 16-byte buffer passed by &mut [u8; 16], populated and
+// folded across two statically bounded loops with wrapping arithmetic and casts.
+fn fill_and_xor(buf: &mut [u8; 16], key: u8) -> u8 {
+    let mut i: usize = 0;
+    while i < 16 {
+        buf[i] = (i as u8).wrapping_mul(3).wrapping_add(key);
+        i = i.wrapping_add(1);
+    }
+    let mut acc: u8 = 0;
+    let mut j: usize = 0;
+    while j < 16 {
+        acc = acc ^ buf[j];
+        j = j.wrapping_add(1);
+    }
+    acc
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 16] = [0; 16];
+    let r = fill_and_xor(&mut buf, 7);
+    r ^ buf[15]
+}

@@ -1,5 +1,5 @@
 // The instructions that the backend may emit, one variant for each that
-// Arm64Codegen.Inst gives a machine step, and their assembly text. x18 has no
+// Arm64Codegen.Inst or Arm64Codegen.MemInst gives a machine step, and their assembly text. x18 has no
 // name here, so no code can mention it.
 use mir::{BinaryOp, IntTy, Ty};
 
@@ -8,6 +8,8 @@ use mir::{BinaryOp, IntTy, Ty};
 pub const PAIR_LIMIT: u64 = 496;
 // `ldr`/`str` scale an unsigned 12-bit immediate by 8.
 pub const SLOT_LIMIT: u64 = 32760;
+// `add`/`sub` take an unsigned 12-bit immediate.
+pub const ADD_LIMIT: u64 = 4095;
 
 #[derive(Clone, Copy, Drop)]
 pub enum Reg { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11 }
@@ -22,6 +24,9 @@ pub enum Label {
     Else(usize, u32),
     End(usize, u32),
     Block(usize, u32),
+    // The top of a loop, or of the loop that fills an array.
+    Loop(usize, u32),
+    Fill(usize, u32),
     Epilogue(usize),
 }
 
@@ -42,6 +47,19 @@ pub enum A64Inst {
     AddFp(Reg, Reg),
     LdrInd(Reg, Reg),
     StrInd(Reg, Reg),
+    // The only instructions that reach a byte buffer.
+    LdrbInd(Reg, Reg),
+    StrbInd(Reg, Reg),
+    AddFpImm(Reg, u64),
+    AddImm(Reg, Reg, u64),
+    SubImm(Reg, Reg, u64),
+    AddReg(Reg, Reg, Reg),
+    SubReg(Reg, Reg, Reg),
+    MulReg(Reg, Reg, Reg),
+    // These take the amount modulo 64.
+    LslReg(Reg, Reg, Reg),
+    LsrReg(Reg, Reg, Reg),
+    AsrReg(Reg, Reg, Reg),
     MvnReg(Reg, Reg),
     AndImm(Reg, Reg, u64),
     AndReg(Reg, Reg, Reg),
@@ -72,7 +90,10 @@ pub fn encodable(inst: A64Inst) -> bool {
         A64Inst::LdrFp(_, off) | A64Inst::StrFp(_, off) => off <= SLOT_LIMIT && off % 8 == 0,
         A64Inst::Movz(_, imm) => imm < 65536,
         A64Inst::Movk(_, imm, shift) => imm < 65536 && (shift == 16 || shift == 32 || shift == 48),
-        A64Inst::AndImm(_, _, mask) => mask == 1 || mask == 0xff || mask == 0xffff,
+        A64Inst::AddFpImm(_, imm) | A64Inst::AddImm(_, _, imm) | A64Inst::SubImm(_, _, imm) => imm <= ADD_LIMIT,
+        A64Inst::AndImm(_, _, mask) => {
+            mask == 1 || mask == 7 || mask == 15 || mask == 31 || mask == 0xff || mask == 0xffff
+        }
         _ => true,
     }
 }
@@ -158,6 +179,16 @@ pub fn extend(code: &mut Vec<A64Inst>, r: Reg, ty: Ty) {
     }
 }
 
+// A shift takes its amount modulo the width of what it shifts, as the hardware
+// does only for 64 bits.
+pub fn mask_amount(code: &mut Vec<A64Inst>, r: Reg, ty: Ty) {
+    if let Ty::Int(int) = ty {
+        if int.width() < 64 {
+            code.push(A64Inst::AndImm(r, r, (int.width() - 1) as u64));
+        }
+    }
+}
+
 fn number(reg: Reg) -> u32 {
     match reg {
         Reg::X0 => 0,
@@ -197,6 +228,8 @@ fn name(darwin: bool, label: Label) -> String {
         Label::Else(f, n) => format!("{p}else_{f}_{n}"),
         Label::End(f, n) => format!("{p}end_{f}_{n}"),
         Label::Block(f, n) => format!("{p}blk_{f}_{n}"),
+        Label::Loop(f, n) => format!("{p}loop_{f}_{n}"),
+        Label::Fill(f, n) => format!("{p}fill_{f}_{n}"),
         Label::Epilogue(f) => format!("{p}ret_{f}"),
     }
 }
@@ -222,6 +255,17 @@ fn text(darwin: bool, inst: A64Inst) -> String {
         A64Inst::AddFp(d, r) => format!("add x{}, x29, x{}", number(d), number(r)),
         A64Inst::LdrInd(d, b) => format!("ldr x{}, [x{}]", number(d), number(b)),
         A64Inst::StrInd(r, b) => format!("str x{}, [x{}]", number(r), number(b)),
+        A64Inst::LdrbInd(d, b) => format!("ldrb w{}, [x{}]", number(d), number(b)),
+        A64Inst::StrbInd(r, b) => format!("strb w{}, [x{}]", number(r), number(b)),
+        A64Inst::AddFpImm(d, imm) => format!("add x{}, x29, #{imm}", number(d)),
+        A64Inst::AddImm(d, r, imm) => format!("add x{}, x{}, #{imm}", number(d), number(r)),
+        A64Inst::SubImm(d, r, imm) => format!("sub x{}, x{}, #{imm}", number(d), number(r)),
+        A64Inst::AddReg(d, a, b) => three("add", d, a, b),
+        A64Inst::SubReg(d, a, b) => three("sub", d, a, b),
+        A64Inst::MulReg(d, a, b) => three("mul", d, a, b),
+        A64Inst::LslReg(d, a, b) => three("lsl", d, a, b),
+        A64Inst::LsrReg(d, a, b) => three("lsr", d, a, b),
+        A64Inst::AsrReg(d, a, b) => three("asr", d, a, b),
         A64Inst::MvnReg(d, r) => format!("mvn x{}, x{}", number(d), number(r)),
         A64Inst::AndImm(d, r, mask) => format!("and x{}, x{}, #{mask}", number(d), number(r)),
         A64Inst::AndReg(d, a, b) => three("and", d, a, b),

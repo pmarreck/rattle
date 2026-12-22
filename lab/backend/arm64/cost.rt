@@ -1,0 +1,58 @@
+// The resource bound of emitted code, as Rules.Cost composes it: `insts` is
+// Cost.steps in retired instructions and `mem_bytes` the bytes that `ldrb` and
+// `strb` move. Traffic to the frame's own slots is no part of it. Peak memory is
+// the stack bound, which dag.rt has. A bound past 64 bits is an error.
+use crate::inst::A64Inst;
+
+#[derive(Clone, Copy, Drop)]
+pub struct Cost {
+    pub insts: u64,
+    pub mem_bytes: u64,
+}
+
+pub const TOO_LARGE: &str = "cost bound exceeds 64 bits";
+
+pub const ZERO: Cost = Cost { insts: 0, mem_bytes: 0 };
+
+fn narrow(insts: u128, mem_bytes: u128) -> Result<Cost, String> {
+    let most = u64::MAX as u128;
+    if insts > most || mem_bytes > most {
+        return Err(String::from(TOO_LARGE));
+    }
+    Ok(Cost { insts: insts as u64, mem_bytes: mem_bytes as u64 })
+}
+
+// Instructions that run once each, one after another. A label is none.
+pub fn straight(code: &[A64Inst]) -> Cost {
+    let mut total = ZERO;
+    for &inst in code {
+        match inst {
+            A64Inst::Mark(_) => {}
+            A64Inst::LdrbInd(_, _) | A64Inst::StrbInd(_, _) => {
+                total.insts += 1;
+                total.mem_bytes += 1;
+            }
+            _ => total.insts += 1,
+        }
+    }
+    total
+}
+
+pub fn insts(count: u64) -> Cost {
+    Cost { insts: count, mem_bytes: 0 }
+}
+
+pub fn seq(a: Cost, b: Cost) -> Result<Cost, String> {
+    narrow(a.insts as u128 + b.insts as u128, a.mem_bytes as u128 + b.mem_bytes as u128)
+}
+
+pub fn branch(a: Cost, b: Cost) -> Cost {
+    Cost {
+        insts: if a.insts > b.insts { a.insts } else { b.insts },
+        mem_bytes: if a.mem_bytes > b.mem_bytes { a.mem_bytes } else { b.mem_bytes },
+    }
+}
+
+pub fn repeat(times: u64, body: Cost) -> Result<Cost, String> {
+    narrow(times as u128 * body.insts as u128, times as u128 * body.mem_bytes as u128)
+}

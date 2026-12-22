@@ -1,0 +1,18 @@
+#![targets("x86_64-linux")]
+
+// `continue` inside a short-circuit `&&` block has Exit depth > 0 targeting the
+// enclosing loop without stepping `i`: must be refused as an unbounded loop.
+fn spin(a: u8, b: u8) -> u8 {
+    let mut i: usize = 0;
+    while i < 16 {
+        if a == 1 && b == 2 {
+            continue;
+        }
+        i += 1;
+    }
+    i as u8
+}
+
+fn main() -> u8 {
+    spin(1, 2)
+}

@@ -1,0 +1,32 @@
+#![targets("x86_64-linux")]
+
+// Nested loops that end by `return`, `break` and `continue`, an index that is a
+// copy from before the step, and one that either of two branches sets.
+fn find(buf: &[u8; 32], want: u8) -> u8 {
+    let mut i: usize = 0;
+    while i < 32 {
+        let mut j: usize = 0;
+        while j < 32 {
+            let old = j;
+            j += 1;
+            if old == i { continue; }
+            if (buf[i] ^ buf[old]) == want { return (i as u8) ^ (old as u8); }
+            if old == 20 { break; }
+        }
+        i += 1;
+    }
+    255
+}
+fn main() -> u8 {
+    let mut buf: [u8; 32] = [3; 32];
+    let mut k: usize = 2;
+    while k < 32 {
+        let at = k;
+        k = k + 1;
+        buf[at] = ((at as u8).wrapping_mul(37)) >> 1;
+    }
+    let mut i: usize = if buf[4] == 3 { 5 } else { 6 };
+    buf[i] = 9;
+    i = 0;
+    find(&buf, 17) ^ find(&buf, 200) ^ buf[6] ^ (i as u8)
+}

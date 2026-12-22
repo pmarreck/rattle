@@ -6,8 +6,12 @@ let
   compilerFiles = lib.fileset.unions [
     ../lab/backend/arm64/build
     ../lab/backend/arm64/main.rt
+    ../lab/backend/arm64/types.rt
+    ../lab/backend/arm64/bounds.rt
+    ../lab/backend/arm64/cost.rt
     ../lab/backend/arm64/dag.rt
     ../lab/backend/arm64/inst.rt
+    ../lab/backend/arm64/mem.rt
     ../lab/backend/arm64/emit.rt
     ../rattle/compiler/cli/verified/src/streams.rt
   ];

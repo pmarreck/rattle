@@ -1,0 +1,4 @@
+lab/determinism/mir/storage.rt 3 1
+lab/backend/arm64/fixtures/buf_xor.rt 20 4
+lab/backend/arm64/fixtures/buf_sum.rt 97 4
+lab/backend/arm64/fixtures/buf_inplace.rt 178 4

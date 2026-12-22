@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// Narrow comparisons (`u8 == u8`) retire 8 instructions on x86-64 (including
+// zero-extension of both operands and setcc+movzbq); verifies instruction cost bound.
+fn main() -> u8 {
+    let x: u8 = 5;
+    let mut n: u8 = 0;
+    if x == 5 {
+        n = 1;
+    }
+    if x == 5 {
+        n = n.wrapping_add(2);
+    }
+    n
+}

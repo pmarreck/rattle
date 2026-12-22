@@ -1,0 +1,14 @@
+#![targets("x86_64-linux")]
+
+// Short-circuit `&&` lowers to nested Block + Exit(1); must join block exit state
+// and refuse the out-of-bounds write `buf[200]` on `[u8; 16]`.
+fn poke(a: u8, b: u8) -> u8 {
+    let mut buf: [u8; 16] = [0; 16];
+    let i: usize = if a == 1 && b == 2 { 200 } else { 3 };
+    buf[i] = 7;
+    buf[0]
+}
+
+fn main() -> u8 {
+    poke(1, 2)
+}

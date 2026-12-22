@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// One path back to the top doesn't step the counter, so no bound holds.
+fn main() -> u8 {
+    let mut seen: u8 = 0;
+    let mut i: usize = 0;
+    while i < 16 {
+        seen = seen ^ 1;
+        if seen == 1 {
+            continue;
+        }
+        i += 1;
+    }
+    seen
+}

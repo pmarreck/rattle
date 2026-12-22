@@ -1,0 +1,87 @@
+// Moves between registers, the frame's slots and byte buffers. No index is
+// checked here: bounds.rt has shown that each one is in range, or the program
+// was refused.
+use crate::inst;
+use crate::inst::{A64Inst, Label, Reg, mov_u64};
+use mir::{Operand, Place, Projection};
+
+fn slot(local: u32) -> u64 {
+    16 + (local as u64) * 8
+}
+
+// Leaves the address of a local past the reach of an immediate in x11.
+fn far_slot(code: &mut Vec<A64Inst>, off: u64) {
+    mov_u64(code, Reg::X11, off);
+    code.push(A64Inst::AddFp(Reg::X11, Reg::X11));
+}
+
+pub fn load_local(code: &mut Vec<A64Inst>, reg: Reg, local: u32) {
+    let off = slot(local);
+    if off <= inst::SLOT_LIMIT {
+        code.push(A64Inst::LdrFp(reg, off));
+    } else {
+        far_slot(code, off);
+        code.push(A64Inst::LdrInd(reg, Reg::X11));
+    }
+}
+
+pub fn store_local(code: &mut Vec<A64Inst>, reg: Reg, local: u32) {
+    let off = slot(local);
+    if off <= inst::SLOT_LIMIT {
+        code.push(A64Inst::StrFp(reg, off));
+    } else {
+        far_slot(code, off);
+        code.push(A64Inst::StrInd(reg, Reg::X11));
+    }
+}
+
+pub fn load_operand(code: &mut Vec<A64Inst>, reg: Reg, value: Operand) -> Result<(), String> {
+    match value {
+        Operand::Copy(local) => load_local(code, reg, local),
+        Operand::Constant(_, bits) => mov_u64(code, reg, bits),
+        Operand::WideConstant(_, bits) => {
+            if bits > u64::MAX as u128 {
+                return Err(String::from("internal error: constant exceeds 64 bits"));
+            }
+            mov_u64(code, reg, bits as u64);
+        }
+    }
+    Ok(())
+}
+
+// The address of storage that starts `off` bytes into the frame.
+pub fn storage_address(code: &mut Vec<A64Inst>, reg: Reg, off: u64) {
+    if off <= inst::ADD_LIMIT {
+        code.push(A64Inst::AddFpImm(reg, off));
+    } else {
+        mov_u64(code, Reg::X11, off);
+        code.push(A64Inst::AddFp(reg, Reg::X11));
+    }
+}
+
+// Leaves the address of a place in x9.
+pub fn place_address(code: &mut Vec<A64Inst>, place: Place<'_>) -> Result<(), String> {
+    load_operand(code, Reg::X9, place.pointer)?;
+    for projection in place.projections {
+        let Projection::Element(index) = projection else {
+            return Err(String::from("internal error: unadmitted place"));
+        };
+        load_operand(code, Reg::X10, index)?;
+        code.push(A64Inst::AddReg(Reg::X9, Reg::X9, Reg::X10));
+    }
+    Ok(())
+}
+
+// What each trip of the loop below runs.
+pub const FILL_TRIP: u64 = 4;
+
+// Stores the byte in x10 at x9 and at the `count - 1` addresses after it. The
+// count is at least 1.
+pub fn fill(code: &mut Vec<A64Inst>, count: u64, top: Label) {
+    mov_u64(code, Reg::X11, count);
+    code.push(A64Inst::Mark(top));
+    code.push(A64Inst::StrbInd(Reg::X10, Reg::X9));
+    code.push(A64Inst::AddImm(Reg::X9, Reg::X9, 1));
+    code.push(A64Inst::SubImm(Reg::X11, Reg::X11, 1));
+    code.push(A64Inst::Cbnz(Reg::X11, top));
+}

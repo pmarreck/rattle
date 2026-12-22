@@ -1,0 +1,39 @@
+#![targets("x86_64-linux")]
+
+// 128-byte in-place two-pass buffer transform exercising `continue` (Exit(0))
+// and early `break` (Exit(1)) inside statically bounded loops plus cross-call
+// caller-visible byte mutations.
+fn init_buf(buf: &mut [u8; 128], seed: u8) -> u8 {
+    let mut i: usize = 0;
+    while i < 128 {
+        buf[i] = (i as u8).wrapping_add(seed);
+        i = i.wrapping_add(1);
+    }
+    buf[0]
+}
+
+fn transform(buf: &mut [u8; 128]) -> u8 {
+    let mut i: usize = 0;
+    let mut acc: u8 = 0;
+    while i < 128 {
+        if (i & 1) == 1 {
+            i = i.wrapping_add(1);
+            continue;
+        }
+        let v = buf[i] ^ 0x5a;
+        buf[i] = v;
+        acc = acc.wrapping_add(v);
+        if i == 100 {
+            break;
+        }
+        i = i.wrapping_add(1);
+    }
+    acc
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 128] = [0; 128];
+    let s = init_buf(&mut buf, 11);
+    let t = transform(&mut buf);
+    s ^ t ^ buf[100] ^ buf[102]
+}

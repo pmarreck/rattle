@@ -1,9 +1,13 @@
 #![targets("x86_64-linux")]
 
+mod bounds;
+mod cost;
 mod dag;
 mod emit;
 mod inst;
+mod mem;
 mod streams;
+mod types;
 
 use std::env;
 

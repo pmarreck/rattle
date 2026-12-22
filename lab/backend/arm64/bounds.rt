@@ -1,0 +1,363 @@
+// Two facts that the emitted code relies on instead of checking them as it runs:
+// every loop ends after a number of trips known here, and every index into a
+// `[u8; N]` is below N. A forward pass tracks what each local is known to be.
+// Whatever it can't show is refused. Mirrors Rules.MemLoop.StmtSafe.
+use base::ItemId;
+use crate::types::{Kind, Types};
+use mir::{BinaryOp, Body, FunctionRef, Mode, Operand, Projection, Rvalue, Statement, Ty};
+
+pub const NO_BOUND: &str = "loop";
+pub const NO_INDEX: &str = "index out of bounds";
+
+// All about the bits in the local's slot, read as unsigned.
+#[derive(Clone, Copy, Drop)]
+struct Fact {
+    // The local is below this.
+    below: Option<u64>,
+    // The local is true only if this other one is below the number.
+    guard: Option<(u32, u64)>,
+    // The local is this other one plus 1.
+    next: Option<u32>,
+}
+
+const NOTHING: Fact = Fact { below: None, guard: None, next: None };
+
+// What a trip has done to its loop's counter so far.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+enum Step { Not, Once, Unknown }
+
+#[derive(Clone, Drop)]
+struct State {
+    facts: Vec<Fact>,
+    // One for each enclosing loop, the outermost first.
+    steps: Vec<Step>,
+}
+
+#[derive(Drop)]
+enum Frame {
+    // How many loops are outside, and what holds at the exits to its end.
+    Block(usize, Option<State>),
+    Loop(usize),
+}
+
+#[derive(Drop)]
+struct Walk<'t> {
+    types: &'t Types,
+    // The callees that return their first argument plus their second.
+    adders: &'t [ItemId],
+    frames: Vec<Frame>,
+    // Counter and limit of each enclosing loop.
+    loops: Vec<(u32, u64)>,
+    proved: u64,
+}
+
+// `while counter < limit { .. }`, the only form of loop that is admitted.
+#[derive(Drop)]
+pub struct Header<'a> {
+    pub counter: u32,
+    pub limit: u64,
+    pub test: u32,
+    pub on_true: Body<'a>,
+    pub on_false: Body<'a>,
+}
+
+pub fn header<'a>(mut body: Body<'a>) -> Option<Header<'a>> {
+    let Some(Statement::Assign(test, Rvalue::Binary(BinaryOp::Lt, Ty::Usize, Operand::Copy(counter), Operand::Constant(Ty::Usize, limit)))) = body.next() else {
+        return None;
+    };
+    let Some(Statement::Cond(Operand::Copy(tested), on_true, on_false)) = body.next() else {
+        return None;
+    };
+    if tested != test || test == counter || body.next().is_some() {
+        return None;
+    }
+    Some(Header { counter, limit, test, on_true, on_false })
+}
+
+fn wider(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if a > b { a } else { b }),
+        _ => None,
+    }
+}
+
+// What holds on both of two ways to the same point.
+fn meet(a: State, b: &State) -> State {
+    let mut facts: Vec<Fact> = Vec::new();
+    let mut i = 0;
+    while i < a.facts.len() {
+        let (x, y) = (a.facts[i], b.facts[i]);
+        facts.push(Fact {
+            below: wider(x.below, y.below),
+            guard: if x.guard == y.guard { x.guard } else { None },
+            next: if x.next == y.next { x.next } else { None },
+        });
+        i += 1;
+    }
+    let mut steps: Vec<Step> = Vec::new();
+    let mut i = 0;
+    while i < a.steps.len() {
+        steps.push(if a.steps[i] == b.steps[i] { a.steps[i] } else { Step::Unknown });
+        i += 1;
+    }
+    State { facts, steps }
+}
+
+fn join(a: Option<State>, b: Option<State>) -> Option<State> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(meet(a, &b)),
+        (None, b) => b,
+        (a, None) => a,
+    }
+}
+
+// Forgets everything about a local, and everything said in terms of it.
+fn forget(state: &mut State, id: u32) {
+    let mut i = 0;
+    while i < state.facts.len() {
+        let mut fact = state.facts[i];
+        if matches!(fact.guard, Some((other, _)) if other == id) {
+            fact.guard = None;
+        }
+        if fact.next == Some(id) {
+            fact.next = None;
+        }
+        state.facts[i] = if i == id as usize { NOTHING } else { fact };
+        i += 1;
+    }
+}
+
+fn assigned(body: Body<'_>, out: &mut Vec<u32>) {
+    for statement in body {
+        match statement {
+            Statement::Assign(id, _) | Statement::Call(id, _, _) => out.push(id),
+            Statement::WithStorage(id, _, inner) => {
+                out.push(id);
+                assigned(inner, out);
+            }
+            Statement::Cond(_, on_true, on_false) => {
+                assigned(on_true, out);
+                assigned(on_false, out);
+            }
+            Statement::Block(inner) | Statement::Loop(inner) => assigned(inner, out),
+            _ => {}
+        }
+    }
+}
+
+fn has_loop(statement: Statement<'_>) -> bool {
+    let parts = match statement {
+        Statement::Loop(_) => return true,
+        Statement::Cond(_, on_true, on_false) => (on_true, on_false),
+        Statement::Block(inner) | Statement::WithStorage(_, _, inner) => (inner, Body::empty()),
+        _ => return false,
+    };
+    for inner in parts.0 {
+        if has_loop(inner) {
+            return true;
+        }
+    }
+    for inner in parts.1 {
+        if has_loop(inner) {
+            return true;
+        }
+    }
+    false
+}
+
+fn known(state: &State, value: Operand) -> Fact {
+    match value {
+        Operand::Copy(id) => state.facts[id as usize],
+        Operand::Constant(_, bits) if bits < u64::MAX => Fact { below: Some(bits + 1), guard: None, next: None },
+        _ => NOTHING,
+    }
+}
+
+// `x + 1`. It can't wrap if x is below anything.
+fn sum(state: &State, x: Operand, y: Operand) -> Fact {
+    let (Operand::Copy(id), Operand::Constant(Ty::Usize, 1)) = (x, y) else {
+        return NOTHING;
+    };
+    let below = match state.facts[id as usize].below {
+        Some(limit) if limit < u64::MAX => Some(limit + 1),
+        _ => None,
+    };
+    Fact { below, guard: None, next: Some(id) }
+}
+
+fn assign(walk: &Walk<'_>, state: &mut State, dest: u32, fact: Fact) {
+    let mut i = 0;
+    while i < walk.loops.len() {
+        let (counter, limit) = walk.loops[i];
+        if counter == dest {
+            let inside = matches!(state.facts[dest as usize].below, Some(k) if k <= limit);
+            let steps = inside && fact.next == Some(dest) && state.steps[i] == Step::Not;
+            state.steps[i] = if steps { Step::Once } else { Step::Unknown };
+        }
+        i += 1;
+    }
+    forget(state, dest);
+    let guard = if matches!(fact.guard, Some((other, _)) if other == dest) { None } else { fact.guard };
+    let next = if fact.next == Some(dest) { None } else { fact.next };
+    state.facts[dest as usize] = Fact { below: fact.below, guard, next };
+}
+
+fn value(walk: &mut Walk<'_>, state: &State, value: Rvalue<'_>) -> Result<Fact, &'static str> {
+    Ok(match value {
+        Rvalue::Operand(x) => known(state, x),
+        Rvalue::Binary(BinaryOp::Lt, Ty::Usize, Operand::Copy(id), Operand::Constant(Ty::Usize, limit)) => {
+            Fact { below: None, guard: Some((id, limit)), next: None }
+        }
+        Rvalue::Binary(BinaryOp::Add(Mode::Wrapping | Mode::Strict), Ty::Usize, x, y) => sum(state, x, y),
+        Rvalue::AddressOf(place) => {
+            for projection in place.projections {
+                let (Projection::Element(index), Kind::Bytes(count)) = (projection, walk.types.kind(place.ty)) else {
+                    return Err(NO_INDEX);
+                };
+                match known(state, index).below {
+                    Some(limit) if limit <= count => walk.proved += 1,
+                    _ => return Err(NO_INDEX),
+                }
+            }
+            NOTHING
+        }
+        _ => NOTHING,
+    })
+}
+
+// A loop ends if each trip that starts another one has first found the counter
+// below the limit, and then added 1 to it.
+fn next_trip(state: &State, index: usize) -> Result<(), &'static str> {
+    if state.steps[index] == Step::Once { Ok(()) } else { Err(NO_BOUND) }
+}
+
+fn leave(walk: &mut Walk<'_>, mut state: State, depth: u32) -> Result<(), &'static str> {
+    let depth = depth as usize;
+    if depth >= walk.frames.len() {
+        return Err("exit depth out of range");
+    }
+    let at = walk.frames.len() - 1 - depth;
+    match &mut walk.frames[at] {
+        Frame::Loop(index) => next_trip(&state, *index),
+        Frame::Block(outside, exits) => {
+            state.steps.truncate(*outside);
+            let before = exits.take();
+            *exits = join(before, Some(state));
+            Ok(())
+        }
+    }
+}
+
+fn walk_loop(walk: &mut Walk<'_>, mut state: State, body: Body<'_>) -> Result<(), &'static str> {
+    let Some(shape) = header(body.clone()) else {
+        return Err(NO_BOUND);
+    };
+    let mut changed: Vec<u32> = Vec::new();
+    assigned(body, &mut changed);
+    for &id in changed.as_slice() {
+        for &(outer, _) in walk.loops.as_slice() {
+            if outer == id {
+                return Err(NO_BOUND);
+            }
+        }
+        forget(&mut state, id);
+    }
+    let index = walk.loops.len();
+    walk.loops.push((shape.counter, shape.limit));
+    walk.frames.push(Frame::Loop(index));
+    state.steps.push(Step::Not);
+    assign(walk, &mut state, shape.test, Fact { below: None, guard: Some((shape.counter, shape.limit)), next: None });
+    if let Some(end) = walk_cond(walk, state, Operand::Copy(shape.test), shape.on_true, shape.on_false)? {
+        next_trip(&end, index)?;
+    }
+    let _ = walk.frames.pop();
+    let _ = walk.loops.pop();
+    Ok(())
+}
+
+fn walk_cond(
+    walk: &mut Walk<'_>,
+    state: State,
+    test: Operand,
+    on_true: Body<'_>,
+    on_false: Body<'_>,
+) -> Result<Option<State>, &'static str> {
+    let mut then = state.clone();
+    if let Some((id, limit)) = known(&state, test).guard {
+        let old = then.facts[id as usize].below;
+        if !matches!(old, Some(k) if k <= limit) {
+            then.facts[id as usize].below = Some(limit);
+        }
+    }
+    let a = walk_body(walk, then, on_true)?;
+    let b = walk_body(walk, state, on_false)?;
+    Ok(join(a, b))
+}
+
+// Gives what holds at the end, or `None` if control never gets there.
+fn walk_body(walk: &mut Walk<'_>, state: State, body: Body<'_>) -> Result<Option<State>, &'static str> {
+    let mut at = Some(state);
+    for statement in body {
+        let Some(mut state) = at.take() else {
+            // Code that never runs is still lowered, and a loop needs its limit.
+            if has_loop(statement) {
+                return Err(NO_BOUND);
+            }
+            continue;
+        };
+        at = match statement {
+            Statement::Assign(dest, x) => {
+                let fact = value(walk, &state, x)?;
+                assign(walk, &mut state, dest, fact);
+                Some(state)
+            }
+            Statement::Call(dest, FunctionRef::Function(id, _), mut args) => {
+                let adds = crate::dag::index_of(walk.adders, id).is_some();
+                let fact = match (args.next(), args.next()) {
+                    (Some(x), Some(y)) if adds => sum(&state, x, y),
+                    _ => NOTHING,
+                };
+                assign(walk, &mut state, dest, fact);
+                Some(state)
+            }
+            Statement::WithStorage(pointer, _, inner) => {
+                assign(walk, &mut state, pointer, NOTHING);
+                walk_body(walk, state, inner)?
+            }
+            Statement::Cond(test, on_true, on_false) => walk_cond(walk, state, test, on_true, on_false)?,
+            Statement::Block(inner) => {
+                walk.frames.push(Frame::Block(walk.loops.len(), None));
+                let end = walk_body(walk, state, inner)?;
+                match walk.frames.pop() {
+                    Some(Frame::Block(_, exits)) => join(end, exits),
+                    _ => return Err("exit depth out of range"),
+                }
+            }
+            Statement::Loop(inner) => {
+                walk_loop(walk, state, inner)?;
+                None
+            }
+            Statement::Exit(depth) => {
+                leave(walk, state, depth)?;
+                None
+            }
+            Statement::Return(_) => None,
+            _ => Some(state),
+        };
+    }
+    Ok(at)
+}
+
+// The number of index checks that the code can do without, or why it can't.
+pub fn check(body: Body<'_>, types: &Types, adders: &[ItemId]) -> Result<u64, &'static str> {
+    let mut facts: Vec<Fact> = Vec::new();
+    let mut i = 0;
+    while i < types.count() {
+        facts.push(NOTHING);
+        i += 1;
+    }
+    let state = State { facts, steps: Vec::new() };
+    let mut walk = Walk { types, adders, frames: Vec::new(), loops: Vec::new(), proved: 0 };
+    let _ = walk_body(&mut walk, state, body)?;
+    Ok(walk.proved)
+}

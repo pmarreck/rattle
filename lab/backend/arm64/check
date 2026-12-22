@@ -3,6 +3,8 @@
 # Compiles real Rattle .rt programs from MIR to x86-64 (executed here) and
 # to AArch64 Mach-O & Linux ELF objects (verified x18-free, zero per-call
 # stack guards, 16-byte-aligned static stack bounds), plus refusal controls.
+# Programs with buffers and loops must also have every index proved in range and
+# a bound on instructions and byte traffic.
 # Last it breaks the emitter itself, rebuilds it, and expects each break to be
 # caught. `run-native` executes the same programs on an AArch64 Mac.
 set -euo pipefail
@@ -32,6 +34,11 @@ assemble() {
   llvm-mc -triple="$triple" -filetype=obj "$2" -o "$3" 2>"$work/mc.err"
 }
 
+# The code moves whole x registers or single bytes, and nothing in between.
+other_width() { llvm-objdump -d "$@" | grep -E '\b(ldr|str)(h|sh|sw|sb)?[[:space:]]+w|\b(ldr|str)(h|sh|sw|sb)\b'; }
+
+field() { sed -n "s/^$1=//p" "$2"; }
+
 mentions_x18() { llvm-objdump -d "$@" | grep -E '\b[xw]18\b'; }
 
 # A program that needs more stack than it may use is refused with no output.
@@ -44,12 +51,18 @@ over_budget() {
 }
 
 check_prog() {
-  local src=$1 want=$2 min_fns=$3 name target
+  local src=$1 want=$2 min_fns=$3 reference=${4:-filter} name target
   name=$(basename "$src" .rt)
   to_mir "$src" "$work/$name.mir"
 
-  # 1. Compile & run x86-64 baseline reference
-  "$filter_bin" compile --unproved --baseline <"$work/$name.mir" >"$work/$name.x64"
+  # 1. Compile & run x86-64 baseline reference. The filter has no memory or
+  # loops, so programs with those come from the compiler itself.
+  if [[ $reference == filter ]]; then
+    "$filter_bin" compile --unproved --baseline <"$work/$name.mir" >"$work/$name.x64"
+  else
+    rattle build --unproved --crate-name app --library-crates core --output "$work/$name.x64" \
+      core="$core_dir/src/lib.rt" app="$src",core 2>"$work/build.err" || { cat "$work/build.err" >&2; exit 1; }
+  fi
   chmod +x "$work/$name.x64"
   local got=0
   "$work/$name.x64" || got=$?
@@ -64,6 +77,8 @@ check_prog() {
   (( fns >= min_fns ))
   (( body_stack > 0 && body_stack % 16 == 0 ))
   (( entry_stack == body_stack + 16 && entry_stack % 16 == 0 ))
+  [[ $(field arm64_peak_mem "$work/$name.cert") == "$entry_stack" ]]
+  (( $(field arm64_max_insts "$work/$name.cert") > 0 ))
 
   # 3. The budget is exact: the bound itself passes and one byte less does not
   "$emit_bin" cert --max-stack "$entry_stack" <"$work/$name.mir" | cmp - "$work/$name.cert"
@@ -85,6 +100,10 @@ check_prog() {
       echo "Forbidden x18 in assembled $target object for $name" >&2
       exit 1
     fi
+    if other_width "$work/$name.$target.o"; then
+      echo "Unexpected access width in $target object for $name" >&2
+      exit 1
+    fi
   done
   echo "Compiled $name: x86_64=$got fns=$fns arm64_entry_max_stack=$entry_stack (Mach-O + ELF assembled, x18-free, zero per-call guards)"
 }
@@ -92,6 +111,31 @@ check_prog() {
 while read -r src want min_fns; do
   check_prog "$src" "$want" "$min_fns"
 done <"$here/fixtures/expected"
+while read -r src want min_fns; do
+  check_prog "$src" "$want" "$min_fns" build
+done < <(cat "$here/fixtures/expected_mem" "$here/fixtures/expected_extra")
+
+# The cost of a program that uses buffers: how many index checks were proved, the
+# comparisons that its source has, so that none is a check, and its byte traffic.
+buffer_costs() {
+  local bin=$1 name=$2 proved=$3 compares=$4 bytes=$5
+  "$bin" cert <"$work/$name.mir" >"$work/cost.cert"
+  "$bin" darwin <"$work/$name.mir" >"$work/cost.s"
+  [[ $(field bounds_checks_eliminated "$work/cost.cert") == "$proved" &&
+    $(field arm64_max_mem_bytes "$work/cost.cert") == "$bytes" &&
+    $(grep -c '^    cmp ' "$work/cost.s") == "$compares" ]]
+}
+while read -r name proved compares bytes; do
+  buffer_costs "$emit_bin" "$name" "$proved" "$compares" "$bytes" ||
+    { echo "Unexpected cost of $name" >&2; cat "$work/cost.cert" >&2; exit 1; }
+  echo "Proved $proved index checks away in $name: $compares comparisons, at most $bytes bytes and $(field arm64_max_insts "$work/$name.cert") instructions"
+done <<'COSTS'
+buf_xor 3 2 49
+buf_sum 3 2 194
+buf_inplace 6 4 515
+arith 7 2 5148
+search 6 7 4163
+COSTS
 
 # The frames on each side of the largest immediate are the ones intended
 frame_is() {
@@ -110,6 +154,14 @@ echo 'Frames of 496, 512 and 528 bytes take the intended forms; --max-stack 64 i
 bash "$here/fixtures/many-locals" 4101 >"$work/far.rt"
 check_prog "$work/far.rt" 42 1
 grep -Fqx '    add x11, x29, x11' "$work/far.linux.s"
+
+# Code without a branch or a call retires each instruction once, so its bound is
+# just their number
+for name in answer storage far; do
+  [[ $(field arm64_max_insts "$work/$name.cert") == "$(grep -c '^    ' "$work/$name.darwin.s")" ]] ||
+    { echo "Expected the instruction bound of $name to be exact" >&2; exit 1; }
+done
+echo 'Instruction bounds of straight-line programs are exact'
 
 # The default budget is 65536 bytes
 bash "$here/fixtures/many-locals" 8201 >"$work/deep.rt"
@@ -144,7 +196,19 @@ deny() {
   echo "Refused $src: $reason"
 }
 
-deny lab/determinism/mir/storage.rt 'app::main: unsupported statement'
+deny "$here/fixtures/oob_static.rt" 'app::main: index out of bounds'
+cp "$work/bad.mir" "$work/oob_static.mir"
+deny "$here/fixtures/oob_step.rt" 'app::main: index out of bounds'
+deny "$here/fixtures/oob_guess.rt" 'app::peek: index out of bounds'
+deny "$here/fixtures/and_oob.rt" 'app::poke: index out of bounds'
+deny "$here/fixtures/and_stuck.rt" 'app::spin: loop'
+deny "$here/fixtures/labeled_continue.rt" 'app::spin: loop'
+deny "$here/fixtures/header_reset.rt" 'app::main: loop'
+deny "$here/fixtures/double_step.rt" 'app::main: loop'
+deny "$here/fixtures/loop_reset.rt" 'app::main: loop'
+deny "$here/fixtures/cost_huge.rt" 'app::main: cost bound exceeds 64 bits'
+deny "$here/fixtures/loop_stuck.rt" 'app::main: loop'
+cp "$work/bad.mir" "$work/loop_stuck.mir"
 deny lab/determinism/mir/cycle.rt 'app::left: recursive call'
 deny lab/determinism/mir/nested.rt 'app::spin: loop'
 deny lab/determinism/mir/indirect.rt 'app::main: function pointer'
@@ -158,7 +222,7 @@ mutant() {
   local name=$1 file=$2 change=$3 tree=$work/$1 part
   mkdir -p "$tree/$here" "$tree/rattle/compiler/cli/verified/src"
   cp "$PWD/rattle/compiler/cli/verified/src/streams.rt" "$tree/rattle/compiler/cli/verified/src/"
-  for part in main dag inst emit; do cat "$here/$part.rt" >"$tree/$here/$part.rt"; done
+  for part in main types bounds cost dag inst mem emit; do cat "$here/$part.rt" >"$tree/$here/$part.rt"; done
   sed "$change" "$here/$file" >"$tree/$here/$file"
   if cmp -s "$here/$file" "$tree/$here/$file"; then echo "Missing mutation $name" >&2; exit 1; fi
   (cd "$tree" && bash "$OLDPWD/$here/build" "$tree/out") || { echo "Mutation $name does not build" >&2; exit 1; }
@@ -207,3 +271,31 @@ mutant depth dag.rt 's/inspect_body(inner, types, depth + 1, stack)/inspect_body
 refused "$broken" "$work/blocks.mir" 'app::main: exit depth out of range' ||
   { cat "$work/bad.err" >&2; exit 1; }
 echo 'Caught an exit past the enclosing blocks'
+
+# Memory, loops and costs
+accepted() { "$broken" darwin <"$work/$1.mir" >"$work/broken.s" 2>/dev/null && [[ -s $work/broken.s ]]; }
+
+mutant index bounds.rt 's/Some(limit) if limit <= count =>/Some(limit) if limit <= count + 1 =>/'
+accepted oob_static || { echo 'Expected the weakened index check to pass' >&2; exit 1; }
+echo 'Caught an emitter that lets an index reach the length'
+
+mutant trips bounds.rt 's/if state.steps\[index\] == Step::Once { Ok(()) }/if state.steps.len() > index { Ok(()) }/'
+accepted loop_stuck || { echo 'Expected the weakened loop check to pass' >&2; exit 1; }
+echo 'Caught an emitter that admits a loop without a bound'
+
+mutant byte-store inst.rt 's/format!("strb w{}/format!("strh w{}/'
+"$broken" darwin <"$work/buf_xor.mir" >"$work/broken.s"
+assemble darwin "$work/broken.s" "$work/broken.o"
+other_width "$work/broken.o" >/dev/null || { echo 'Expected a store of two bytes to be found' >&2; exit 1; }
+echo 'Caught an emitter that stores two bytes for one'
+
+mutant frame-storage dag.rt 's/frame_size(n_locals) + body_storage(function.body.clone(), &types)/frame_size(n_locals)/'
+rc=0
+"$broken" darwin <"$work/buf_xor.mir" >"$work/broken.s" 2>"$work/broken.err" || rc=$?
+[[ $rc == 1 && ! -s $work/broken.s ]] && grep -Fqx 'internal error: storage past the frame' "$work/broken.err" ||
+  { cat "$work/broken.err" >&2; exit 1; }
+echo 'Caught an emitter that leaves storage out of the frame'
+
+mutant one-trip emit.rt 's/repeat(shape.limit, trip)/repeat(1, trip)/'
+if buffer_costs "$broken" buf_xor 3 2 49; then echo 'Expected another cost' >&2; exit 1; fi
+echo 'Caught an emitter that counts one trip of each loop'

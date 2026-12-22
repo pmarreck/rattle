@@ -1,0 +1,11 @@
+#![targets("x86_64-linux")]
+
+// The caller passes 3, but the callee alone doesn't show that `at` is in range.
+fn peek(buf: &[u8; 16], at: usize) -> u8 {
+    buf[at]
+}
+
+fn main() -> u8 {
+    let buf: [u8; 16] = [6; 16];
+    peek(&buf, 3)
+}

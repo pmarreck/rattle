@@ -5,12 +5,11 @@ set +f
 target=$1
 base=$MIR_BASE
 mkdir -p "$target/src"
-ln -s "$PWD/rattle/compiler/cli/verified/src/streams.rt" \
-  "$PWD/lab/backend/arm64/main.rt" \
-  "$PWD/lab/backend/arm64/dag.rt" \
-  "$PWD/lab/backend/arm64/inst.rt" \
-  "$PWD/lab/backend/arm64/emit.rt" \
-  "$target/src/"
+here=$PWD/lab/backend/arm64
+ln -s "$PWD/rattle/compiler/cli/verified/src/streams.rt" "$target/src/"
+for part in main types bounds cost dag inst mem emit; do
+  ln -s "$here/$part.rt" "$target/src/"
+done
 args=()
 while read -r dep; do
   args+=(--interface "$base/$dep.interface" --codegen-interface "$base/$dep.codegen-interface")

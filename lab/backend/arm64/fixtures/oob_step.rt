@@ -1,0 +1,12 @@
+#![targets("x86_64-linux")]
+
+// In bounds at the top of a trip, but no longer after the step.
+fn main() -> u8 {
+    let mut buf: [u8; 16] = [0; 16];
+    let mut i: usize = 0;
+    while i < 16 {
+        i += 1;
+        buf[i] = 1;
+    }
+    buf[0]
+}

@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// Loop header resets its own counter before checking `i < 16`: must be refused.
+fn main() -> u8 {
+    let mut i: usize = 0;
+    loop {
+        i = 0;
+        if i < 16 {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i as u8
+}

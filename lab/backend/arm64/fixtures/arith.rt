@@ -1,0 +1,55 @@
+#![targets("x86_64-linux")]
+
+// Arithmetic, shifts and casts at every width and sign, nested loops, and
+// storage past the 4095 bytes that an immediate reaches.
+// A plain cast must not change the number.
+fn low(bits: u64) -> u8 {
+    (bits & 0xff) as u8
+}
+
+fn signed(a: i8, b: i32, c: i64) -> u8 {
+    let narrow = (a >> 2) as i32;
+    let wide = (b >> 5).wrapping_mul(narrow).wrapping_sub(77);
+    let long = (c >> 9).wrapping_add(wide as i64);
+    let bits = long.cast_unsigned() ^ (wide.cast_unsigned() as u64);
+    low(bits >> 3) ^ low(bits >> 40) ^ low(bits >> 57)
+}
+
+fn unsigned(a: u16, b: u32, c: u64) -> u8 {
+    let x = a.wrapping_mul(40503) << 3;
+    let y = b.wrapping_sub(x as u32) << 7;
+    let z = c.wrapping_mul(y as u64).wrapping_add(0x9e3779b97f4a7c15);
+    let folded = (z >> 33) ^ z;
+    low(folded >> 17).wrapping_add((x >> 9) as u8)
+}
+
+fn by(value: u32, amount: u32) -> u32 {
+    value.wrapping_shl(amount) ^ value.wrapping_shr(amount)
+}
+
+fn table(rows: &mut [u8; 12]) -> u8 {
+    let mut sum: u8 = 0;
+    let mut i: usize = 0;
+    while i < 12 {
+        let mut j: usize = 0;
+        while j < 5 {
+            rows[i] = rows[i].wrapping_mul(3).wrapping_add((i as u8) ^ (j as u8));
+            j = j + 1;
+        }
+        sum = sum.wrapping_mul(7).wrapping_add(rows[i]);
+        i += 1;
+    }
+    sum
+}
+
+fn main() -> u8 {
+    let mut big: [u8; 5000] = [9; 5000];
+    let mut rows: [u8; 12] = [201; 12];
+    big[4999] = 44;
+    let t = table(&mut rows);
+    let s = signed(-101, -1234567, -987654321012345);
+    let u = unsigned(51234, 7, 0xfedcba9876543210);
+    let w = by(0x80000001, 37);
+    let v = ((w >> 24) as u8) ^ ((w & 0xff) as u8);
+    t ^ s ^ u.wrapping_mul(5) ^ v ^ big[4999] ^ big[0] ^ rows[11]
+}

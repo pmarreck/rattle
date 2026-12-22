@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// The loop has a bound, but what it may cost doesn't fit in 64 bits.
+fn main() -> u8 {
+    let mut n: u8 = 0;
+    let mut i: usize = 0;
+    while i < 18446744073709551615 {
+        i += 1;
+        n = 1;
+        if i == 2 {
+            break;
+        }
+    }
+    n
+}

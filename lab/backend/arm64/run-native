@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the emitted Mach-O programs on an AArch64 Mac and compare their exit codes.
+# Run the emitted Mach-O programs on an AArch64 Mac and compare their exit codes,
+# then the instructions that the processor counts with the certificate's bound.
 #
 #   run-native HOST   over ssh, from the x86-64 Linux host that has the emitter
 #
@@ -41,12 +42,30 @@ while read -r src want _; do
   to_mir "$src"
   "$emit_bin" darwin <"$work/mir" >"$work/asm/$name.s"
   echo "$name $want" >>"$work/asm/expected"
-done < <(cat "$here/fixtures/expected"; echo "$work/far.rt 42 1")
+  bound=$("$emit_bin" cert <"$work/mir" | sed -n 's/^arm64_max_insts=//p')
+  sed 's/_main\b/_program/' "$work/asm/$name.s" >"$work/asm/count-$name.s"
+  echo "$name $bound" >>"$work/asm/bounds"
+done < <(cat "$here/fixtures/expected" "$here/fixtures/expected_mem" "$here/fixtures/expected_extra"; echo "$work/far.rt 42 1")
 
-# A signed comparison turned unsigned assembles and runs. Only its exit code
-# can tell, so this shows that the codes are really compared.
-sed 's/cset x9, lt$/cset x9, lo/' "$work/asm/widths.s" >"$work/asm/unsigned.s"
-if cmp -s "$work/asm/widths.s" "$work/asm/unsigned.s"; then echo 'Missing mutation' >&2; exit 1; fi
+# Each of these changes assembles and runs. Only its exit code can tell, so they
+# show that the codes are really compared.
+broken() {
+  local name=$1 from=$2 change=$3
+  sed "$change" "$work/asm/$from.s" >"$work/asm/$name.s"
+  if cmp -s "$work/asm/$from.s" "$work/asm/$name.s"; then echo "Missing mutation $name" >&2; exit 1; fi
+  echo "$name $(sed -n "s/^$from //p" "$work/asm/expected")" >>"$work/asm/broken"
+}
+broken unsigned-compare widths 's/cset x9, lt$/cset x9, lo/'
+broken unsigned-shift arith 's/asr x9/lsr x9/'
+broken wide-store buf_inplace 's/strb w10/str w10/'
+broken zero-extend arith 's/sxtb x9, w9/and x9, x9, #255/'
+broken sum-for-product buf_sum 's/mul x9/add x9/'
+
+# None of these has a branch that depends on data, so each reaches its bound.
+# One more nop in each trip of a loop has to break the bound.
+printf '%s\n' answer shared storage buf_xor buf_sum arith far >"$work/asm/exact"
+sed 's/^    strb w10, \[x9\]$/&\n    nop/' "$work/asm/count-buf_xor.s" >"$work/asm/count-padded.s"
+cp "$here/count.c" "$work/asm/"
 
 cat >"$work/asm/run" <<'REMOTE'
 set -eu
@@ -61,10 +80,25 @@ while read -r name want; do
   if [ "$got" != "$want" ]; then echo "$name returned $got, expected $want" >&2; exit 1; fi
   echo "Ran $name natively: exit=$got"
 done <expected
-run unsigned
-want=$(sed -n 's/^widths //p' expected)
-if [ "$got" = "$want" ]; then echo 'Expected the unsigned comparison to fail' >&2; exit 1; fi
-echo "Caught a signed comparison made unsigned: exit=$got, not $want"
+while read -r name want; do
+  run "$name"
+  if [ "$got" = "$want" ]; then echo "Expected $name to fail" >&2; exit 1; fi
+  echo "Caught $name: exit=$got, not $want"
+done <broken
+count() {
+  clang -O1 -arch arm64 -o "count-$1" count.c "count-$1.s"
+  retired=$("./count-$1")
+}
+while read -r name bound; do
+  count "$name"
+  if [ "$retired" -gt "$bound" ]; then echo "$name retired $retired instructions, over its bound of $bound" >&2; exit 1; fi
+  if grep -qx "$name" exact && [ "$retired" != "$bound" ]; then echo "$name retired $retired instructions, not $bound" >&2; exit 1; fi
+  echo "Counted $name: $retired instructions, at most $bound"
+done <bounds
+count padded
+bound=$(sed -n 's/^buf_xor //p' bounds)
+if [ "$retired" -le "$bound" ]; then echo 'Expected the padded loop to pass its bound' >&2; exit 1; fi
+echo "Caught a padded loop: $retired instructions, over $bound"
 REMOTE
 tar -cf - -C "$work/asm" . | ssh -o BatchMode=yes "$host" "tar -xf - -C $remote && sh $remote/run"
 echo "All programs returned the expected codes on $system"

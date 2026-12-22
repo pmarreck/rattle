@@ -1,0 +1,30 @@
+#![targets("x86_64-linux")]
+
+// 64-byte mutable buffer exercising strict `i + 1`, wrapping_add/wrapping_sub,
+// shifts (shl/shr), and a second reader function taking &[u8; 64].
+fn get_at(buf: &[u8; 64], k: usize) -> u8 {
+    if k < 64 {
+        buf[k]
+    } else {
+        0
+    }
+}
+
+fn fill_and_sum(buf: &mut [u8; 64]) -> u8 {
+    let mut i: usize = 0;
+    let mut acc: u8 = 0;
+    while i < 64 {
+        let b = (i as u8).wrapping_mul(5).wrapping_sub(3);
+        let mixed = (b << 1) ^ (b >> 3);
+        buf[i] = mixed;
+        acc = acc.wrapping_add(buf[i]);
+        i = i + 1;
+    }
+    acc
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 64] = [0; 64];
+    let total = fill_and_sum(&mut buf);
+    total ^ get_at(&buf, 5) ^ get_at(&buf, 63)
+}

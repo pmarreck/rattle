@@ -1,0 +1,17 @@
+#![targets("x86_64-linux")]
+
+// The inner loop winds the outer one's counter back.
+fn main() -> u8 {
+    let mut turns: u8 = 0;
+    let mut i: usize = 0;
+    while i < 4 {
+        let mut j: usize = 0;
+        while j < 2 {
+            i = 0;
+            j += 1;
+        }
+        turns = turns.wrapping_add(1);
+        i += 1;
+    }
+    turns
+}
