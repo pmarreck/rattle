@@ -1,0 +1,135 @@
+from Prim.Native.Nat use max, ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+-- Architecture-independent resource & complexity monoid (`docs/plan_context/cost/design.md`).
+--   * `steps`: compute steps (MIR steps in Rules; retired machine instructions in backends)
+--   * `mem_bytes`: total bytes read + written (bandwidth / memory-wall proxy)
+--   * `peak_mem`: peak live transient scratch space in bytes (abstracted from stack/heap)
+pub record Cost : Type 0 where
+  pub steps     : ℕ
+  pub mem_bytes : ℕ
+  pub peak_mem  : ℕ
+
+abbrev pub cost_zero : Cost
+cost_zero = record { steps = 0; mem_bytes = 0; peak_mem = 0 }
+
+abbrev pub cost_step : Cost
+cost_step = record { steps = 1; mem_bytes = 0; peak_mem = 0 }
+
+abbrev pub cost_mem : ℕ → Cost
+cost_mem bytes = record { steps = 1; mem_bytes = bytes; peak_mem = 0 }
+
+abbrev pub cost_seq : Cost → Cost → Cost
+cost_seq a b = record {
+  steps     = a.steps + b.steps;
+  mem_bytes = a.mem_bytes + b.mem_bytes;
+  peak_mem  = max a.peak_mem b.peak_mem;
+}
+
+abbrev pub cost_branch : Cost → Cost → Cost
+cost_branch a b = record {
+  steps     = max a.steps b.steps;
+  mem_bytes = max a.mem_bytes b.mem_bytes;
+  peak_mem  = max a.peak_mem b.peak_mem;
+}
+
+-- Entering a scope/frame that holds `extra` transient bytes during `inner`.
+abbrev pub cost_scope : ℕ → Cost → Cost
+cost_scope extra inner = record {
+  steps     = inner.steps;
+  mem_bytes = inner.mem_bytes;
+  peak_mem  = extra + inner.peak_mem;
+}
+
+-- Repeating a bounded loop body `k` times: steps and byte traffic scale linearly,
+-- while transient peak space stays O(1) (zero per-iteration stack/space growth!).
+abbrev pub cost_repeat : ℕ → Cost → Cost
+cost_repeat zero _ = cost_zero
+cost_repeat (suc k) body = record {
+  steps     = suc k * body.steps;
+  mem_bytes = suc k * body.mem_bytes;
+  peak_mem  = body.peak_mem;
+}
+
+abbrev pub CostLe : Cost → Cost → Type 0
+CostLe a b = (a.steps ≤ b.steps) × (a.mem_bytes ≤ b.mem_bytes) × (a.peak_mem ≤ b.peak_mem)
+
+pub cost_le_refl : (a : Cost) → CostLe a a
+cost_le_refl _ = (omega, omega, omega)
+
+pub cost_le_trans : {a b c : Cost} → CostLe a b → CostLe b c → CostLe a c
+cost_le_trans h1 h2 = (omega (h1.0, h2.0), omega (h1.1, h2.1), omega (h1.2, h2.2))
+
+pub cost_zero_le : (a : Cost) → CostLe cost_zero a
+cost_zero_le _ = (omega, omega, omega)
+
+-- Monoid laws for `(Cost, cost_zero, cost_seq)`.
+pub cost_seq_zero_left : (a : Cost) →
+    ((cost_seq cost_zero a).steps ≡ a.steps) ×
+    ((cost_seq cost_zero a).mem_bytes ≡ a.mem_bytes) ×
+    ((cost_seq cost_zero a).peak_mem ≡ a.peak_mem)
+cost_seq_zero_left _ = (omega, omega, grind_qf)
+
+pub cost_seq_zero_right : (a : Cost) →
+    ((cost_seq a cost_zero).steps ≡ a.steps) ×
+    ((cost_seq a cost_zero).mem_bytes ≡ a.mem_bytes) ×
+    ((cost_seq a cost_zero).peak_mem ≡ a.peak_mem)
+cost_seq_zero_right _ = (omega, omega, grind_qf)
+
+pub cost_seq_assoc : (a b c : Cost) →
+    ((cost_seq (cost_seq a b) c).steps ≡ (cost_seq a (cost_seq b c)).steps) ×
+    ((cost_seq (cost_seq a b) c).mem_bytes ≡ (cost_seq a (cost_seq b c)).mem_bytes) ×
+    ((cost_seq (cost_seq a b) c).peak_mem ≡ (cost_seq a (cost_seq b c)).peak_mem)
+cost_seq_assoc _ _ _ = (omega, omega, grind_qf)
+
+pub cost_seq_mono : {a1 a2 b1 b2 : Cost} → CostLe a1 a2 → CostLe b1 b2 →
+    CostLe (cost_seq a1 b1) (cost_seq a2 b2)
+cost_seq_mono ha hb =
+    (omega (ha.0, hb.0), omega (ha.1, hb.1), grind_qf (ha.2, hb.2))
+
+pub cost_branch_left : (a b : Cost) → CostLe a (cost_branch a b)
+cost_branch_left _ _ = (grind_qf, grind_qf, grind_qf)
+
+pub cost_branch_right : (a b : Cost) → CostLe b (cost_branch a b)
+cost_branch_right _ _ = (grind_qf, grind_qf, grind_qf)
+
+pub cost_branch_lub : {a b u : Cost} → CostLe a u → CostLe b u → CostLe (cost_branch a b) u
+cost_branch_lub ha hb =
+    (grind_qf (ha.0, hb.0), grind_qf (ha.1, hb.1), grind_qf (ha.2, hb.2))
+
+pub cost_scope_mono : (extra : ℕ) {a b : Cost} → CostLe a b →
+    CostLe (cost_scope extra a) (cost_scope extra b)
+cost_scope_mono _ h = (h.0, h.1, omega h.2)
+
+pub cost_repeat_step : (k : ℕ) (body : Cost) →
+    CostLe (cost_seq body (cost_repeat k body)) (cost_repeat (suc k) body)
+cost_repeat_step zero _ = (omega, omega, grind_qf)
+cost_repeat_step (suc k) _ = (grind_qf, grind_qf, grind_qf)
+
+-- Proves a bounded loop repeated `k > 0` times adds ZERO transient space per iteration.
+pub cost_repeat_zero_space : (k : ℕ) (body : Cost) →
+    (cost_repeat (suc k) body).peak_mem ≡ body.peak_mem
+cost_repeat_zero_space _ _ = refl
+
+-- Concrete machine-refinement cost map: bridges target-independent MIR Cost to
+-- exact retired machine instructions (`step_x64` / `step_a64`) and target frame bytes.
+pub record MachineCostMap : Type 0 where
+  pub inst_per_step  : ℕ
+  pub overhead_insts : ℕ
+  pub frame_overhead : ℕ
+
+abbrev pub scale_cost : MachineCostMap → Cost → Cost
+scale_cost m c = record {
+  steps     = m.inst_per_step * c.steps + m.overhead_insts;
+  mem_bytes = c.mem_bytes;
+  peak_mem  = c.peak_mem + m.frame_overhead;
+}
+
+mul_le_left : (k a b : ℕ) → a ≤ b → k * a ≤ k * b
+mul_le_left zero _ _ _ = omega
+mul_le_left (suc k) a b h = omega (h, mul_le_left k a b h)
+
+pub scale_cost_mono : (m : MachineCostMap) {a b : Cost} → CostLe a b →
+    CostLe (scale_cost m a) (scale_cost m b)
+scale_cost_mono m h =
+    (omega (mul_le_left m.inst_per_step _ _ h.0), h.1, omega h.2)

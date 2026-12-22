@@ -3,3 +3,5 @@ pub mod Stmt
 pub mod Dag
 pub mod Agree
 pub mod Machine
+pub mod Cost
+pub mod MemLoop

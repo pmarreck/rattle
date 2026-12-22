@@ -1,0 +1,635 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from Rules.Cost use
+    Cost, CostLe, cost_branch, cost_branch_left, cost_branch_right, cost_le_refl,
+    cost_le_trans, cost_mem, cost_repeat, cost_repeat_step, cost_seq, cost_seq_mono,
+    cost_step, cost_zero
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 1. WASM-style linear byte-memory view & address-independent buffer equivalence.
+--    Programs operate on a caller-visible or stack-allocated byte buffer `[base, base + len)`
+--    via proven in-bounds offsetting `base + idx` (`idx < len`), eliminating runtime bounds
+--    checks while keeping every observable byte completely independent of absolute addresses!
+
+abbrev pub ByteMem : Type 0
+ByteMem = ℕ → ℕ
+
+abbrev pub ByteValid : ByteMem → Type 0
+ByteValid m = (a : ℕ) → m a < 256
+
+abbrev pub write_byte : ByteMem → ℕ → ℕ → ByteMem
+write_byte m addr v a = cond (eqb a addr) (v % 256) (m a)
+
+abbrev pub fill_bytes : ByteMem → (base len v : ℕ) → ByteMem
+fill_bytes m base len v a =
+    cond (leb base a && ltb a (base + len)) (v % 256) (m a)
+
+pub write_byte_same : (m : ByteMem) (addr v : ℕ) → write_byte m addr v addr ≡ v % 256
+write_byte_same _ _ _ = grind_qf
+
+pub write_byte_other : (m : ByteMem) (addr v a : ℕ) → (a ≡ addr → ⊥) →
+    write_byte m addr v a ≡ m a
+write_byte_other _ addr _ a ne =
+    let h : eqb a addr ≡ false = grind_qf ne in
+    rw h refl
+
+pub write_byte_valid : (m : ByteMem) (addr v : ℕ) → ByteValid m → ByteValid (write_byte m addr v)
+write_byte_valid m addr v vm a = go (eqb a addr) refl
+  where
+    go : (b : Bool) → eqb a addr ≡ b → cond b (v % 256) (m a) < 256
+    go true _ = grind_qf
+    go false _ = vm a
+
+pub fill_bytes_valid : (m : ByteMem) (base len v : ℕ) → ByteValid m → ByteValid (fill_bytes m base len v)
+fill_bytes_valid m base len v vm a = go (leb base a && ltb a (base + len)) refl
+  where
+    go : (b : Bool) → (leb base a && ltb a (base + len)) ≡ b → cond b (v % 256) (m a) < 256
+    go true _ = grind_qf
+    go false _ = vm a
+
+-- Address-independent WASM linear-view equivalence on a `len`-byte buffer:
+-- `m1` at `base1` and `m2` at `base2` hold identical bytes at every offset `0 <= i < len`.
+abbrev pub SameBuf : ByteMem → ℕ → ByteMem → ℕ → ℕ → Type 0
+SameBuf m1 base1 m2 base2 len = (i : ℕ) → i < len → m1 (base1 + i) ≡ m2 (base2 + i)
+
+-- Memory isolation: every address outside `[base, base + len)` is untouched.
+abbrev pub OutsidePreserved : ByteMem → ByteMem → ℕ → ℕ → Type 0
+OutsidePreserved m_old m_new base len =
+    (a : ℕ) → (a < base) ⊎ (base + len ≤ a) → m_new a ≡ m_old a
+
+pub write_byte_same_buf : (m1 m2 : ByteMem) (b1 b2 len idx v : ℕ) →
+    SameBuf m1 b1 m2 b2 len → idx < len →
+    SameBuf (write_byte m1 (b1 + idx) v) b1 (write_byte m2 (b2 + idx) v) b2 len
+write_byte_same_buf m1 m2 b1 b2 len idx v sb _ i ilt = go (eqb i idx) refl
+  where
+    go : (e : Bool) → eqb i idx ≡ e →
+        write_byte m1 (b1 + idx) v (b1 + i) ≡ write_byte m2 (b2 + idx) v (b2 + i)
+    go true he =
+        let e1 : eqb (b1 + i) (b1 + idx) ≡ true = grind_qf he in
+        let e2 : eqb (b2 + i) (b2 + idx) ≡ true = grind_qf he in
+        rw (e1, e2) refl
+    go false hne =
+        let e1 : eqb (b1 + i) (b1 + idx) ≡ false = grind_qf hne in
+        let e2 : eqb (b2 + i) (b2 + idx) ≡ false = grind_qf hne in
+        rw (e1, e2) (sb i ilt)
+
+pub write_byte_outside : (m : ByteMem) (base len idx v : ℕ) → idx < len →
+    OutsidePreserved m (write_byte m (base + idx) v) base len
+write_byte_outside _ base _ idx _ ilt a out =
+    let ne : eqb a (base + idx) ≡ false =
+        elim out [ inl lt ↦ grind_qf (lt, ilt) | inr ge ↦ grind_qf (ge, ilt) ] in
+    rw ne refl
+
+pub fill_bytes_same_buf : (m1 m2 : ByteMem) (b1 b2 len v : ℕ) →
+    SameBuf (fill_bytes m1 b1 len v) b1 (fill_bytes m2 b2 len v) b2 len
+fill_bytes_same_buf _ _ b1 b2 len _ i ilt =
+    let t1 : (leb b1 (b1 + i) && ltb (b1 + i) (b1 + len)) ≡ true = grind_qf ilt in
+    let t2 : (leb b2 (b2 + i) && ltb (b2 + i) (b2 + len)) ≡ true = grind_qf ilt in
+    rw (t1, t2) refl
+
+pub fill_bytes_outside : (m : ByteMem) (base len v : ℕ) →
+    OutsidePreserved m (fill_bytes m base len v) base len
+fill_bytes_outside _ base len _ a out =
+    let f : (leb base a && ltb a (base + len)) ≡ false =
+        elim out [ inl lt ↦ grind_qf lt | inr ge ↦ grind_qf ge ] in
+    rw f refl
+
+-- 2. Structured storage + bounded-loop kernel IR (modeling the byte-buffer and
+--    counted-loop core: 64-bit unsigned wrapping arithmetic, bitwise/cmp, u8 casts,
+--    byte loads/stores, buffer fill, conditionals, and `for idx in 0..limit` loops).
+
+pub data MemBinOp : Type 0 where
+  mb_add mb_sub mb_mul mb_and mb_or mb_xor mb_shl mb_shr : MemBinOp
+  mb_eq mb_ne mb_lt mb_le mb_gt mb_ge : MemBinOp
+
+abbrev pub eval_binop : MemBinOp → ℕ → ℕ → ℕ
+eval_binop mb_add a b = (a + b) % (2 ^ 64)
+eval_binop mb_sub a b = (a % (2 ^ 64) + 2 ^ 64 - b % (2 ^ 64)) % (2 ^ 64)
+eval_binop mb_mul a b = (a * b) % (2 ^ 64)
+eval_binop mb_and a b = Nat.bit_and (a % (2 ^ 64)) (b % (2 ^ 64))
+eval_binop mb_or  a b = Nat.bit_or  (a % (2 ^ 64)) (b % (2 ^ 64))
+eval_binop mb_xor a b = Nat.bit_xor (a % (2 ^ 64)) (b % (2 ^ 64))
+eval_binop mb_shl a b = (a % (2 ^ 64) * 2 ^ (b % 64)) % (2 ^ 64)
+eval_binop mb_shr a b = (a % (2 ^ 64)) / (2 ^ (b % 64))
+eval_binop mb_eq  a b = cond (eqb (a % (2 ^ 64)) (b % (2 ^ 64))) 1 0
+eval_binop mb_ne  a b = cond (eqb (a % (2 ^ 64)) (b % (2 ^ 64))) 0 1
+eval_binop mb_lt  a b = cond (ltb (a % (2 ^ 64)) (b % (2 ^ 64))) 1 0
+eval_binop mb_le  a b = cond (leb (a % (2 ^ 64)) (b % (2 ^ 64))) 1 0
+eval_binop mb_gt  a b = cond (ltb (b % (2 ^ 64)) (a % (2 ^ 64))) 1 0
+eval_binop mb_ge  a b = cond (leb (b % (2 ^ 64)) (a % (2 ^ 64))) 1 0
+
+pub data MemExpr : Type 0 where
+  me_const     : ℕ → MemExpr
+  me_local     : ℕ → MemExpr
+  me_idx       : MemExpr
+  me_cast_u8   : MemExpr → MemExpr
+  me_not_u8    : MemExpr → MemExpr
+  me_bin       : MemBinOp → MemExpr → MemExpr → MemExpr
+  me_load_byte : MemExpr → MemExpr
+
+pub data MemStmt : Type 0 where
+  ms_nop        : MemStmt
+  ms_assign     : ℕ → MemExpr → MemStmt
+  ms_store_byte : MemExpr → MemExpr → MemStmt
+  ms_fill_buf   : MemExpr → MemStmt
+  ms_if         : MemExpr → MemStmt → MemStmt → MemStmt
+  ms_seq        : MemStmt → MemStmt → MemStmt
+  ms_for        : (limit : ℕ) → MemStmt → MemStmt
+
+pub record MemState : Type 0 where
+  pub locals : ℕ → ℕ
+  pub mem    : ByteMem
+
+abbrev pub set_local : (ℕ → ℕ) → ℕ → ℕ → (ℕ → ℕ)
+set_local l dst v i = cond (eqb i dst) (v % (2 ^ 64)) (l i)
+
+-- Static compile-time bounds-safety predicates (zero runtime bounds checks needed!).
+-- An index expression is statically proven `< len` when it is either:
+--   * a constant `k < len`, or
+--   * the active bounded-loop index `me_idx` inside a loop with `limit ≤ len`.
+abbrev pub IdxInBounds : ℕ → Option ℕ → MemExpr → Type 0
+IdxInBounds len _ (me_const k) = k < len
+IdxInBounds len (some limit) me_idx = limit ≤ len
+IdxInBounds _ _ _ = ⊥
+
+abbrev pub ExprSafe : ℕ → Option ℕ → MemExpr → Type 0
+ExprSafe _ _ (me_const _) = Unit
+ExprSafe _ _ (me_local _) = Unit
+ExprSafe _ (some _) me_idx = Unit
+ExprSafe _ none me_idx = ⊥
+ExprSafe len b (me_cast_u8 e) = ExprSafe len b e
+ExprSafe len b (me_not_u8 e) = ExprSafe len b e
+ExprSafe len b (me_bin _ x y) = ExprSafe len b x × ExprSafe len b y
+ExprSafe len b (me_load_byte idx) = ExprSafe len b idx × IdxInBounds len b idx
+
+abbrev pub StmtSafe : ℕ → Option ℕ → MemStmt → Type 0
+StmtSafe _ _ ms_nop = Unit
+StmtSafe len b (ms_assign _ e) = ExprSafe len b e
+StmtSafe len b (ms_store_byte idx v) =
+    ExprSafe len b idx × IdxInBounds len b idx × ExprSafe len b v
+StmtSafe len b (ms_fill_buf v) = ExprSafe len b v
+StmtSafe len b (ms_if c t f) = ExprSafe len b c × StmtSafe len b t × StmtSafe len b f
+StmtSafe len b (ms_seq a c) = StmtSafe len b a × StmtSafe len b c
+StmtSafe len _ (ms_for limit body) = (limit ≤ len) × StmtSafe len (some limit) body
+
+-- 3. Metered evaluation in BOTH `checked = true` (explicit runtime bounds trap!)
+--    and `checked = false` (zero runtime bounds checks — what our backends emit!).
+
+abbrev pub eval_expr :
+    (checked : Bool) (base len : ℕ) (idx_val : ℕ) (st : MemState) →
+    MemExpr → ExecResult (ℕ × Cost)
+eval_expr _ _ _ _ _ (me_const k) = exec_ok (k % (2 ^ 64), cost_step)
+eval_expr _ _ _ _ st (me_local i) = exec_ok (st.locals i % (2 ^ 64), cost_step)
+eval_expr _ _ _ idx_val _ me_idx = exec_ok (idx_val % (2 ^ 64), cost_step)
+eval_expr chk base len iv st (me_cast_u8 e) =
+    elim (eval_expr chk base len iv st e) [
+      | exec_ok r ↦ exec_ok (r.0 % 256, cost_seq r.1 cost_step)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_expr chk base len iv st (me_not_u8 e) =
+    elim (eval_expr chk base len iv st e) [
+      | exec_ok r ↦ exec_ok (255 - (r.0 % 256), cost_seq r.1 cost_step)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_expr chk base len iv st (me_bin op x y) =
+    elim (eval_expr chk base len iv st x) [
+      | exec_ok rx ↦ elim (eval_expr chk base len iv st y) [
+          | exec_ok ry ↦ exec_ok (eval_binop op rx.0 ry.0, cost_seq (cost_seq rx.1 ry.1) cost_step)
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_expr chk base len iv st (me_load_byte idx) =
+    elim (eval_expr chk base len iv st idx) [
+      | exec_ok ri ↦
+          let oob : Bool = cond chk (leb len ri.0) false in
+          cond oob exec_trap
+            (exec_ok (st.mem (base + ri.0) % 256, cost_seq ri.1 (cost_mem 1)))
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+
+abbrev pub eval_for :
+    (step : ℕ → MemState → ExecResult (MemState × Cost)) (cur rem : ℕ) (st : MemState) →
+    ExecResult (MemState × Cost)
+eval_for _ _ zero st = exec_ok (st, cost_step)
+eval_for step cur (suc rem) st =
+    elim (step cur st) [
+      | exec_ok r1 ↦ elim (eval_for step (suc cur) rem r1.0) [
+          | exec_ok r2 ↦ exec_ok (r2.0, cost_seq (cost_seq cost_step r1.1) r2.1)
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+
+abbrev pub eval_stmt :
+    (checked : Bool) (base len iv : ℕ) (s : MemStmt) (st : MemState) →
+    ExecResult (MemState × Cost)
+eval_stmt _ _ _ _ ms_nop st = exec_ok (st, cost_zero)
+eval_stmt chk base len iv (ms_assign dst e) st =
+    elim (eval_expr chk base len iv st e) [
+      | exec_ok r ↦ exec_ok (record st { locals = set_local st.locals dst r.0 }, cost_seq r.1 cost_step)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_stmt chk base len iv (ms_store_byte idx val) st =
+    elim (eval_expr chk base len iv st idx) [
+      | exec_ok ri ↦ elim (eval_expr chk base len iv st val) [
+          | exec_ok rv ↦
+              let oob : Bool = cond chk (leb len ri.0) false in
+              cond oob exec_trap
+                (exec_ok (record st { mem = write_byte st.mem (base + ri.0) rv.0 },
+                          cost_seq (cost_seq ri.1 rv.1) (cost_mem 1)))
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_stmt chk base len iv (ms_fill_buf val) st =
+    elim (eval_expr chk base len iv st val) [
+      | exec_ok rv ↦
+          exec_ok (record st { mem = fill_bytes st.mem base len rv.0 },
+                   cost_seq rv.1 (cost_mem len))
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_stmt chk base len iv (ms_if c t f) st =
+    elim (eval_expr chk base len iv st c) [
+      | exec_ok rc ↦
+          elim (cond (eqb (rc.0 % 2) 1) (eval_stmt chk base len iv t st)
+                                        (eval_stmt chk base len iv f st)) [
+            | exec_ok rb ↦ exec_ok (rb.0, cost_seq (cost_seq rc.1 cost_step) rb.1)
+            | exec_trap ↦ exec_trap
+            | exec_fault ↦ exec_fault
+          ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_stmt chk base len iv (ms_seq a b) st =
+    elim (eval_stmt chk base len iv a st) [
+      | exec_ok ra ↦ elim (eval_stmt chk base len iv b ra.0) [
+          | exec_ok rb ↦ exec_ok (rb.0, cost_seq ra.1 rb.1)
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_stmt chk base len _ (ms_for limit body) st =
+    eval_for (λ cur' st'. eval_stmt chk base len cur' body st') 0 limit st
+
+-- 4. Static compile-time Cost analyzer (exact parametric complexity upper bound!).
+abbrev pub static_expr_cost : MemExpr → Cost
+static_expr_cost (me_const _) = cost_step
+static_expr_cost (me_local _) = cost_step
+static_expr_cost me_idx = cost_step
+static_expr_cost (me_cast_u8 e) = cost_seq (static_expr_cost e) cost_step
+static_expr_cost (me_not_u8 e) = cost_seq (static_expr_cost e) cost_step
+static_expr_cost (me_bin _ x y) = cost_seq (cost_seq (static_expr_cost x) (static_expr_cost y)) cost_step
+static_expr_cost (me_load_byte idx) = cost_seq (static_expr_cost idx) (cost_mem 1)
+
+abbrev pub static_stmt_cost : (len : ℕ) → MemStmt → Cost
+static_stmt_cost _ ms_nop = cost_zero
+static_stmt_cost _ (ms_assign _ e) = cost_seq (static_expr_cost e) cost_step
+static_stmt_cost _ (ms_store_byte idx val) =
+    cost_seq (cost_seq (static_expr_cost idx) (static_expr_cost val)) (cost_mem 1)
+static_stmt_cost len (ms_fill_buf val) = cost_seq (static_expr_cost val) (cost_mem len)
+static_stmt_cost len (ms_if c t f) =
+    cost_seq (cost_seq (static_expr_cost c) cost_step)
+             (cost_branch (static_stmt_cost len t) (static_stmt_cost len f))
+static_stmt_cost len (ms_seq a b) = cost_seq (static_stmt_cost len a) (static_stmt_cost len b)
+static_stmt_cost len (ms_for limit body) =
+    cost_seq (cost_repeat limit (cost_seq cost_step (static_stmt_cost len body))) cost_step
+
+-- 5. Core general theorems:
+--    (A) Compile-time bounds-check elimination + Cost bound soundness
+--    (B) Address-independent WASM linear-view determinism across arbitrary base addresses!
+
+abbrev pub LoopIdxOk : Option ℕ → ℕ → Type 0
+LoopIdxOk none _ = Unit
+LoopIdxOk (some limit) iv = iv < limit
+
+idx_in_bounds_lt : (len iv : ℕ) (b : Option ℕ) (e : MemExpr) (v : ℕ) (c : Cost)
+    (chk : Bool) (base : ℕ) (st : MemState) →
+    len < 2 ^ 64 → LoopIdxOk b iv → IdxInBounds len b e →
+    eval_expr chk base len iv st e ≡ exec_ok (v, c) → v < len
+idx_in_bounds_lt len _ _ (me_const k) v _ _ _ _ len64 _ hk h =
+    let eq : k % (2 ^ 64) ≡ v =
+        ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ v | exec_fault ↦ v ]) h in
+    grind_qf (len64, hk, eq)
+idx_in_bounds_lt len iv (some limit) me_idx v _ _ _ _ len64 hiv hle h =
+    let eq : iv % (2 ^ 64) ≡ v =
+        ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ v | exec_fault ↦ v ]) h in
+    grind_qf (len64, hiv, hle, eq)
+idx_in_bounds_lt _ _ none me_idx _ _ _ _ _ _ _ bad _ = absurd bad
+idx_in_bounds_lt _ _ _ (me_local _) _ _ _ _ _ _ _ bad _ = absurd bad
+idx_in_bounds_lt _ _ _ (me_cast_u8 _) _ _ _ _ _ _ _ bad _ = absurd bad
+idx_in_bounds_lt _ _ _ (me_not_u8 _) _ _ _ _ _ _ _ bad _ = absurd bad
+idx_in_bounds_lt _ _ _ (me_bin _ _ _) _ _ _ _ _ _ _ bad _ = absurd bad
+idx_in_bounds_lt _ _ _ (me_load_byte _) _ _ _ _ _ _ _ bad _ = absurd bad
+
+-- Expression soundness: zero bounds traps, checked == unchecked, exact Cost bound,
+-- AND identical values across ANY two base addresses sharing SameBuf!
+pub eval_expr_sound : (base1 base2 len iv : ℕ) (b : Option ℕ)
+    (st1 st2 : MemState) (e : MemExpr) →
+    len < 2 ^ 64 → LoopIdxOk b iv → ExprSafe len b e →
+    ((i : ℕ) → st1.locals i ≡ st2.locals i) →
+    SameBuf st1.mem base1 st2.mem base2 len →
+    (v : ℕ) × (c : Cost) ×
+    (eval_expr false base1 len iv st1 e ≡ exec_ok (v, c)) ×
+    (eval_expr true  base1 len iv st1 e ≡ exec_ok (v, c)) ×
+    (eval_expr false base2 len iv st2 e ≡ exec_ok (v, c)) ×
+    (eval_expr true  base2 len iv st2 e ≡ exec_ok (v, c)) ×
+    CostLe c (static_expr_cost e)
+eval_expr_sound _ _ _ _ _ _ _ (me_const k) _ _ _ _ _ =
+    (k % (2 ^ 64), cost_step, refl, refl, refl, refl, cost_le_refl _)
+eval_expr_sound _ _ _ _ _ st1 st2 (me_local i) _ _ _ hloc _ =
+    (st1.locals i % (2 ^ 64), cost_step, refl, refl,
+     ap (λ x. exec_ok (x % (2 ^ 64), cost_step)) (sym (hloc i)),
+     ap (λ x. exec_ok (x % (2 ^ 64), cost_step)) (sym (hloc i)),
+     cost_le_refl _)
+eval_expr_sound _ _ _ iv _ _ _ me_idx _ _ _ _ _ =
+    (iv % (2 ^ 64), cost_step, refl, refl, refl, refl, cost_le_refl _)
+eval_expr_sound b1 b2 len iv b st1 st2 (me_cast_u8 e) l64 hiv ok hloc sb =
+    let r = eval_expr_sound b1 b2 len iv b st1 st2 e l64 hiv ok hloc sb in
+    (r.0 % 256, cost_seq r.1 cost_step,
+     rw r.2 refl, rw r.3 refl, rw r.4 refl, rw r.5 refl,
+     cost_seq_mono r.6 (cost_le_refl _))
+eval_expr_sound b1 b2 len iv b st1 st2 (me_not_u8 e) l64 hiv ok hloc sb =
+    let r = eval_expr_sound b1 b2 len iv b st1 st2 e l64 hiv ok hloc sb in
+    (255 - (r.0 % 256), cost_seq r.1 cost_step,
+     rw r.2 refl, rw r.3 refl, rw r.4 refl, rw r.5 refl,
+     cost_seq_mono r.6 (cost_le_refl _))
+eval_expr_sound b1 b2 len iv b st1 st2 (me_bin op x y) l64 hiv ok hloc sb =
+    let rx = eval_expr_sound b1 b2 len iv b st1 st2 x l64 hiv ok.0 hloc sb in
+    let ry = eval_expr_sound b1 b2 len iv b st1 st2 y l64 hiv ok.1 hloc sb in
+    (eval_binop op rx.0 ry.0, cost_seq (cost_seq rx.1 ry.1) cost_step,
+     rw (rx.2, ry.2) refl, rw (rx.3, ry.3) refl, rw (rx.4, ry.4) refl, rw (rx.5, ry.5) refl,
+     cost_seq_mono (cost_seq_mono rx.6 ry.6) (cost_le_refl _))
+eval_expr_sound b1 b2 len iv b st1 st2 (me_load_byte idx) l64 hiv ok hloc sb =
+    let ri = eval_expr_sound b1 b2 len iv b st1 st2 idx l64 hiv ok.0 hloc sb in
+    let ilt : ri.0 < len = idx_in_bounds_lt len iv b idx ri.0 ri.1 false b1 st1 l64 hiv ok.1 ri.2 in
+    let no_oob : leb len ri.0 ≡ false = grind_qf ilt in
+    let byte_eq : st1.mem (b1 + ri.0) ≡ st2.mem (b2 + ri.0) = sb ri.0 ilt in
+    (st1.mem (b1 + ri.0) % 256, cost_seq ri.1 (cost_mem 1),
+     rw ri.2 refl,
+     rw (ri.3, no_oob) refl,
+     rw (ri.4, sym byte_eq) refl,
+     rw (ri.5, no_oob, sym byte_eq) refl,
+     cost_seq_mono ri.6 (cost_le_refl _))
+
+-- Main theorem bundle for statements & bounded loops:
+-- Proves simultaneously:
+--   1. Bounds-check elimination: `eval_stmt false ≡ eval_stmt true ≡ exec_ok` (zero traps!)
+--   2. WASM linear-view determinism: `SameBuf` & identical locals & identical `Cost` across arbitrary base1, base2!
+--   3. Memory isolation: `OutsidePreserved` on BOTH memory placements!
+--   4. Parametric `Cost` upper bound: `CostLe c (static_stmt_cost len s)`!
+pub record MemLoopResult (base1 base2 len iv : ℕ) (st1 st2 : MemState) (s : MemStmt) (budget : Cost) : Type 0 where
+  pub out1 : MemState
+  pub out2 : MemState
+  pub cost : Cost
+  pub unchk1 : eval_stmt false base1 len iv s st1 ≡ exec_ok (out1, cost)
+  pub chk1   : eval_stmt true  base1 len iv s st1 ≡ exec_ok (out1, cost)
+  pub unchk2 : eval_stmt false base2 len iv s st2 ≡ exec_ok (out2, cost)
+  pub chk2   : eval_stmt true  base2 len iv s st2 ≡ exec_ok (out2, cost)
+  pub same_locals : (i : ℕ) → out1.locals i ≡ out2.locals i
+  pub same_buf : SameBuf out1.mem base1 out2.mem base2 len
+  pub out1_iso : OutsidePreserved st1.mem out1.mem base1 len
+  pub out2_iso : OutsidePreserved st2.mem out2.mem base2 len
+  pub cost_le  : CostLe cost budget
+
+pub record ForLoopResult (base1 base2 len cur rem : ℕ) (st1 st2 : MemState) (body : MemStmt) : Type 0 where
+  pub out1 : MemState
+  pub out2 : MemState
+  pub cost : Cost
+  pub unchk1 : eval_for (λ iv' s'. eval_stmt false base1 len iv' body s') cur rem st1 ≡ exec_ok (out1, cost)
+  pub chk1   : eval_for (λ iv' s'. eval_stmt true  base1 len iv' body s') cur rem st1 ≡ exec_ok (out1, cost)
+  pub unchk2 : eval_for (λ iv' s'. eval_stmt false base2 len iv' body s') cur rem st2 ≡ exec_ok (out2, cost)
+  pub chk2   : eval_for (λ iv' s'. eval_stmt true  base2 len iv' body s') cur rem st2 ≡ exec_ok (out2, cost)
+  pub same_locals : (i : ℕ) → out1.locals i ≡ out2.locals i
+  pub same_buf : SameBuf out1.mem base1 out2.mem base2 len
+  pub out1_iso : OutsidePreserved st1.mem out1.mem base1 len
+  pub out2_iso : OutsidePreserved st2.mem out2.mem base2 len
+  pub cost_le  : CostLe cost (cost_seq (cost_repeat rem (cost_seq cost_step (static_stmt_cost len body))) cost_step)
+
+outside_trans : {m0 m1 m2 : ByteMem} {base len : ℕ} →
+    OutsidePreserved m0 m1 base len → OutsidePreserved m1 m2 base len →
+    OutsidePreserved m0 m2 base len
+outside_trans h1 h2 a out = h2 a out ∙ h1 a out
+
+pub eval_for_sound : (base1 base2 len limit cur rem : ℕ)
+    (st1 st2 : MemState) (body : MemStmt) →
+    cur + rem ≤ limit →
+    ((iv : ℕ) (s1 s2 : MemState) → iv < limit →
+      ((i : ℕ) → s1.locals i ≡ s2.locals i) →
+      SameBuf s1.mem base1 s2.mem base2 len →
+      MemLoopResult base1 base2 len iv s1 s2 body (static_stmt_cost len body)) →
+    ((i : ℕ) → st1.locals i ≡ st2.locals i) →
+    SameBuf st1.mem base1 st2.mem base2 len →
+    ForLoopResult base1 base2 len cur rem st1 st2 body
+eval_for_sound _ _ _ _ _ zero st1 st2 _ _ _ hloc sb = record {
+  out1 = st1; out2 = st2; cost = cost_step;
+  unchk1 = refl; chk1 = refl; unchk2 = refl; chk2 = refl;
+  same_locals = hloc; same_buf = sb;
+  out1_iso = λ _ _. refl; out2_iso = λ _ _. refl;
+  cost_le = cost_le_refl _;
+}
+eval_for_sound b1 b2 len limit cur (suc rem) st1 st2 body hcur hbody hloc sb =
+    let r1 = hbody cur st1 st2 (omega hcur) hloc sb in
+    let r2 = eval_for_sound b1 b2 len limit (suc cur) rem r1.out1 r1.out2 body (omega hcur) hbody r1.same_locals r1.same_buf in
+    let step_c = cost_seq cost_step (static_stmt_cost len body) in
+    let c_bound : CostLe (cost_seq (cost_seq cost_step r1.cost) r2.cost)
+                         (cost_seq (cost_repeat (suc rem) step_c) cost_step) =
+        let c1 = cost_seq_mono (cost_seq_mono (cost_le_refl cost_step) r1.cost_le) r2.cost_le in
+        let assoc : CostLe (cost_seq step_c (cost_seq (cost_repeat rem step_c) cost_step))
+                           (cost_seq (cost_seq step_c (cost_repeat rem step_c)) cost_step) =
+            (omega, omega, grind_qf) in
+        cost_le_trans c1 (cost_le_trans assoc (cost_seq_mono (cost_repeat_step rem step_c) (cost_le_refl cost_step))) in
+    record {
+      out1 = r2.out1; out2 = r2.out2;
+      cost = cost_seq (cost_seq cost_step r1.cost) r2.cost;
+      unchk1 = rw (r1.unchk1, r2.unchk1) refl;
+      chk1   = rw (r1.chk1, r2.chk1) refl;
+      unchk2 = rw (r1.unchk2, r2.unchk2) refl;
+      chk2   = rw (r1.chk2, r2.chk2) refl;
+      same_locals = r2.same_locals;
+      same_buf = r2.same_buf;
+      out1_iso = outside_trans r1.out1_iso r2.out1_iso;
+      out2_iso = outside_trans r1.out2_iso r2.out2_iso;
+      cost_le = c_bound;
+    }
+
+pub eval_stmt_sound : (base1 base2 len iv : ℕ) (b : Option ℕ)
+    (st1 st2 : MemState) (s : MemStmt) →
+    len < 2 ^ 64 → LoopIdxOk b iv → StmtSafe len b s →
+    ((i : ℕ) → st1.locals i ≡ st2.locals i) →
+    SameBuf st1.mem base1 st2.mem base2 len →
+    MemLoopResult base1 base2 len iv st1 st2 s (static_stmt_cost len s)
+eval_stmt_sound _ _ _ _ _ st1 st2 ms_nop _ _ _ hloc sb = record {
+  out1 = st1; out2 = st2; cost = cost_zero;
+  unchk1 = refl; chk1 = refl; unchk2 = refl; chk2 = refl;
+  same_locals = hloc; same_buf = sb;
+  out1_iso = λ _ _. refl; out2_iso = λ _ _. refl;
+  cost_le = cost_le_refl _;
+}
+eval_stmt_sound b1 b2 len iv b st1 st2 (ms_assign dst e) l64 hiv ok hloc sb =
+    let re = eval_expr_sound b1 b2 len iv b st1 st2 e l64 hiv ok hloc sb in
+    record {
+      out1 = record st1 { locals = set_local st1.locals dst re.0 };
+      out2 = record st2 { locals = set_local st2.locals dst re.0 };
+      cost = cost_seq re.1 cost_step;
+      unchk1 = rw re.2 refl; chk1 = rw re.3 refl;
+      unchk2 = rw re.4 refl; chk2 = rw re.5 refl;
+      same_locals = λ i. go_loc re.0 i (eqb i dst) refl;
+      same_buf = sb;
+      out1_iso = λ _ _. refl; out2_iso = λ _ _. refl;
+      cost_le = cost_seq_mono re.6 (cost_le_refl _);
+    }
+  where
+    go_loc : (v : ℕ) (i : ℕ) (e' : Bool) → eqb i dst ≡ e' →
+        cond e' (v % (2 ^ 64)) (st1.locals i) ≡ cond e' (v % (2 ^ 64)) (st2.locals i)
+    go_loc _ _ true _ = refl
+    go_loc _ i false _ = hloc i
+eval_stmt_sound b1 b2 len iv b st1 st2 (ms_store_byte idx val) l64 hiv ok hloc sb =
+    let ri = eval_expr_sound b1 b2 len iv b st1 st2 idx l64 hiv ok.0 hloc sb in
+    let rv = eval_expr_sound b1 b2 len iv b st1 st2 val l64 hiv ok.2 hloc sb in
+    let ilt : ri.0 < len = idx_in_bounds_lt len iv b idx ri.0 ri.1 false b1 st1 l64 hiv ok.1 ri.2 in
+    let no_oob : leb len ri.0 ≡ false = grind_qf ilt in
+    record {
+      out1 = record st1 { mem = write_byte st1.mem (b1 + ri.0) rv.0 };
+      out2 = record st2 { mem = write_byte st2.mem (b2 + ri.0) rv.0 };
+      cost = cost_seq (cost_seq ri.1 rv.1) (cost_mem 1);
+      unchk1 = rw (ri.2, rv.2) refl;
+      chk1   = rw (ri.3, rv.3, no_oob) refl;
+      unchk2 = rw (ri.4, rv.4) refl;
+      chk2   = rw (ri.5, rv.5, no_oob) refl;
+      same_locals = hloc;
+      same_buf = write_byte_same_buf st1.mem st2.mem b1 b2 len ri.0 rv.0 sb ilt;
+      out1_iso = write_byte_outside st1.mem b1 len ri.0 rv.0 ilt;
+      out2_iso = write_byte_outside st2.mem b2 len ri.0 rv.0 ilt;
+      cost_le = cost_seq_mono (cost_seq_mono ri.6 rv.6) (cost_le_refl _);
+    }
+eval_stmt_sound b1 b2 len iv b st1 st2 (ms_fill_buf val) l64 hiv ok hloc sb =
+    let rv = eval_expr_sound b1 b2 len iv b st1 st2 val l64 hiv ok hloc sb in
+    record {
+      out1 = record st1 { mem = fill_bytes st1.mem b1 len rv.0 };
+      out2 = record st2 { mem = fill_bytes st2.mem b2 len rv.0 };
+      cost = cost_seq rv.1 (cost_mem len);
+      unchk1 = rw rv.2 refl; chk1 = rw rv.3 refl;
+      unchk2 = rw rv.4 refl; chk2 = rw rv.5 refl;
+      same_locals = hloc;
+      same_buf = fill_bytes_same_buf st1.mem st2.mem b1 b2 len rv.0;
+      out1_iso = fill_bytes_outside st1.mem b1 len rv.0;
+      out2_iso = fill_bytes_outside st2.mem b2 len rv.0;
+      cost_le = cost_seq_mono rv.6 (cost_le_refl _);
+    }
+eval_stmt_sound b1 b2 len iv b st1 st2 (ms_if c t f) l64 hiv ok hloc sb =
+    let rc = eval_expr_sound b1 b2 len iv b st1 st2 c l64 hiv ok.0 hloc sb in
+    go_if rc (eqb (rc.0 % 2) 1) refl
+      (eval_stmt_sound b1 b2 len iv b st1 st2 t l64 hiv ok.1 hloc sb)
+      (eval_stmt_sound b1 b2 len iv b st1 st2 f l64 hiv ok.2 hloc sb)
+  where
+    go_if :
+        (rc' : (v : ℕ) × (cc : Cost) ×
+          (eval_expr false b1 len iv st1 c ≡ exec_ok (v, cc)) ×
+          (eval_expr true  b1 len iv st1 c ≡ exec_ok (v, cc)) ×
+          (eval_expr false b2 len iv st2 c ≡ exec_ok (v, cc)) ×
+          (eval_expr true  b2 len iv st2 c ≡ exec_ok (v, cc)) ×
+          CostLe cc (static_expr_cost c)) →
+        (br : Bool) → eqb (rc'.0 % 2) 1 ≡ br →
+        MemLoopResult b1 b2 len iv st1 st2 t (static_stmt_cost len t) →
+        MemLoopResult b1 b2 len iv st1 st2 f (static_stmt_cost len f) →
+        MemLoopResult b1 b2 len iv st1 st2 (ms_if c t f) (static_stmt_cost len (ms_if c t f))
+    go_if rc' true hbr rt _ = record {
+      out1 = rt.out1; out2 = rt.out2;
+      cost = cost_seq (cost_seq rc'.1 cost_step) rt.cost;
+      unchk1 = rw (rc'.2, hbr, rt.unchk1) refl;
+      chk1   = rw (rc'.3, hbr, rt.chk1) refl;
+      unchk2 = rw (rc'.4, hbr, rt.unchk2) refl;
+      chk2   = rw (rc'.5, hbr, rt.chk2) refl;
+      same_locals = rt.same_locals; same_buf = rt.same_buf;
+      out1_iso = rt.out1_iso; out2_iso = rt.out2_iso;
+      cost_le = cost_seq_mono (cost_seq_mono rc'.6 (cost_le_refl _))
+                  (cost_le_trans rt.cost_le (cost_branch_left _ _));
+    }
+    go_if rc' false hbr _ rf = record {
+      out1 = rf.out1; out2 = rf.out2;
+      cost = cost_seq (cost_seq rc'.1 cost_step) rf.cost;
+      unchk1 = rw (rc'.2, hbr, rf.unchk1) refl;
+      chk1   = rw (rc'.3, hbr, rf.chk1) refl;
+      unchk2 = rw (rc'.4, hbr, rf.unchk2) refl;
+      chk2   = rw (rc'.5, hbr, rf.chk2) refl;
+      same_locals = rf.same_locals; same_buf = rf.same_buf;
+      out1_iso = rf.out1_iso; out2_iso = rf.out2_iso;
+      cost_le = cost_seq_mono (cost_seq_mono rc'.6 (cost_le_refl _))
+                  (cost_le_trans rf.cost_le (cost_branch_right _ _));
+    }
+eval_stmt_sound b1 b2 len iv b st1 st2 (ms_seq a d) l64 hiv ok hloc sb =
+    let ra = eval_stmt_sound b1 b2 len iv b st1 st2 a l64 hiv ok.0 hloc sb in
+    let rd = eval_stmt_sound b1 b2 len iv b ra.out1 ra.out2 d l64 hiv ok.1 ra.same_locals ra.same_buf in
+    record {
+      out1 = rd.out1; out2 = rd.out2;
+      cost = cost_seq ra.cost rd.cost;
+      unchk1 = rw (ra.unchk1, rd.unchk1) refl;
+      chk1   = rw (ra.chk1, rd.chk1) refl;
+      unchk2 = rw (ra.unchk2, rd.unchk2) refl;
+      chk2   = rw (ra.chk2, rd.chk2) refl;
+      same_locals = rd.same_locals; same_buf = rd.same_buf;
+      out1_iso = outside_trans ra.out1_iso rd.out1_iso;
+      out2_iso = outside_trans ra.out2_iso rd.out2_iso;
+      cost_le = cost_seq_mono ra.cost_le rd.cost_le;
+    }
+eval_stmt_sound b1 b2 len _ _ st1 st2 (ms_for limit body) l64 _ ok hloc sb =
+    let rf = eval_for_sound b1 b2 len limit 0 limit st1 st2 body omega
+               (λ iv' s1' s2' hiv' hloc' sb'.
+                  eval_stmt_sound b1 b2 len iv' (some limit) s1' s2' body l64 hiv' ok.1 hloc' sb')
+               hloc sb in
+    record {
+      out1 = rf.out1; out2 = rf.out2; cost = rf.cost;
+      unchk1 = rf.unchk1; chk1 = rf.chk1;
+      unchk2 = rf.unchk2; chk2 = rf.chk2;
+      same_locals = rf.same_locals; same_buf = rf.same_buf;
+      out1_iso = rf.out1_iso; out2_iso = rf.out2_iso;
+      cost_le = rf.cost_le;
+    }
+
+-- 6. Concrete computation & negative-control witness (`fill_and_xor` over 16 bytes):
+--    Fill buf[i] = (i * 3 + 7) % 256 for i in 0..16, then XOR all 16 bytes into local 0!
+abbrev pub fill_and_xor_stmt : MemStmt
+fill_and_xor_stmt =
+    ms_seq (ms_fill_buf (me_const 0))
+      (ms_seq (ms_for 16 (ms_store_byte me_idx
+                            (me_cast_u8 (me_bin mb_add (me_bin mb_mul me_idx (me_const 3)) (me_const 7)))))
+        (ms_seq (ms_assign 0 (me_const 0))
+          (ms_for 16 (ms_assign 0 (me_bin mb_xor (me_local 0) (me_load_byte me_idx))))))
+
+pub fill_and_xor_safe : StmtSafe 16 none fill_and_xor_stmt
+fill_and_xor_safe =
+    (tt, ((omega, (tt, omega, (((tt, tt), tt)))),
+          (tt, (omega, (tt, (tt, omega))))))
+
+-- Exact parametric cost of fill_and_xor over 16 bytes:
+--   mem_bytes = 16 (fill) + 16 (stores) + 16 (loads) = 48 bytes!
+--   peak_mem = 0 extra transient bytes inside loops!
+pub fill_and_xor_cost_exact :
+    ((static_stmt_cost 16 fill_and_xor_stmt).mem_bytes ≡ 48) ×
+    ((static_stmt_cost 16 fill_and_xor_stmt).peak_mem ≡ 0)
+fill_and_xor_cost_exact = (refl, refl)
+
+-- Proves the runtime bounds check is LIVE: accessing offset 16 on a 16-byte buffer traps!
+pub oob_store_traps :
+    eval_stmt true 4096 16 0 (ms_store_byte (me_const 16) (me_const 9))
+      (record { locals = λ _. 0; mem = λ _. 0 }) ≡ exec_trap
+oob_store_traps = refl

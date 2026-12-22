@@ -11,22 +11,26 @@ ln -s "$PWD/$project/antt-project.json" "$work/$project/"
 ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
 export ANTT_CACHE_DIR="$work/cache"
 cd "$work/$project"
-antt check -j 2 --no-cache src
+antt check -j 2 --no-cache src | tee log
+if grep -E ': (note|warning):' log; then echo 'Expected no notes or warnings' >&2; exit 1; fi
+antt check -j 2 src >log 2>&1 || { cat log >&2; exit 1; }
 
 refuse() {
   local module=$1 change=$2 theorem=$3 status=0
   mv "src/$module.antt" original
   sed "$change" original >"src/$module.antt"
   if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
-  antt check -j 2 --no-cache "src/$module.antt" >error 2>&1 || status=$?
-  if [[ $status != 1 ]] || grep -Eq '^(Parse|Layout|Scope)' error || ! grep -Fq "in \`$theorem\`" error; then
-    cat error >&2
+  antt check -j 2 src >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^[^ ]+: (Parse|Layout|Scope):' error ||
+    ! grep -E '^[^ ]+: [A-Z][A-Za-z]+: ' error | grep -v ': DependsOnUnadmitted: ' | grep -Fq "in \`$theorem\`"; then
+    grep -E '^[^ ]+: [A-Z][A-Za-z]+:' error >&2 || cat error >&2
+    echo "Expected a refusal at $theorem for $module: $change" >&2
     exit 1
   fi
   echo "Rejected mutation at $theorem"
   mv original "src/$module.antt"
 }
-# Semantic mutations across Expr, Stmt, Dag, and Agree must fail at the named theorem.
+# Semantic mutations across Expr, Stmt, Dag, Agree, Cost, and MemLoop must fail at the named theorem.
 refuse Expr '/^allowed_strict (BinaryOp.add/s/false≢true bad/refl/' allowed_strict
 refuse Expr '/^scalar_has_type_target c1 c2 usize/{n;s/rw same_pw //;}' scalar_has_type_target
 refuse Stmt '/^pub no_builds_tables/{n;s/false/true/;}' no_builds_tables
@@ -37,3 +41,9 @@ refuse Dag '/^        | f ∷ \[\]/s/cost id + /0 + /' eval_node_peak
 refuse Dag '/^pub shared_amd64_bound :/s/320/319/' shared_amd64_bound
 refuse Dag '/^pub shared_arm64_bound :/s/32/31/' shared_arm64_bound
 refuse Agree '/^scalar_concrete_target c1 c2 usize/s/rw same refl/refl/' scalar_concrete_target
+refuse Cost '/^  peak_mem  = body.peak_mem;/s/body.peak_mem/suc k * body.peak_mem/' cost_repeat_zero_space
+refuse Cost '/^  steps     = suc k \* body\.steps;/s/suc k \* body\.steps/k * body.steps/' cost_repeat_step
+refuse MemLoop '/^IdxInBounds len (some limit) me_idx =/s/limit ≤ len/0 ≤ len/' idx_in_bounds_lt
+refuse MemLoop '/^static_stmt_cost len (ms_fill_buf val) =/s/cost_mem len/cost_mem 0/' eval_stmt_sound
+refuse MemLoop '/^pub fill_and_xor_cost_exact :/{n;s/≡ 48/≡ 47/;}' fill_and_xor_cost_exact
+refuse MemLoop '/^pub oob_store_traps :/{n;n;s/exec_trap/exec_fault/;}' oob_store_traps
