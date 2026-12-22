@@ -95,6 +95,7 @@ in {
   packages = { inherit antt; default = antt; };
   checks = {
     inherit (units.checks) proofs domain rules arm64-codegen x64-codegen runs storage native-byte;
+    hardening = import ./hardening.nix { inherit pkgs antt; };
     simd = import ./arm-simd.nix { inherit pkgs; };
     arm64 = import ./arm64.nix {
       inherit pkgs antt;

@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Hygiene & AnTT vacuity-capability gate for fork AnTT/Rattle sources.
+# Locale-independent (perl -CSD): checks HOLE-006 (fake tab/NBSP `--` comments
+# and bidi/zero-width Trojan Source chars), HOLE-010 (tactics inside spec abbrevs),
+# HOLE-012 (unspaced arithmetic operators that parse as single AnTT names),
+# zero fork `axiom` declarations, and a live AnTT `requires ⊢ ⊥` vacuity capability
+# probe (note: whole-program Rattle contract SAT checking is out of scope here).
+# Every detector is paired with an MFIC negative control.
+set -euo pipefail
+set +f
+
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+
+scan_tree() {
+  local root=$1
+  local bad=0
+
+  local antt_files=()
+  while IFS= read -r f; do antt_files+=("$f"); done < <(find -L "$root" -type f -name '*.antt' | sort)
+  local all_files=()
+  while IFS= read -r f; do all_files+=("$f"); done < <(find -L "$root" -type f \( -name '*.antt' -o -name '*.rt' \) | sort)
+
+  # HOLE-006a: Tab or NBSP immediately before `--` in .antt files (spoofs comment to humans).
+  if (( ${#antt_files[@]} > 0 )) && perl -CSD -ne '
+    if (/(\t|\x{00A0})--/) {
+      print "$ARGV:$.: $_";
+      $hit = 1;
+    }
+    END { exit($hit ? 0 : 1); }
+  ' "${antt_files[@]}" >"$work/fake_comment.out"; then
+    echo "FAIL [HOLE-006]: tab/NBSP before '--' comment:" >&2
+    cat "$work/fake_comment.out" >&2
+    bad=1
+  fi
+
+  # HOLE-006b: Unicode bidirectional / invisible Trojan Source control characters in .antt or .rt files.
+  if (( ${#all_files[@]} > 0 )) && perl -CSD -ne '
+    if (/[\x{202A}-\x{202E}\x{2066}-\x{2069}\x{200E}\x{200F}\x{061C}\x{200B}]/) {
+      print "$ARGV:$.: $_";
+      $hit = 1;
+    }
+    END { exit($hit ? 0 : 1); }
+  ' "${all_files[@]}" >"$work/bidi.out"; then
+    echo "FAIL [HOLE-006]: Unicode bidi/invisible control character detected:" >&2
+    cat "$work/bidi.out" >&2
+    bad=1
+  fi
+
+  # Zero `axiom` declarations anywhere in our fork .antt proofs/specs (including after block comments or standalone lines).
+  if (( ${#antt_files[@]} > 0 )) && perl -CSD -0777 -ne '
+    my $clean = $_;
+    $clean =~ s/"(?:[^"\\]|\\.)*"/""/g;
+    $clean =~ s/\{-.*?-\}/ /sg;
+    $clean =~ s/(?:^| )--[^\n]*//mg;
+    while ($clean =~ /^\s*axiom(?:\s|$)/mg) {
+      print "$ARGV: unexpected axiom declaration\n";
+      $hit = 1;
+    }
+    END { exit($hit ? 0 : 1); }
+  ' "${antt_files[@]}" >"$work/axiom.out"; then
+    echo "FAIL [AXIOM]: unexpected axiom declaration in fork AnTT source:" >&2
+    cat "$work/axiom.out" >&2
+    bad=1
+  fi
+
+  # HOLE-012: Unspaced binary arithmetic operator inside an .antt identifier/pattern
+  # (e.g. `(n+1)`, `(n-1)`, `{n+1}`, `(n'\''+1)`, `(α+1)`, `(x,n+1)`, `(n^2)`, `2*k`).
+  # Strips strings, byte/char literals (`b'/'`, `'+'`), and block/line comments.
+  if (( ${#antt_files[@]} > 0 )) && perl -CSD -ne '
+    next if /^\s*--/;
+    s/"(?:[^"\\]|\\.)*"//g;
+    s/b?'\''(?:[^'\''\\]|\\.)*'\''//g;
+    s/\{-.*?-\}/ /g;
+    s/(?:^| )--.*$//;
+    if (/(?:^|[\s(\[{,])[\p{L}\p{N}_\x27]+(?:[+*\/%^][\p{L}\p{N}_\x27]+|-[0-9]+)/) {
+      print "$ARGV:$.: $_";
+      $hit = 1;
+    }
+    END { exit($hit ? 0 : 1); }
+  ' "${antt_files[@]}" >"$work/tight_arith.out"; then
+    echo "FAIL [HOLE-012]: unspaced arithmetic operator in AnTT identifier:" >&2
+    cat "$work/tight_arith.out" >&2
+    bad=1
+  fi
+
+  # HOLE-010: Data-choosing tactics (`grind`, `grind_qf`, `search`, `first_of`, `simp`)
+  # inside `abbrev` / `pattern abbrev` / `unfoldable` definitions (including indented and blank-separated bodies).
+  if (( ${#antt_files[@]} > 0 )) && perl -CSD -0777 -ne '
+    my $clean = $_;
+    $clean =~ s/"(?:[^"\\]|\\.)*"/""/g;
+    $clean =~ s/\{-.*?-\}/ /sg;
+    $clean =~ s/(?:^| )--[^\n]*//mg;
+    my @lines = split /\n/, $clean;
+    for (my $i = 0; $i < @lines; $i++) {
+      if ($lines[$i] =~ /^([ \t]*)(?:(?:pattern|unfoldable)[ \t]+)?abbrev(?:[ \t]+pub)?[ \t]+([^\s:]+)/) {
+        my ($ind, $name) = ($1, $2);
+        my $ind_len = length($ind);
+        my $blk = $lines[$i] . "\n";
+        my $j = $i + 1;
+        while ($j < @lines) {
+          my $ln = $lines[$j];
+          if ($ln =~ /^[ \t]*$/) {
+            $blk .= $ln . "\n";
+            $j++;
+            next;
+          }
+          $ln =~ /^([ \t]*)/;
+          my $cur_len = length($1);
+          if ($cur_len > $ind_len || ($cur_len == $ind_len && index(substr($ln, $cur_len), $name) == 0 && substr($ln, $cur_len + length($name), 1) =~ /[\s(]/)) {
+            $blk .= $ln . "\n";
+            $j++;
+          } else {
+            last;
+          }
+        }
+        if ($blk =~ /\b(grind|grind_qf|search|first_of|simp)\b/) {
+          print "$ARGV: tactic $1 inside abbrev $name:\n$blk\n";
+          $hit = 1;
+        }
+      }
+    }
+    END { exit($hit ? 0 : 1); }
+  ' "${antt_files[@]}" >"$work/tactic.out"; then
+    echo "FAIL [HOLE-010]: data-choosing tactic inside abbrev:" >&2
+    cat "$work/tactic.out" >&2
+    bad=1
+  fi
+
+  return "$bad"
+}
+
+# Run hygiene audit across all fork lab/ and modified parser spec roots.
+mkdir -p "$work/real"
+for d in lab/determinism/domain lab/determinism/rules lab/determinism/runs \
+         lab/determinism/storage lab/determinism/native-byte \
+         lab/backend/arm64 lab/backend/x86_64 lab/arm64 lab/simd \
+         lab/proofs lab/pilot lab/metal rattle/compiler/syntax/specs; do
+  if [[ -d "$d" ]]; then
+    mkdir -p "$work/real/$(dirname "$d")"
+    ln -s "$PWD/$d" "$work/real/$d"
+  fi
+done
+
+scan_tree "$work/real"
+echo "Hygiene audit PASSED across all fork lab/ and syntax/specs AnTT and Rattle trees"
+
+# 2. MFIC negative controls: prove every single hygiene detector catches its defect!
+expect_caught() {
+  local label=$1 file=$2 content=$3
+  local dir="$work/neg-$label"
+  mkdir -p "$dir"
+  printf '%s\n' "$content" > "$dir/$file"
+  if scan_tree "$dir" >/dev/null 2>&1; then
+    echo "MFIC FAILURE: scanner failed to catch $label" >&2
+    exit 1
+  fi
+  echo "Rejected hygiene defect: $label"
+}
+
+expect_caught hole006_tab_comment 'Bad.antt' $'\t-- fake comment'
+expect_caught hole006_nbsp_comment 'Bad.antt' $'\xc2\xa0-- fake comment'
+expect_caught hole006_bidi_trojan 'Bad.rt' $'fn f() -> u8 { /* \xe2\x80\xae */ 0 }'
+expect_caught hole006_alm_zwsp 'Bad.rt' $'fn f() -> u8 { /* \xd8\x9c\xe2\x80\x8b */ 0 }'
+expect_caught fork_axiom 'Bad.antt' 'axiom pub cheat : ⊥'
+expect_caught fork_axiom_after_comment 'Bad.antt' '{- ok -} axiom pub cheat : ⊥'
+expect_caught fork_axiom_standalone 'Bad.antt' $'axiom\n  pub cheat : ⊥'
+expect_caught hole012_tight_arith 'Bad.antt' $'f : ℕ → ℕ\nf (n+1) = 1'
+expect_caught hole012_tight_sub_brace 'Bad.antt' $'f : ℕ → ℕ\nf {n-1} = 1'
+expect_caught hole012_tight_prime_alpha 'Bad.antt' $'f : ℕ → ℕ\nf (α+1) = 1'
+expect_caught hole012_tight_comma_pow 'Bad.antt' $'f : ℕ → ℕ → ℕ\nf (x,n^2) = 1'
+expect_caught hole010_tactic_in_abbrev 'Bad.antt' $'abbrev pub spec_fn : ℕ\nspec_fn = grind_qf'
+expect_caught hole010_tactic_in_pattern_abbrev 'Bad.antt' $'  pattern abbrev s : ℕ\n\n  s = simp'
+
+# 3. Live AnTT premise-vacuity capability probe (HOLE-007): verify AnTT catches `requires ⊢ ⊥`
+#    and refuses to prove `⊥` for a satisfiable premise.
+mkdir -p "$work/vac/src"
+ln -s "$PWD/antt" "$work/antt"
+cat > "$work/vac/antt-project.json" <<'JSON'
+{
+  "name": "VacuityProbe",
+  "mounts": {
+    "std": "../antt/lib",
+    "native": "../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}
+JSON
+cat > "$work/vac/src/Lib.antt" <<'ANTT'
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+
+-- Contradictory precondition: x < 2 and 5 <= x is vacuous (proves ⊥ via grind_qf).
+pub vacuous_caught : (x : ℕ) → x < 2 → 5 ≤ x → ⊥
+vacuous_caught _ h1 h2 = grind_qf (h1, h2)
+ANTT
+export ANTT_CACHE_DIR="$work/cache"
+(cd "$work/vac" && antt check -j 2 --no-cache src >/dev/null)
+echo "Verified live AnTT vacuity capability catches contradictory requires (x < 2 ∧ 5 ≤ x ⊢ ⊥)"
+
+# Negative control: satisfiable precondition MUST NOT prove ⊥!
+cat > "$work/vac/src/Lib.antt" <<'ANTT'
+from Prim.Native.Nat use ℕ, ◌<◌
+
+pub satisfiable_not_vacuous : (x : ℕ) → x < 256 → ⊥
+satisfiable_not_vacuous _ h = grind_qf h
+ANTT
+status=0
+(cd "$work/vac" && antt check -j 2 --no-cache src >"$work/vac.err" 2>&1) || status=$?
+if [[ $status != 1 ]] || ! grep -Fq 'satisfiable_not_vacuous' "$work/vac.err"; then
+  echo "MFIC FAILURE: satisfiable precondition should NOT prove ⊥ (status=$status)" >&2
+  cat "$work/vac.err" >&2
+  exit 1
+fi
+echo "Verified satisfiable precondition is refused by vacuity capability probe"
