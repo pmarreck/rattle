@@ -103,6 +103,7 @@ fn may_start_antt(word: &str) -> bool {
         word,
         "always"
             | "canceled"
+            | "cost"
             | "ensures"
             | "ghost"
             | "panics_only_if"

@@ -356,7 +356,14 @@ fn a_name_in_an_item_in_a_body_starts_no_clause() {
 }
 
 /// Each of these starts a clause where one can follow a bound, and is a name everywhere else.
-const CLAUSE_WORDS: [&str; 5] = ["always", "canceled", "panics_only_if", "spec", "total_if"];
+const CLAUSE_WORDS: [&str; 6] = [
+    "always",
+    "canceled",
+    "cost",
+    "panics_only_if",
+    "spec",
+    "total_if",
+];
 
 /// The text is one item and has no error. A problem is recorded, so that one run shows all of them.
 fn accept(problems: &mut Vec<String>, text: &str) {
@@ -643,6 +650,22 @@ fn body_items_with_empty_or_clause_bounds() {
         "fn main() { fn f<T>() where T: Tr + ensures { x } {} let y = 1; }",
         "fn main() { fn f<T>() where T: spec {} let y = 1; }",
         "fn main() { fn f<T>() where T: spec + ensures { x } {} let y = 1; }",
+        "fn main() { fn f<T>() where T: cost {} let y = 1; }",
+        "fn main() { fn f<T>() where T: cost + cost steps { 4 } {} let y = 1; }",
+    ] {
+        let file = syntax::parse_file(src);
+        assert!(file.errors().is_empty(), "{src}: {:?}", file.errors());
+    }
+}
+
+#[test]
+fn cost_clauses_and_bounded_marks_parse_cleanly() {
+    for src in [
+        "#![bounded] fn f(n: u64) -> u64 cost steps { 2 * n + 1 } cost mem_bytes { 0 } cost space { 64 } { n }",
+        "#[bounded] fn g(n: u64) -> u64 cost { (n, 0, 32) } { n }",
+        "#![bounded] #[unbounded] fn h() {}",
+        "fn f(cost: u64) -> u64 { let cost = cost + 1; cost }",
+        "trait cost {} trait Shown: cost {}",
     ] {
         let file = syntax::parse_file(src);
         assert!(file.errors().is_empty(), "{src}: {:?}", file.errors());

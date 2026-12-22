@@ -442,6 +442,16 @@ impl Prover {
         if let Some(mentions) = mentions {
             project.drop_unmentioned(mentions, pool);
         }
+        if let Some(mut cost_checks) =
+            crate::bounded::check_crate(krate, &plan, &headers, items, whole)?
+        {
+            let cost_path = ItemPath::root("Rattle")
+                .child(krate)
+                .child("crate")
+                .child("cost_checks");
+            hiding.rewrite_on(&cost_path, &mut cost_checks, pool);
+            project.add_module(cost_path, cost_checks);
+        }
         let outcome = check_and_assemble(
             self,
             project,

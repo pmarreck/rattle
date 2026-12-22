@@ -34,12 +34,16 @@ const REPEATED: [&str; 6] = [
 ];
 
 /// It has at most one of each of these. `spec defaults` is a lemma, and so claims nothing.
-const SINGLE: [&str; 11] = [
+const SINGLE: [&str; 15] = [
     "total_if",
     "panics_only_if",
     "requires io",
     "always io",
     "ensures io",
+    "cost",
+    "cost steps",
+    "cost mem_bytes",
+    "cost space",
     "spec",
     "spec rows",
     "spec defaults",
@@ -164,6 +168,8 @@ impl<'a> Clauses<'a> {
         let is_said_twice = written.has_mark("total")
             && clauses.has(&["total_if", "panics_only_if"])
             || written.has_mark("never_panics") && clauses.has(&["panics_only_if"])
+            || clauses.has(&["cost"])
+                && clauses.has(&["cost steps", "cost mem_bytes", "cost space"])
             || clauses.has(&[LIMIT]) && !clauses.may_have_limit()
             || clauses.has(&[BESIDE]) && !beside::may_stand_beside(&clauses)
             || written.never_panics()
@@ -218,6 +224,10 @@ impl<'a> Clauses<'a> {
             "always io",
             "requires*",
             "ensures*",
+            "cost",
+            "cost steps",
+            "cost mem_bytes",
+            "cost space",
             "total_if",
             "panics_only_if",
             BESIDE,
@@ -640,7 +650,9 @@ pub fn kind_of(clause: &Clause<'_>) -> String {
     {
         return String::from(LIMIT);
     }
-    if SINGLE.contains(&with_name.as_str()) || keyword == "spec" && clause.name().is_some() {
+    if SINGLE.contains(&with_name.as_str())
+        || (keyword == "spec" || keyword == "cost") && clause.name().is_some()
+    {
         with_name
     } else {
         String::from(keyword)

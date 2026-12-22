@@ -530,6 +530,7 @@ pub fn state_constant(
         derives_are_total: true,
         never_panics: true,
         is_unconfined,
+        is_bounded: false,
     };
     let mut summary = functions::summarize_unwritten(function, marks);
     if !is_unconfined && functions::allowances::listed_for(summaries, function).restricts() {

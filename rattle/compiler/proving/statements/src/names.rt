@@ -212,6 +212,10 @@ impl Named {
         self.entries.len()
     }
 
+    pub fn entries(&self) -> &[(String, Term)] {
+        &self.entries
+    }
+
     /// Primes each name that one of the others has.
     pub fn apart_from(mut self, others: &Named) -> Self {
         for (name, _) in &mut self.entries {

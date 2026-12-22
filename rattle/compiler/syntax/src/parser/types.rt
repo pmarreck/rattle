@@ -679,6 +679,7 @@ fn at_clause_word(parser: &Parser<'_>) -> bool
 {
     parser.at_word("always")
         || parser.at_word("canceled")
+        || parser.at_word("cost")
         || parser.at_word("panics_only_if")
         || parser.at_word("spec")
         || parser.at_word("total_if")

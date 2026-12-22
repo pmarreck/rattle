@@ -112,6 +112,7 @@ pub fn state(
         derives_are_total: mark("total").is_some(),
         never_panics: mark("never_panics").is_some(),
         is_unconfined: definitions.is_unconfined(),
+        is_bounded: mark("bounded").is_some(),
     };
 
     let Some(uses) = uses_of(&definitions, &written) else {
@@ -145,6 +146,7 @@ pub fn state(
         &mut summaries,
         pool,
     );
+    crate::bounded::check_headers(&own, marks, &summaries)?;
     let mut unsupported = Unsupported::below(items.get(), source.name, below);
     leave_out(
         source.name,
@@ -420,6 +422,7 @@ fn check_marks(
     let mark = match declared {
         Some(it) if marks.is_total && !it.is_marked_total => "total",
         Some(it) if marks.never_panics && !it.never_panics => "never_panics",
+        Some(it) if marks.is_bounded && !it.has_step_cost() => "bounded",
         _ => return Ok(()),
     };
     let at = Location::new(definition.file, definition.syntax.span());

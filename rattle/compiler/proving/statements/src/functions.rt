@@ -55,6 +55,44 @@ pub(crate) fn is_exported(function: FunctionRef<'_>) -> bool {
     item.is_public() || is_method || item.lang().is_some() || is_main(item.get())
 }
 
+/// Returns the `(slot_binders, value_binders)` matching a function's `f-cost*` definitions, so
+/// the prover can state cost-soundness proof obligations with exact matching binder types.
+pub fn cost_binders<'a>(
+    item: types::ItemRef<'a>,
+    header: FunctionRef<'a>,
+    summaries: &'a crate::Summaries,
+) -> Result<(Named, Named), Error>
+    panics_only_if { AnttMayPanic }
+{
+    let summary = summaries.required(header.id())?;
+    let mut terms = Terms::new(item)?;
+    terms.unassumed = crate::unassumed_in(summaries, header);
+    terms.leave_out_unused(summaries);
+    terms.outliving = summaries.outliving(header.id());
+    let library = summary.library();
+    let binders = terms.bind(Selection::Plain, 0)?;
+    let record = terms.cite(library, item, "Ghosts", &terms.scope.own(), Selection::Plain)?;
+    let mut values = Named::new()
+        .with("these-ghosts", record)
+        .with(
+            if is_main(item.get()) {
+                "_"
+            } else {
+                "this-call"
+            },
+            logic("ThisCall"),
+        );
+    let (_, parameters) = terms.split_signature(header, &terms.scope.own())?;
+    for (index, parameter) in parameters.iter().enumerate() {
+        let name = summary
+            .parameters
+            .get(index)
+            .map_or("_", |it| it.as_str());
+        values.push(name, terms.value_type(parameter)?);
+    }
+    Ok((binders, values))
+}
+
 pub(crate) fn state_function<'a>(
     written: &Written<'a>,
     header: FunctionRef<'a>,
@@ -135,6 +173,7 @@ pub(crate) fn state_function<'a>(
     function.check_names()?;
     function.define_ghosts(stated)?;
     function.define_clauses(stated, written_spec)?;
+    function.define_cost_clauses(stated)?;
 
     if summary.has_io {
         function.define_io_clause(stated, "requires")?;
@@ -452,6 +491,60 @@ impl<'w, 'a> Function<'w, 'a> {
             values.into_pis(Term::UniverseOfBody),
             body,
         );
+        Ok(())
+    }
+
+    /// Elaborates `cost`, `cost steps`, `cost mem_bytes`, and `cost space` clauses into typed antt
+    /// definitions (`f-cost`, `f-cost-steps`, `f-cost-mem_bytes`, `f-cost-space`) so antt checks
+    /// every bound expression in the function's parameter scope against `ℕ` (or the 3-field cost record).
+    fn define_cost_clauses(&mut self, stated: &mut Stated) -> Result<(), Error> {
+        for (name, part) in [
+            ("steps", "cost-steps"),
+            ("mem_bytes", "cost-mem_bytes"),
+            ("space", "cost-space"),
+        ] {
+            if let Some(text) = clauses::named_clause(self.written.syntax, "cost", name) {
+                let (binders, values, names) = self.clause_binders("cost")?;
+                let last = binders.len().saturating_add(values.len()).saturating_sub(1);
+                let body = values.lambdas(
+                    self.members_in_scope()?
+                        .then(crate::closures::names_in_block(self.written, &self.terms, last)?)
+                        .into_lets(names.into_lets(self.written.snippet(text))),
+                );
+                self.written.define(
+                    stated,
+                    self.library,
+                    part,
+                    binders,
+                    values.into_pis(logic("ℕ")),
+                    body,
+                );
+            }
+        }
+        if let Some(only) = plain_clauses(self.written.syntax, "cost").first() {
+            let (binders, values, names) = self.clause_binders("cost")?;
+            let last = binders.len().saturating_add(values.len()).saturating_sub(1);
+            let cost_record = Term::RecordType(Box::new(
+                Named::new()
+                    .with("steps", logic("ℕ"))
+                    .with("mem_bytes", logic("ℕ"))
+                    .with("space", logic("ℕ"))
+                    .into_fields(),
+            ));
+            let body = values.lambdas(
+                self.members_in_scope()?
+                    .then(crate::closures::names_in_block(self.written, &self.terms, last)?)
+                    .into_lets(names.into_lets(self.written.snippet(only.text()))),
+            );
+            self.written.define(
+                stated,
+                self.library,
+                "cost",
+                binders,
+                values.into_pis(cost_record),
+                body,
+            );
+        }
         Ok(())
     }
 

@@ -12,7 +12,9 @@ use crate::resolver::{check_form_on, written_name};
 use syntax::{Item, ItemKind};
 
 fn has_claim(item: Item<'_>) -> bool {
-    find(item.attributes(), "never_panics").is_some() || find(item.attributes(), "total").is_some()
+    find(item.attributes(), "bounded").is_some()
+        || find(item.attributes(), "never_panics").is_some()
+        || find(item.attributes(), "total").is_some()
 }
 
 /// It has the contract of what it defines.

@@ -1,0 +1,1891 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+
+//! Enforces `#![bounded]`, `#[bounded]`, and `cost { ... }` complexity contracts across a crate.
+//!
+//! 1. Header check (`check_headers`): every written function in a `#![bounded]` crate (unless
+//!    opted out with `#[unbounded]`) and every `#[bounded]` function must declare at least a step
+//!    bound (`cost steps { .. }` or plain `cost { record { steps = ..; mem_bytes = ..; space = .. } }`).
+//! 2. Soundness check (`check_crate`): for every function with a `cost` clause, validates that:
+//!    - Every direct call targets a callee that also declares every checked cost dimension.
+//!    - No indirect call, dynamic dispatch (`Method`/`WithWitness`), uncertified `Loop`, dynamic
+//!      `Bulk`, recursion cycle, cross-crate linked cycle, or unbounded OS/memory intrinsic occurs.
+//!    - Layout sizes account for `Generics::parameter_count`, field alignment, padding, implicit
+//!      enum discriminants, and `#[repr(align(N))]`, using checked arithmetic (no saturation).
+//!    - Emits AnTT proof obligations (`Rattle.<krate>.crate.cost_checks`) proving both any
+//!      constant-callee equality (`callee-cost-* ≡ k`) and `actual_mir_cost ≤ declared_cost`.
+
+ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
+
+use crate::code::antt_name;
+use crate::headers::Headers;
+use crate::Error;
+use antt::{Fields, Location, Module, Term};
+use base::{ItemId, ItemPath, Name};
+use codegen::Unit;
+use goals::Plan;
+use mir::{
+    Declaration, Element, Entry, Function, FunctionRef, Generics, Intrinsic, Operand, Place,
+    Rvalue, Statement, Term as MirTerm, Ty, VectorOp,
+};
+use statements::{Library, Located, Marks, Named, Summaries, Summary, cost_binders, logic};
+use std::collections::{BTreeMap, BTreeSet};
+use types::{ClosedItems, KindRef, OwnerRef};
+
+const MAX_BRANCH_PATHS: usize = 32;
+const MAX_TERM_NODES: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dim {
+    Steps,
+    MemBytes,
+    Space,
+}
+
+impl Dim {
+    #[never_panics]
+    fn part(self) -> &'static str {
+        match self {
+            Dim::Steps => "cost-steps",
+            Dim::MemBytes => "cost-mem_bytes",
+            Dim::Space => "cost-space",
+        }
+    }
+
+    #[never_panics]
+    fn field(self) -> &'static str {
+        match self {
+            Dim::Steps => "steps",
+            Dim::MemBytes => "mem_bytes",
+            Dim::Space => "space",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    size: u64,
+    align: u64,
+}
+
+/// Checks that every bounded function in `own` declares at least a `cost steps` (or plain `cost`) clause.
+#[never_panics]
+pub(crate) fn check_headers(
+    own: &[Located<'_>],
+    marks: Marks,
+    summaries: &Summaries,
+) -> Result<(), Vec<Error>> {
+    let mut errors = Vec::new();
+    for it in own {
+        let KindRef::Function(function) = it.item.kind() else {
+            continue;
+        };
+        if it.item.get().defines().is_some() || it.is_unwritten_method() {
+            continue;
+        }
+        let has_bounded = has_attr(it.syntax, "bounded");
+        let has_unbounded = has_attr(it.syntax, "unbounded");
+        let is_foreign = it.item.get().is_foreign_function();
+        let is_supplied = is_supplied_method(function);
+        let has_any_cost = summaries.find(it.item.id()).is_some_and(|s| s.has_cost());
+        // Refuse `async fn` cost bounds fail-closed: lowering splits async functions into creator
+        // plus separate `poll`/`drop` coroutines whose bodies are not yet cost-checked (Opus Issue 3).
+        if function.get().is_async() {
+            if has_bounded || has_any_cost {
+                let at = Location::new(it.file, it.syntax.span());
+                let name = it.item.name();
+                errors.push(Error::NoRule(
+                    at,
+                    format!(
+                        "`{name}` is an `async fn`; `#[bounded]` and `cost` clauses are not yet supported on async functions"
+                    ),
+                ));
+            } else if marks.is_bounded && !has_unbounded && !is_foreign && !is_supplied {
+                let at = Location::new(it.file, it.syntax.span());
+                let name = it.item.name();
+                errors.push(Error::NoRule(
+                    at,
+                    format!(
+                        "this crate is marked `#![bounded]`, so `async fn {name}` must be marked `#[unbounded]` (async functions are not yet cost-checked)"
+                    ),
+                ));
+            }
+            continue;
+        }
+        let requires_cost =
+            has_bounded || (marks.is_bounded && !has_unbounded && !is_foreign && !is_supplied);
+        if !requires_cost {
+            continue;
+        }
+        let has_step_cost = summaries
+            .find(it.item.id())
+            .is_some_and(|s| s.has_step_cost());
+        if !has_step_cost {
+            let at = Location::new(it.file, it.syntax.span());
+            let name = it.item.name();
+            let text = if has_bounded {
+                format!(
+                    "`{name}` is marked `#[bounded]`, so it must declare a `cost` clause with `steps` (`cost steps {{ .. }}` or `cost {{ record {{ steps = ..; mem_bytes = ..; space = .. }} }}`)"
+                )
+            } else {
+                format!(
+                    "this crate is marked `#![bounded]`, so `{name}` must declare a `cost` clause with `steps` or be marked `#[unbounded]`"
+                )
+            };
+            errors.push(Error::NoRule(at, text));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// Validates every bounded function's MIR body and emits AnTT soundness obligations
+/// (`Rattle.<krate>.crate.cost_checks`) proving `actual_mir_cost ≤ declared_cost`.
+pub(crate) fn check_crate(
+    krate: &str,
+    plan: &Plan<'_>,
+    headers: &Headers,
+    items: ClosedItems<'_>,
+    whole: &Unit,
+) -> Result<Option<Module>, Vec<Error>>
+    panics_only_if { AnttMayPanic }
+{
+    let mut bounded_ids = BTreeSet::new();
+    let mut fn_by_id: BTreeMap<ItemId, (&codegen::Named<mir::PackedFunction>, &Summary)> =
+        BTreeMap::new();
+    for func in whole.functions() {
+        if let Some(summary) = headers.summaries.find(func.id())
+            && summary.has_cost()
+        {
+            bounded_ids.insert(func.id());
+            fn_by_id.insert(func.id(), (func, summary));
+        }
+    }
+
+    let mut errors = Vec::new();
+    // Fail closed if any local function with a `cost` clause and a body is absent from `whole`.
+    for (id, loc) in &headers.locations {
+        if bounded_ids.contains(id) {
+            continue;
+        }
+        if let Some(summary) = headers.summaries.find(*id)
+            && summary.has_cost()
+            && let Some(item) = items.find(*id)
+            && let KindRef::Function(fn_ref) = item.kind()
+            && fn_ref.get().has_body()
+            && !item.get().is_foreign_function()
+        {
+            errors.push(Error::NoRule(
+                *loc,
+                format!(
+                    "bounded function `{}` has a body and `cost` clause, but no MIR body was available for cost checking",
+                    item.path().as_str()
+                ),
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    if bounded_ids.is_empty() {
+        return Ok(None);
+    }
+
+    let mut direct_edges: BTreeMap<ItemId, Vec<ItemId>> = BTreeMap::new();
+    for &id in &bounded_ids {
+        let Some((func, _)) = fn_by_id.get(&id) else {
+            continue;
+        };
+        let mut callees = Vec::new();
+        collect_direct_callees(func.item().get().body, &mut callees);
+        direct_edges.insert(id, callees);
+    }
+
+    let cyclic = find_cycles(&bounded_ids, &direct_edges);
+    for id in &cyclic {
+        let loc = location_of(headers, *id);
+        let name = fn_by_id.get(id).map_or("?", |(f, _)| f.name().as_str());
+        errors.push(Error::NoRule(
+            loc,
+            format!("bounded function `{name}` is recursive without a proved step bound"),
+        ));
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+
+    let mut checks = statements::module_for_clauses(krate);
+    checks.use_module(Library::Contracts.path(krate));
+    checks.use_module(Library::PrivateContracts.path(krate));
+
+    let mut const_lemmas: BTreeSet<(ItemId, u8)> = BTreeSet::new();
+    let mut emitted_any = false;
+
+    for (&id, &(named_fn, summary)) in &fn_by_id {
+        let loc = location_of(headers, id);
+        let Some(item) = items.find(id) else {
+            errors.push(Error::NoRule(
+                loc,
+                format!(
+                    "bounded function `{}` is missing from closed crate items",
+                    named_fn.name().as_str()
+                ),
+            ));
+            continue;
+        };
+        let KindRef::Function(fn_ref) = item.kind() else {
+            errors.push(Error::NoRule(
+                loc,
+                format!(
+                    "bounded item `{}` is not a function",
+                    named_fn.name().as_str()
+                ),
+            ));
+            continue;
+        };
+        // Refuse cross-crate linked definitions with cost clauses to prevent cross-crate mutual
+        // recursion cycles through `extern "Rattle"` (Opus C4).
+        if item.get().is_linked() || item.get().defines().is_some() {
+            errors.push(Error::NoRule(
+                loc,
+                format!(
+                    "bounded function `{}` uses `extern \"Rattle\"` linking, which can form unchecked cross-crate recursion cycles",
+                    named_fn.name().as_str()
+                ),
+            ));
+            continue;
+        }
+
+        let mir_fn = named_fn.item().get();
+        if fn_ref.get().is_async() || matches!(mir_fn.entry, Entry::Resume(..)) {
+            errors.push(Error::NoRule(
+                loc,
+                format!(
+                    "bounded function `{}` is an async/coroutine function, which is not yet cost-checked",
+                    named_fn.name().as_str()
+                ),
+            ));
+            continue;
+        }
+        let dims = declared_dims(summary);
+        let (slot_binders, value_binders) = match cost_binders(item, fn_ref, &headers.summaries) {
+            Ok(it) => it,
+            Err(err) => {
+                errors.push(Error::Statement(loc, err));
+                continue;
+            }
+        };
+        let slot_count = slot_binders.len();
+        let this_call_local = slot_count.saturating_add(1);
+        let param_base = slot_count.saturating_add(2);
+        let mutated = find_mutated_locals(mir_fn.body.clone());
+        let param_tys = collect_tys(mir_fn.parameters.copy());
+        let var_tys = collect_tys(mir_fn.variables.copy());
+
+        let mut const_checks = Vec::new();
+        let ctx = FnCtx {
+            name: named_fn.name().as_str(),
+            loc,
+            mir_fn: &mir_fn,
+            param_tys: &param_tys,
+            var_tys: &var_tys,
+            dims: &dims,
+            this_call_local,
+            param_base,
+            mutated: &mutated,
+            headers,
+            items,
+            whole,
+        };
+
+        let cost = match analyze_body(&ctx, mir_fn.body.clone(), &mut const_checks) {
+            Ok(it) => it,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+
+        // Emit AnTT equality lemmas verifying every constant-callee fast-path value (Opus M2).
+        let mut const_err = false;
+        for req in const_checks {
+            let key = (req.callee_id, dim_tag(req.dim));
+            if !const_lemmas.insert(key) {
+                continue;
+            }
+            if let Err(err) = emit_const_lemma(&mut checks, plan, headers, items, req) {
+                errors.push(err);
+                const_err = true;
+            } else {
+                emitted_any = true;
+            }
+        }
+        if const_err {
+            continue;
+        }
+
+        let own_frame = match frame_bytes(&mir_fn, whole) {
+            Ok(bytes) => bytes,
+            Err(msg) => {
+                errors.push(Error::NoRule(
+                    loc,
+                    format!("bounded function `{}`: {msg}", named_fn.name().as_str()),
+                ));
+                continue;
+            }
+        };
+        let total_space = match add_const_to_paths(loc, &cost.space, own_frame) {
+            Ok(it) => it,
+            Err(err) => {
+                errors.push(err);
+                continue;
+            }
+        };
+
+        let all_binders = slot_binders.then(value_binders);
+        let total_binders = all_binders.len();
+        let own_lib = summary.library();
+        let is_plain_cost = summary.has_cost_part("cost");
+
+        for &dim in &dims {
+            let paths = match dim {
+                Dim::Steps => &cost.steps,
+                Dim::MemBytes => &cost.mem_bytes,
+                Dim::Space => &total_space,
+            };
+            let mut declared = if is_plain_cost {
+                own_lib.cite(item, "cost")
+            } else {
+                own_lib.cite(item, dim.part())
+            };
+            for idx in 0..total_binders {
+                declared = declared.apply(Term::Local(idx));
+            }
+            if is_plain_cost {
+                declared = Term::project(declared, dim.field());
+            }
+
+            let (ob_ty, ob_proof) = match build_obligation(loc, paths, &declared) {
+                Ok(it) => it,
+                Err(err) => {
+                    errors.push(err);
+                    continue;
+                }
+            };
+            let ty = match all_binders_pis(loc, &all_binders, ob_ty) {
+                Ok(it) => it,
+                Err(err) => {
+                    errors.push(err);
+                    continue;
+                }
+            };
+            let check_name = format!("{}-cost-{}-ok", antt_name(named_fn.name()), dim.field());
+            let body = all_binders.lambdas(ob_proof);
+            checks.set_signature(plan.signature_of(id));
+            checks.define(&check_name, ty, body, Some(loc));
+            emitted_any = true;
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    if emitted_any {
+        Ok(Some(checks))
+    } else {
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ConstCheckReq {
+    callee_id: ItemId,
+    dim: Dim,
+    value: u64,
+    caller_loc: Location,
+}
+
+#[derive(Clone, Copy)]
+struct FnCtx<'a> {
+    name: &'a str,
+    loc: Location,
+    mir_fn: &'a Function<'a>,
+    param_tys: &'a [Ty],
+    var_tys: &'a [Ty],
+    dims: &'a [Dim],
+    this_call_local: usize,
+    param_base: usize,
+    mutated: &'a BTreeSet<u32>,
+    headers: &'a Headers,
+    items: ClosedItems<'a>,
+    whole: &'a Unit,
+}
+
+impl<'a> FnCtx<'a> {
+    #[never_panics]
+    fn local_ty(&self, local: u32) -> Option<Ty> {
+        let idx = local as usize;
+        if idx < self.param_tys.len() {
+            self.param_tys.get(idx).copied()
+        } else {
+            self.var_tys.get(idx.checked_sub(self.param_tys.len())?).copied()
+        }
+    }
+}
+
+#[derive(Drop)]
+struct CostPaths {
+    steps: Vec<Term>,
+    mem_bytes: Vec<Term>,
+    space: Vec<Term>,
+}
+
+impl CostPaths {
+    #[never_panics]
+    fn zero() -> Self {
+        CostPaths {
+            steps: vec![Term::Number(0)],
+            mem_bytes: vec![Term::Number(0)],
+            space: vec![Term::Number(0)],
+        }
+    }
+}
+
+#[never_panics]
+fn analyze_body(
+    ctx: &FnCtx<'_>,
+    mut body: mir::Body<'_>,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<CostPaths, Error> {
+    let mut acc = CostPaths::zero();
+    while let Some(stmt) = body.next() {
+        let step_cost = analyze_stmt(ctx, stmt, const_checks)?;
+        acc.steps = seq_add(ctx.loc, &acc.steps, &step_cost.steps)?;
+        acc.mem_bytes = seq_add(ctx.loc, &acc.mem_bytes, &step_cost.mem_bytes)?;
+        acc.space = branch_max(ctx.loc, &acc.space, &step_cost.space)?;
+    }
+    Ok(acc)
+}
+
+#[never_panics]
+fn analyze_stmt(
+    ctx: &FnCtx<'_>,
+    stmt: Statement<'_>,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<CostPaths, Error> {
+    match stmt {
+        Statement::Assign(dst, rvalue) => {
+            let (steps, mem) = rvalue_cost(ctx, dst, &rvalue)?;
+            Ok(CostPaths {
+                steps: vec![Term::Number(steps)],
+                mem_bytes: vec![Term::Number(mem)],
+                space: vec![Term::Number(0)],
+            })
+        }
+        Statement::Store(place, _) => {
+            let bytes = place_bytes(ctx, &place)?;
+            Ok(CostPaths {
+                steps: vec![Term::Number(bytes.max(1))],
+                mem_bytes: vec![Term::Number(bytes)],
+                space: vec![Term::Number(0)],
+            })
+        }
+        Statement::Vector(dst, op) => {
+            let (steps, mem) = vector_cost(ctx, dst, &op)?;
+            Ok(CostPaths {
+                steps: vec![Term::Number(steps)],
+                mem_bytes: vec![Term::Number(mem)],
+                space: vec![Term::Number(0)],
+            })
+        }
+        Statement::Bulk(..) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` uses a dynamic bulk memory operation without a proved cost bound",
+                ctx.name
+            ),
+        )),
+        Statement::ReadConstant(..) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` reads a generic witness constant without a static cost bound",
+                ctx.name
+            ),
+        )),
+        Statement::Return(op) => {
+            let bytes = operand_bytes(ctx, &op)?;
+            Ok(CostPaths {
+                steps: vec![Term::Number(copy_steps(bytes))],
+                mem_bytes: vec![Term::Number(0)],
+                space: vec![Term::Number(0)],
+            })
+        }
+        Statement::Exit(_)
+        | Statement::Label(_)
+        | Statement::Abort(_)
+        | Statement::Unreachable => Ok(CostPaths {
+            steps: vec![Term::Number(1)],
+            mem_bytes: vec![Term::Number(0)],
+            space: vec![Term::Number(0)],
+        }),
+        Statement::WithStorage(_, ty, inner) => {
+            let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.whole).map_err(|msg| {
+                Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+            })?;
+            // Include worst-case alignment padding (`align - 1`) since preceding stack offset is
+            // unknown statically (Opus Issue 7).
+            let aligned_space = layout
+                .size
+                .checked_add(layout.align.saturating_sub(1))
+                .ok_or_else(|| {
+                    Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}`: aligned WithStorage size overflows u64",
+                            ctx.name
+                        ),
+                    )
+                })?;
+            let inner_cost = analyze_body(ctx, inner, const_checks)?;
+            Ok(CostPaths {
+                steps: add_const_to_paths(ctx.loc, &inner_cost.steps, 1)?,
+                mem_bytes: inner_cost.mem_bytes,
+                space: add_const_to_paths(ctx.loc, &inner_cost.space, aligned_space)?,
+            })
+        }
+        Statement::WithWitness(..) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` opens a dynamic trait witness without a proved cost bound",
+                ctx.name
+            ),
+        )),
+        Statement::Cond(_, then_b, else_b) => {
+            let t = analyze_body(ctx, then_b, const_checks)?;
+            let e = analyze_body(ctx, else_b, const_checks)?;
+            Ok(CostPaths {
+                steps: add_const_to_paths(ctx.loc, &branch_max(ctx.loc, &t.steps, &e.steps)?, 1)?,
+                mem_bytes: branch_max(ctx.loc, &t.mem_bytes, &e.mem_bytes)?,
+                space: branch_max(ctx.loc, &t.space, &e.space)?,
+            })
+        }
+        Statement::Switch(_, mut arms, default) => {
+            let mut best = analyze_body(ctx, default, const_checks)?;
+            while let Some(arm) = arms.next() {
+                let arm_cost = analyze_body(ctx, arm.body, const_checks)?;
+                best.steps = branch_max(ctx.loc, &best.steps, &arm_cost.steps)?;
+                best.mem_bytes = branch_max(ctx.loc, &best.mem_bytes, &arm_cost.mem_bytes)?;
+                best.space = branch_max(ctx.loc, &best.space, &arm_cost.space)?;
+            }
+            best.steps = add_const_to_paths(ctx.loc, &best.steps, 1)?;
+            Ok(best)
+        }
+        Statement::Block(inner) => analyze_body(ctx, inner, const_checks),
+        Statement::Loop(_) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` contains a loop; loop cost bounds are not yet proved by the MIR frontend checker",
+                ctx.name
+            ),
+        )),
+        Statement::Call(dst, callee, args) => analyze_call(ctx, dst, callee, args, const_checks),
+    }
+}
+
+#[never_panics]
+fn analyze_call(
+    ctx: &FnCtx<'_>,
+    dst: u32,
+    callee: FunctionRef<'_>,
+    args: mir::List<'_, Operand>,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<CostPaths, Error> {
+    let FunctionRef::Function(callee_id, mut callee_generics) = callee else {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` makes an indirect or dynamic call without a proved cost bound",
+                ctx.name
+            ),
+        ));
+    };
+    let callee_item = ctx.items.find(callee_id);
+    let callee_name = callee_item.map_or("?", |it| it.path().as_str());
+    let Some(callee_summary) = ctx.headers.summaries.find(callee_id) else {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` calls unbounded function `{callee_name}`, which has no `cost` clause",
+                ctx.name
+            ),
+        ));
+    };
+    if !callee_summary.has_cost() {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` calls unbounded function `{callee_name}`, which has no `cost` clause",
+                ctx.name
+            ),
+        ));
+    }
+
+    let mut arg_list = Vec::new();
+    let mut iter = args;
+    while let Some(op) = iter.next() {
+        arg_list.push(op);
+    }
+
+    let callee_has_generics = callee_generics.next().is_some();
+    let steps_term = if ctx.dims.contains(&Dim::Steps) {
+        callee_dim_term(
+            ctx,
+            callee_id,
+            callee_item,
+            callee_name,
+            callee_summary,
+            callee_has_generics,
+            &arg_list,
+            Dim::Steps,
+            const_checks,
+        )?
+    } else {
+        Term::Number(0)
+    };
+    let mem_term = if ctx.dims.contains(&Dim::MemBytes) {
+        callee_dim_term(
+            ctx,
+            callee_id,
+            callee_item,
+            callee_name,
+            callee_summary,
+            callee_has_generics,
+            &arg_list,
+            Dim::MemBytes,
+            const_checks,
+        )?
+    } else {
+        Term::Number(0)
+    };
+    let space_term = if ctx.dims.contains(&Dim::Space) {
+        callee_dim_term(
+            ctx,
+            callee_id,
+            callee_item,
+            callee_name,
+            callee_summary,
+            callee_has_generics,
+            &arg_list,
+            Dim::Space,
+            const_checks,
+        )?
+    } else {
+        Term::Number(0)
+    };
+
+    // Charge O(N) steps for large (> 8B) by-value arguments and return value copies (Opus Issue 1).
+    let mut call_overhead: u64 = 1;
+    for op in &arg_list {
+        let bytes = operand_bytes(ctx, op)?;
+        if bytes > 8 {
+            call_overhead = call_overhead.checked_add(bytes).ok_or_else(|| {
+                Error::NoRule(
+                    ctx.loc,
+                    format!("bounded function `{}`: call argument copy steps overflow u64", ctx.name),
+                )
+            })?;
+        }
+    }
+    let dst_bytes = local_bytes(ctx, dst)?;
+    if dst_bytes > 8 {
+        call_overhead = call_overhead.checked_add(dst_bytes).ok_or_else(|| {
+            Error::NoRule(
+                ctx.loc,
+                format!("bounded function `{}`: call result copy steps overflow u64", ctx.name),
+            )
+        })?;
+    }
+
+    Ok(CostPaths {
+        steps: vec![nat_add(Term::Number(call_overhead), steps_term)],
+        mem_bytes: vec![mem_term],
+        space: vec![space_term],
+    })
+}
+
+#[never_panics]
+fn callee_dim_term(
+    ctx: &FnCtx<'_>,
+    callee_id: ItemId,
+    callee_item: Option<types::ItemRef<'_>>,
+    callee_name: &str,
+    callee_summary: &Summary,
+    callee_has_generics: bool,
+    args: &[Operand],
+    dim: Dim,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<Term, Error> {
+    let is_plain = callee_summary.has_cost_part("cost");
+    let has_dim = is_plain || callee_summary.has_cost_part(dim.part());
+    if !has_dim {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` checks `cost {}`, but callee `{callee_name}` has no `cost {}` clause",
+                ctx.name,
+                dim.field(),
+                dim.field()
+            ),
+        ));
+    }
+    if callee_has_generics || !callee_summary.ghosts.is_empty() {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` cannot instantiate generic or ghost `cost {}` of `{callee_name}`",
+                ctx.name,
+                dim.field()
+            ),
+        ));
+    }
+    let Some(callee_item) = callee_item else {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` cannot cite `cost {}` of unknown callee `{callee_name}`",
+                ctx.name,
+                dim.field()
+            ),
+        ));
+    };
+
+    // Constant fast path: only allowed for non-generic, zero-ghost callees, AND recorded in
+    // `const_checks` so AnTT checks `∀ args. callee-cost-dim args ≡ val` (Opus M2).
+    if !is_plain
+        && let Some(wording) = callee_summary.cost_wording(dim.part())
+        && let Some(val) = parse_decimal_u64(wording.text.as_str())
+    {
+        const_checks.push(ConstCheckReq {
+            callee_id,
+            dim,
+            value: val,
+            caller_loc: ctx.loc,
+        });
+        return Ok(Term::Number(val));
+    }
+
+    let callee_param_types = callee_parameter_types(callee_item);
+    let mut translated = Vec::new();
+    for (idx, op) in args.iter().enumerate() {
+        match op {
+            Operand::Constant(ty, val) if is_unsigned_nat(*ty) => {
+                if !callee_param_types
+                    .get(idx)
+                    .is_some_and(|t| is_unsigned_nat_type(*t))
+                {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` passes mismatched argument {idx} to parametric `cost {}` of `{callee_name}`",
+                            ctx.name,
+                            dim.field()
+                        ),
+                    ));
+                }
+                translated.push(Term::Number(*val));
+            }
+            Operand::Copy(local) => {
+                let param_count = ctx.param_tys.len();
+                let local_idx = *local as usize;
+                if local_idx >= param_count || ctx.mutated.contains(local) {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` passes non-parameter or mutated local to parametric `cost {}` of `{callee_name}`",
+                            ctx.name,
+                            dim.field()
+                        ),
+                    ));
+                }
+                let caller_ty = ctx.param_tys.get(local_idx).copied();
+                if !caller_ty.is_some_and(is_unsigned_nat)
+                    || !callee_param_types
+                        .get(idx)
+                        .is_some_and(|t| is_unsigned_nat_type(*t))
+                {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` passes non-unsigned argument {idx} to parametric `cost {}` of `{callee_name}`",
+                            ctx.name,
+                            dim.field()
+                        ),
+                    ));
+                }
+                translated.push(Term::Local(ctx.param_base.saturating_add(local_idx)));
+            }
+            _ => {
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` passes unsupported argument {idx} to parametric `cost {}` of `{callee_name}`",
+                        ctx.name,
+                        dim.field()
+                    ),
+                ));
+            }
+        }
+    }
+
+    let part = if is_plain { "cost" } else { dim.part() };
+    let mut cited = callee_summary
+        .library()
+        .cite(callee_item, part)
+        .apply(logic("no_ghosts"))
+        .apply(Term::Local(ctx.this_call_local));
+    for arg in translated {
+        cited = cited.apply(arg);
+    }
+    if is_plain {
+        cited = Term::project(cited, dim.field());
+    }
+    Ok(cited)
+}
+
+/// Emits an AnTT lemma `callee-cost-dim-const : ∀ args. callee-cost-dim args ≡ value` so the
+/// constant fast path never trusts raw wording text without AnTT checking it against the callee's
+/// compiled contract (Opus M2).
+fn emit_const_lemma(
+    checks: &mut Module,
+    plan: &Plan<'_>,
+    headers: &Headers,
+    items: ClosedItems<'_>,
+    req: ConstCheckReq,
+) -> Result<(), Error>
+    panics_only_if { AnttMayPanic }
+{
+    let Some(item) = items.find(req.callee_id) else {
+        return Err(Error::NoRule(
+            req.caller_loc,
+            String::from("constant cost callee missing from closed items"),
+        ));
+    };
+    let KindRef::Function(fn_ref) = item.kind() else {
+        return Err(Error::NoRule(
+            req.caller_loc,
+            String::from("constant cost callee is not a function"),
+        ));
+    };
+    let Some(summary) = headers.summaries.find(req.callee_id) else {
+        return Err(Error::NoRule(
+            req.caller_loc,
+            String::from("constant cost callee missing summary"),
+        ));
+    };
+    let (slot_binders, value_binders) =
+        cost_binders(item, fn_ref, &headers.summaries).map_err(|e| Error::Statement(req.caller_loc, e))?;
+    let all_binders = slot_binders.then(value_binders);
+    let total = all_binders.len();
+
+    let mut cited = summary.library().cite(item, req.dim.part());
+    for idx in 0..total {
+        cited = cited.apply(Term::Local(idx));
+    }
+    let eq_ty = path_eq(cited, Term::Number(req.value));
+    let ty = all_binders_pis(req.caller_loc, &all_binders, eq_ty)?;
+    let body = all_binders.lambdas(grind_qf_tactic());
+    let name = format!(
+        "const-{}-{}-{:x}-ok",
+        antt_name(&Name::new(item.path().as_str())),
+        req.dim.field(),
+        req.callee_id.to_bits()
+    );
+    checks.set_signature(plan.signature_of(req.callee_id));
+    checks.define(&name, ty, body, Some(req.caller_loc));
+    Ok(())
+}
+
+#[never_panics]
+fn copy_steps(bytes: u64) -> u64 {
+    if bytes > 8 { bytes } else { 1 }
+}
+
+#[never_panics]
+fn local_bytes(ctx: &FnCtx<'_>, local: u32) -> Result<u64, Error> {
+    match ctx.local_ty(local) {
+        Some(ty) => Ok(ty_layout(ty, &ctx.mir_fn.generics, ctx.whole)
+            .map_err(|msg| {
+                Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+            })?
+            .size),
+        None => Err(Error::NoRule(
+            ctx.loc,
+            format!("bounded function `{}` references unknown local", ctx.name),
+        )),
+    }
+}
+
+#[never_panics]
+fn operand_bytes(ctx: &FnCtx<'_>, op: &Operand) -> Result<u64, Error> {
+    match op {
+        Operand::Copy(local) => local_bytes(ctx, *local),
+        Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => Ok(ty_layout(
+            *ty,
+            &ctx.mir_fn.generics,
+            ctx.whole,
+        )
+        .map_err(|msg| Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name)))?
+        .size),
+    }
+}
+
+/// Returns `(steps, mem_bytes)` for an `Rvalue` with exhaustive matching (Opus C2/Issue 1/L4).
+#[never_panics]
+fn rvalue_cost(ctx: &FnCtx<'_>, dst: u32, rvalue: &Rvalue<'_>) -> Result<(u64, u64), Error> {
+    match rvalue {
+        Rvalue::Operand(op) => {
+            let bytes = operand_bytes(ctx, op)?;
+            Ok((copy_steps(bytes), 0))
+        }
+        Rvalue::Construct(ty, _, _) => {
+            let size = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+                .map_err(|msg| {
+                    Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+                })?
+                .size;
+            Ok((size.max(1), 0))
+        }
+        Rvalue::Load(place) | Rvalue::VariantAt(place) => {
+            let bytes = place_bytes(ctx, place)?;
+            Ok((bytes.max(1), bytes))
+        }
+        Rvalue::Extract(..) | Rvalue::BitCast(..) => {
+            let bytes = local_bytes(ctx, dst)?;
+            Ok((copy_steps(bytes), 0))
+        }
+        Rvalue::Unary(..)
+        | Rvalue::Binary(..)
+        | Rvalue::MulAdd(..)
+        | Rvalue::Cast(..)
+        | Rvalue::TruncatingCast(..)
+        | Rvalue::SaturatingCast(..)
+        | Rvalue::RoundingCast(..)
+        | Rvalue::ChooseBits(..)
+        | Rvalue::VariantOf(..)
+        | Rvalue::AddressOf(..)
+        | Rvalue::SizeOf(..)
+        | Rvalue::AlignOf(..)
+        | Rvalue::ConstValue(..)
+        | Rvalue::IsSame(..)
+        | Rvalue::FunctionPointer(..)
+        | Rvalue::CFunctionPointer(..)
+        | Rvalue::StaticPointer(..)
+        | Rvalue::ThreadLocalPointer(..) => Ok((1, 0)),
+        Rvalue::SizeFrom(..) | Rvalue::AlignFrom(..) | Rvalue::TablePointer(..) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` reads a dynamic vtable/witness layout without a static bound",
+                ctx.name
+            ),
+        )),
+        Rvalue::Intrinsic(intrinsic, _) => intrinsic_cost(ctx, dst, intrinsic),
+    }
+}
+
+/// Exhaustive cost accounting for every `mir::Intrinsic` (Opus C2/Issue 1).
+#[never_panics]
+fn intrinsic_cost(
+    ctx: &FnCtx<'_>,
+    dst: u32,
+    intrinsic: &Intrinsic<'_>,
+) -> Result<(u64, u64), Error> {
+    match intrinsic {
+        Intrinsic::Repeat(ty) => {
+            let bytes = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+                .map_err(|msg| {
+                    Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+                })?
+                .size;
+            Ok((bytes.max(1), bytes))
+        }
+        Intrinsic::Select(..) | Intrinsic::BlackBox(..) | Intrinsic::Transmute(..) => {
+            let bytes = local_bytes(ctx, dst)?;
+            Ok((copy_steps(bytes), 0))
+        }
+        Intrinsic::MapPages
+        | Intrinsic::UnmapPages
+        | Intrinsic::RemapPages
+        | Intrinsic::Spawn
+        | Intrinsic::Wait
+        | Intrinsic::Wake
+        | Intrinsic::SystemCall(_) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` calls an unbounded memory or OS intrinsic",
+                ctx.name
+            ),
+        )),
+        Intrinsic::AtomicLoad(_, ty) | Intrinsic::AtomicStore(_, ty) => {
+            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+                .map_err(|msg| {
+                    Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+                })?
+                .size;
+            Ok((b.max(1), b))
+        }
+        Intrinsic::Swap(_, ty)
+        | Intrinsic::CompareExchange(_, ty)
+        | Intrinsic::Fetch(_, _, ty) => {
+            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+                .map_err(|msg| {
+                    Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+                })?
+                .size;
+            let mem = b.checked_mul(2).ok_or_else(|| {
+                Error::NoRule(
+                    ctx.loc,
+                    format!("bounded function `{}`: atomic byte count overflows u64", ctx.name),
+                )
+            })?;
+            Ok((mem.max(1), mem))
+        }
+        Intrinsic::Wide(..)
+        | Intrinsic::FunnelShl
+        | Intrinsic::FunnelShr
+        | Intrinsic::Prefetch
+        | Intrinsic::SpinLoop
+        | Intrinsic::Offset
+        | Intrinsic::Distance
+        | Intrinsic::Addr
+        | Intrinsic::WithAddr
+        | Intrinsic::ExposeProvenance
+        | Intrinsic::WithExposedProvenance
+        | Intrinsic::Fence => Ok((1, 0)),
+    }
+}
+
+#[never_panics]
+fn place_bytes(ctx: &FnCtx<'_>, place: &Place<'_>) -> Result<u64, Error> {
+    Ok(ty_layout(place.ty, &ctx.mir_fn.generics, ctx.whole)
+        .map_err(|msg| Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name)))?
+        .size)
+}
+
+#[never_panics]
+fn vector_cost(ctx: &FnCtx<'_>, dst: u32, op: &VectorOp<'_>) -> Result<(u64, u64), Error> {
+    match op {
+        VectorOp::MaskedLoad(..) | VectorOp::Gather(..) => {
+            let bytes = local_bytes(ctx, dst)?;
+            let mem = bytes.max(64);
+            Ok((mem.max(1), mem))
+        }
+        VectorOp::MaskedStore(_, _, vec_op) | VectorOp::Scatter(_, _, vec_op) => {
+            // Measure the stored vector operand, not the unit destination local (Opus Issue 10).
+            let bytes = operand_bytes(ctx, vec_op)?;
+            let mem = bytes.max(64);
+            Ok((mem.max(1), mem))
+        }
+        _ => Ok((1, 0)),
+    }
+}
+
+#[never_panics]
+fn frame_bytes(mir_fn: &Function<'_>, whole: &Unit) -> Result<u64, &'static str> {
+    let mut total: u64 = 0;
+    let mut params = mir_fn.parameters.copy();
+    while let Some(ty) = params.next() {
+        let layout = ty_layout(ty, &mir_fn.generics, whole)?;
+        total = align_up(total, layout.align)?;
+        total = total
+            .checked_add(layout.size)
+            .ok_or("parameter frame size overflows u64")?;
+    }
+    let mut vars = mir_fn.variables.copy();
+    while let Some(ty) = vars.next() {
+        let layout = ty_layout(ty, &mir_fn.generics, whole)?;
+        total = align_up(total, layout.align)?;
+        total = total
+            .checked_add(layout.size)
+            .ok_or("local frame size overflows u64")?;
+    }
+    Ok(total)
+}
+
+#[never_panics]
+fn ty_layout(ty: Ty, generics: &Generics<'_>, whole: &Unit) -> Result<Layout, &'static str> {
+    ty_layout_depth(ty, generics, whole, 0)
+}
+
+/// Computes exact aligned `(size, align)` including generic `parameter_count` offset (Opus C1),
+/// field padding, `#[repr(align(N))]`, and implicit enum discriminants (Opus C3), with checked
+/// arithmetic throughout (Opus C4).
+#[never_panics]
+fn ty_layout_depth(
+    ty: Ty,
+    generics: &Generics<'_>,
+    whole: &Unit,
+    depth: u32,
+) -> Result<Layout, &'static str> {
+    if depth > 32 {
+        return Err("type nesting exceeds static space-analysis depth");
+    }
+    match ty {
+        Ty::Unit => Ok(Layout { size: 0, align: 1 }),
+        Ty::Bool => Ok(Layout { size: 1, align: 1 }),
+        Ty::Usize | Ty::Isize | Ty::RawPointer | Ty::NonNull => Ok(Layout { size: 8, align: 8 }),
+        Ty::Int(int) => {
+            let b = (int.width() / 8) as u64;
+            Ok(Layout { size: b, align: b })
+        }
+        Ty::Float(mir::Format::Binary32) | Ty::MaybeNan(mir::Format::Binary32) => {
+            Ok(Layout { size: 4, align: 4 })
+        }
+        Ty::Float(mir::Format::Binary64) | Ty::MaybeNan(mir::Format::Binary64) => {
+            Ok(Layout { size: 8, align: 8 })
+        }
+        Ty::Term(idx) => {
+            let Some(rel) = idx.checked_sub(generics.parameter_count) else {
+                return Err("cannot determine static byte size of generic type parameter");
+            };
+            let Some(term) = mir_term_at(&generics.terms, rel as usize) else {
+                return Err("type term index out of range");
+            };
+            match term {
+                MirTerm::Type(inner) | MirTerm::MaybeUninit(inner) => {
+                    ty_layout_depth(inner, generics, whole, depth.saturating_add(1))
+                }
+                MirTerm::FixedArray(elem, len) => {
+                    let elem_l = ty_layout_depth(elem, generics, whole, depth.saturating_add(1))?;
+                    let stride = align_up(elem_l.size, elem_l.align)?;
+                    let size = stride
+                        .checked_mul(len)
+                        .ok_or("array byte size overflows u64")?;
+                    Ok(Layout {
+                        size,
+                        align: elem_l.align,
+                    })
+                }
+                MirTerm::FixedSimd(lane, count) => {
+                    let lane_l = ty_layout_depth(lane, generics, whole, depth.saturating_add(1))?;
+                    let size = lane_l
+                        .size
+                        .checked_mul(count as u64)
+                        .ok_or("SIMD byte size overflows u64")?;
+                    let align = next_pow2(size)?.max(lane_l.align);
+                    Ok(Layout { size, align })
+                }
+                MirTerm::Named(id, args) if args.len() == 0 => {
+                    let Some(decl) = whole.declaration(id) else {
+                        return Err("cannot determine static byte size of external aggregate type");
+                    };
+                    let Declaration::Type(def) = decl.item().get() else {
+                        return Err("non-type declaration in space bound");
+                    };
+                    if def.generics.parameter_count != 0 {
+                        return Err("cannot determine static byte size of generic aggregate type");
+                    }
+                    let variant_count = def.variants.len();
+                    let tag_bytes: u64 = match def.repr.tag {
+                        Some(tag_ty) => (tag_ty.width() / 8) as u64,
+                        None if variant_count > 1 => {
+                            discriminant_tag_bytes(variant_count, def.repr.discriminants.copy())
+                        }
+                        None => 0,
+                    };
+                    let mut total_align: u64 = tag_bytes.max(1);
+                    if def.repr.align > total_align {
+                        total_align = def.repr.align;
+                    }
+                    let mut max_size: u64 = tag_bytes;
+                    let mut variants = def.variants;
+                    while let Some(mut fields) = variants.next() {
+                        let mut offset: u64 = tag_bytes;
+                        let mut v_align: u64 = tag_bytes.max(1);
+                        while let Some(fty) = fields.next() {
+                            let fl = ty_layout_depth(
+                                fty,
+                                &def.generics,
+                                whole,
+                                depth.saturating_add(1),
+                            )?;
+                            offset = align_up(offset, fl.align)?;
+                            offset = offset
+                                .checked_add(fl.size)
+                                .ok_or("aggregate field size overflows u64")?;
+                            if fl.align > v_align {
+                                v_align = fl.align;
+                            }
+                        }
+                        if v_align > total_align {
+                            total_align = v_align;
+                        }
+                        if offset > max_size {
+                            max_size = offset;
+                        }
+                    }
+                    let final_size = align_up(max_size, total_align)?;
+                    Ok(Layout {
+                        size: final_size,
+                        align: total_align,
+                    })
+                }
+                _ => Err("cannot determine static byte size of generic or unsized type"),
+            }
+        }
+    }
+}
+
+/// Computes the exact narrowest tag width (1, 2, 4, or 8 bytes) required to represent all
+/// discriminant values of an enum without explicit `#[repr(u*)]`, matching `arrange.rt` (Opus Issue 2).
+#[never_panics]
+fn discriminant_tag_bytes(variant_count: usize, mut discriminants: mir::List<'_, i64>) -> u64 {
+    let mut below_zero: u64 = 0;
+    let mut above_zero: u64 = 0;
+    let mut seen: usize = 0;
+    while let Some(disc) = discriminants.next() {
+        seen = seen.saturating_add(1);
+        if disc < 0 {
+            let mag = disc.unsigned_abs();
+            if mag > below_zero {
+                below_zero = mag;
+            }
+        } else {
+            let pos = disc as u64;
+            if pos > above_zero {
+                above_zero = pos;
+            }
+        }
+    }
+    // Variants omitted from `discriminants` get default sequential discriminants `0..variant_count`.
+    if seen < variant_count && variant_count > 0 {
+        let max_default = (variant_count - 1) as u64;
+        if max_default > above_zero {
+            above_zero = max_default;
+        }
+    }
+    if below_zero == 0 {
+        if above_zero <= 255 {
+            1
+        } else if above_zero <= 65_535 {
+            2
+        } else if above_zero <= 4_294_967_295 {
+            4
+        } else {
+            8
+        }
+    } else if below_zero <= 128 && above_zero <= 127 {
+        1
+    } else if below_zero <= 32_768 && above_zero <= 32_767 {
+        2
+    } else if below_zero <= 2_147_483_648 && above_zero <= 2_147_483_647 {
+        4
+    } else {
+        8
+    }
+}
+
+#[never_panics]
+fn align_up(offset: u64, align: u64) -> Result<u64, &'static str> {
+    if align <= 1 {
+        return Ok(offset);
+    }
+    let rem = offset % align;
+    if rem == 0 {
+        Ok(offset)
+    } else {
+        offset
+            .checked_add(align - rem)
+            .ok_or("aligned size overflows u64")
+    }
+}
+
+#[never_panics]
+fn next_pow2(n: u64) -> Result<u64, &'static str> {
+    let mut p: u64 = 1;
+    while p < n {
+        p = p.checked_mul(2).ok_or("alignment overflows u64")?;
+    }
+    Ok(p)
+}
+
+#[never_panics]
+fn mir_term_at<'a>(terms: &mir::List<'a, MirTerm<'a>>, target: usize) -> Option<MirTerm<'a>> {
+    let mut iter = terms.copy();
+    let mut idx: usize = 0;
+    while let Some(item) = iter.next() {
+        if idx == target {
+            return Some(item);
+        }
+        idx = idx.saturating_add(1);
+    }
+    None
+}
+
+#[never_panics]
+fn collect_tys(mut list: mir::List<'_, Ty>) -> Vec<Ty> {
+    let mut out = Vec::new();
+    while let Some(ty) = list.next() {
+        out.push(ty);
+    }
+    out
+}
+
+#[never_panics]
+fn build_obligation(loc: Location, paths: &[Term], declared: &Term) -> Result<(Term, Term), Error> {
+    let mut claims = Vec::new();
+    for path in paths {
+        claims.push(nat_le(clone_term(loc, path)?, clone_term(loc, declared)?));
+    }
+    match claims.len() {
+        0 => Ok((
+            nat_le(Term::Number(0), clone_term(loc, declared)?),
+            grind_qf_tactic(),
+        )),
+        1 => {
+            let only = claims
+                .pop()
+                .unwrap_or(nat_le(Term::Number(0), Term::Number(0)));
+            Ok((only, grind_qf_tactic()))
+        }
+        _ => {
+            let (mut ty_fields, mut pr_fields) = (Fields::Empty, Fields::Empty);
+            for (idx, claim) in claims.into_iter().enumerate().rev() {
+                let name = format!("path-{idx}");
+                ty_fields = Fields::cons(&name, claim, ty_fields);
+                pr_fields = Fields::cons(&name, grind_qf_tactic(), pr_fields);
+            }
+            Ok((
+                Term::RecordType(Box::new(ty_fields)),
+                Term::record_value(pr_fields),
+            ))
+        }
+    }
+}
+
+#[never_panics]
+fn grind_qf_tactic() -> Term {
+    Term::Tactic(Name::new("grind_qf"), Box::new(Fields::Empty))
+}
+
+#[never_panics]
+fn nat_path() -> ItemPath {
+    ItemPath::root("Prim").child("Native").child("Nat")
+}
+
+#[never_panics]
+fn path_eq(lhs: Term, rhs: Term) -> Term {
+    Term::global(&ItemPath::root("std").child("Path"), "◌≡◌")
+        .apply(lhs)
+        .apply(rhs)
+}
+
+#[never_panics]
+fn nat_le(lhs: Term, rhs: Term) -> Term {
+    Term::global(&nat_path(), "◌≤◌").apply(lhs).apply(rhs)
+}
+
+/// Exact `ℕ` addition: folds small constants only when `u64::checked_add` succeeds (including
+/// merging trailing constants in `(base + c1) + c2` in-place so long statement sequences stay
+/// compact, Opus Issue 9), and otherwise preserves exact unbounded `Prim.Native.Nat.◌+◌` in AnTT
+/// (Opus C4).
+#[never_panics]
+fn nat_add(mut lhs: Term, rhs: Term) -> Term {
+    match (&lhs, &rhs) {
+        (Term::Number(0), _) => return rhs,
+        (_, Term::Number(0)) => return lhs,
+        (Term::Number(a), Term::Number(b)) => {
+            if let Some(sum) = a.checked_add(*b) {
+                return Term::Number(sum);
+            }
+            return Term::global(&nat_path(), "◌+◌").apply(lhs).apply(rhs);
+        }
+        _ => {}
+    }
+    if let Term::Number(c2) = &rhs
+        && let Term::Apply(f, b_box) = &mut lhs
+        && let Term::Number(c1) = b_box.as_mut()
+        && let Term::Apply(op_box, _) = f.as_ref()
+        && let Term::Global(_, name) = op_box.as_ref()
+        && name.as_str() == "◌+◌"
+        && let Some(sum) = c1.checked_add(*c2)
+    {
+        *c1 = sum;
+        return lhs;
+    }
+    Term::global(&nat_path(), "◌+◌").apply(lhs).apply(rhs)
+}
+
+#[never_panics]
+fn nat_max(lhs: Term, rhs: Term) -> Term {
+    match (&lhs, &rhs) {
+        (Term::Number(a), Term::Number(b)) => Term::Number((*a).max(*b)),
+        _ => Term::global(&nat_path(), "max").apply(lhs).apply(rhs),
+    }
+}
+
+#[never_panics]
+fn add_const_to_paths(loc: Location, paths: &[Term], k: u64) -> Result<Vec<Term>, Error> {
+    if k == 0 {
+        return clone_terms(loc, paths);
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        out.push(nat_add(clone_term(loc, p)?, Term::Number(k)));
+    }
+    Ok(out)
+}
+
+#[never_panics]
+fn seq_add(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Error> {
+    let mut out = Vec::new();
+    if lhs.len().saturating_mul(rhs.len()) <= MAX_BRANCH_PATHS {
+        for a in lhs {
+            for b in rhs {
+                let sum = nat_add(clone_term(loc, a)?, clone_term(loc, b)?);
+                if term_nodes(&sum) > MAX_TERM_NODES {
+                    return Err(Error::NoRule(
+                        loc,
+                        String::from(
+                            "cost term exceeded static complexity limit; split into smaller bounded helpers",
+                        ),
+                    ));
+                }
+                out.push(sum);
+            }
+        }
+        return Ok(collapse_constants(out));
+    }
+    let folded = nat_add(fold_max(loc, lhs)?, fold_max(loc, rhs)?);
+    if term_nodes(&folded) > MAX_TERM_NODES {
+        return Err(Error::NoRule(
+            loc,
+            String::from(
+                "cost term exceeded static complexity limit; split into smaller bounded helpers",
+            ),
+        ));
+    }
+    out.push(folded);
+    Ok(out)
+}
+
+#[never_panics]
+fn branch_max(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Error> {
+    let mut out = clone_terms(loc, lhs)?;
+    out.extend(clone_terms(loc, rhs)?);
+    let collapsed = collapse_constants(out);
+    if collapsed.len() <= MAX_BRANCH_PATHS {
+        Ok(collapsed)
+    } else {
+        let folded = fold_max(loc, &collapsed)?;
+        if term_nodes(&folded) > MAX_TERM_NODES {
+            return Err(Error::NoRule(
+                loc,
+                String::from(
+                    "cost term exceeded static complexity limit; split into smaller bounded helpers",
+                ),
+            ));
+        }
+        Ok(vec![folded])
+    }
+}
+
+#[never_panics]
+fn collapse_constants(terms: Vec<Term>) -> Vec<Term> {
+    let mut max_const: Option<u64> = None;
+    let mut symbolic = Vec::new();
+    for t in terms {
+        match t {
+            Term::Number(n) => {
+                max_const = Some(max_const.map_or(n, |cur| cur.max(n)));
+            }
+            other => symbolic.push(other),
+        }
+    }
+    if let Some(n) = max_const {
+        symbolic.push(Term::Number(n));
+    }
+    if symbolic.is_empty() {
+        symbolic.push(Term::Number(0));
+    }
+    symbolic
+}
+
+#[never_panics]
+fn fold_max(loc: Location, terms: &[Term]) -> Result<Term, Error> {
+    let mut iter = terms.iter();
+    let Some(first) = iter.next() else {
+        return Ok(Term::Number(0));
+    };
+    let mut acc = clone_term(loc, first)?;
+    for t in iter {
+        acc = nat_max(acc, clone_term(loc, t)?);
+    }
+    Ok(acc)
+}
+
+#[never_panics]
+fn term_nodes(term: &Term) -> usize {
+    match term {
+        Term::Apply(f, a) => 1usize
+            .saturating_add(term_nodes(f))
+            .saturating_add(term_nodes(a)),
+        Term::Project(base, _) => 1usize.saturating_add(term_nodes(base)),
+        _ => 1,
+    }
+}
+
+#[never_panics]
+fn clone_terms(loc: Location, terms: &[Term]) -> Result<Vec<Term>, Error> {
+    let mut out = Vec::with_capacity(terms.len());
+    for t in terms {
+        out.push(clone_term(loc, t)?);
+    }
+    Ok(out)
+}
+
+/// Fail-closed clone for synthesized cost terms (Opus L2).
+#[never_panics]
+fn clone_term(loc: Location, term: &Term) -> Result<Term, Error> {
+    match term {
+        Term::Global(path, name) => Ok(Term::Global(path.clone(), name.clone())),
+        Term::Local(idx) => Ok(Term::Local(*idx)),
+        Term::Number(n) => Ok(Term::Number(*n)),
+        Term::WideNumber(n) => Ok(Term::WideNumber(*n)),
+        Term::Apply(f, a) => Ok(Term::Apply(
+            Box::new(clone_term(loc, f)?),
+            Box::new(clone_term(loc, a)?),
+        )),
+        Term::Project(base, field) => Ok(Term::Project(
+            Box::new(clone_term(loc, base)?),
+            field.clone(),
+        )),
+        _ => Err(Error::NoRule(
+            loc,
+            String::from("unexpected term node during cost synthesis"),
+        )),
+    }
+}
+
+#[never_panics]
+fn dim_tag(dim: Dim) -> u8 {
+    match dim {
+        Dim::Steps => 0,
+        Dim::MemBytes => 1,
+        Dim::Space => 2,
+    }
+}
+
+#[never_panics]
+fn declared_dims(summary: &Summary) -> Vec<Dim> {
+    if summary.has_cost_part("cost") {
+        return vec![Dim::Steps, Dim::MemBytes, Dim::Space];
+    }
+    let mut dims = Vec::new();
+    if summary.has_cost_part("cost-steps") {
+        dims.push(Dim::Steps);
+    }
+    if summary.has_cost_part("cost-mem_bytes") {
+        dims.push(Dim::MemBytes);
+    }
+    if summary.has_cost_part("cost-space") {
+        dims.push(Dim::Space);
+    }
+    dims
+}
+
+#[never_panics]
+fn collect_direct_callees(mut body: mir::Body<'_>, out: &mut Vec<ItemId>) {
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Call(_, FunctionRef::Function(id, _), _) => out.push(id),
+            Statement::WithStorage(_, _, inner)
+            | Statement::WithWitness(_, _, _, _, inner)
+            | Statement::Block(inner)
+            | Statement::Loop(inner) => collect_direct_callees(inner, out),
+            Statement::Cond(_, t, e) => {
+                collect_direct_callees(t, out);
+                collect_direct_callees(e, out);
+            }
+            Statement::Switch(_, mut arms, default) => {
+                while let Some(arm) = arms.next() {
+                    collect_direct_callees(arm.body, out);
+                }
+                collect_direct_callees(default, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[never_panics]
+fn find_cycles(nodes: &BTreeSet<ItemId>, edges: &BTreeMap<ItemId, Vec<ItemId>>) -> Vec<ItemId> {
+    let mut state: BTreeMap<ItemId, u8> = BTreeMap::new();
+    let mut cyclic = BTreeSet::new();
+    for &start in nodes {
+        if state.get(&start).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let mut stack: Vec<(ItemId, usize)> = vec![(start, 0)];
+        state.insert(start, 1);
+        while let Some((node, idx)) = stack.pop() {
+            let next = edges.get(&node).and_then(|list| list.get(idx).copied());
+            match next {
+                Some(callee) => {
+                    stack.push((node, idx.saturating_add(1)));
+                    if !nodes.contains(&callee) {
+                        continue;
+                    }
+                    let st = state.get(&callee).copied().unwrap_or(0);
+                    if st == 1 {
+                        cyclic.insert(node);
+                        cyclic.insert(callee);
+                    } else if st == 0 {
+                        state.insert(callee, 1);
+                        stack.push((callee, 0));
+                    }
+                }
+                None => {
+                    state.insert(node, 2);
+                }
+            }
+        }
+    }
+    cyclic.into_iter().collect()
+}
+
+#[never_panics]
+fn find_mutated_locals(body: mir::Body<'_>) -> BTreeSet<u32> {
+    let mut mutated = BTreeSet::new();
+    scan_mutated(body, &mut mutated);
+    mutated
+}
+
+#[never_panics]
+fn scan_mutated(mut body: mir::Body<'_>, mutated: &mut BTreeSet<u32>) {
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Assign(dst, rvalue) => {
+                mutated.insert(dst);
+                if let Rvalue::AddressOf(place) = rvalue
+                    && let Operand::Copy(local) = place.pointer
+                {
+                    mutated.insert(local);
+                }
+            }
+            Statement::Call(dst, _, _)
+            | Statement::Vector(dst, _)
+            | Statement::Bulk(dst, _, _)
+            | Statement::ReadConstant(dst, _, _, _) => {
+                mutated.insert(dst);
+            }
+            Statement::WithStorage(dst, _, inner) => {
+                mutated.insert(dst);
+                scan_mutated(inner, mutated);
+            }
+            Statement::WithWitness(_, _, _, _, inner)
+            | Statement::Block(inner)
+            | Statement::Loop(inner) => scan_mutated(inner, mutated),
+            Statement::Cond(_, t, e) => {
+                scan_mutated(t, mutated);
+                scan_mutated(e, mutated);
+            }
+            Statement::Switch(_, mut arms, default) => {
+                while let Some(arm) = arms.next() {
+                    scan_mutated(arm.body, mutated);
+                }
+                scan_mutated(default, mutated);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[never_panics]
+fn is_unsigned_nat(ty: Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Usize
+            | Ty::Int(
+                mir::IntTy::U8
+                    | mir::IntTy::U16
+                    | mir::IntTy::U32
+                    | mir::IntTy::U64
+                    | mir::IntTy::U128
+            )
+    )
+}
+
+#[never_panics]
+fn is_unsigned_nat_type(ty: types::TypeRef<'_>) -> bool {
+    matches!(
+        ty.head(),
+        types::Head::Scalar(types::Scalar::Int(
+            types::IntTy::U8
+                | types::IntTy::U16
+                | types::IntTy::U32
+                | types::IntTy::U64
+                | types::IntTy::U128
+                | types::IntTy::Usize
+        ))
+    )
+}
+
+#[never_panics]
+fn callee_parameter_types<'a>(item: types::ItemRef<'a>) -> Vec<types::TypeRef<'a>> {
+    match item.kind() {
+        KindRef::Function(f) => f.signature().parameters().collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[never_panics]
+fn parse_decimal_u64(text: &str) -> Option<u64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    for byte in trimmed.as_bytes() {
+        if *byte < b'0' || *byte > b'9' {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add((*byte - b'0') as u64)?;
+    }
+    Some(acc)
+}
+
+#[never_panics]
+fn has_attr(item: syntax::Item<'_>, name: &str) -> bool {
+    let attrs = item.attributes();
+    for i in 0..attrs.len() {
+        if attrs.element(i).name().as_str() == name {
+            return true;
+        }
+    }
+    false
+}
+
+#[never_panics]
+fn is_supplied_method(function: types::FunctionRef<'_>) -> bool {
+    let item = function.item();
+    match function.owner() {
+        OwnerRef::Impl(owner) => matches!(
+            owner.trait_of(),
+            Some(of) if item.items().get().is_supplied(of.id().child(item.name()))
+        ),
+        _ => false,
+    }
+}
+
+#[never_panics]
+fn location_of(headers: &Headers, id: ItemId) -> Location {
+    headers
+        .locations
+        .get(&id)
+        .copied()
+        .unwrap_or(Location::new(0, base::Span::new(0, 0)))
+}
+
+#[never_panics]
+fn all_binders_pis(loc: Location, binders: &Named, codomain: Term) -> Result<Term, Error> {
+    let mut cloned = Named::new();
+    for (name, ty) in binders.entries() {
+        cloned.push(name, clone_binder_type(loc, ty)?);
+    }
+    Ok(cloned.into_pis(codomain))
+}
+
+#[never_panics]
+fn clone_fields(loc: Location, fields: &Fields) -> Result<Fields, Error> {
+    match fields {
+        Fields::Empty => Ok(Fields::Empty),
+        Fields::Field(name, value, rest) => Ok(Fields::Field(
+            name.clone(),
+            Box::new(clone_binder_type(loc, value)?),
+            Box::new(clone_fields(loc, rest)?),
+        )),
+    }
+}
+
+/// Fail-closed clone for binder types (Opus L2).
+#[never_panics]
+fn clone_binder_type(loc: Location, term: &Term) -> Result<Term, Error> {
+    match term {
+        Term::Global(path, name) => Ok(Term::Global(path.clone(), name.clone())),
+        Term::GlobalAt(path, name, levels) => {
+            Ok(Term::GlobalAt(path.clone(), name.clone(), levels.clone()))
+        }
+        Term::Local(idx) => Ok(Term::Local(*idx)),
+        Term::Innermost(idx) => Ok(Term::Innermost(*idx)),
+        Term::Variable(name) => Ok(Term::Variable(name.clone())),
+        Term::Number(n) => Ok(Term::Number(*n)),
+        Term::WideNumber(n) => Ok(Term::WideNumber(*n)),
+        Term::Apply(f, a) => Ok(Term::Apply(
+            Box::new(clone_binder_type(loc, f)?),
+            Box::new(clone_binder_type(loc, a)?),
+        )),
+        Term::Lambda(n, b) => Ok(Term::Lambda(
+            n.clone(),
+            Box::new(clone_binder_type(loc, b)?),
+        )),
+        Term::Pi(n, d, c) => Ok(Term::Pi(
+            n.clone(),
+            Box::new(clone_binder_type(loc, d)?),
+            Box::new(clone_binder_type(loc, c)?),
+        )),
+        Term::Let(n, v, b) => Ok(Term::Let(
+            n.clone(),
+            Box::new(clone_binder_type(loc, v)?),
+            Box::new(clone_binder_type(loc, b)?),
+        )),
+        Term::LetInstance(v, b) => Ok(Term::LetInstance(
+            Box::new(clone_binder_type(loc, v)?),
+            Box::new(clone_binder_type(loc, b)?),
+        )),
+        Term::InstancePi(n, d, c) => Ok(Term::InstancePi(
+            n.clone(),
+            Box::new(clone_binder_type(loc, d)?),
+            Box::new(clone_binder_type(loc, c)?),
+        )),
+        Term::Opened(inner) => Ok(Term::Opened(Box::new(clone_binder_type(loc, inner)?))),
+        Term::OrElse(a, b) => Ok(Term::OrElse(
+            Box::new(clone_binder_type(loc, a)?),
+            Box::new(clone_binder_type(loc, b)?),
+        )),
+        Term::RecordType(fields) => Ok(Term::RecordType(Box::new(clone_fields(loc, fields)?))),
+        Term::Telescope(fields) => Ok(Term::Telescope(Box::new(clone_fields(loc, fields)?))),
+        Term::Record(fields) => Ok(Term::Record(Box::new(clone_fields(loc, fields)?))),
+        Term::Tactic(name, fields) => Ok(Term::Tactic(
+            name.clone(),
+            Box::new(clone_fields(loc, fields)?),
+        )),
+        Term::Cases(path, fields) => Ok(Term::Cases(
+            path.clone(),
+            Box::new(clone_fields(loc, fields)?),
+        )),
+        Term::Project(base, field) => Ok(Term::Project(
+            Box::new(clone_binder_type(loc, base)?),
+            field.clone(),
+        )),
+        Term::Pair(a, b) => Ok(Term::Pair(
+            Box::new(clone_binder_type(loc, a)?),
+            Box::new(clone_binder_type(loc, b)?),
+        )),
+        Term::Universe(n) => Ok(Term::Universe(*n)),
+        Term::UniverseAboveLevel(n) => Ok(Term::UniverseAboveLevel(*n)),
+        Term::UniverseAt(l) => Ok(Term::UniverseAt(l.clone())),
+        Term::LevelNumber(l) => Ok(Term::LevelNumber(l.clone())),
+        Term::UniverseOfBody => Ok(Term::UniverseOfBody),
+        Term::OwnUniverse => Ok(Term::OwnUniverse),
+        Term::UniverseAboveBothLevels => Ok(Term::UniverseAboveBothLevels),
+        Term::Data(fields) => Ok(Term::Data(Box::new(clone_fields(loc, fields)?))),
+        Term::Declared(fields) => Ok(Term::Declared(Box::new(clone_fields(loc, fields)?))),
+        Term::Snippet(_) => Err(Error::NoRule(
+            loc,
+            String::from("unexpected snippet in cost binder type"),
+        )),
+    }
+}

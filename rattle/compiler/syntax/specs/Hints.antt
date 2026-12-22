@@ -50,9 +50,11 @@ at_real_name =
 
 abbrev pub at_mark : Test
 at_mark =
-    at_word (codes "never_panics")
+    at_word (codes "bounded")
+    or at_word (codes "never_panics")
     or at_word (codes "partial")
     or at_word (codes "total")
+    or at_word (codes "unbounded")
     or at_word (codes "unconfined")
 
 abbrev pub at_delimiter : Test

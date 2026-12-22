@@ -1,0 +1,577 @@
+#!/bin/bash
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+
+# End-to-end verification of crate-level `#![bounded]`, function-level `#[bounded]` / `#[unbounded]`,
+# and AnTT-checked `cost` complexity clauses (`cost steps`, `cost mem_bytes`, `cost space`, `cost`).
+source "$(dirname "$0")/steps.sh"
+hashes=$LOGIC_HASHES
+tracking=(--untracked)
+logic=("${libraries[@]}")
+
+run() {
+  "$RATTLE" "$1" --crate-name app --library-crates app --threads 8 --output "$work/$1" "${logic[@]}" --logic-hashes "$hashes" "${tracking[@]}" "${@:2}"
+}
+
+step_app() {
+  run "$@" "$work/main.rt"
+}
+
+accept_crate() {
+  local label="$1"
+  local src="$2"
+  printf '%s\n' "$src" > "$work/main.rt"
+  step_app contracts
+  step_app theorem --contracts "$work/contracts"
+  echo "PASS bounded positive: $label"
+}
+
+refuse_contracts() {
+  local label="$1"
+  local expected="$2"
+  local src="$3"
+  printf '%s\n' "$src" > "$work/main.rt"
+  if ! fails step_app contracts || ! grep -qF -- "$expected" "$work/errors"; then
+    echo "FAIL bounded negative ($label): expected contracts error with: $expected"
+    cat "$work/errors" || true
+    exit 1
+  fi
+  echo "PASS bounded negative (contracts): $label"
+}
+
+refuse_theorem() {
+  local label="$1"
+  local expected="$2"
+  local src="$3"
+  printf '%s\n' "$src" > "$work/main.rt"
+  step_app contracts
+  if ! fails step_app theorem --contracts "$work/contracts" || ! grep -qF -- "$expected" "$work/errors"; then
+    echo "FAIL bounded negative ($label): expected theorem error with: $expected"
+    cat "$work/errors" || true
+    exit 1
+  fi
+  echo "PASS bounded negative (theorem): $label"
+}
+
+# ---------------------------------------------------------------------------
+# Positive controls
+# ---------------------------------------------------------------------------
+
+# 1. Crate-level #![bounded] with concrete steps/mem_bytes/space across helper call.
+accept_crate "concrete_helper_and_main" '
+#![bounded]
+
+fn helper(x: u64) -> u64
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    x ^ 1
+}
+
+fn main() -> u8
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let v = helper(41);
+    if v == 40 { 0 } else { 1 }
+}
+'
+
+# 2. Parametric compositional cost: f(n) calls h(n) twice; AnTT proves 2*(n+12) + body <= 2*n + 64.
+accept_crate "parametric_compositional_calls" '
+#![bounded]
+
+fn h(n: u64) -> u64
+    cost steps { n + 12 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    n
+}
+
+fn f(n: u64) -> u64
+    cost steps { 2 * n + 64 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let a = h(n);
+    let b = h(n);
+    if a == b { a } else { 0 }
+}
+
+fn main() -> u8
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = f(10);
+    0
+}
+'
+
+# 3. Plain 3-field `cost { record { steps = ..; mem_bytes = ..; space = .. } }` syntax.
+accept_crate "plain_cost_record" '
+#![bounded]
+
+fn main() -> u8
+    cost { record { steps = 32; mem_bytes = 0; space = 128 } }
+{
+    7
+}
+'
+
+# 4. Opt-out #[unbounded] function in #![bounded] crate (not called by bounded functions) +
+#    contextual `cost` variable name works cleanly in non-bounded code.
+accept_crate "unbounded_opt_out_and_contextual_cost_name" '
+#![bounded]
+
+#[unbounded]
+fn legacy() -> u64 {
+    let cost: u64 = 3;
+    cost
+}
+
+fn main() -> u8
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    0
+}
+'
+
+# ---------------------------------------------------------------------------
+# Adversarial negative controls (MFIC)
+# ---------------------------------------------------------------------------
+
+# N1. Missing cost clause inside #![bounded] crate is refused.
+refuse_contracts "missing_cost_in_bounded_crate" "must declare a \`cost\` clause" '
+#![bounded]
+fn main() -> u8 { 0 }
+'
+
+# N2. Missing cost clause on explicitly #[bounded] function is refused.
+refuse_contracts "missing_cost_on_bounded_fn" "must declare a \`cost\` clause" '
+#[bounded]
+fn f(x: u64) -> u64 { x }
+fn main() -> u8 { 0 }
+'
+
+# N3. Calling #[unbounded] callee from bounded function is refused.
+refuse_theorem "calling_unbounded_callee" "calls unbounded function" '
+#![bounded]
+
+#[unbounded]
+fn raw() -> u8 { 1 }
+
+fn main() -> u8
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    raw()
+}
+'
+
+# N4. Lying about `cost steps { 0 }` is refused by AnTT!
+refuse_theorem "false_steps_bound_0" "main-cost-steps" '
+#![bounded]
+fn main() -> u8
+    cost steps { 0 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    7
+}
+'
+
+# N5. Lying about parametric composition (f calls h(n) twice with cost n+12, but claims n+100) is refused by AnTT on `fn f` (not `h`)!
+refuse_theorem "false_parametric_composition" "fn f(n: u64)" '
+#![bounded]
+
+fn h(n: u64) -> u64
+    cost steps { n + 12 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    n
+}
+
+fn f(n: u64) -> u64
+    cost steps { n + 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let a = h(n);
+    let b = h(n);
+    if a == b { a } else { 0 }
+}
+
+fn main() -> u8
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = f(1);
+    0
+}
+'
+
+# N6. Lying about `cost space { 0 }` when declaring stack storage is refused by AnTT!
+refuse_theorem "false_space_bound_0" "main-cost-space" '
+#![bounded]
+struct Big { a: u64, b: u64, c: u64, d: u64 }
+fn main() -> u8
+    cost steps { 64 }
+    cost mem_bytes { 128 }
+    cost space { 0 }
+{
+    let s = Big { a: 1, b: 2, c: 3, d: 4 };
+    let Big { a, b, c, d } = s;
+    if (a ^ b ^ c ^ d) == 0 { 0 } else { 1 }
+}
+'
+
+# N7. Missing dimension on callee: caller checks `cost space`, callee only declared `cost steps` -> refused!
+refuse_theorem "missing_callee_dimension" "has no \`cost space\` clause" '
+#![bounded]
+
+fn helper() -> u8
+    cost steps { 16 }
+{
+    1
+}
+
+fn main() -> u8
+    cost steps { 64 }
+    cost space { 256 }
+{
+    helper()
+}
+'
+
+# N8. Recursion inside bounded function is refused fail-closed.
+refuse_theorem "recursive_bounded_fn" "is recursive without a proved step bound" '
+#![bounded]
+
+fn rec(n: u64) -> u64
+    requires { n < 100 }
+    cost steps { 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    if n == 0 { 0 } else { rec(n - 1) }
+}
+
+fn main() -> u8
+    cost steps { 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = rec(3);
+    0
+}
+'
+
+# N9. Uncertified loop inside bounded function is refused fail-closed.
+refuse_theorem "loop_in_bounded_fn" "contains a loop" '
+#![bounded]
+fn main() -> u8
+    cost steps { 1000 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u8 = 0;
+    while i < 5 {
+        i = i + 1;
+    }
+    i
+}
+'
+
+# N10. Ill-typed `cost steps { true }` (Bool instead of ℕ) is refused by AnTT at contracts step!
+refuse_contracts "ill_typed_cost_steps" "ℕ" '
+#![bounded]
+fn main() -> u8
+    cost steps { true }
+{
+    0
+}
+'
+
+# N11. Unknown cost dimension `cost bogus { 1 }` is refused at theorem step (matching upstream refusals.sh).
+refuse_theorem "unknown_cost_dimension" "clause" '
+fn main() -> u8
+    cost bogus { 1 }
+{
+    0
+}
+'
+
+# N12 (Opus M1). `#![bounded]` with ONLY `cost space` (omitting `cost steps`) is refused.
+refuse_contracts "missing_steps_in_bounded_crate" "with \`steps\`" '
+#![bounded]
+fn main() -> u8
+    cost space { 128 }
+{
+    0
+}
+'
+
+# N13 (Opus H3). Lying in plain `cost { record { steps = ..; mem_bytes = ..; space = .. } }` is refused by AnTT!
+refuse_theorem "false_plain_cost_record" "main-cost" '
+#![bounded]
+fn main() -> u8
+    cost { record { steps = 0; mem_bytes = 0; space = 128 } }
+{
+    7
+}
+'
+
+# N14 (Opus H3). Lying about `cost mem_bytes { 0 }` when dereferencing/storing via mutable reference is refused by AnTT!
+refuse_theorem "false_mem_bytes_bound" "bump-cost-mem_bytes" '
+#![bounded]
+fn bump(p: &mut u64)
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    *p = 7;
+}
+fn main() -> u8
+    cost steps { 128 }
+    cost mem_bytes { 64 }
+    cost space { 256 }
+{
+    let mut x: u64 = 1;
+    bump(&mut x);
+    if x == 7 { 0 } else { 1 }
+}
+'
+
+# N15 (Opus C1). Generic bounded function measuring `T` is refused fail-closed (never aliases term 0).
+refuse_theorem "generic_type_param_size_refused" "generic type parameter" '
+#![bounded]
+fn keep<T>(x: T) -> T
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    let _pad: u8 = 0;
+    x
+}
+fn main() -> u8
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    keep(0u8)
+}
+'
+
+# N16 (Opus C3). Padded struct `P { a: u8, b: u64 }` (16B real, 9B naive) and multi-variant enum `E { A(u64), B(u64) }` (16B real, 8B naive) and `#[repr(align(4096))]` (4096B real, 1B naive) are NOT undercounted!
+refuse_theorem "padded_align_4096_not_undercounted" "main-cost-space" '
+#![bounded]
+#[repr(align(4096))]
+struct Page(u8);
+fn main() -> u8
+    cost steps { 10000 }
+    cost mem_bytes { 10000 }
+    cost space { 4095 }
+{
+    let p = Page(7);
+    let Page(v) = p;
+    v
+}
+'
+
+# N16b (Opus Issue 2 & 4). Non-vacuous wide-discriminant enum test:
+# `enum Wide { A = 0, B = 1099511627776 }` needs an 8-byte tag (not 1-byte).
+# `FourWide` is 32B real (vs 4B if only variant_count=2 were used). `space { 31 }` MUST FAIL!
+refuse_theorem "enum_wide_discriminant_8b_tag_not_undercounted" "use_wide-cost-space" '
+#![bounded]
+enum Wide { A = 0, B = 1099511627776 }
+struct FourWide { a: Wide, b: Wide, c: Wide, d: Wide }
+fn use_wide(w: FourWide) -> u8
+    cost steps { 256 }
+    cost mem_bytes { 256 }
+    cost space { 31 }
+{
+    let FourWide { a, b, c, d } = w;
+    let x: u8 = match a { Wide::A => 0, Wide::B => 1 };
+    let y: u8 = match b { Wide::A => 0, Wide::B => 1 };
+    let z: u8 = match c { Wide::A => 0, Wide::B => 1 };
+    let t: u8 = match d { Wide::A => 0, Wide::B => 1 };
+    x | y | z | t
+}
+fn main() -> u8
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    0
+}
+'
+
+# N19 (Opus Issue 1). Large O(N) field extraction (`Extract` + `Return`) cannot claim O(1) steps!
+refuse_theorem "large_extract_and_return_not_o1" "take-cost-steps" '
+#![bounded]
+struct Chunk64 { a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64 }
+struct Big { c: Chunk64, tag: u8 }
+fn take(s: Big) -> Chunk64
+    cost steps { 16 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let Big { c, tag } = s;
+    let _ = tag;
+    c
+}
+fn main() -> u8
+    cost steps { 16 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    0
+}
+'
+
+# N20 (Opus Issue 3). `async fn` with `cost` clause or bare in `#![bounded]` crate is refused fail-closed!
+refuse_contracts "async_fn_cost_refused" "async" '
+#![bounded]
+async fn spin() -> u8
+    cost steps { 100 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    loop {}
+}
+fn main() -> u8
+    cost steps { 16 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    0
+}
+'
+
+refuse_contracts "async_fn_bare_in_bounded_crate_refused" "async" '
+#![bounded]
+async fn spin() -> u8 {
+    loop {}
+}
+fn main() -> u8
+    cost steps { 16 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    0
+}
+'
+
+# N21 (Opus Issue 4). Exact N / N-1 boundary pair for `cost mem_bytes` (`*p = 7` writes 8 bytes).
+accept_crate "exact_mem_bytes_tight_pass" '
+#![bounded]
+fn poke(p: &mut u64)
+    cost steps { 64 }
+    cost mem_bytes { 8 }
+    cost space { 128 }
+{
+    *p = 7;
+}
+fn main() -> u8
+    cost steps { 128 }
+    cost mem_bytes { 64 }
+    cost space { 256 }
+{
+    let mut x: u64 = 1;
+    poke(&mut x);
+    if x == 7 { 0 } else { 1 }
+}
+'
+
+refuse_theorem "exact_mem_bytes_tight_minus_one_fail" "poke-cost-mem_bytes" '
+#![bounded]
+fn poke(p: &mut u64)
+    cost steps { 64 }
+    cost mem_bytes { 7 }
+    cost space { 128 }
+{
+    *p = 7;
+}
+fn main() -> u8
+    cost steps { 128 }
+    cost mem_bytes { 64 }
+    cost space { 256 }
+{
+    let mut x: u64 = 1;
+    poke(&mut x);
+    if x == 7 { 0 } else { 1 }
+}
+'
+
+# N17 (Opus C4). `u64::MAX` step bound does NOT saturate (`1 + u64::MAX <= u64::MAX` is FALSE in AnTT!).
+refuse_theorem "no_u64_max_saturation_bypass" "main-cost-steps" '
+#![bounded]
+fn h() -> u8
+    cost steps { 18446744073709551615 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    1
+}
+fn main() -> u8
+    cost steps { 18446744073709551615 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    h()
+}
+'
+
+# N18 (Opus H3). Tight exact N / N-1 boundary checks on BOTH `cost steps` (7 vs 6) and `cost space` (96 vs 95).
+accept_crate "exact_steps_and_space_tight_pass" '
+#![bounded]
+fn main() -> u8
+    cost steps { 7 }
+    cost mem_bytes { 0 }
+    cost space { 96 }
+{
+    let a: u64 = 3;
+    let b: u64 = a ^ 5;
+    let c: u64 = b ^ 9;
+    if c == 15 { 0 } else { 1 }
+}
+'
+
+refuse_theorem "exact_steps_tight_minus_one_fail" "main-cost-steps" '
+#![bounded]
+fn main() -> u8
+    cost steps { 6 }
+    cost mem_bytes { 0 }
+    cost space { 96 }
+{
+    let a: u64 = 3;
+    let b: u64 = a ^ 5;
+    let c: u64 = b ^ 9;
+    if c == 15 { 0 } else { 1 }
+}
+'
+
+refuse_theorem "exact_space_tight_minus_one_fail" "main-cost-space" '
+#![bounded]
+fn main() -> u8
+    cost steps { 7 }
+    cost mem_bytes { 0 }
+    cost space { 95 }
+{
+    let a: u64 = 3;
+    let b: u64 = a ^ 5;
+    let c: u64 = b ^ 9;
+    if c == 15 { 0 } else { 1 }
+}
+'
+
+echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"

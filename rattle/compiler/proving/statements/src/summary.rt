@@ -24,6 +24,7 @@ pub struct Marks {
     pub derives_are_total: bool,
     pub never_panics: bool,
     pub is_unconfined: bool,
+    pub is_bounded: bool,
 }
 
 impl Marks {
@@ -33,6 +34,7 @@ impl Marks {
         derives_are_total: true,
         never_panics: true,
         is_unconfined: false,
+        is_bounded: false,
     };
 
     /// Those that apply to an item. A method that an impl inherits promises no more than the default does,
@@ -52,6 +54,7 @@ impl Marks {
             never_panics: self.never_panics && is_own,
             is_unconfined: self.is_unconfined
                 || located.names_unconfined && located.is_unwritten_method(),
+            is_bounded: self.is_bounded && is_own,
         }
     }
 }
@@ -72,6 +75,7 @@ impl Marks {
             derives_are_total: false,
             never_panics: false,
             is_unconfined: self.is_unconfined,
+            is_bounded: false,
         }
     }
 }
@@ -357,6 +361,28 @@ impl Summary {
         } else {
             Library::PrivateContracts
         }
+    }
+
+    /// Whether the function declares any explicit `cost` complexity contract (`cost`, `cost steps`,
+    /// `cost mem_bytes`, or `cost space`).
+    pub fn has_cost(&self) -> bool {
+        self.has_cost_part("cost")
+            || self.has_cost_part("cost-steps")
+            || self.has_cost_part("cost-mem_bytes")
+            || self.has_cost_part("cost-space")
+    }
+
+    /// Whether the function declares a step bound (`cost` or `cost steps`), required for `#![bounded]` / `#[bounded]`.
+    pub fn has_step_cost(&self) -> bool {
+        self.has_cost_part("cost") || self.has_cost_part("cost-steps")
+    }
+
+    pub fn has_cost_part(&self, part: &str) -> bool {
+        self.wordings.iter().any(|it| it.part.as_str() == part)
+    }
+
+    pub fn cost_wording(&self, part: &str) -> Option<&Wording> {
+        self.wordings.iter().find(|it| it.part.as_str() == part)
     }
 }
 

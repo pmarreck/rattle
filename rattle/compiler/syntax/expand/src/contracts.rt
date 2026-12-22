@@ -212,7 +212,7 @@ impl Written {
 }
 
 pub(crate) fn is_clause_keyword(word: &str) -> bool {
-    matches!(word, "always" | "canceled" | "ensures" | "for" | "ghost")
+    matches!(word, "always" | "canceled" | "cost" | "ensures" | "for" | "ghost")
         || matches!(word, "panics_only_if" | "requires" | "spec" | "total_if")
 }
 

@@ -91,6 +91,7 @@ pub enum Error {
     RepeatedDialect,
     MisplacedAttribute,
     TotalAndPartial,
+    BoundedAndUnbounded,
     TestSignature,
     PanicWithResult,
     NotTransparent,
@@ -351,6 +352,7 @@ impl Error {
             Error::RepeatedDialect => "this module already has a dialect",
             Error::MisplacedAttribute => "this attribute can't go here",
             Error::TotalAndPartial => "an item can't be both `total` and `partial`",
+            Error::BoundedAndUnbounded => "an item can't be both `bounded` and `unbounded`",
             Error::TestSignature =>
                 "a test is a plain function with no parameters, bounds, `ghost` or `spec`, and no `requires` but `requires io`",
             Error::PanicWithResult => "a test that should panic can't have a result",

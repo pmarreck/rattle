@@ -228,6 +228,7 @@ fn has_other_modifier(item: Item<'_>) -> bool {
 
 fn has_contract<'s>(attributes: Attributes<'s>, function: Function<'s>) -> bool {
     !function.clauses().is_empty()
+        || find(attributes, "bounded").is_some()
         || find(attributes, "total").is_some()
         || find(attributes, "never_panics").is_some()
 }

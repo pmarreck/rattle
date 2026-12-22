@@ -160,7 +160,8 @@ impl Finder {
             _ if after == After::Prefix && is_name => After::Other,
             "fn" => After::Fn,
             "ensures" | "requires" => After::Keyword,
-            "always" | "canceled" | "panics_only_if" | "spec" | "total_if" if is_in_header =>
+            "always" | "canceled" | "cost" | "panics_only_if" | "spec" | "total_if"
+                if is_in_header =>
                 After::Keyword,
             "for" if is_in_header => After::For,
             _ if after == After::For && spelling.starts_with("\"") => After::Opening,

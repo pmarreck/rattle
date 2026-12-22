@@ -559,13 +559,23 @@ impl<'a> Described<'a> {
     {
         let (written, item) = (clauses.written, clauses.written.item);
         let allowed: &[&str] = if written.has_mark("unconfined") {
-            &[LIMIT]
+            &[LIMIT, "cost", "cost steps", "cost mem_bytes", "cost space"]
         } else if clauses.is_unconfined() {
-            &[]
+            &["cost", "cost steps", "cost mem_bytes", "cost space"]
         } else if clauses.has(&["spec"]) {
-            &["spec"]
+            &["spec", "cost", "cost steps", "cost mem_bytes", "cost space"]
         } else {
-            &["ensures", "always io", "ensures io", LIMIT, BESIDE]
+            &[
+                "ensures",
+                "always io",
+                "ensures io",
+                LIMIT,
+                BESIDE,
+                "cost",
+                "cost steps",
+                "cost mem_bytes",
+                "cost space",
+            ]
         };
         clauses.allow_only(allowed)?;
         if clauses.has_io() && !clauses.has(&["always io"]) {

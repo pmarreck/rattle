@@ -41,6 +41,13 @@ A proved executable runs [an `asm fn`](../logic/assembly/README.md)'s machine co
 
 The exact statement about MIR is in [`logic/guarantees`](../logic/guarantees/README.md), or with an `asm fn`'s code in [`logic/routines`](../logic/routines/README.md).
 
+### Complexity contracts (`#![bounded]` and `cost` clauses)
+
+In crates that opt in with `#![bounded]` (or on functions marked `#[bounded]` or declaring `cost` clauses), `compiler/proving/prover/src/bounded.rt` statically extracts abstract MIR cost upper bounds (`steps`, `mem_bytes`, and `space`) directly from each bounded function's lowered MIR body and emits AnTT proof obligations (`Rattle.<crate>.crate.cost_checks`) proving `extracted_cost ≤ declared_cost` over the function's parameter scope.
+
+- **What is checked by AnTT:** every `cost` clause expression is type-checked in AnTT (`ℕ` or the 3-field cost record), every constant-callee substitution is verified equal to the callee's AnTT contract, and every `extracted_cost ≤ declared_cost` inequality is discharged by AnTT (including parametric callee composition).
+- **What remains trusted in the frontend:** the MIR-to-cost extraction pass in `bounded.rt` is trusted compiler code (not yet derived by a single AnTT theorem connecting general `mir::Body` semantics to `Rules.Cost`). `space` measures abstract MIR parameter/local/storage layout bytes (including alignment, padding, and implicit enum tags) and is not a machine-specific stack bound until refined by a target backend's stack-frame proof (such as `X64Codegen` or `Arm64Codegen`). Uncertified loops, recursion, indirect/dynamic dispatch, bulk operations, and unbounded OS/memory intrinsics are refused fail-closed.
+
 ## What the compiler's own proofs say
 
 Each crate of `compiler/` has contracts and a theorem, like any library, except for `pruning_selected`, `listing`, many tests and their harness. No module of those proved crates is left unproved, outside a test. They are checked by the compiler's binary and AnTT. A crate's lemmas are in `lemmas/`, or in `specs/Lemmas` if a spec or a ghost member reaches them, or if a trusted statement is among them or imports them. `IsBuiltFrom` reaches none.

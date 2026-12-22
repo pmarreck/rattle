@@ -165,9 +165,11 @@ fn at_real_name(tokens: &Lexer<'_>) -> bool
 fn at_mark(tokens: &Lexer<'_>) -> bool
     ensures { result ≡ at_mark tokens.now.rest }
 {
-    is_word(tokens, "never_panics")
+    is_word(tokens, "bounded")
+        || is_word(tokens, "never_panics")
         || is_word(tokens, "partial")
         || is_word(tokens, "total")
+        || is_word(tokens, "unbounded")
         || is_word(tokens, "unconfined")
 }
 

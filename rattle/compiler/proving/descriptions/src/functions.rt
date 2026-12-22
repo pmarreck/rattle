@@ -518,9 +518,19 @@ fn trait_method<'a>(
     };
     let bound = if let Some(it) = implemented {
         if clauses.is_of_drop() && clauses.has(&["spec"]) || clauses.method_rule().is_some() {
-            clauses.allow_only(&["spec"])?;
+            clauses.allow_only(&["spec", "cost", "cost steps", "cost mem_bytes", "cost space"])?;
         } else {
-            clauses.allow_only(&["total_if", "panics_only_if", "spec defaults", LIMIT, BESIDE])?;
+            clauses.allow_only(&[
+                "total_if",
+                "panics_only_if",
+                "spec defaults",
+                LIMIT,
+                BESIDE,
+                "cost",
+                "cost steps",
+                "cost mem_bytes",
+                "cost space",
+            ])?;
         }
         if is_generic_method(generics.item) {
             return generics.declared_method(method.declared, it, witness);

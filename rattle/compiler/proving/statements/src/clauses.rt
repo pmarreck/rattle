@@ -14,12 +14,15 @@ use base::Name;
 use syntax::{Attribute, Clause, ItemKind, List, Origin, Parameter, PatternKind};
 
 /// The keywords and names that aren't plain clauses. A function has at most one clause of each.
-const SPECIAL: [(&str, &str); 5] = [
+const SPECIAL: [(&str, &str); 8] = [
     ("spec", "defaults"),
     ("spec", "rows"),
     ("requires", "io"),
     ("always", "io"),
     ("ensures", "io"),
+    ("cost", "steps"),
+    ("cost", "mem_bytes"),
+    ("cost", "space"),
 ];
 
 /// A derived function's syntax is its type's, and a closure's method has none.
@@ -136,13 +139,21 @@ fn is_among<'a>(attributes: List<'a, Attribute<'a>>, name: &str) -> bool {
 /// Refuses a clause that would otherwise be ignored.
 pub(crate) fn check_keywords(item: Option<syntax::Item<'_>>) -> Result<(), Error> {
     let mut special = Vec::new();
+    let (mut has_plain_cost, mut has_named_cost) = (false, false);
     for clause in all_clauses(item) {
         let keyword = clause.keyword().as_str();
-        let key = (keyword, clause.name().map_or("", |name| name.as_str()));
+        let name = clause.name().map_or("", |name| name.as_str());
+        let key = (keyword, name);
 
         if special.contains(&key) {
             return Err(Error::DuplicateClauseName);
         } else if is_special(&clause) || is_limit(&clause) || is_beside(&clause) {
+            if keyword == "cost" {
+                has_named_cost = true;
+            }
+            special.push(key);
+        } else if keyword == "cost" && !clause.has_star() && name.is_empty() {
+            has_plain_cost = true;
             special.push(key);
         } else if keyword == "canceled"
             && item.is_some_and(|it| it.is_async())
@@ -155,6 +166,9 @@ pub(crate) fn check_keywords(item: Option<syntax::Item<'_>>) -> Result<(), Error
         {
             return Err(Error::UnknownClause);
         }
+    }
+    if has_plain_cost && has_named_cost {
+        return Err(Error::ClausesConflict);
     }
     Ok(())
 }
@@ -390,6 +404,20 @@ pub(crate) fn wordings(clauses: &[Clause<'_>]) -> Vec<Wording>
                 all.push(Wording::of_term(keyword, only.text().as_str()));
             }
             fields => add_fields(keyword, fields, &mut all),
+        }
+    }
+    for clause in clauses {
+        if clause.keyword().as_str() == "cost" && !clause.has_star() {
+            match clause.name().map(|name| name.as_str()) {
+                None => all.push(Wording::of_term("cost", clause.text().as_str())),
+                Some(name @ ("steps" | "mem_bytes" | "space")) => {
+                    all.push(Wording::of_term(
+                        &format!("cost-{name}"),
+                        clause.text().as_str(),
+                    ));
+                }
+                _ => {}
+            }
         }
     }
     all

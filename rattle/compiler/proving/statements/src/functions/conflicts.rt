@@ -109,6 +109,9 @@ pub(super) fn check_kinds(
     }
 
     let is_method = !matches!(role, Role::Function);
+    if matches!(role, Role::TraitMethod(..)) && summary.has_cost() {
+        return Err(Error::ClausesConflict);
+    }
     if kinds > 1 || is_method && (kinds > 0 && !summary.has_starred || summary.has_rows) {
         return Err(Error::ClausesConflict);
     }

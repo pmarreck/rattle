@@ -177,6 +177,7 @@ impl Build {
             derives_are_total: crate_attribute(root, "total").is_some(),
             never_panics: crate_attribute(root, "never_panics").is_some(),
             is_unconfined: resolved.definitions.is_unconfined(),
+            is_bounded: crate_attribute(root, "bounded").is_some(),
         };
         let (mut stated, spare) = validating::state(
             &resolved.definitions,

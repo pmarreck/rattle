@@ -220,7 +220,7 @@ at_plain_word word input found =
 contextual_words :
     list_all
       (λ word. is_word_text (codes word))
-      [ "always", "canceled", "panics_only_if", "spec", "total_if", "prove" ]
+      [ "always", "canceled", "cost", "panics_only_if", "spec", "total_if", "prove" ]
     ≡ true
 unfolding is_word_text
 contextual_words = refl
@@ -231,8 +231,9 @@ whole_token input spelled =
     grind_qf only (facts.1, facts.2, in_front (token_len input) input facts.0,
       cut_token (front input) (token_len input), contextual_words,
       at_plain_word (codes "always") input, at_plain_word (codes "canceled") input,
-      at_plain_word (codes "panics_only_if") input, at_plain_word (codes "spec") input,
-      at_plain_word (codes "total_if") input, at_plain_word (codes "prove") input)
+      at_plain_word (codes "cost") input, at_plain_word (codes "panics_only_if") input,
+      at_plain_word (codes "spec") input, at_plain_word (codes "total_if") input,
+      at_plain_word (codes "prove") input)
 
 abbrev pub IsNameToken : Input → Type 0
 IsNameToken input =

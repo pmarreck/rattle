@@ -90,6 +90,7 @@ at_clause =
     or next "for" and second_is Quoted
     or (at_word (codes "always")
         or at_word (codes "canceled")
+        or at_word (codes "cost")
         or at_word (codes "panics_only_if")
         or at_word (codes "spec")
         or at_word (codes "total_if"))

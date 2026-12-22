@@ -313,6 +313,24 @@ fn attributes() {
             .1
             .is_empty()
     );
+    assert_refused("#[bounded] const A: u8 = 1;", Error::MisplacedAttribute);
+    assert_refused("#[bounded] use core::mem;", Error::MisplacedAttribute);
+    assert_refused("#[bounded] struct S;", Error::MisplacedAttribute);
+    assert_refused("#[bounded] #[derive(Clone)] struct S;", Error::MisplacedAttribute);
+    assert_refused("#[bounded(false)] fn f() {}", Error::MalformedAttribute);
+    assert_refused("#[bounded] mod m {}", Error::MisplacedAttribute);
+    assert_refused("#![unbounded]", Error::MisplacedAttribute);
+    assert_refused("#[bounded] #[unbounded] fn f() {}", Error::BoundedAndUnbounded);
+    assert!(
+        resolve("app", "#![bounded] #[unbounded] fn f() {}", &[core()])
+            .1
+            .is_empty()
+    );
+    assert!(
+        resolve("app", "#[bounded] fn f() {}", &[core()])
+            .1
+            .is_empty()
+    );
 }
 
 #[test]

@@ -23,7 +23,7 @@ pub(super) fn has_contract(arguments: &Tokens, is_rs: bool) -> bool {
         match arguments.spelling(index) {
             "ensures" | "ghost" | "requires" if arguments.is(index, TokenKind::Identifier) => {}
             "ensures" | "ghost" | "panics_only_if" | "requires" | "total_if" => return true,
-            "always" | "canceled" | "spec"
+            "always" | "canceled" | "cost" | "spec"
                 if is_in_header
                     && !takes_name(arguments.spelling(index.saturating_sub(1)))
                     && starts_clause(arguments, docs::next_token(arguments, index)) => {
@@ -69,7 +69,7 @@ fn takes_name(word: &str) -> bool {
 }
 
 fn is_mark(attribute: &str) -> bool {
-    matches!(attribute, "never_panics" | "total")
+    matches!(attribute, "bounded" | "never_panics" | "total" | "unbounded")
 }
 
 /// Whether the macro may pass on a `#[partial]` that starts its arguments. They can't have a function,

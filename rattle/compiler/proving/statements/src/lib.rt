@@ -88,6 +88,7 @@ pub use declared::Declared;
 pub use drafts::{constants_named, names_an_isize, without_identity};
 pub use entry::{is_main, lock_limit};
 pub use error::{Error, Feature, Flaw, if_stated};
+pub use functions::cost_binders;
 pub use functions::allowances::{
     Allowance, allowance_of, allowance_text, allows_as_much, does_nothing, find_misleading,
     is_allowed_more, listed_text, may_call, only_call, quote_allowance, read_allowances,

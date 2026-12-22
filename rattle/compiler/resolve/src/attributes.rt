@@ -89,19 +89,23 @@ fn check_mark(attribute: Attribute<'_>, fits: bool) -> Outcome<()> {
 }
 
 pub(crate) fn check_marks_agree(attributes: Attributes<'_>) -> Outcome<()> {
-    match find(attributes, "partial") {
-        Some(mark) if find(attributes, "total").is_some() => Err((
-            mark.name().span(),
-            Error::TotalAndPartial,
-        )),
-        _ => Ok(()),
+    if let Some(mark) = find(attributes, "partial")
+        && find(attributes, "total").is_some()
+    {
+        return Err((mark.name().span(), Error::TotalAndPartial));
     }
+    if let Some(mark) = find(attributes, "unbounded")
+        && find(attributes, "bounded").is_some()
+    {
+        return Err((mark.name().span(), Error::BoundedAndUnbounded));
+    }
+    Ok(())
 }
 
 pub(crate) fn check_on_crate(attribute: Attribute<'_>, is_rs: bool) -> Outcome<()> {
     match attribute.name().as_str() {
         "total" if is_for_derives(attribute) => Ok(()),
-        "never_panics" | "total" => check_mark(attribute, true),
+        "bounded" | "never_panics" | "total" => check_mark(attribute, true),
         "no_std" if is_rs && is_bare(attribute) => Ok(()),
         _ => refuse_inner(attribute),
     }
@@ -138,6 +142,9 @@ pub(crate) fn check_on_item(attribute: Attribute<'_>, kind: Kind, derives: bool)
         "derived" | "long_tuples" => return check_mark(attribute, kind == Kind::Impl),
         "default" | "link_name" | "rust_name" | "rust_path" => false,
         "track_caller" => return check_mark(attribute, kind == Kind::Function),
+        "bounded" | "unbounded" => {
+            return check_mark(attribute, kind == Kind::Function);
+        }
         "never_panics" | "partial" | "total" | "unconfined" => {
             return check_mark(attribute, kind == Kind::Function || derives);
         }

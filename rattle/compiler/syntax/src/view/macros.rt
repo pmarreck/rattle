@@ -237,7 +237,10 @@ impl Attribute<'_> {
 /// Only proofs read the attributes with these names.
 #[inline(always)]
 pub fn is_contract_attribute(name: &str) -> bool {
-    matches!(name, "never_panics" | "partial" | "total" | "unconfined")
+    matches!(
+        name,
+        "bounded" | "never_panics" | "partial" | "total" | "unbounded" | "unconfined"
+    )
 }
 
 impl Ident<'_> {

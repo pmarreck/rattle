@@ -507,6 +507,7 @@ impl<'a> Terms<'a> {
                         is_total: false,
                         derives_are_total: false,
                         never_panics: false,
+                        is_bounded: false,
                     },
                 ),
             );

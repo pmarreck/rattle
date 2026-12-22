@@ -18,6 +18,7 @@
 #![never_panics]
 #![total(derives)]
 
+mod bounded;
 mod closures;
 mod code;
 mod constants;
