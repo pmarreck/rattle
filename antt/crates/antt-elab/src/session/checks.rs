@@ -1573,6 +1573,122 @@ pub(super) fn have_stayed(table: &Table, below: &Lower) -> Result<(), SessionRef
     }
 }
 
+/// Canonical core-term digests of non-part modules and axioms present in `globals` (`C116` / `E280`).
+#[expect(
+    clippy::disallowed_methods,
+    clippy::disallowed_fields,
+    reason = "post-check link record hashing reads finished session items after caching is complete"
+)]
+fn elaborated_digests(
+    graph: &DepGraph,
+    modules: &[ModuleReport],
+    globals: &antt_terms::Globals,
+    stack: antt_terms::StackBudget,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+) {
+    use antt_terms::globals::{DefBody, ItemRef};
+    use antt_text::hash::Sha256;
+    use antt_text::session::print_items_with_lets;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut all_modules: Vec<(&str, bool)> = graph
+        .mods
+        .iter()
+        .map(|m| (m.text.name.as_str(), m.is_part()))
+        .collect();
+    // Match longest module name first so `a.b.x` matches `a.b` (even if a part) rather than `a`.
+    all_modules.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
+
+    let full_modules: BTreeSet<&str> = modules
+        .iter()
+        .filter(|m| {
+            m.verdict().builds()
+                && !super::is_builtin_module(&m.name)
+                && graph
+                    .index
+                    .get(&m.name)
+                    .is_some_and(|&k| !graph.mods[k].is_part())
+        })
+        .map(|m| m.name.as_str())
+        .collect();
+
+    let owner_of = |item_name: &str| -> Option<&str> {
+        let stated = antt_text::names::stated(item_name);
+        let (owner, is_part) = all_modules.iter().copied().find(|(m, _)| {
+            stated
+                .strip_prefix(m)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })?;
+        (!is_part && full_modules.contains(owner)).then_some(owner)
+    };
+
+    let mut by_module: BTreeMap<&str, Vec<ItemRef>> =
+        full_modules.iter().map(|&m| (m, Vec::new())).collect();
+    let mut partial_modules: BTreeSet<&str> = BTreeSet::new();
+    let mut axioms: BTreeMap<String, String> = BTreeMap::new();
+
+    for item in globals.item_refs() {
+        let name: &str = match item {
+            ItemRef::Def(d) if globals.is_prelude(d) => continue,
+            ItemRef::Def(d) => {
+                let Some(def) = globals.def(d) else { continue };
+                if def.body.is_assumed()
+                    && !super::is_builtin_module(antt_text::show::first_name(&def.name))
+                    && !def.name.starts_with("Prim.")
+                {
+                    let stated = antt_text::names::stated(&def.name).to_string();
+                    let digest_input = match print_items_with_lets(
+                        globals,
+                        &[item],
+                        stack,
+                        crate::long::shortened,
+                    ) {
+                        Ok(text) => text,
+                        Err(_) => format!("__unprintable_axiom__:{stated}"),
+                    };
+                    axioms.insert(stated, Sha256::digest(digest_input.as_bytes()).to_hex());
+                }
+                if matches!(def.body, DefBody::Withheld) {
+                    if let Some(m) = owner_of(&def.name) {
+                        partial_modules.insert(m);
+                    }
+                    continue;
+                }
+                &def.name
+            }
+            ItemRef::Data(x) => match globals.data(x) {
+                Some(data) => &data.sorts[0].name,
+                None => continue,
+            },
+            ItemRef::Record(r) => match globals.record(r) {
+                Some(rec) => &rec.name,
+                None => continue,
+            },
+        };
+        if let Some(m) = owner_of(name)
+            && let Some(list) = by_module.get_mut(m)
+        {
+            list.push(item);
+        }
+    }
+
+    let mut elaborated: BTreeMap<String, String> = BTreeMap::new();
+    for (m, items) in by_module {
+        if partial_modules.contains(m) {
+            continue;
+        }
+        let digest_input = match print_items_with_lets(globals, &items, stack, crate::long::shortened)
+        {
+            Ok(text) => text,
+            Err(_) => format!("__unprintable_module__:{m}:{}", items.len()),
+        };
+        elaborated.insert(m.to_string(), Sha256::digest(digest_input.as_bytes()).to_hex());
+    }
+    (elaborated, axioms)
+}
+
 /// What is printed, or read by an editor, after the check of the named text. `signatures`: of the built-in modules, and of those that were made from their texts.
 pub(super) fn tell_of_the_named(
     (module, told): (&str, &OfTheNamed),
@@ -1944,20 +2060,35 @@ fn check_modules_once(
             (&mut handed_back, &idle),
         )
     });
-    if let (Some(Ok(written)), Some(met)) = (&carried, table.interfaces())
-        && let Some(checked) = met.checked.get()
-    {
-        let shown = graph.shown_above.iter().flat_map(|it| it.keys());
-        let shown = shown.map(|&k| &graph.mods[k].text.name);
-        let lines = graph.tree.lines_to((checked, written), shown, resolve);
-        _ = met.lines.set(lines);
-        if met.lists_texts {
-            _ = met.texts.set(graph.texts_read(&idle, resolve));
+    if let Some(met) = table.interfaces() {
+        let (elab_digests, axiom_digests) =
+            elaborated_digests(&graph, &modules, &globals, opts.limits.stack);
+        if let Some(Ok(written)) = &carried
+            && let Some(checked) = met.checked.get()
+        {
+            let shown = graph.shown_above.iter().flat_map(|it| it.keys());
+            let shown = shown.map(|&k| &graph.mods[k].text.name);
+            let lines = graph.tree.lines_to((checked, written), shown, resolve);
+            _ = met.lines.set(lines);
+            if met.lists_texts {
+                _ = met.texts.set(graph.texts_read(&idle, resolve));
+                _ = met.elaborated.set(elab_digests.clone());
+            } else if !axiom_digests.is_empty() {
+                _ = met.elaborated.set(elab_digests.clone());
+            }
+            _ = met.axioms.set(axiom_digests.clone());
+        }
+        if let Err(why) = met.verify_elaborated(&elab_digests, &axiom_digests) {
+            (opts.cache.iter()).for_each(|cache| _ = below::remove_the_parts(&cache.dir));
+            table.rests().release_step_lock();
+            return Err(SessionRefused::NotApart(why));
         }
     }
     have_stayed(&table, &graph.below).inspect_err(|_| {
         (opts.cache.iter()).for_each(|cache| _ = below::remove_the_parts(&cache.dir));
+        table.rests().release_step_lock();
     })?;
+    table.rests().release_step_lock();
     // (Nothing reads these now, and the `imports` below need the room. Threads are worth starting only for a large graph.)
     let done = std::mem::take(&mut graph.done);
     side_by_side(if done.len() < 4096 { 0 } else { helpers() }, done, drop);
@@ -2373,6 +2504,13 @@ fn check_faulted(
         &opts,
     );
     all_was_read(&checked.table, &graph.below)?;
+    if let Some(met) = checked.table.interfaces() {
+        let (elab_digests, axiom_digests) =
+            elaborated_digests(&graph, &checked.modules, &checked.globals, opts.limits.stack);
+        if let Err(why) = met.verify_elaborated(&elab_digests, &axiom_digests) {
+            return Err(SessionRefused::NotApart(why));
+        }
+    }
     signatures_led_into(
         (&checked.resolutions, &checked.info, &checked.table),
         &mut checked.signatures,
