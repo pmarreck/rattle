@@ -1,0 +1,15 @@
+# Mechatron Prime CI target manifest for pmarreck/rattle.
+# Selected to stay well within the 30-minute execution budget while checking
+# the standalone AnTT proof checker, lock integrity, parser/TCB hardening,
+# and cross-architecture determinism + SIMD proofs.
+# Full unseeded Stage 1->5 compiler qualification (`./test`) runs offline.
+packages.x86_64-linux.antt
+checks.x86_64-linux.locks
+checks.x86_64-linux.hardening
+checks.x86_64-linux.rules
+checks.x86_64-linux.arm64-codegen
+checks.x86_64-linux.x64-codegen
+checks.x86_64-linux.domain
+checks.x86_64-linux.effects
+checks.x86_64-linux.schedules
+checks.x86_64-linux.codec

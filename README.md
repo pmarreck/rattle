@@ -1,10 +1,21 @@
 # Rattle
 
+[![Mechatron Prime CI](https://img.shields.io/endpoint?url=https%3A%2F%2Fthelio-nixos.tail66c90.ts.net%2Fbadges%2Frattle.json&style=for-the-badge)](https://thelio-nixos.tail66c90.ts.net/mechatron-prime/)
+
 ## Goals of this fork
 
-We aim for **100% formally proved determinism** and **ARM64 compatibility
-on both Linux and macOS**, including Apple Silicon.
+We aim for **100% formally proved determinism**, **compile-time CPU and memory complexity bounds**, and **verified ARM64 + x86-64 codegen (including SIMD)** on both Linux and macOS (Apple Silicon).
 Read [why we are building this fork](INTENT.md) and how to challenge its claims.
+
+### Why this fork takes a different path from breadth-first community forks
+
+Some community forks optimize for commit volume and horizontal feature checklists — shipping unproved ARM64 backends, unproved full-stack UI/cloud frameworks, and imperative `python3` + Docker test harnesses while skipping compiler proofs in CI. That creates a fundamental **impedance mismatch** for a formally verified, deterministic compiler:
+
+- **Proof depth over commit-count breadth**: Every guarantee in this fork must be mechanically proved down to target bytes and backed by tight positive + negative MFIC controls (including exact `N` vs `N-1` failure boundaries). Unproved paths stay closed rather than shipping `--unproved` bypasses.
+- **Pure Nix flakes over Python + Docker**: You cannot credibly claim bit-exact deterministic compilation when your own build and test harness depends on ambient host Python, mutable `rustup` installs, and opaque Docker layers. Our entire toolchain, 5-stage fixed-point bootstrap, AnTT proof checker, and cross-architecture verification matrix live in one pure, content-addressed [flake.nix](flake.nix) across `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` — zero Python, zero Docker.
+- **Native `#![bounded]` and `cost { steps, mem_bytes, space }` complexity proofs**: Implemented directly in the Rattle compiler frontend (syntax with verified AnTT parser proofs, resolve, statements, and MIR cost extraction checked by AnTT with synthesized counterexamples), addressing upstream's stated weakness on resource bounds without runtime fuel/gas metering.
+- **Formally proved cross-architecture SIMD & determinism**: Parametric AnTT proofs (`Rules.Simd`, `Arm64Codegen.Simd`, `X64Codegen.Simd`, `CrossArchSimd`) paired with verified x86-64 AVX2 (`CPUID`/`XGETBV` dispatch + scalar fallback) and ARM64 NEON + Apple M4 Max SME2 (`SVL=64`) emitters, validated on real silicon (`x86_64` Zen 2/Zen 4 and Apple M4 Max) including hardware retired-instruction counters.
+- **Hardened proof & parser TCB**: Hardened AnTT link digests, step locking, axiom pinning, and macOS build-id/mmap fixes; all three Modulovalue parser bugs fixed with regression suites; `#1140` literal-pattern refusal and spec-vacuity gate; adversarial soundness audits at every milestone.
 
 ### Why go all the way to the hardware?
 
@@ -191,6 +202,6 @@ See [Rattle's related work](rattle/RELATED_WORK.md), [AnTT's sources](antt/docs/
 
 ## License
 
-Copyright 2026 Anthropic PBC
+Upstream Anthropic code is Copyright 2026 Anthropic PBC under the [Apache License 2.0](LICENSE), except where a folder's `NOTICE` or license file says otherwise. [`NOTICE`](NOTICE) lists the notices for the work of others.
 
-The code is under the [Apache License 2.0](LICENSE), except where a folder's `NOTICE` or license file says otherwise. [`NOTICE`](NOTICE) lists the notices for the work of others.
+All fork additions, proofs, `#![bounded]` / `cost` frontend extensions, verified ARM64/x86-64/SIMD backends, Nix packaging, and hardening changes in this repository are Copyright 2026 Peter Marreck / Mecha LLC and licensed under **`AGPL-3.0-only`** (with commercial dual-licensing available) — see [FORK_LICENSE.md](FORK_LICENSE.md).
