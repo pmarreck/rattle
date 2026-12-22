@@ -1,2 +1,14 @@
 pub mod Ir
+pub mod Inst
+pub mod Machine
 pub mod Lower
+pub mod Values
+pub mod Straight
+pub mod Alu
+pub mod Source
+pub mod Frame
+pub mod Simulate
+pub mod Calls
+pub mod Guards
+pub mod Sound
+pub mod Examples

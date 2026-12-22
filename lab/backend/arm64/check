@@ -3,6 +3,8 @@
 # Compiles real Rattle .rt programs from MIR to x86-64 (executed here) and
 # to AArch64 Mach-O & Linux ELF objects (verified x18-free, zero per-call
 # stack guards, 16-byte-aligned static stack bounds), plus refusal controls.
+# Last it breaks the emitter itself, rebuilds it, and expects each break to be
+# caught. `run-native` executes the same programs on an AArch64 Mac.
 set -euo pipefail
 set +f
 work=$(mktemp -d)
@@ -11,6 +13,9 @@ trap 'rm -rf -- "$work"' EXIT
 emit_bin=${ARM64_EMIT:?ARM64_EMIT must point to arm64-emit}
 filter_bin=${MIR_FILTER:?MIR_FILTER must point to filter}
 core_dir=${MIR_CORE:?MIR_CORE must point to rattle/library/core}
+: "${MIR_BASE:?MIR_BASE must point to the compiler libraries, to rebuild broken emitters}"
+command -v rattle >/dev/null || { echo 'rattle must be on PATH, to rebuild broken emitters' >&2; exit 1; }
+here=lab/backend/arm64
 
 to_mir() {
   local src=$1 dst=$2
@@ -20,8 +25,26 @@ to_mir() {
     "$filter_bin" mir --library-crates core core=src/lib.rt app=main.rt,core >"$dst"
 }
 
+# Assemble one program for one target. Leaves the assembler's messages in mc.err.
+assemble() {
+  local target=$1 triple=arm64-apple-macos14.0
+  [[ $target == darwin ]] || triple=aarch64-linux-musl
+  llvm-mc -triple="$triple" -filetype=obj "$2" -o "$3" 2>"$work/mc.err"
+}
+
+mentions_x18() { llvm-objdump -d "$@" | grep -E '\b[xw]18\b'; }
+
+# A program that needs more stack than it may use is refused with no output.
+over_budget() {
+  local bin=$1 name=$2 needs=$3 rc=0
+  shift 3
+  "$bin" darwin "$@" <"$work/$name.mir" >"$work/over.s" 2>"$work/over.err" || rc=$?
+  [[ $rc == 1 && ! -s $work/over.s ]] &&
+    grep -Eqx "stack budget exceeded: needs $needs bytes, allowed [0-9]+" "$work/over.err"
+}
+
 check_prog() {
-  local src=$1 want=$2 min_fns=$3 name
+  local src=$1 want=$2 min_fns=$3 name target
   name=$(basename "$src" .rt)
   to_mir "$src" "$work/$name.mir"
 
@@ -42,36 +65,79 @@ check_prog() {
   (( body_stack > 0 && body_stack % 16 == 0 ))
   (( entry_stack == body_stack + 16 && entry_stack % 16 == 0 ))
 
-  # 3. Emit AArch64 Darwin Mach-O and Linux ELF assembly
-  "$emit_bin" darwin <"$work/$name.mir" >"$work/$name.darwin.s"
-  "$emit_bin" linux <"$work/$name.mir" >"$work/$name.linux.s"
-  # Zero per-call runtime stack guards inside emitted functions
-  if grep -Ev '^//' "$work/$name.darwin.s" "$work/$name.linux.s" | grep -Eq '_overflow|cmp[[:space:]]+sp|cmp[[:space:]]+x[0-9]+,[[:space:]]*sp'; then
-    echo "Unexpected runtime stack guard in $name" >&2
-    exit 1
-  fi
+  # 3. The budget is exact: the bound itself passes and one byte less does not
+  "$emit_bin" cert --max-stack "$entry_stack" <"$work/$name.mir" | cmp - "$work/$name.cert"
+  over_budget "$emit_bin" "$name" "$entry_stack" --max-stack "$((entry_stack - 1))" ||
+    { echo "Expected a refusal of $name one byte under its bound" >&2; exit 1; }
 
-  # 4. Assemble BOTH Mach-O and ELF objects and verify zero x18 in disassembly
-  llvm-mc -triple=arm64-apple-macos14.0 -filetype=obj "$work/$name.darwin.s" -o "$work/$name.darwin.o"
-  llvm-mc -triple=aarch64-linux-musl -filetype=obj "$work/$name.linux.s" -o "$work/$name.linux.o"
-  if llvm-objdump -d "$work/$name.darwin.o" "$work/$name.linux.o" | grep -E '\b[xw]18\b'; then
-    echo "Forbidden x18 in assembled object for $name" >&2
-    exit 1
-  fi
+  for target in darwin linux; do
+    "$emit_bin" "$target" <"$work/$name.mir" >"$work/$name.$target.s"
+    # 4. Zero per-call runtime stack guards, and no short-range conditional
+    # branch but the `cbnz` that skips one instruction
+    if grep -Ev '^//' "$work/$name.$target.s" |
+      grep -E '_overflow|cmp[[:space:]]+sp|cmp[[:space:]]+x[0-9]+,[[:space:]]*sp|cbz|tbn?z|b\.[a-z]'; then
+      echo "Unexpected stack guard or short branch in $name" >&2
+      exit 1
+    fi
+    # 5. Assemble and verify zero x18 in disassembly
+    assemble "$target" "$work/$name.$target.s" "$work/$name.$target.o" || { cat "$work/mc.err" >&2; exit 1; }
+    if mentions_x18 "$work/$name.$target.o"; then
+      echo "Forbidden x18 in assembled $target object for $name" >&2
+      exit 1
+    fi
+  done
   echo "Compiled $name: x86_64=$got fns=$fns arm64_entry_max_stack=$entry_stack (Mach-O + ELF assembled, x18-free, zero per-call guards)"
 }
 
-check_prog lab/determinism/mir/answer.rt 42 1
-check_prog lab/determinism/mir/shared.rt 42 3
-check_prog lab/determinism/mir/branch.rt 13 2
-check_prog lab/backend/arm64/fixtures/dag_bits.rt 142 4
+while read -r src want min_fns; do
+  check_prog "$src" "$want" "$min_fns"
+done <"$here/fixtures/expected"
+
+# The frames on each side of the largest immediate are the ones intended
+frame_is() {
+  grep -Eq "^fn .* locals=$2 frame=$3 .* name=app::$1\$" "$work/frame512.cert" ||
+    { echo "Expected $1 to have $2 locals and a frame of $3" >&2; cat "$work/frame512.cert" >&2; exit 1; }
+}
+frame_is last 60 496
+frame_is edge 61 512
+frame_is past 63 528
+grep -Fqx '    ldp x29, x30, [sp], #496' "$work/frame512.darwin.s"
+if grep -E '#-?(512|528)\]?!?$' "$work/frame512.darwin.s" | grep -F 'x29, x30'; then exit 1; fi
+over_budget "$emit_bin" frame512 656 --max-stack 64
+echo 'Frames of 496, 512 and 528 bytes take the intended forms; --max-stack 64 is refused'
+
+# Slots past the reach of an immediate go through x11
+bash "$here/fixtures/many-locals" 4101 >"$work/far.rt"
+check_prog "$work/far.rt" 42 1
+grep -Fqx '    add x11, x29, x11' "$work/far.linux.s"
+
+# The default budget is 65536 bytes
+bash "$here/fixtures/many-locals" 8201 >"$work/deep.rt"
+to_mir "$work/deep.rt" "$work/deep.mir"
+over_budget "$emit_bin" deep 65712 || { echo 'Expected the default budget to refuse' >&2; exit 1; }
+"$emit_bin" cert --max-stack 65712 <"$work/deep.mir" | grep -Fqx 'arm64_entry_max_stack=65712'
+echo 'Default stack budget refused a program that needs 65712 bytes'
+
+for bad in '' 'wasm' 'darwin --max-stack' 'darwin --max-stack 1x' 'darwin --max-stack -1' 'darwin --stack 5' 'cert --max-stack 5 6'; do
+  rc=0
+  # Split into arguments on purpose.
+  # shellcheck disable=SC2086
+  "$emit_bin" $bad </dev/null >"$work/bad.s" 2>"$work/bad.err" || rc=$?
+  [[ $rc == 2 && ! -s $work/bad.s ]] && grep -Fq 'usage: arm64-emit <darwin|linux|cert> [--max-stack <bytes>]' "$work/bad.err" ||
+    { echo "Expected a usage error for: $bad" >&2; exit 1; }
+done
+
+refused() {
+  local bin=$1 mir=$2 reason=$3 rc=0
+  "$bin" darwin <"$mir" >"$work/bad.s" 2>"$work/bad.err" || rc=$?
+  [[ $rc == 1 && ! -s $work/bad.s ]] && grep -Fqx "restriction rejected $reason" "$work/bad.err"
+}
 
 deny() {
-  local src=$1 reason=$2 rc=0
+  local src=$1 reason=$2
   to_mir "$src" "$work/bad.mir"
-  "$emit_bin" darwin <"$work/bad.mir" >"$work/bad.s" 2>"$work/bad.err" || rc=$?
-  if [[ $rc != 1 || -s $work/bad.s ]] || ! grep -Fx "restriction rejected $reason" "$work/bad.err"; then
-    echo "Expected refusal of $src for $reason (got rc=$rc)" >&2
+  if ! refused "$emit_bin" "$work/bad.mir" "$reason"; then
+    echo "Expected refusal of $src for $reason" >&2
     cat "$work/bad.err" >&2
     exit 1
   fi
@@ -84,3 +150,60 @@ deny lab/determinism/mir/nested.rt 'app::spin: loop'
 deny lab/determinism/mir/indirect.rt 'app::main: function pointer'
 deny lab/determinism/mir/generic.rt 'app::main: generic call'
 deny lab/determinism/mir/missing.rt 'unresolved call'
+deny "$here/fixtures/wide128.rt" 'app::main: non-scalar argument'
+deny "$here/fixtures/params9.rt" 'app::main: more than 8 call arguments'
+
+# Broken emitters. Each has one edit, and builds in a tree of its own.
+mutant() {
+  local name=$1 file=$2 change=$3 tree=$work/$1 part
+  mkdir -p "$tree/$here" "$tree/rattle/compiler/cli/verified/src"
+  cp "$PWD/rattle/compiler/cli/verified/src/streams.rt" "$tree/rattle/compiler/cli/verified/src/"
+  for part in main dag inst emit; do cat "$here/$part.rt" >"$tree/$here/$part.rt"; done
+  sed "$change" "$here/$file" >"$tree/$here/$file"
+  if cmp -s "$here/$file" "$tree/$here/$file"; then echo "Missing mutation $name" >&2; exit 1; fi
+  (cd "$tree" && bash "$OLDPWD/$here/build" "$tree/out") || { echo "Mutation $name does not build" >&2; exit 1; }
+  broken=$tree/out/arm64-emit
+}
+
+# `ldp #512` and `ldr #32768` have no encoding, so the assembler refuses them
+unencodable() {
+  local program=$1 text=$2 target
+  for target in darwin linux; do
+    "$broken" "$target" <"$work/$program.mir" >"$work/broken.s"
+    grep -Fq -- "$text" "$work/broken.s"
+    if assemble "$target" "$work/broken.s" "$work/broken.o"; then echo "Expected llvm-mc to refuse $text" >&2; exit 1; fi
+    grep -Fq 'error: index must be' "$work/mc.err" || { cat "$work/mc.err" >&2; exit 1; }
+  done
+}
+mutant pair-limit inst.rt '/^pub const PAIR_LIMIT/s/496/512/'
+unencodable frame512 'ldp x29, x30, [sp], #512'
+echo 'Caught an emitter with frames of 512 bytes in ldp: llvm-mc refuses it'
+
+mutant slot-limit inst.rt '/^pub const SLOT_LIMIT/s/32760/32768/'
+unencodable far '[x29, #32768]'
+echo 'Caught an emitter with an offset of 32768 in ldr: llvm-mc refuses it'
+
+# Even without the assembler, the printer passes nothing that it cannot encode
+mutant frame-test inst.rt 's/if size <= PAIR_LIMIT/if size <= 512/'
+rc=0
+"$broken" darwin <"$work/frame512.mir" >"$work/broken.s" 2>"$work/broken.err" || rc=$?
+[[ $rc == 1 && ! -s $work/broken.s ]] && grep -Fq 'internal error: no encoding for stp x29, x30, [sp, #-512]!' "$work/broken.err" ||
+  { cat "$work/broken.err" >&2; exit 1; }
+echo 'Caught an emitter that ignores the limit: its printer refuses'
+
+mutant reserved inst.rt 's/Reg::X11 => 11,/Reg::X11 => 18,/'
+"$broken" darwin <"$work/frame512.mir" >"$work/broken.s"
+assemble darwin "$work/broken.s" "$work/broken.o"
+mentions_x18 "$work/broken.o" >/dev/null || { echo 'Expected x18 to be found' >&2; exit 1; }
+echo 'Caught an emitter that uses x18'
+
+mutant budget emit.rt 's/if entry_stack > max_stack/if false/'
+if over_budget "$broken" frame512 656 --max-stack 64; then echo 'Expected no refusal' >&2; exit 1; fi
+echo 'Caught an emitter that ignores its budget'
+
+# Valid programs exit only from blocks that they are in. An emitter that loses
+# count of the blocks shows that the depth is checked.
+mutant depth dag.rt 's/inspect_body(inner, types, depth + 1, stack)/inspect_body(inner, types, depth, stack)/'
+refused "$broken" "$work/blocks.mir" 'app::main: exit depth out of range' ||
+  { cat "$work/bad.err" >&2; exit 1; }
+echo 'Caught an exit past the enclosing blocks'

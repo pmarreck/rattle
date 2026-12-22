@@ -1,126 +1,242 @@
-from Arm64Codegen.Ir use frame_size
+from Arm64Codegen.Inst use
+    A64Code, A64Cond, A64Fn, A64Inst, Half, a64_block, a64_call, a64_exit, a64_if_nz,
+    a64_nop, a64_ret, a64_seq, a64_udf, add_fp, add_sp_reg, and_imm, and_reg, cc_eq, cc_ge, cc_gt,
+    cc_hi, cc_hs, cc_le, cc_lo, cc_ls, cc_lt, cc_ne, cmp_reg, cset, eor_imm1, eor_reg, insts,
+    ldp_base, ldp_post, ldr_fp, ldr_ind, lsl16, lsl32, lsl48, mov_fp_sp, mov_reg, movk, movz,
+    mvn_reg, orr_reg, stp_base, stp_pre, str_fp, str_ind, sub_sp_reg, sxtb, sxth, sxtw, uxtw
+from Arm64Codegen.Ir use
+    LdpImmOk, LdrOffOk, Reg, frame_aligned, frame_size, x0, x1, x10, x11, x2, x3, x4, x5, x6, x7,
+    x9
 from Deterministic.Closure use Admitted, Units, matches
-from Rules.Dag use dag_stack, eval_admitted, static_bound_eliminates_guards
-from Rules.Agree use dag_deterministic
-from RattleDenotation.Context use Context
-from RattleIntegers.Integer use ℤ, pos, negsuc, eqb_ℤ, ltb_ℤ, leb_ℤ
-from RattleLanguage.Operators use bool_binary, int_binary, unary_value
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
 from RattleLanguage.Syntax use
-    FunctionId, UnaryOp, bit_and, bit_or, bit_xor, eq, ge, gt, i8, le, lt, ne, u8
-from RattleLanguage.Value use bool, from_bits, int
-from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌
-use Prim.Native.Nat as Nat
-from native.Bits use bit_and-div-two-pow, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_and
-from native.Bool use eqb, leb, ltb
+    BinaryOp, Body, Function, FunctionId, Local, Operand, Rvalue, Statement, Ty, assign,
+    binary, bit_and, bit_or, bit_xor, block, bool, call, constant, copy, eq, exit, function, ge,
+    gt, i16, i32, i8, isize, le, lt, ne, operand, return, skip, u16, u32, u8, unary,
+    ◌⨾◌
+from RattleLanguage.Value use is_signed
+from Rules.Dag use dag_stack
+from native.Bool use eqb
+from native.Decide use dec_le
 from native.List use length
-from std.Bool use Bool, cond, false, not, true
-from std.List use [], ◌∷◌
-from std.Option use some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
--- Lowered AArch64 u8 / bool / i8 scalar operations matching emit.rt.
-abbrev pub a64_not_u8 : ℕ → ℕ
-a64_not_u8 x = (255 - (x % 256)) % 256
+-- ---- Constants and local slots
 
-abbrev pub a64_not_bool : Bool → Bool
-a64_not_bool b = not b
+pub chunk : (n : ℕ) → n % 65536 ≤ 65535
+chunk n = omega
 
-abbrev pub a64_and_u8 : ℕ → ℕ → ℕ
-a64_and_u8 a b = Nat.bit_and a b % 256
+-- Skips a chunk that is zero, as inst.rt does.
+abbrev pub movk_nonzero : Reg → ℕ → Half → List A64Inst
+movk_nonzero r v h = cond (eqb (v % 65536) 0) [] [ movk r (v % 65536) (omega (chunk v)) h ]
 
-abbrev pub a64_or_u8 : ℕ → ℕ → ℕ
-a64_or_u8 a b = Nat.bit_or a b % 256
+abbrev pub mov_u64 : Reg → ℕ → List A64Inst
+mov_u64 r v = movz r (v % 65536) (omega (chunk v))
+    ∷ (movk_nonzero r (v / 65536) lsl16
+        ++ (movk_nonzero r (v / 4294967296) lsl32 ++ movk_nonzero r (v / 281474976710656) lsl48))
 
-abbrev pub a64_xor_u8 : ℕ → ℕ → ℕ
-a64_xor_u8 a b = Nat.bit_xor a b % 256
+-- Local `i` lives above the saved [x29, x30] pair.
+abbrev pub slot : Local → ℕ
+slot i = 16 + i * 8
 
--- Prove every lowered AArch64 scalar op agrees with upstream RattleLanguage.Operators
--- for ALL byte values (not just fixed constants!).
-pub not_u8_sound : (a : ℕ) → a < 256 →
-    unary_value UnaryOp.not (int u8 (pos a)) ≡ some (int u8 (pos (a64_not_u8 a)))
-not_u8_sound a bound = grind_qf bound
+pub slot_aligned : (i : Local) → slot i % 8 ≡ 0
+slot_aligned i = grind_qf
 
-pub not_bool_sound : (b : Bool) →
-    unary_value UnaryOp.not (bool b) ≡ some (bool (a64_not_bool b))
-not_bool_sound true = refl
-not_bool_sound false = refl
+abbrev pub slot_near : (i : Local) → slot i ≤ 32760 → LdrOffOk (slot i)
+slot_near i near = (near, slot_aligned i)
 
-pub bit_and_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
-    int_binary bit_and u8 (pos a) (pos b) ≡ some (int u8 (pos (a64_and_u8 a b)))
-bit_and_u8_sound a b ha hb = grind_qf (ha, hb, bit_and-div-two-pow 8 a b, zero-bit_and 0)
+-- Past the reach of an immediate, the offset goes through x11.
+abbrev pub load_slot : Reg → (i : Local) → Dec (slot i ≤ 32760) → List A64Inst
+load_slot r i (yes near) = [ ldr_fp r (slot i) (slot_near i near) ]
+load_slot r i (no _) = mov_u64 x11 (slot i) ++ [ add_fp x11 x11, ldr_ind r x11 ]
 
-pub bit_or_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
-    int_binary bit_or u8 (pos a) (pos b) ≡ some (int u8 (pos (a64_or_u8 a b)))
-bit_or_u8_sound a b ha hb = grind_qf (ha, hb, bit_or-lt-two-pow 8 a b ha hb)
+abbrev pub store_slot : Reg → (i : Local) → Dec (slot i ≤ 32760) → List A64Inst
+store_slot r i (yes near) = [ str_fp r (slot i) (slot_near i near) ]
+store_slot r i (no _) = mov_u64 x11 (slot i) ++ [ add_fp x11 x11, str_ind r x11 ]
 
-pub bit_xor_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
-    int_binary bit_xor u8 (pos a) (pos b) ≡ some (int u8 (pos (a64_xor_u8 a b)))
-bit_xor_u8_sound a b ha hb = grind_qf (ha, hb, bit_xor-lt-two-pow 8 a b ha hb)
+abbrev pub load_local : Reg → Local → List A64Inst
+load_local r i = load_slot r i (dec_le (slot i) 32760)
 
--- Unsigned u8 comparisons (`cmp x9, x10; cset x9, eq/ne/lo/ls/hi/hs`).
-pub cmp_u8_sound : (a b : ℕ) → a < 256 → b < 256 →
-    (int_binary eq u8 (pos a) (pos b) ≡ some (bool (eqb a b))) ×
-    (int_binary ne u8 (pos a) (pos b) ≡ some (bool (not (eqb a b)))) ×
-    (int_binary lt u8 (pos a) (pos b) ≡ some (bool (ltb a b))) ×
-    (int_binary le u8 (pos a) (pos b) ≡ some (bool (leb a b))) ×
-    (int_binary gt u8 (pos a) (pos b) ≡ some (bool (ltb b a))) ×
-    (int_binary ge u8 (pos a) (pos b) ≡ some (bool (leb b a)))
-cmp_u8_sound a b ha hb = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+abbrev pub store_local : Reg → Local → List A64Inst
+store_local r i = store_slot r i (dec_le (slot i) 32760)
 
--- Signed i8 sign-extension (`sxtb x9, w9`) + signed comparison (`lt/le/gt/ge`).
-abbrev pub sxtb : ℕ → ℤ
-sxtb bits = cond (ltb (bits % 256) 128) (pos (bits % 256)) (negsuc (255 - (bits % 256)))
+abbrev pub load_operand : Reg → Operand → List A64Inst
+load_operand r (copy i) = load_local r i
+load_operand r (constant _ bits) = mov_u64 r bits
 
-pub sxtb_matches_from_bits : (bits : ℕ) → bits < 256 → sxtb bits ≡ from_bits i8 bits
-sxtb_matches_from_bits bits bound = grind_qf bound
+-- ---- Expressions, which leave their value in x9
 
-pub cmp_i8_sound : (a b : ℕ) → a < 256 → b < 256 →
-    (int_binary eq i8 (sxtb a) (sxtb b) ≡ some (bool (eqb_ℤ (from_bits i8 a) (from_bits i8 b)))) ×
-    (int_binary lt i8 (sxtb a) (sxtb b) ≡ some (bool (ltb_ℤ (from_bits i8 a) (from_bits i8 b)))) ×
-    (int_binary le i8 (sxtb a) (sxtb b) ≡ some (bool (leb_ℤ (from_bits i8 a) (from_bits i8 b)))) ×
-    (int_binary gt i8 (sxtb a) (sxtb b) ≡ some (bool (ltb_ℤ (from_bits i8 b) (from_bits i8 a)))) ×
-    (int_binary ge i8 (sxtb a) (sxtb b) ≡ some (bool (leb_ℤ (from_bits i8 b) (from_bits i8 a))))
-cmp_i8_sound a b ha hb =
-    let ea = sxtb_matches_from_bits a ha in
-    let eb = sxtb_matches_from_bits b hb in
-    (rw (ea, eb) refl, rw (ea, eb) refl, rw (ea, eb) refl, rw (ea, eb) refl, rw (ea, eb) refl)
+-- Cuts a result back to its type's width.
+abbrev pub mask_to : Reg → Ty → List A64Inst
+mask_to r bool = [ and_imm r r 1 refl ]
+mask_to r (Ty.int u8) = [ and_imm r r 255 refl ]
+mask_to r (Ty.int i8) = [ and_imm r r 255 refl ]
+mask_to r (Ty.int u16) = [ and_imm r r 65535 refl ]
+mask_to r (Ty.int i16) = [ and_imm r r 65535 refl ]
+mask_to r (Ty.int u32) = [ uxtw r r ]
+mask_to r (Ty.int i32) = [ uxtw r r ]
+mask_to _ _ = []
 
--- Boolean binary operators lowered on 1-bit flags.
-pub bool_ops_sound : (a b : Bool) →
-    (bool_binary bit_and a b ≡ some (cond a b false)) ×
-    (bool_binary bit_or a b ≡ some (cond a true b)) ×
-    (bool_binary bit_xor a b ≡ some (cond a (not b) b)) ×
-    (bool_binary eq a b ≡ some (cond a b (not b)))
-unfolding std.Bool.xor
-bool_ops_sound true true = (refl, refl, refl, refl)
-bool_ops_sound true false = (refl, refl, refl, refl)
-bool_ops_sound false true = (refl, refl, refl, refl)
-bool_ops_sound false false = (refl, refl, refl, refl)
+-- Extends an operand of a comparison to all 64 bits, by its type's sign.
+abbrev pub extend : Reg → Ty → List A64Inst
+extend r bool = [ and_imm r r 1 refl ]
+extend r (Ty.int u8) = [ and_imm r r 255 refl ]
+extend r (Ty.int i8) = [ sxtb r r ]
+extend r (Ty.int u16) = [ and_imm r r 65535 refl ]
+extend r (Ty.int i16) = [ sxth r r ]
+extend r (Ty.int u32) = [ uxtw r r ]
+extend r (Ty.int i32) = [ sxtw r r ]
+extend _ _ = []
 
--- Per-function AArch64 emitted frame cost matching emit.rt's `frame_size`.
+abbrev pub signed_ty : Ty → Bool
+signed_ty (Ty.int it) = is_signed it
+signed_ty isize = true
+signed_ty _ = false
+
+abbrev pub condition : BinaryOp → (signed : Bool) → Option A64Cond
+condition eq _ = some cc_eq
+condition ne _ = some cc_ne
+condition lt signed = some (cond signed cc_lt cc_lo)
+condition le signed = some (cond signed cc_le cc_ls)
+condition gt signed = some (cond signed cc_gt cc_hi)
+condition ge signed = some (cond signed cc_ge cc_hs)
+condition _ _ = none
+
+abbrev pub compare_to : Ty → A64Cond → List A64Inst
+compare_to ty cc = extend x9 ty ++ (extend x10 ty ++ [ cmp_reg x9 x10, cset x9 cc ])
+
+abbrev pub not_code : Ty → List A64Inst
+not_code bool = [ eor_imm1 x9 x9 ]
+not_code ty = mvn_reg x9 x9 ∷ mask_to x9 ty
+
+abbrev pub binary_code : BinaryOp → Ty → Option (List A64Inst)
+binary_code bit_and ty = some (and_reg x9 x9 x10 ∷ mask_to x9 ty)
+binary_code bit_or ty = some (orr_reg x9 x9 x10 ∷ mask_to x9 ty)
+binary_code bit_xor ty = some (eor_reg x9 x9 x10 ∷ mask_to x9 ty)
+binary_code op ty = elim (condition op (signed_ty ty)) [
+  | some cc ↦ some (compare_to ty cc)
+  | none ↦ none
+]
+
+abbrev pub lower_a64_rvalue : Rvalue → Option (List A64Inst)
+lower_a64_rvalue (operand x) = some (load_operand x9 x)
+lower_a64_rvalue (unary RattleLanguage.Syntax.UnaryOp.not ty x) =
+    some (load_operand x9 x ++ not_code ty)
+lower_a64_rvalue (binary op ty x y) = elim (binary_code op ty) [
+  | some alu ↦ some (load_operand x9 x ++ (load_operand x10 y ++ alu))
+  | none ↦ none
+]
+lower_a64_rvalue _ = none
+
+-- ---- Calls. Arguments go in x0 to x7. More than eight are refused.
+
+abbrev pub arg_regs : List Reg
+arg_regs = [ x0, x1, x2, x3, x4, x5, x6, x7 ]
+
+abbrev pub lower_args : List Reg → List Operand → Option (List A64Inst)
+lower_args _ [] = some []
+lower_args [] (_ ∷ _) = none
+lower_args (r ∷ rs) (x ∷ xs) = elim (lower_args rs xs) [
+  | some rest ↦ some (load_operand x9 x ++ (mov_reg r x9 ∷ rest))
+  | none ↦ none
+]
+
+abbrev pub store_params : List Reg → (first count : ℕ) → Option (List A64Inst)
+store_params _ _ zero = some []
+store_params [] _ (suc _) = none
+store_params (r ∷ rs) i (suc n) = elim (store_params rs (suc i) n) [
+  | some rest ↦ some (store_local r i ++ rest)
+  | none ↦ none
+]
+
+-- ---- Statements, bodies and functions
+
+abbrev pub insts_or_udf : Option (List A64Inst) → (List A64Inst → A64Code) → A64Code
+insts_or_udf (some is) k = k is
+insts_or_udf none _ = a64_udf
+
+abbrev mutual
+  pub lower_a64_stmt : Statement → A64Code
+  lower_a64_stmt (assign dest e) =
+      insts_or_udf (lower_a64_rvalue e) λ is. insts (is ++ store_local x9 dest)
+  lower_a64_stmt (call dest (function id []) args) =
+      insts_or_udf (lower_args arg_regs args) λ is.
+        a64_seq (insts is) (a64_seq (a64_call id) (insts (store_local x0 dest)))
+  lower_a64_stmt (Statement.cond x on_true on_false) =
+      a64_seq (insts (load_operand x9 x ++ [ and_imm x9 x9 1 refl ]))
+        (a64_if_nz x9 (lower_a64_body on_true) (lower_a64_body on_false))
+  lower_a64_stmt (block b) = a64_block (lower_a64_body b)
+  lower_a64_stmt (exit d) = a64_exit d
+  lower_a64_stmt (return x) = a64_seq (insts (load_operand x0 x)) a64_ret
+  lower_a64_stmt _ = a64_udf
+
+  pub lower_a64_body : Body → A64Code
+  lower_a64_body skip = a64_nop
+  lower_a64_body (first ⨾ rest) = a64_seq (lower_a64_stmt first) (lower_a64_body rest)
+
+abbrev pub frame_near : (n : ℕ) → frame_size n ≤ 496 → LdpImmOk (frame_size n)
+frame_near n near = (near, frame_aligned n)
+
+-- Push and pop the frame of a function with `n` locals. Past 496 bytes the
+-- immediate forms cannot encode the size, so it goes through x11.
+abbrev pub push_sized : (n : ℕ) → Dec (frame_size n ≤ 496) → List A64Inst
+push_sized n (yes near) = [ stp_pre (frame_size n) (frame_near n near), mov_fp_sp ]
+push_sized n (no _) = mov_u64 x11 (frame_size n) ++ [ sub_sp_reg x11, stp_base, mov_fp_sp ]
+
+abbrev pub pop_sized : (n : ℕ) → Dec (frame_size n ≤ 496) → List A64Inst
+pop_sized n (yes near) = [ ldp_post (frame_size n) (frame_near n near) ]
+pop_sized n (no _) = ldp_base ∷ (mov_u64 x11 (frame_size n) ++ [ add_sp_reg x11 ])
+
+abbrev pub push_frame : ℕ → List A64Inst
+push_frame n = push_sized n (dec_le (frame_size n) 496)
+
+abbrev pub pop_frame : ℕ → List A64Inst
+pop_frame n = pop_sized n (dec_le (frame_size n) 496)
+
+abbrev pub local_count : Function → ℕ
+local_count f = length f.parameters + length f.variables
+
+abbrev pub lower_a64_fn : Function → Option A64Fn
+lower_a64_fn f = elim (store_params arg_regs 0 (length f.parameters)) [
+  | some params ↦ some (record {
+      frame = frame_size (local_count f);
+      prologue = push_frame (local_count f) ++ params;
+      body = lower_a64_body f.body;
+      epilogue = pop_frame (local_count f);
+    })
+  | none ↦ none
+]
+
+-- A call resolves only to a unique definition.
+abbrev pub lower_a64_program : Units → FunctionId → Option A64Fn
+lower_a64_program units id = elim (matches id units) [
+  | f ∷ [] ↦ lower_a64_fn f
+  | _ ↦ none
+]
+
+-- The entry point `_main`: a 16-byte frame of its own around `bl entry`, then
+-- `and w0, w0, #0xff`.
+abbrev pub a64_start : FunctionId → A64Fn
+a64_start entry = record {
+  frame = frame_size 0;
+  prologue = push_frame 0;
+  body = a64_seq (a64_call entry) (insts [ and_imm x0 x0 255 refl ]);
+  epilogue = pop_frame 0;
+}
+
+-- ---- Static stack bound
+
+-- Per-function frame cost, dag.rt's `frame_size`.
 abbrev pub arm64_cost : Units → FunctionId → ℕ
 arm64_cost units id = elim (matches id units) [
   | f ∷ [] ↦ frame_size (length f.parameters + length f.variables)
   | _ ↦ 0
 ]
 
--- Compile-time AArch64 entry stack bound (+16 for _main entry wrapper frame).
+-- Compile-time entry stack bound: 16 for the frame of `a64_start`, then the call DAG.
 abbrev pub arm64_entry_bound : {units : Units} {entry : FunctionId} → Admitted units entry → ℕ
 arm64_entry_bound {units = units} {entry = entry} adm =
     16 + dag_stack units adm.graph (arm64_cost units) (suc (adm.graph.rank entry)) entry
-
--- General zero-per-call-guard theorem for EVERY admitted MIR program compiled
--- by lab/backend/arm64/emit.rt:
--- 1. Every dynamic call in the compiled AArch64 DAG stays within arm64_entry_bound - 16
---    (so zero per-call runtime stack guards are needed inside any compiled function body).
--- 2. Any two executions sharing target pointer width produce the exact same RunResult.
-pub dag_zero_guards : {units : Units} {entry : FunctionId}
-    (adm : Admitted units entry) (c1 c2 : Context) (q : ℕ) →
-    c1.declarations.target ≡ c2.declarations.target →
-    arm64_entry_bound adm ≤ q →
-    ((eval_admitted adm c1 (arm64_cost units)).peak + 16 ≤ q) ×
-    (eval_admitted adm c1 (arm64_cost units) ≡ eval_admitted adm c2 (arm64_cost units))
-dag_zero_guards {units = units} {entry = entry} adm c1 c2 q same_t funded =
-    let p = static_bound_eliminates_guards adm c1 (arm64_cost units)
-              (dag_stack units adm.graph (arm64_cost units) (suc (adm.graph.rank entry)) entry) omega in
-    (omega (p, funded), dag_deterministic adm c1 c2 (arm64_cost units) same_t)

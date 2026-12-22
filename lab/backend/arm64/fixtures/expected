@@ -1,0 +1,8 @@
+lab/determinism/mir/answer.rt 42 1
+lab/determinism/mir/shared.rt 42 3
+lab/determinism/mir/branch.rt 13 2
+lab/backend/arm64/fixtures/dag_bits.rt 142 4
+lab/backend/arm64/fixtures/widths.rt 97 4
+lab/backend/arm64/fixtures/blocks.rt 113 2
+lab/backend/arm64/fixtures/frame512.rt 205 4
+lab/backend/arm64/fixtures/args8.rt 57 2

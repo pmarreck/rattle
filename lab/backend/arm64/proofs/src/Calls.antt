@@ -1,0 +1,292 @@
+from Arm64Codegen.Frame use
+    Activation, Called, CallsOK, Held, Kept, Passed, arg_regs_rise, params_ok, passed_regs
+from Arm64Codegen.Inst use
+    A64Fn, A64Inst, add_sp_reg, ldp_base, ldp_post, mov_fp_sp, stp_base, stp_pre, sub_sp_reg
+from Arm64Codegen.Ir use Reg, frame_aligned, frame_fits_locals, frame_size, reg_num, x0, x11, x30
+from Arm64Codegen.Lower use
+    arg_regs, frame_near, local_count, lower_a64_body, lower_a64_fn, mov_u64, pop_frame, pop_sized,
+    push_frame, push_sized, slot, store_params
+from Arm64Codegen.Machine use
+    A64Flow, A64State, add64, and_run, at_epilogue, exec_code, exec_fn, goes_on, guarded, leaves,
+    returns, run_insts, step_a64, store64, sub64
+from Arm64Codegen.Simulate use After, body_sim
+from Arm64Codegen.Source use Callee, bind_run, option_run
+from Arm64Codegen.Straight use
+    add_small, is_zero, mov_ok, put_other, run_step, run_then, store_other, store_same
+from Arm64Codegen.Values use Enc, Wide, only_if_inv
+from Deterministic.Admission use Edge, FunctionOK
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, has_type, have_types
+from RattleDenotation.Denotation use Flow, exiting, normally, returned_value, returning
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use Function, FunctionId, Ty, local_types
+from RattleLanguage.Value use Value
+from Rules.Dag use body_stack, run_ct
+from Rules.Machine use ExecResult, Fn64, exec_fault, exec_ok
+from Rules.Stmt use body_ct, ct_bind, ct_option, fn_ct
+from native.Bool use eqb, eqb-eq-true_iff, leb-eq-true_iff
+from native.Decide use dec_le
+from native.List use get_elem?, length, length-append
+from native.Nat use zero-add
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Pushing and popping a frame
+
+pub sub_small : (a b : ℕ) → a < 2 ^ 64 → b ≤ a → sub64 a b ≡ a - b
+sub_small a b lt le = grind_qf (lt, le)
+
+-- What `push_frame` leaves: the caller's fp and return address at `base`.
+pub record Pushed (is : List A64Inst) (base : ℕ) (s : A64State) : Type 0 where
+  pub to : A64State
+  pub run : run_insts is s ≡ exec_ok to
+  pub sp : to.sp ≡ base
+  pub fp : to.fp ≡ base
+  pub mem : to.mem ≡ store64 (store64 s.mem base s.fp) (base + 8) (s.regs x30)
+  pub regs : (q : Reg) → reg_num q ≢ 11 → to.regs q ≡ s.regs q
+
+pub push_ok : (n base : ℕ) (s : A64State) → s.sp ≡ base + frame_size n → s.sp < 2 ^ 64 →
+    base % 16 ≡ 0 → Pushed (push_frame n) base s
+push_ok n base s at top al = go (dec_le (frame_size n) 496)
+  where
+    size : ℕ
+    size = frame_size n
+    down : sub64 s.sp size ≡ base
+    down = sub_small s.sp size top omega ∙ omega
+    up : add64 base 8 ≡ base + 8
+    up = add_small base 8 omega
+
+    go : (near : Dec (frame_size n ≤ 496)) → Pushed (push_sized n near) base s
+    go (yes near) =
+        let stp = stp_pre size (frame_near n near) in
+        record {
+          to = step_a64 mov_fp_sp (step_a64 stp s);
+          run = run_step stp [ mov_fp_sp ] s (is_zero _ (rw at (grind only (al, frame_aligned n))));
+          sp = down; fp = down;
+          mem = rw (down, up) refl;
+          regs = λ _ _. refl;
+        }
+    go (no _) =
+        let m = mov_ok x11 size s omega in
+        let a = m.to in
+        let b = step_a64 (sub_sp_reg x11) a in
+        let sp_b : b.sp ≡ base = rw (m.sets.sp, m.sets.at) down in
+        record {
+          to = step_a64 mov_fp_sp (step_a64 stp_base b);
+          run = run_then (mov_u64 x11 size) [ sub_sp_reg x11, stp_base, mov_fp_sp ] s a m.run
+              (run_step stp_base [ mov_fp_sp ] b (is_zero _ (rw sp_b al)));
+          sp = sp_b; fp = sp_b;
+          mem = rw (sp_b, m.sets.mem, m.sets.fp, up, m.sets.others x30 omega omega) refl;
+          regs = λ q ne. m.sets.others q ne ne;
+        }
+
+pub record Popped (is : List A64Inst) (base top : ℕ) (s : A64State) : Type 0 where
+  pub to : A64State
+  pub run : run_insts is s ≡ exec_ok to
+  pub sp : to.sp ≡ top
+  pub fp : to.fp ≡ s.mem base
+  pub lr : to.regs x30 ≡ s.mem (base + 8)
+  pub mem : to.mem ≡ s.mem
+  pub regs : (q : Reg) → reg_num q ≢ 11 → reg_num q ≢ 30 → to.regs q ≡ s.regs q
+
+pub pop_ok : (n base : ℕ) (s : A64State) → s.sp ≡ base → base + frame_size n < 2 ^ 64 →
+    base % 16 ≡ 0 → Popped (pop_frame n) base (base + frame_size n) s
+pop_ok n base s at top al = go (dec_le (frame_size n) 496)
+  where
+    size : ℕ
+    size = frame_size n
+    lr_at : add64 s.sp 8 ≡ base + 8
+    lr_at = rw at (add_small base 8 omega)
+    aligned_sp : eqb (s.sp % 16) 0 ≡ true
+    aligned_sp = is_zero _ (rw at al)
+
+    go : (near : Dec (frame_size n ≤ 496)) → Popped (pop_sized n near) base (base + frame_size n) s
+    go (yes near) =
+        let ldp = ldp_post size (frame_near n near) in
+        record {
+          to = step_a64 ldp s;
+          run = run_step ldp [] s aligned_sp;
+          sp = rw at (add_small base size top);
+          fp = ap s.mem at;
+          lr = ap s.mem lr_at;
+          mem = refl;
+          regs = λ q _ ne. put_other s.regs x30 q (s.mem (add64 s.sp 8)) ne;
+        }
+    go (no _) =
+        let a = step_a64 ldp_base s in
+        let m = mov_ok x11 size a omega in
+        record {
+          to = step_a64 (add_sp_reg x11) m.to;
+          run = run_step ldp_base (mov_u64 x11 size ++ [ add_sp_reg x11 ]) s aligned_sp
+              ∙ run_then (mov_u64 x11 size) [ add_sp_reg x11 ] a m.to m.run refl;
+          sp = rw (m.sets.sp, m.sets.at, at) (add_small base size top);
+          fp = m.sets.fp ∙ ap s.mem at;
+          lr = m.sets.others x30 omega omega ∙ ap s.mem lr_at;
+          mem = m.sets.mem;
+          regs = λ q ne ne30. m.sets.others q ne ne ∙ put_other s.regs x30 q (s.mem (add64 s.sp 8)) ne30;
+        }
+
+-- ---- One call of a lowered function
+
+same_length : (c : Context) (vs : List Value) (ps : List Ty) → have_types c vs ps ≡ true →
+    length vs ≡ length ps
+same_length c [] [] h = refl
+same_length c (v ∷ vs) (p ∷ ps) h =
+    ap suc (same_length c vs ps (rest (has_type c v p) h))
+  where
+    rest : (b : Bool) → (b && have_types c vs ps) ≡ true → have_types c vs ps ≡ true
+    rest true e = e
+    rest false bad = absurd (false≢true bad)
+same_length c [] (_ ∷ _) bad = absurd (false≢true bad)
+same_length c (_ ∷ _) [] bad = absurd (false≢true bad)
+
+returned_inv : (c : Context) (ty : Ty) (flow : Flow) (v : Value) → returned_value c ty flow ≡ some v →
+    (flow ≡ returning v) × (has_type c v ty ≡ true)
+returned_inv c ty (returning u) v h =
+    let p = only_if_inv (has_type c u ty) u v h in
+    (ap returning p.1, subst (λ w. has_type c w ty ≡ true) p.1 p.0)
+returned_inv c ty (normally _) v h = absurd (none-ne-some v h)
+returned_inv c ty (exiting _ _) v h = absurd (none-ne-some v h)
+
+-- The source's run of a function that returns `v`, taken apart.
+pub record Ran (edge : Edge) (callee : Callee edge) (c : Context) (f : Function) (args : List Value)
+    (ok : FunctionOK edge f) (v : Value) : Type 0 where
+  pub fits : have_types c args f.parameters ≡ true
+  pub body : (run_ct callee (body_ct edge c (local_types f) f.body (get_elem? args) ok.3)).value
+      ≡ some (returning v)
+  pub result : has_type c v f.result ≡ true
+
+pub ran : (edge : Edge) (callee : Callee edge) (c : Context) (f : Function) (args : List Value)
+    (ok : FunctionOK edge f) (v : Value) →
+    (run_ct callee (fn_ct edge c f args ok)).value ≡ some v → Ran edge callee c f args ok v
+ran edge callee c f args ok v h =
+    let one = bind_run callee (ct_option (only_if (have_types c args f.parameters) (get_elem? args)))
+        (λ l. ct_bind (body_ct edge c (local_types f) f.body l ok.3) λ flow.
+          ct_option (returned_value c f.result flow)) v h in
+    let start = only_if_inv (have_types c args f.parameters) (get_elem? args) one.0
+        (option_run {edge = edge} callee _ one.0 one.1) in
+    let two = bind_run callee (body_ct edge c (local_types f) f.body one.0 ok.3)
+        (λ flow. ct_option (returned_value c f.result flow)) v one.2 in
+    let end = returned_inv c f.result two.0 v
+        (option_run {edge = edge} callee (returned_value c f.result two.0) v two.2) in
+    record {
+      fits = start.0;
+      body = subst (λ l. (run_ct callee (body_ct edge c (local_types f) f.body l ok.3)).value ≡ some (returning v))
+          (sym start.1) (two.1 ∙ ap some end.0);
+      result = end.1;
+    }
+
+-- Whatever the frame and the code around a body, `exec_fn` puts them together so.
+abbrev pub in_frame : (machine : FunctionId → A64State → ExecResult A64State) (link : FunctionId → ℕ) →
+    A64Fn → A64State → ExecResult A64State
+in_frame machine link fn s =
+    and_run (run_insts fn.prologue s) λ entered.
+      and_run (exec_code machine link fn.body entered) λ flow.
+        and_run (at_epilogue flow) λ left.
+          and_run (run_insts fn.epilogue left) λ done.
+            cond (eqb (done.regs x30) (s.regs x30)) (exec_ok done) exec_fault
+
+pub framed : (machine : FunctionId → A64State → ExecResult A64State) (link : FunctionId → ℕ)
+    (fn : A64Fn) (s entered : A64State) (flow : A64Flow) (left done : A64State) →
+    run_insts fn.prologue s ≡ exec_ok entered → exec_code machine link fn.body entered ≡ exec_ok flow →
+    at_epilogue flow ≡ exec_ok left → run_insts fn.epilogue left ≡ exec_ok done →
+    done.regs x30 ≡ s.regs x30 → in_frame machine link fn s ≡ exec_ok done
+framed machine link fn s entered flow left done pro body leave epi lr =
+    rw (pro, body, leave, epi, (eqb-eq-true_iff (done.regs x30) (s.regs x30)).1 lr) refl
+
+-- A guard lets a frame through that fits above the floor.
+pub guard_opens : (floor : ℕ) (fn : A64Fn) (machine : FunctionId → A64State → ExecResult A64State)
+    (link : FunctionId → ℕ) (s : A64State) → floor + fn.frame ≤ s.sp →
+    exec_fn (guarded floor) machine link fn s ≡ in_frame machine link fn s
+guard_opens floor fn machine link s fits =
+    rw ((leb-eq-true_iff (floor + fn.frame) s.sp).1 fits) refl
+
+pub record Lowers (floor : ℕ) (machine : FunctionId → A64State → ExecResult A64State)
+    (link : FunctionId → ℕ) (f : Function) (v : Value) (s : A64State) : Type 0 where
+  pub fn : A64Fn
+  pub is : lower_a64_fn f ≡ some fn
+  pub called : Called (exec_fn (guarded floor) machine link fn s) floor v s
+
+pub fn_ok : (edge : Edge) (callee : Callee edge) (c : Context) → Wide c →
+    (machine : FunctionId → A64State → ExecResult A64State) (link : FunctionId → ℕ) (floor : ℕ)
+    (bound : FunctionId → ℕ) → CallsOK edge callee machine floor bound →
+    (f : Function) (ok : FunctionOK edge f) → Fn64 f → (args : List Value) (v : Value) (s : A64State) →
+    (run_ct callee (fn_ct edge c f args ok)).value ≡ some v → Passed arg_regs args s →
+    s.sp % 16 ≡ 0 → s.sp < 2 ^ 64 → floor + (frame_size (local_count f) + body_stack bound f.body) ≤ s.sp →
+    Lowers floor machine link f v s
+fn_ok edge callee c wide machine link floor bound calls f ok ok64 args v s has passed al top funded =
+    let n = local_count f in
+    let size = frame_size n in
+    let base = s.sp - size in
+    let r = ran edge callee c f args ok v has in
+    let push = push_ok n base s omega top (grind only (al, frame_aligned n, funded)) in
+    let entered = push.to in
+    let here : Activation = record {
+      c = c; wide = wide; types = local_types f; floor = floor; base = base; size = size;
+      caller_fp = s.fp; caller_lr = s.regs x30; outside = s.mem;
+      base_aligned = grind only (al, frame_aligned n, funded);
+      base_top = omega; base_low = omega;
+      room = λ i lt. frame_fits_locals n i (rw (length-append f.parameters f.variables) at lt);
+    } in
+    let kept : Kept here entered = record {
+      sp = push.sp; fp = push.fp;
+      saved_fp = rw (push.mem) (store_other (store64 s.mem base s.fp) (base + 8) base (s.regs x30) omega
+          ∙ store_same s.mem base s.fp);
+      saved_lr = rw (push.mem) (store_same (store64 s.mem base s.fp) (base + 8) (s.regs x30));
+      same = λ a where'. rw (push.mem)
+          (store_other (store64 s.mem base s.fp) (base + 8) a (s.regs x30) (omega (where', funded))
+            ∙ store_other s.mem base a s.fp (omega (where', funded)));
+    } in
+    let count = same_length c args f.parameters r.fits in
+    let regs = passed_regs arg_regs args 0 s entered arg_regs_rise push.regs passed in
+    let spill = params_ok here arg_regs args 0 0 entered arg_regs_rise regs kept
+        (rw (length-append f.parameters f.variables) (omega count)) in
+    let ready = spill.to in
+    let held : Held here (get_elem? args) ready =
+        λ i w _ is. subst (λ j. Enc w (ready.mem (base + slot j))) (zero-add i) (spill.stored i w is) in
+    let sim = body_sim here edge callee machine link bound calls f.body 0 (get_elem? args) ok.3
+        ready (returning v) ok64.3 spill.kept held (omega funded) r.body in
+    let end = settled here calls sim.to sim.after in
+    let left = end.0 in
+    let pop = pop_ok n base left end.2.sp omega here.base_aligned in
+    let done = pop.to in
+    let fn : A64Fn = record {
+      frame = size;
+      prologue = push_frame n ++ spill.code;
+      body = lower_a64_body f.body;
+      epilogue = pop_frame n;
+    } in
+    record {
+      fn = fn;
+      is = lowers spill.code (subst (λ k. store_params arg_regs 0 k ≡ some spill.code) count spill.is);
+      called = record {
+        to = done;
+        run = guard_opens floor fn machine link s (omega funded)
+            ∙ framed machine link fn s ready sim.to left done
+                (run_then (push_frame n) spill.code s entered push.run spill.run)
+                sim.run end.1 pop.run (pop.lr ∙ end.2.saved_lr);
+        result = subst (Enc v) (sym (pop.regs x0 omega omega)) end.3;
+        sp = pop.sp ∙ omega;
+        fp = pop.fp ∙ end.2.saved_fp;
+        same = λ a where'. ap (λ m. m a) pop.mem ∙ end.2.same a (omega (where', funded));
+      };
+    }
+  where
+    settled : (here : Activation) (known : CallsOK edge callee machine here.floor bound) (m : A64Flow) →
+        After here edge callee machine link bound known (returning v) m →
+        (left : A64State) × (at_epilogue m ≡ exec_ok left) × Kept here left × Enc v (left.regs x0)
+    settled here known (returns t) h = (t, refl, h.0, h.1)
+    settled here known (goes_on _) bad = absurd bad
+    settled here known (leaves _ _) bad = absurd bad
+
+    lowers : (params : List A64Inst) → store_params arg_regs 0 (length f.parameters) ≡ some params →
+        lower_a64_fn f ≡ some (record {
+          frame = frame_size (local_count f);
+          prologue = push_frame (local_count f) ++ params;
+          body = lower_a64_body f.body;
+          epilogue = pop_frame (local_count f);
+        })
+    lowers params is = rw is refl

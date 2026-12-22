@@ -2,3 +2,4 @@ pub mod Expr
 pub mod Stmt
 pub mod Dag
 pub mod Agree
+pub mod Machine

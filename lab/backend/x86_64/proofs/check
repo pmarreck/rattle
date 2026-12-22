@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Check X64Codegen and CrossArch proofs, then break IR, machine semantics,
+# lowering, guards, and theorem statements in turn. Every break must be refused
+# at the exact named theorem (excluding knock-on DependsOnUnadmitted errors).
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/backend/x86_64/proofs
+mkdir -p "$work/$project/src" "$work/lab/determinism" "$work/lab/backend/arm64"
+ln -s "$PWD/lab/determinism/domain" "$PWD/lab/determinism/rules" "$work/lab/determinism/"
+ln -s "$PWD/lab/backend/arm64/proofs" "$work/lab/backend/arm64/"
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+antt check -j 2 --no-cache src | tee log
+if grep -E ': (note|warning):' log; then echo 'Expected no notes or warnings' >&2; exit 1; fi
+
+# Warm the local cache once so cross-module mutation checks only recheck affected modules.
+antt check -j 2 src >log 2>&1 || { cat log >&2; exit 1; }
+refuse() {
+  local module=$1 change=$2 theorem=$3 status=0
+  mv "src/$module.antt" original
+  sed "$change" original >"src/$module.antt"
+  if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
+  antt check -j 2 src >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^[^ ]+: (Parse|Layout|Scope):' error ||
+    ! grep -E '^[^ ]+: [A-Z][A-Za-z]+: ' error | grep -v ': DependsOnUnadmitted: ' | grep -Fq "in \`$theorem\`"; then
+    grep -E '^[^ ]+: [A-Z][A-Za-z]+:' error >&2 || cat error >&2
+    echo "Expected a refusal at $theorem for $module: $change" >&2
+    exit 1
+  fi
+  echo "Rejected mutation at $theorem"
+  mv original "src/$module.antt"
+}
+
+# Registers, flags, and frames
+refuse Ir '/^reg_num r11 =/s/= 11/= 15/' all_regs_not_r15
+refuse Ir '/^eval_cond cc_b  f =/s/f\.cf/not f.cf/' cmp64_unsigned_sound
+refuse Ir '/^eval_cond cc_l  f =/s/xor f\.sf f\.of/f.sf/' cmp64_signed_sound
+refuse Ir '/^x64_locals_bytes n =/s/+ 15/+ 7/' x64_frame_fits_locals
+refuse Ir '/^x64_locals_bytes n =/s/\* 16/* 8/' x64_frame_aligned
+refuse Ir '/^movabs_val v =/s/2 \^ 64/2 ^ 32/' movabs_exact
+
+# Machine semantics: extensions, push/pop, return-address check, guard trap
+refuse Machine '/^sext_val w8  x =/s/ltb low 128/ltb low 64/' sext_preserves_signed
+refuse Machine '/^sext_val w32 x =/s/2147483648/1073741824/' sext_preserves_signed
+refuse Machine '/^step_x64 x64_push_rbp st =/{n;n;s/st\.rbp/st.rsp/;}' prologue_state
+refuse Machine '/^step_x64 x64_pop_rbp st =/{n;s/st\.rsp + 8/st.rsp + 16/;}' x64_fn_sound
+refuse Machine 's/ret_addr % (2 \^ 64)/(ret_addr + 1) % (2 ^ 64)/' x64_fn_sound
+refuse Machine '/^      | some floor ↦ ltb st\.rsp (floor + fsz)/s/floor + fsz/floor/' shared_underfunded_111
+
+# Lowering: comparisons, masks, branch polarity, argument order, entry bound, exit byte
+refuse Ops '/^lower_cmp_cc lt true   =/s/cc_l/cc_b/' x64_cmp_signed_step
+refuse Ops '/^lower_cmp_cc lt false  =/s/cc_b/cc_l/' x64_cmp_unsigned_step
+refuse Ops '/^lower_cmp_cc ge true   =/s/cc_ge/cc_g/' x64_cmp_signed_step
+refuse Ops '/^lower_mask_rax (Ty\.int u16)/s/w16/w8/' x64_not_int_sound
+refuse Lower '/^lower_args idx (x ∷ xs) ok64 =/s/arg_reg_of idx/arg_reg_of 0/' lower_args_sound
+refuse Lower '/^             (xc_if_bit0 (lower_body types on_true/s/on_true ok\.1 ok64\.1/on_false ok.2 ok64.2/' x64_stmt_sound
+refuse Lower '/^    16 + dag_stack/s/16 + /0 + /' x64_compiler_sound
+refuse Lower '/exec_ok (set_reg st_ret rdi (st_ret\.regs rax % 256))/s/% 256/% 128/' x64_compiler_sound
+
+# CrossArch and concrete Examples
+refuse CrossArch '/^  pub exit_codes_equal :/s/a64\.final\.regs x0/a64.final.regs x0 + 1/' cross_arch_machine_equivalent
+refuse CrossArch '/^    ((eval_admitted adm c_x64 (x64_cost units)).peak + 16/s/+ 16/+ 32/' cross_arch_bounds
+refuse Examples '/^pub shared_runs_unguarded :/{n;s/≡ 42/≡ 43/;}' shared_runs_unguarded
+refuse Examples '/^pub shared_underfunded_111 :/{n;s/exec_trap/exec_fault/;}' shared_underfunded_111

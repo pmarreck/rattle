@@ -1,0 +1,82 @@
+from Deterministic.Admission use Edge
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌<◌
+from RattleDenotation.Context use Action, as_bool, gives as pure_action
+from RattleDenotation.Denotation use run_action
+from RattleDenotation.Operations use Call, Op
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use pure
+from Rules.Agree use fault_ne_pure, pure_inj
+from Rules.Dag use RunResult, run_ct
+from Rules.Stmt use CallTree, ct_bind, ct_call, ct_fault, ct_option, ct_pure
+from native.List use get_elem?, length
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- What a source run that yields a value says about its parts
+
+pub in_range : {A : Type 0} (xs : List A) (i : ℕ) (a : A) → get_elem? xs i ≡ some a → i < length xs
+in_range [] i a h = absurd (none-ne-some a h)
+in_range (x ∷ xs) zero a h = omega
+in_range (x ∷ xs) (suc i) a h = omega (in_range xs i a h)
+
+abbrev pub Callee : Edge → Type 0
+Callee edge = (id : FunctionId) → edge id → List Value → RunResult Value
+
+pub option_run : {edge : Edge} {A : Type 0} (callee : Callee edge) (o : Option A) (a : A) →
+    (run_ct callee (ct_option {edge = edge} o)).value ≡ some a → o ≡ some a
+option_run _ (some b) a h = h
+option_run _ none a h = absurd (none-ne-some a h)
+
+pub call_run : {edge : Edge} {A : Type 0} (callee : Callee edge) (id : FunctionId) (e : edge id)
+    (args : List Value) (res : Concrete) (k : Value → CallTree edge A) (a : A) →
+    (run_ct callee (ct_call id e args res k)).value ≡ some a →
+    (v : Value) × ((callee id e args).value ≡ some v) × ((run_ct callee (k v)).value ≡ some a)
+call_run {A = A} callee id e args res k a h = go (callee id e args).value refl h
+  where
+    go : (o : Option Value) → (callee id e args).value ≡ o →
+        (elim o as (λ _. RunResult A) [
+          | none ↦ record { value = none; peak = (callee id e args).peak }
+          | some v ↦ let rest = run_ct callee (k v) in
+              record { value = rest.value; peak = max (callee id e args).peak rest.peak }
+        ]).value ≡ some a →
+        (v : Value) × ((callee id e args).value ≡ some v) × ((run_ct callee (k v)).value ≡ some a)
+    go none _ bad = absurd (none-ne-some a bad)
+    go (some v) is rest = (v, is, rest)
+
+call_value : {edge : Edge} {A : Type 0} (callee : Callee edge) (id : FunctionId) (e : edge id)
+    (args : List Value) (res : Concrete) (k : Value → CallTree edge A) (v : Value) →
+    (callee id e args).value ≡ some v →
+    (run_ct callee (ct_call id e args res k)).value ≡ (run_ct callee (k v)).value
+call_value callee id e args res k v is = rw is refl
+
+pub bind_run : {edge : Edge} {A B : Type 0} (callee : Callee edge) (t : CallTree edge A)
+    (k : A → CallTree edge B) (b : B) → (run_ct callee (ct_bind t k)).value ≡ some b →
+    (a : A) × ((run_ct callee t).value ≡ some a) × ((run_ct callee (k a)).value ≡ some b)
+bind_run callee (ct_pure a) k b h = (a, refl, h)
+bind_run callee ct_fault k b h = absurd (none-ne-some b h)
+bind_run callee (ct_call id e args res f) k b h =
+    let first = call_run callee id e args res (λ v. ct_bind (f v) k) b h in
+    let rest = bind_run callee (f first.0) k b first.2 in
+    (rest.0, call_value callee id e args res f first.0 first.1 ∙ rest.1, rest.2)
+
+-- An action that gives `v` got each of its operands.
+pub action_bind : {A : Type 0} (o : Option A) (f : A → Option Action) (v : Value) →
+    run_action (bind o f) ≡ pure {E = Op ⊕ Call} v → (a : A) × (o ≡ some a) × (run_action (f a) ≡ pure {E = Op ⊕ Call} v)
+action_bind (some a) f v h = (a, refl, h)
+action_bind none f v h = absurd (fault_ne_pure h)
+
+pub action_end : (o : Option Value) (v : Value) → run_action (bind o pure_action) ≡ pure {E = Op ⊕ Call} v →
+    o ≡ some v
+action_end (some a) v h = ap some (pure_inj h)
+action_end none v h = absurd (fault_ne_pure h)
+
+pub as_bool_inv : (v : Value) (b : Bool) → as_bool v ≡ some b → v ≡ Value.bool b
+as_bool_inv (Value.bool a) b h = ap Value.bool (some_inj.0 h)
+as_bool_inv _ b h = absurd (none-ne-some b h)
+

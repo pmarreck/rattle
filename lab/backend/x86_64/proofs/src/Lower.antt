@@ -1,0 +1,1257 @@
+from Deterministic.Admission use Args, BodyOK, Check, Edge, FunctionOK, Parameters, Slot
+from Deterministic.Closure use Admitted, Child, Units, matches, unique
+from Prim.Native.Nat use ℕ, zero, suc, max, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, as_bool, has_type, have_types
+from RattleDenotation.Denotation use Flow, after_block, exiting, normally, returned_value, returning
+from RattleDenotation.Expressions use Locals, evaluate, read, update
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Proofs.Value use to_bits-lt
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, FunctionRef, Local, Operand, Statement, Ty,
+    assign, block, call, cond, exit, function, local_types, return, skip, u8, ◌⨾◌
+from RattleLanguage.Target use bits64
+from RattleLanguage.Value use Value
+from Rules.Dag use RunResult, body_stack, dag_stack, eval_admitted, eval_node, run_ct, stmt_stack
+from Rules.Expr use run_rvalue_is_action, run_rvalue_pure
+from Rules.Machine use
+    Args64, BackendAdmitted, Body64, ExecResult, Fn64, Slot64, Stmt64,
+    encode_val, exec_fault, exec_ok, exec_trap
+from Rules.Stmt use
+    CallTree, body_ct, ct_bind, ct_call, ct_fault, ct_option, ct_pure, finish_ct, flow_bind,
+    fn_ct, stmt_ct
+from X64Codegen.EvalExpr use
+    FrameInv, WellTypedLocals, bind_some, has_type_fits, has_type_int,
+    only_if_some, some_inj, x64_load_op_sound, x64_rvalue_sound
+from X64Codegen.Inst use
+    X64Code, X64Inst, x64_mov_rbp_rsp, x64_mov_rsp_rbp, x64_mov_store_rbp,
+    x64_pop_rbp, x64_push_rbp, x64_sub_rsp,
+    xc_block, xc_call, xc_exit, xc_if_bit0, xc_insts, xc_nop, xc_ret, xc_seq
+from X64Codegen.Ir use
+    Reg, arg_reg_of, eqb_Reg, rax, rdi, slot_off_ok,
+    x64_frame_fits_locals, x64_frame_size, x64_locals_aligned, x64_locals_bytes
+from X64Codegen.Machine use
+    X64Flow, X64State, after_x64_block, exec_x64_code, exec_x64_fn, prologue_state,
+    set_reg, step_x64, step_x64_list, store_params_insts, write_mem, xf_exit, xf_norm, xf_ret
+from X64Codegen.Ops use lower_load_op, lower_rvalue, step_append
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond as bcond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- 1. Real MIR-to-X64Code compiler lowering mirroring lab/backend/x86_64/emit.rt 1-for-1.
+
+abbrev pub lower_args : {types : List Ty} → ℕ → (xs : List Operand) → Args64 types xs → List X64Inst
+lower_args _ [] _ = []
+lower_args idx (x ∷ xs) ok64 = lower_load_op (arg_reg_of idx) x ok64.0 ++ lower_args (suc idx) xs ok64.1
+
+abbrev mutual
+  pub lower_stmt : {edge : Edge} {depth : ℕ} (types : List Ty) (s : Statement) →
+      Check edge types s → Stmt64 depth types s → X64Code
+  lower_stmt types (assign dest e) ok ok64 =
+      xc_insts (lower_rvalue types e ok.1 ok64.1
+                  ++ (x64_mov_store_rbp rax (8 + dest * 8) (slot_off_ok dest) ∷ []))
+  lower_stmt types (call dest (function id []) args) _ ok64 =
+      xc_seq (xc_insts (lower_args 0 args ok64.2))
+             (xc_call id (length args) (8 + dest * 8) (slot_off_ok dest))
+  lower_stmt _ (call _ (function _ (_ ∷ _)) _) bad _ = absurd bad.1
+  lower_stmt _ (call _ (FunctionRef.method _ _ _ _) _) bad _ = absurd bad.1
+  lower_stmt _ (call _ (FunctionRef.indirect _) _) bad _ = absurd bad.1
+  lower_stmt _ (call _ (FunctionRef.indirect_c _) _) bad _ = absurd bad.1
+  lower_stmt types (cond test on_true on_false) ok ok64 =
+      xc_seq (xc_insts (lower_load_op rax test ok64.0))
+             (xc_if_bit0 (lower_body types on_true ok.1 ok64.1)
+                         (lower_body types on_false ok.2 ok64.2))
+  lower_stmt types (block b) ok ok64 = xc_block (lower_body types b ok ok64)
+  lower_stmt _ (exit d) _ _ = xc_exit d
+  lower_stmt types (return x) _ ok64 = xc_seq (xc_insts (lower_load_op rax x ok64)) xc_ret
+  lower_stmt _ (Statement.store _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.vector _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.bulk _ _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.read_constant _ _ _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.with_storage _ _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.with_witness _ _ _ _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.switch _ _) bad _ = absurd bad
+  lower_stmt _ (Statement.loop _) bad _ = absurd bad
+  lower_stmt _ (Statement.label _) bad _ = absurd bad
+  lower_stmt _ (Statement.abort _) bad _ = absurd bad
+  lower_stmt _ Statement.unreachable bad _ = absurd bad
+
+  pub lower_body : {edge : Edge} {depth : ℕ} (types : List Ty) (b : Body) →
+      BodyOK edge types b → Body64 depth types b → X64Code
+  lower_body _ skip _ _ = xc_nop
+  lower_body types (first ⨾ rest) ok ok64 =
+      xc_seq (lower_stmt types first ok.0 ok64.0) (lower_body types rest ok.1 ok64.1)
+
+-- 2. Per-function x86-64 frame cost & compile-time DAG entry stack bound.
+
+abbrev pub x64_cost : Units → FunctionId → ℕ
+x64_cost units id = elim (matches id units) [
+  | f ∷ [] ↦ x64_frame_size (length f.parameters + length f.variables)
+  | _ ↦ 0
+]
+
+abbrev pub x64_entry_bound : {units : Units} {entry : FunctionId} → Admitted units entry → ℕ
+x64_entry_bound {units = units} {entry = entry} adm =
+    16 + dag_stack units adm.graph (x64_cost units) (suc (adm.graph.rank entry)) entry
+
+-- 3. Whole-program machine execution of the lowered X64Code call DAG in EITHER:
+--    - `guard = none`       (`exec_x64_unguarded` — zero per-call stack guards!)
+--    - `guard = some floor` (`exec_x64_guarded floor` — explicit per-call stack-overflow trap!)
+
+pub ltb_to_lt : (a b : ℕ) → ltb a b ≡ true → a < b
+ltb_to_lt a b h = grind_qf h
+
+-- Helper to dispatch on marked + rank < k without a mutual recursion block.
+abbrev pub dispatch_child : {A : Type 0} (b1 b2 : Bool) →
+    (b1 ≡ true → b2 ≡ true → ExecResult A) → ExecResult A
+dispatch_child true true f = f refl refl
+dispatch_child _ _ _ = exec_fault
+
+pub dispatch_child_eq : {A : Type 0} (b1 b2 : Bool) (h1 : b1 ≡ true) (h2 : b2 ≡ true)
+    (f : b1 ≡ true → b2 ≡ true → ExecResult A) →
+    dispatch_child b1 b2 f ≡ f h1 h2
+dispatch_child_eq true true h1 h2 f =
+    λ i. f (std.Bool.Bool-set true true refl h1 i) (std.Bool.Bool-set true true refl h2 i)
+dispatch_child_eq false _ bad _ _ = absurd (false≢true bad)
+dispatch_child_eq true false _ bad _ = absurd (false≢true bad)
+
+unfoldable pub exec_x64_node : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (ok64 : BackendAdmitted adm)
+    (guard : Option ℕ) (link : FunctionId → ℕ) (k : ℕ) (id : FunctionId) →
+    adm.graph.marked id ≡ true → adm.graph.rank id < k →
+    X64State → ExecResult X64State
+exec_x64_node _ _ _ _ zero _ _ lt _ = absurd omega
+exec_x64_node adm ok64 guard link (suc k) id marked lt st =
+    let info = ok64 id marked in
+    let f = info.0 in
+    let body_code = lower_body (local_types f) f.body info.2.3 info.3.3 in
+    exec_x64_fn guard (link id) (length f.parameters) (length (local_types f)) body_code
+      (λ cid cst.
+         dispatch_child (adm.graph.marked cid) (ltb (adm.graph.rank cid) k)
+           (λ hm hr. exec_x64_node adm ok64 guard link k cid hm (ltb_to_lt (adm.graph.rank cid) k hr) cst)) st
+
+abbrev pub call_x64_child : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (ok64 : BackendAdmitted adm)
+    (guard : Option ℕ) (link : FunctionId → ℕ) (k : ℕ) (cid : FunctionId) (cst : X64State) → ExecResult X64State
+call_x64_child adm ok64 guard link k cid cst =
+    dispatch_child (adm.graph.marked cid) (ltb (adm.graph.rank cid) k)
+      (λ hm hr. exec_x64_node adm ok64 guard link k cid hm (ltb_to_lt (adm.graph.rank cid) k hr) cst)
+
+-- Models `_start` in lab/backend/x86_64/emit.rt 1-for-1:
+--   `andq $-16, %rsp` -> `call _rattle_fn_main` -> `movzbl %al, %edi` (exit status in %rdi).
+abbrev pub exec_x64_start : {units : Units} {entry : FunctionId}
+    (guard : Option ℕ) (link : FunctionId → ℕ)
+    (adm : Admitted units entry) (ok64 : BackendAdmitted adm) →
+    X64State → ExecResult X64State
+exec_x64_start {entry = entry} guard link adm ok64 st =
+    let st_al = record st { rsp = st.rsp - st.rsp % 16 } in
+    let body_res : ExecResult X64State =
+        elim (exec_x64_node adm ok64 guard link (suc (adm.graph.rank entry)) entry adm.start omega st_al)
+          [ exec_ok st_ret ↦ exec_ok (set_reg st_ret rdi (st_ret.regs rax % 256))
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault ] in
+    elim guard
+      [ none ↦ body_res
+      | some floor ↦ bcond (ltb st.rsp (floor + 16)) exec_trap body_res ]
+
+unfoldable pub exec_x64_unguarded : {units : Units} {entry : FunctionId}
+    (link : FunctionId → ℕ) (adm : Admitted units entry) (ok64 : BackendAdmitted adm) →
+    X64State → ExecResult X64State
+exec_x64_unguarded link adm ok64 st = exec_x64_start none link adm ok64 st
+
+unfoldable pub exec_x64_guarded : {units : Units} {entry : FunctionId}
+    (floor : ℕ) (link : FunctionId → ℕ) (adm : Admitted units entry) (ok64 : BackendAdmitted adm) →
+    X64State → ExecResult X64State
+exec_x64_guarded floor link adm ok64 st = exec_x64_start (some floor) link adm ok64 st
+
+-- 4. Architectural frame & register helper lemmas.
+
+pub get_elem_lt : {A : Type 0} (xs : List A) (i : ℕ) (a : A) → get_elem? xs i ≡ some a → i < length xs
+get_elem_lt [] _ a h = absurd (none-ne-some a h)
+get_elem_lt (_ ∷ _) zero _ _ = omega
+get_elem_lt (_ ∷ xs) (suc i) a h = omega (get_elem_lt xs i a h)
+
+pub length_append : {A : Type 0} (xs ys : List A) → length (xs ++ ys) ≡ length xs + length ys
+length_append [] _ = omega
+length_append (_ ∷ xs) ys = omega (length_append xs ys)
+
+pub arg_reg_distinct : (i j : ℕ) → i < 8 → j < 8 → (i ≡ j → ⊥) →
+    eqb_Reg (arg_reg_of i) (arg_reg_of j) ≡ false
+arg_reg_distinct zero zero _ _ ne = absurd (ne refl)
+arg_reg_distinct zero (suc zero) _ _ _ = refl
+arg_reg_distinct zero (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct zero (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct zero (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct zero (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct zero (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct zero (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct zero (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc zero) zero _ _ _ = refl
+arg_reg_distinct (suc zero) (suc zero) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc zero) (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct (suc zero) (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct (suc zero) (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct (suc zero) (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct (suc zero) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct (suc zero) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct (suc zero) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc zero)) zero _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc zero) _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc (suc zero)) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc (suc zero)) (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct (suc (suc zero)) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc (suc zero))) zero _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc zero) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc (suc zero))) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc zero))) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc (suc (suc zero)))) zero _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc zero) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc zero)))) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc zero)))) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) zero _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc zero) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc zero))))) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc zero))))) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) zero _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc zero) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc zero)))))) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) zero _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc zero) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc zero)) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc zero))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc zero)))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc (suc zero))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc (suc (suc zero)))))) _ _ _ = refl
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc (suc (suc (suc zero))))))) _ _ ne = absurd (ne refl)
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc zero))))))) (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hj _ = absurd (omega hj)
+arg_reg_distinct (suc (suc (suc (suc (suc (suc (suc (suc _)))))))) _ hi _ _ = absurd (omega hi)
+
+-- Storing `%rax` (holding `bits`) into local slot `dest` preserves FrameInv & WellTypedLocals!
+pub store_slot_preserves : {types : List Ty} {floor ret_addr init_rsp init_rbp : ℕ} {init_mem : ℕ → ℕ}
+    (c : Context) (s : Locals) (st : X64State) (dest : Local) (v : Value) (bits : ℕ)
+    (sl : Slot types dest) (sl64 : Slot64 types dest) →
+    floor + x64_frame_size (length types) ≤ init_rsp →
+    has_type c v sl.0 ≡ true →
+    encode_val v ≡ some bits → bits < 2 ^ 64 →
+    st.regs rax ≡ bits →
+    WellTypedLocals s →
+    FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s st →
+    let st' = step_x64 (x64_mov_store_rbp rax (8 + dest * 8) (slot_off_ok dest)) st in
+    WellTypedLocals (update s dest v) ×
+    FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem (update s dest v) st'
+store_slot_preserves {types = types} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem} c s st dest v bits sl sl64 room ht enc lt64 hrax wt inv =
+    let dest_lt : dest < length types = get_elem_lt types dest sl.0 sl.1 in
+    let dest_fits : 8 + dest * 8 ≤ x64_locals_bytes (length types) = x64_frame_fits_locals (length types) dest dest_lt in
+    let wt' : WellTypedLocals (update s dest v) =
+        λ i vi hi. go_wt i vi (eqb i dest) refl hi in
+    let ne_rbp : eqb st.rbp (st.rbp - (8 + dest * 8)) ≡ false = grind_qf (inv.0, room, dest_fits) in
+    let ne_ret : eqb (init_rsp - 8) (st.rbp - (8 + dest * 8)) ≡ false = grind_qf (inv.0, room, dest_fits) in
+    let inv' : FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem (update s dest v)
+                  (step_x64 (x64_mov_store_rbp rax (8 + dest * 8) (slot_off_ok dest)) st) =
+        (inv.0, inv.1,
+         rw ne_rbp inv.2,
+         rw ne_ret inv.3,
+         (λ a out.
+            let ne_a : eqb a (st.rbp - (8 + dest * 8)) ≡ false =
+                elim out [
+                  | inl lt ↦ grind_qf (lt, inv.0, room, dest_fits)
+                  | inr ge ↦ grind_qf (ge, inv.0, room, dest_fits)
+                ] in
+            rw ne_a (inv.4 a out)),
+         (λ i vi sli sli64 hi. go_slot i vi sli sli64 (eqb i dest) refl hi)) in
+    (wt', inv')
+  where
+    go_wt : (i : Local) (vi : Value) (e : Bool) → eqb i dest ≡ e →
+        bcond e (some v) (s i) ≡ some vi → X64Codegen.EvalExpr.FitsValue vi
+    go_wt _ vi true _ h =
+        subst X64Codegen.EvalExpr.FitsValue (some_inj h) (has_type_fits c sl.0 v sl.2 ht)
+    go_wt i vi false _ h = wt i vi h
+
+    go_slot : (i : Local) (vi : Value) (sli : Slot types i) (sli64 : Slot64 types i)
+        (e : Bool) → eqb i dest ≡ e → bcond e (some v) (s i) ≡ some vi →
+        (b : ℕ) × (encode_val vi ≡ some b) × (b < 2 ^ 64) ×
+        (write_mem st.mem (st.rbp - (8 + dest * 8)) (st.regs rax) (st.rbp - (8 + i * 8)) ≡ b)
+    go_slot i vi _ _ true heq h =
+        let ieq : i ≡ dest = grind_qf heq in
+        let veq : v ≡ vi = some_inj h in
+        (bits, subst (λ x. encode_val x ≡ some bits) veq enc, lt64,
+         rw (ieq, hrax) (grind_qf lt64))
+    go_slot i vi sli sli64 false hne h =
+        let ilt : i < length types = get_elem_lt types i sli.0 sli.1 in
+        let ifits = x64_frame_fits_locals (length types) i ilt in
+        let dlt = get_elem_lt types dest sl.0 sl.1 in
+        let dfits = x64_frame_fits_locals (length types) dest dlt in
+        let m = inv.5 i vi sli sli64 h in
+        let ne_addr : eqb (st.rbp - (8 + i * 8)) (st.rbp - (8 + dest * 8)) ≡ false =
+            grind_qf (hne, inv.0, room, ifits, dfits) in
+        (m.0, m.1, m.2, rw ne_addr m.3)
+
+-- Loading call arguments `xs` into registers `arg_reg_of idx .. arg_reg_of (idx + length xs - 1)`.
+pub lower_args_sound : {types : List Ty} {n_locals floor ret_addr init_rsp init_rbp : ℕ} {init_mem : ℕ → ℕ}
+    (c : Context) (s : Locals) (st : X64State) (idx : ℕ) (xs : List Operand)
+    (ok : Args types xs) (ok64 : Args64 types xs) (vals : List Value) →
+    c.declarations.target.pointer_size ≡ bits64 →
+    idx + length xs ≤ 8 →
+    FrameInv types n_locals floor ret_addr init_rsp init_rbp init_mem s st →
+    traverse (read c s) xs ≡ some vals →
+    let st' = step_x64_list (lower_args idx xs ok64) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (length vals ≡ length xs) ×
+    ((k : ℕ) → k < idx → st'.regs (arg_reg_of k) ≡ st.regs (arg_reg_of k)) ×
+    ((j : ℕ) (vj : Value) → get_elem? vals j ≡ some vj →
+        (bj : ℕ) × (encode_val vj ≡ some bj) × (bj < 2 ^ 64) × (st'.regs (arg_reg_of (idx + j)) ≡ bj))
+lower_args_sound _ _ st _ [] _ _ vals _ _ _ htr =
+    let veq : [] ≡ vals = some_inj htr in
+    (refl, refl, refl, ap length (sym veq), (λ _ _. refl),
+     (λ j vj hj. absurd (none-ne-some vj (subst (λ ls. get_elem? ls j ≡ some vj) (sym veq) hj))))
+lower_args_sound {types = types} {n_locals = n_locals} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+    c s st idx (x ∷ xs) ok ok64 vals pw hlen inv htr =
+    let bx = bind_some (read c s x) _ vals htr in
+    let bxs = bind_some (traverse (read c s) xs) _ vals bx.2 in
+    let veq : bx.0 ∷ bxs.0 ≡ vals = some_inj bxs.2 in
+    let ld = x64_load_op_sound c s st (arg_reg_of idx) x ok.0 ok64.0 bx.0 pw inv bx.1 in
+    let st1 = step_x64_list (lower_load_op (arg_reg_of idx) x ok64.0) st in
+    let inv1 : FrameInv types n_locals floor ret_addr init_rsp init_rbp init_mem s st1 =
+        (ld.1 ∙ inv.0, ld.0 ∙ inv.1, rw (ld.1, ld.2) inv.2,
+         rw ld.2 inv.3,
+         (λ a out. rw ld.2 (inv.4 a out)),
+         (λ i vi sl sl64 hi. let m = inv.5 i vi sl sl64 hi in (m.0, m.1, m.2, rw (ld.1, ld.2) m.3))) in
+    let rec = lower_args_sound c s st1 (suc idx) xs ok.1 ok64.1 bxs.0 pw (omega hlen) inv1 bxs.1 in
+    let st2 = step_x64_list (lower_args (suc idx) xs ok64.1) st1 in
+    let eq_st : step_x64_list (lower_args idx (x ∷ xs) ok64) st ≡ st2 =
+        step_append (lower_load_op (arg_reg_of idx) x ok64.0) (lower_args (suc idx) xs ok64.1) st in
+    rw eq_st (rec.0 ∙ ld.0, rec.1 ∙ ld.1, rec.2 ∙ ld.2,
+      ap length (sym veq) ∙ ap suc rec.3,
+      (λ k klt. rec.4 k (omega klt) ∙ ld.3 (arg_reg_of k) (arg_reg_distinct k idx (omega (klt, hlen)) (omega hlen) (λ h. omega (h, klt)))),
+      (λ j vj hj. go_j bx.0 bxs.0 j vj (subst (λ ls. get_elem? ls j ≡ some vj) (sym veq) hj) ld rec))
+  where
+    go_j : (v0 : Value) (vs0 : List Value) (j : ℕ) (vj : Value) → get_elem? (v0 ∷ vs0) j ≡ some vj →
+        let st1' = step_x64_list (lower_load_op (arg_reg_of idx) x ok64.0) st in
+        let st2' = step_x64_list (lower_args (suc idx) xs ok64.1) st1' in
+        ((st1'.rsp ≡ st.rsp) × (st1'.rbp ≡ st.rbp) × (st1'.mem ≡ st.mem) ×
+         ((r' : Reg) → eqb_Reg r' (arg_reg_of idx) ≡ false → st1'.regs r' ≡ st.regs r') ×
+         (bits : ℕ) × (encode_val v0 ≡ some bits) × (bits < 2 ^ 64) × (st1'.regs (arg_reg_of idx) ≡ bits)) →
+        ((st2'.rsp ≡ st1'.rsp) × (st2'.rbp ≡ st1'.rbp) × (st2'.mem ≡ st1'.mem) ×
+         (length vs0 ≡ length xs) ×
+         ((k : ℕ) → k < suc idx → st2'.regs (arg_reg_of k) ≡ st1'.regs (arg_reg_of k)) ×
+         ((j' : ℕ) (vj' : Value) → get_elem? vs0 j' ≡ some vj' →
+            (bj : ℕ) × (encode_val vj' ≡ some bj) × (bj < 2 ^ 64) × (st2'.regs (arg_reg_of (suc idx + j')) ≡ bj))) →
+        (bj : ℕ) × (encode_val vj ≡ some bj) × (bj < 2 ^ 64) × (st2'.regs (arg_reg_of (idx + j)) ≡ bj)
+    go_j v0 _ zero vj hj ld' rec' =
+        let eqv : v0 ≡ vj = some_inj hj in
+        let z0 : idx + zero ≡ idx = omega in
+        (ld'.4, subst (λ z. encode_val z ≡ some ld'.4) eqv ld'.5, ld'.6,
+         rw z0 (rec'.4 idx omega ∙ ld'.7))
+    go_j _ _ (suc j) vj hj _ rec' =
+        let m = rec'.5 j vj hj in
+        let zs : idx + suc j ≡ suc idx + j = omega in
+        (m.0, m.1, m.2, rw zs m.3)
+
+-- Spilling incoming parameter registers `arg_reg_of 0 .. n_params - 1` into stack slots
+-- establishes `FrameInv` and `WellTypedLocals` at function entry!
+pub have_types_info : (c : Context) (vs : List Value) (ps : List Ty) →
+    Parameters ps → have_types c vs ps ≡ true →
+    (length vs ≡ length ps) ×
+    ((i : ℕ) (v : Value) → get_elem? vs i ≡ some v → X64Codegen.EvalExpr.FitsValue v)
+have_types_info _ [] [] _ _ = (refl, λ i v h. absurd (none-ne-some v h))
+have_types_info _ [] (_ ∷ _) _ bad = absurd (false≢true bad)
+have_types_info _ (_ ∷ _) [] _ bad = absurd (false≢true bad)
+have_types_info c (v ∷ vs) (p ∷ ps) ok h =
+    let sp = split_and (has_type c v p) (have_types c vs ps) h in
+    let rec = have_types_info c vs ps ok.1 sp.1 in
+    (ap suc rec.0, λ i vi hi. go i vi hi sp.0 rec.1)
+  where
+    split_and : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+    split_and true true _ = (refl, refl)
+    split_and true false p' = absurd (false≢true p')
+    split_and false _ p' = absurd (false≢true p')
+
+    go : (i : ℕ) (vi : Value) → get_elem? (v ∷ vs) i ≡ some vi →
+        has_type c v p ≡ true →
+        ((k : ℕ) (vk : Value) → get_elem? vs k ≡ some vk → X64Codegen.EvalExpr.FitsValue vk) →
+        X64Codegen.EvalExpr.FitsValue vi
+    go zero vi hi ht _ = subst X64Codegen.EvalExpr.FitsValue (some_inj hi) (has_type_fits c p v ok.0 ht)
+    go (suc k) vi hi _ recf = recf k vi hi
+
+pub store_params_preserves : (idx rem n_locals floor init_rsp : ℕ) (st : X64State) →
+    floor + x64_frame_size n_locals ≤ init_rsp →
+    st.rbp ≡ init_rsp - 16 → st.rsp ≡ init_rsp - x64_frame_size n_locals →
+    idx + rem ≤ n_locals →
+    let st' = step_x64_list (store_params_insts idx rem) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) ×
+    (st'.mem st.rbp ≡ st.mem st.rbp) ×
+    (st'.mem (init_rsp - 8) ≡ st.mem (init_rsp - 8)) ×
+    ((a : ℕ) → (a < floor) ⊎ (init_rsp ≤ a) → st'.mem a ≡ st.mem a) ×
+    ((j : ℕ) → j < idx → st'.mem (st.rbp - (8 + j * 8)) ≡ st.mem (st.rbp - (8 + j * 8))) ×
+    ((j : ℕ) → idx ≤ j → j < idx + rem → st'.mem (st.rbp - (8 + j * 8)) ≡ st.regs (arg_reg_of j) % (2 ^ 64))
+store_params_preserves _ zero _ _ _ st _ _ _ _ =
+    (refl, refl, refl, refl, (λ _ _. refl), (λ _ _. refl), (λ j h1 h2. absurd (omega (h1, h2))))
+store_params_preserves idx (suc rem) n_locals floor init_rsp st room hrbp hrsp hbound =
+    let st1 = step_x64 (x64_mov_store_rbp (arg_reg_of idx) (8 + idx * 8) (slot_off_ok idx)) st in
+    let idx_fits = x64_frame_fits_locals n_locals idx (omega hbound) in
+    let rec = store_params_preserves (suc idx) rem n_locals floor init_rsp st1 room hrbp hrsp (omega hbound) in
+    let ne_rbp : eqb st.rbp (st.rbp - (8 + idx * 8)) ≡ false = grind_qf (hrbp, room, idx_fits) in
+    let ne_ret : eqb (init_rsp - 8) (st.rbp - (8 + idx * 8)) ≡ false = grind_qf (hrbp, room, idx_fits) in
+    let m_rbp : st1.mem st.rbp ≡ st.mem st.rbp = rw ne_rbp refl in
+    let m_ret : st1.mem (init_rsp - 8) ≡ st.mem (init_rsp - 8) = rw ne_ret refl in
+    (rec.0, rec.1, rec.2 ∙ m_rbp, rec.3 ∙ m_ret,
+     (λ a out.
+        let ne_a : eqb a (st.rbp - (8 + idx * 8)) ≡ false =
+            elim out [
+              | inl lt ↦ grind_qf (lt, hrbp, room, idx_fits)
+              | inr ge ↦ grind_qf (ge, hrbp, room, idx_fits)
+            ] in
+        rec.4 a out ∙ rw ne_a refl),
+     (λ j jlt. let jfits = x64_frame_fits_locals n_locals j (omega (jlt, hbound)) in
+       let ne_j : eqb (st.rbp - (8 + j * 8)) (st.rbp - (8 + idx * 8)) ≡ false =
+           grind_qf (jlt, hrbp, room, idx_fits, jfits) in
+       rec.5 j (omega jlt) ∙ rw ne_j refl),
+     (λ j h1 h2. go_j j h1 h2 (eqb j idx) refl rec))
+  where
+    go_j : (j : ℕ) → idx ≤ j → j < idx + suc rem → (e : Bool) → eqb j idx ≡ e →
+        let st1' = step_x64 (x64_mov_store_rbp (arg_reg_of idx) (8 + idx * 8) (slot_off_ok idx)) st in
+        let st2' = step_x64_list (store_params_insts (suc idx) rem) st1' in
+        ((st2'.rsp ≡ st1'.rsp) × (st2'.rbp ≡ st1'.rbp) ×
+         (st2'.mem st1'.rbp ≡ st1'.mem st1'.rbp) ×
+         (st2'.mem (init_rsp - 8) ≡ st1'.mem (init_rsp - 8)) ×
+         ((a : ℕ) → (a < floor) ⊎ (init_rsp ≤ a) → st2'.mem a ≡ st1'.mem a) ×
+         ((k : ℕ) → k < suc idx → st2'.mem (st1'.rbp - (8 + k * 8)) ≡ st1'.mem (st1'.rbp - (8 + k * 8))) ×
+         ((k : ℕ) → suc idx ≤ k → k < suc idx + rem → st2'.mem (st1'.rbp - (8 + k * 8)) ≡ st1'.regs (arg_reg_of k) % (2 ^ 64))) →
+        st2'.mem (st.rbp - (8 + j * 8)) ≡ st.regs (arg_reg_of j) % (2 ^ 64)
+    go_j j _ _ true heq rec' =
+        let jeq : j ≡ idx = grind_qf heq in
+        let eq_self : eqb (st.rbp - (8 + idx * 8)) (st.rbp - (8 + idx * 8)) ≡ true = grind_qf in
+        rw jeq (rec'.5 idx omega ∙ rw eq_self refl)
+    go_j j h1 h2 false hne rec' = rec'.6 j (grind_qf (h1, hne)) (omega h2)
+
+-- 5. Flow refinement relation & general statement / body / function / whole-DAG
+--    machine compiler soundness and guard-elimination theorem!
+
+abbrev pub FlowMatches : List Ty → ℕ → ℕ → ℕ → ℕ → ℕ → (ℕ → ℕ) → Flow → X64Flow → Type 0
+FlowMatches types n_locals floor ret_addr init_rsp init_rbp init_mem (normally s') (xf_norm st') =
+    WellTypedLocals s' × FrameInv types n_locals floor ret_addr init_rsp init_rbp init_mem s' st'
+FlowMatches types n_locals floor ret_addr init_rsp init_rbp init_mem (exiting d s') (xf_exit d' st') =
+    (d ≡ d') × WellTypedLocals s' × FrameInv types n_locals floor ret_addr init_rsp init_rbp init_mem s' st'
+FlowMatches _ n_locals floor ret_addr init_rsp init_rbp init_mem (returning v) (xf_ret st') =
+    (bits : ℕ) × (encode_val v ≡ some bits) × (bits < 2 ^ 64) ×
+    (st'.regs rax ≡ bits) ×
+    (st'.rbp ≡ init_rsp - 16) × (st'.rsp ≡ init_rsp - x64_frame_size n_locals) ×
+    (st'.mem st'.rbp ≡ init_rbp % (2 ^ 64)) ×
+    (st'.mem (init_rsp - 8) ≡ ret_addr % (2 ^ 64)) ×
+    ((a : ℕ) → (a < floor) ⊎ (init_rsp ≤ a) → st'.mem a ≡ init_mem a)
+FlowMatches _ _ _ _ _ _ _ _ _ = ⊥
+
+abbrev pub CalleeSound : (edge : Edge) (floor : ℕ) (bound : FunctionId → ℕ)
+    (mir_callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (x64_u x64_g : FunctionId → X64State → ExecResult X64State) → Type 0
+CalleeSound edge floor bound mir_callee x64_u x64_g =
+    (id : FunctionId) (ok : edge id) (vals : List Value) (v : Value) (cst : X64State) →
+    (mir_callee id ok vals).value ≡ some v →
+    length vals ≤ 8 →
+    ((j : ℕ) (vj : Value) → get_elem? vals j ≡ some vj →
+        (bj : ℕ) × (encode_val vj ≡ some bj) × (bj < 2 ^ 64) × (cst.regs (arg_reg_of j) ≡ bj)) →
+    floor + bound id ≤ cst.rsp →
+    cst.rsp < 2 ^ 64 →
+    cst.rbp < 2 ^ 64 →
+    (bits : ℕ) × (st_out : X64State) × (encode_val v ≡ some bits) × (bits < 2 ^ 64) ×
+    (st_out.regs rax ≡ bits) ×
+    (x64_u id cst ≡ exec_ok st_out) ×
+    (x64_g id cst ≡ exec_ok st_out) ×
+    (st_out.rsp ≡ cst.rsp) × (st_out.rbp ≡ cst.rbp) ×
+    ((a : ℕ) → (a < floor) ⊎ (cst.rsp ≤ a) → st_out.mem a ≡ cst.mem a)
+
+-- Unwrap `run_ct` on `ct_bind (ct_option ox) k` when the result is `some r`.
+pub run_ct_option_bind_some : {edge : Edge} {A B : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (ox : Option A) (k : A → CallTree edge B) (res : B) →
+    (run_ct callee (ct_bind (ct_option {edge = edge} ox) k)).value ≡ some res →
+    (a : A) × (ox ≡ some a) × ((run_ct callee (k a)).value ≡ some res)
+run_ct_option_bind_some _ none _ res h = absurd (none-ne-some res h)
+run_ct_option_bind_some _ (some a) _ _ h = (a, refl, h)
+
+pub run_ct_bind_some : {edge : Edge} {A B : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (t : CallTree edge A) (k : A → CallTree edge B) (res : B) →
+    (run_ct callee (ct_bind t k)).value ≡ some res →
+    (a : A) × ((run_ct callee t).value ≡ some a) × ((run_ct callee (k a)).value ≡ some res)
+run_ct_bind_some _ (ct_pure a) _ _ h = (a, refl, h)
+run_ct_bind_some _ ct_fault _ res h = absurd (none-ne-some res h)
+run_ct_bind_some {A = A} {B = B} callee (ct_call id ok args _ hk) k res h =
+    go (callee id ok args).value h (λ v h'. run_ct_bind_some callee (hk v) k res h')
+  where
+    go : (ov : Option Value) →
+        (elim ov as (λ _. RunResult B)
+          [ none ↦ record { value = none; peak = (callee id ok args).peak }
+          | some v ↦ let rest = run_ct callee (ct_bind (hk v) k) in
+                     record { value = rest.value; peak = max (callee id ok args).peak rest.peak } ]).value ≡ some res →
+        ((v : Value) → (run_ct callee (ct_bind (hk v) k)).value ≡ some res →
+            (a : A) × ((run_ct callee (hk v)).value ≡ some a) × ((run_ct callee (k a)).value ≡ some res)) →
+        (a : A) ×
+        ((elim ov as (λ _. RunResult A)
+          [ none ↦ record { value = none; peak = (callee id ok args).peak }
+          | some v ↦ let rest = run_ct callee (hk v) in
+                     record { value = rest.value; peak = max (callee id ok args).peak rest.peak } ]).value ≡ some a) ×
+        ((run_ct callee (k a)).value ≡ some res)
+    go none h' _ = absurd (none-ne-some res h')
+    go (some v) h' rec = rec v h'
+
+pub run_ct_option_some : {edge : Edge} {A : Type 0}
+    (callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (ox : Option A) (res : A) →
+    (run_ct callee (ct_option {edge = edge} ox)).value ≡ some res → ox ≡ some res
+run_ct_option_some _ none res h = absurd (none-ne-some res h)
+run_ct_option_some _ (some a) _ h = ap some (some_inj h)
+
+-- General statement and body compiler soundness (both unguarded AND guarded agree!).
+mutual
+  pub x64_stmt_sound : {edge : Edge} {depth floor ret_addr init_rsp init_rbp : ℕ} {init_mem : ℕ → ℕ}
+      (c : Context) (types : List Ty) (stmt : Statement) (s : Locals) (st : X64State)
+      (ok : Check edge types stmt) (ok64 : Stmt64 depth types stmt)
+      (bound : FunctionId → ℕ)
+      (mir_callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+      (x64_u x64_g : FunctionId → X64State → ExecResult X64State) (fl : Flow) →
+      c.declarations.target.pointer_size ≡ bits64 →
+      floor + x64_frame_size (length types) ≤ init_rsp →
+      init_rsp < 2 ^ 64 →
+      floor + stmt_stack bound stmt ≤ st.rsp →
+      WellTypedLocals s →
+      FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s st →
+      CalleeSound edge floor bound mir_callee x64_u x64_g →
+      (run_ct mir_callee (stmt_ct edge c types stmt s ok)).value ≡ some fl →
+      (xfl : X64Flow) ×
+      (exec_x64_code x64_u (lower_stmt types stmt ok ok64) st ≡ exec_ok xfl) ×
+      (exec_x64_code x64_g (lower_stmt types stmt ok ok64) st ≡ exec_ok xfl) ×
+      FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl
+  x64_stmt_sound {edge = edge} {depth = depth} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      c types (assign dest e) s st ok ok64 _ mir_callee x64_u x64_g fl pw room _ _ wt inv _ hrun =
+      go_pure (run_rvalue_pure c s types e ok.1) (Rules.Expr.expr_pure c s types e ok.1) hrun
+    where
+      go_pure : (p : Rules.Expr.PureTree (RattleDenotation.Denotation.run_rvalue c.declarations.target e (evaluate c s e))) →
+          (pa : Rules.Expr.PureAction (evaluate c s e)) →
+          (run_ct mir_callee (elim p [ std.Logic.inl _ ↦ ct_fault | std.Logic.inr pair ↦ finish_ct {edge = edge} c types s dest pair.0 ])).value ≡ some fl →
+          (xfl : X64Flow) ×
+          (exec_x64_code x64_u (lower_stmt {edge = edge} {depth = depth} types (assign dest e) ok ok64) st ≡ exec_ok xfl) ×
+          (exec_x64_code x64_g (lower_stmt {edge = edge} {depth = depth} types (assign dest e) ok ok64) st ≡ exec_ok xfl) ×
+          FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl
+      go_pure (std.Logic.inl _) _ bad = absurd (none-ne-some fl bad)
+      go_pure (std.Logic.inr pair) (std.Logic.inl hnone) _ =
+          absurd (Rules.Agree.fault_ne_pure (sym (ap RattleDenotation.Denotation.run_action hnone)
+                                            ∙ sym (run_rvalue_is_action c types e (evaluate c s e) ok.1) ∙ pair.1))
+      go_pure (std.Logic.inr pair) (std.Logic.inr apair) hfin =
+          let veq_pa : apair.0 ≡ pair.0 =
+              Rules.Agree.pure_inj (sym (ap RattleDenotation.Denotation.run_action apair.1)
+                                   ∙ sym (run_rvalue_is_action c types e (evaluate c s e) ok.1) ∙ pair.1) in
+          let hev : evaluate c s e ≡ RattleDenotation.Context.gives pair.0 =
+              apair.1 ∙ ap RattleDenotation.Context.gives veq_pa in
+          let v = pair.0 in
+          let rv = x64_rvalue_sound c s st e ok.1 ok64.1 v pw wt inv hev in
+          let st1 = step_x64_list (lower_rvalue types e ok.1 ok64.1) st in
+          let inv1 : FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s st1 =
+              (rv.1 ∙ inv.0, rv.0 ∙ inv.1, rw (rv.1, rv.2) inv.2,
+               rw rv.2 inv.3,
+               (λ a out. rw rv.2 (inv.4 a out)),
+               (λ i vi sl sl64 hi. let m = inv.5 i vi sl sl64 hi in (m.0, m.1, m.2, rw (rv.1, rv.2) m.3))) in
+          let fin_eq = run_ct_option_some mir_callee _ fl hfin in
+          let fin_b = bind_some (bind (get_elem? types dest) (λ ty. only_if (has_type c v ty) (update s dest v))) _ fl fin_eq in
+          let fin_t : only_if (has_type c v ok.0.0) (update s dest v) ≡ some fin_b.0 =
+              subst (λ ox. bind ox (λ ty. only_if (has_type c v ty) (update s dest v)) ≡ some fin_b.0) ok.0.1 fin_b.1 in
+          let fo = only_if_some (has_type c v ok.0.0) (update s dest v) fin_b.0 fin_t in
+          let fl_eq : normally (update s dest v) ≡ fl = ap normally fo.1 ∙ some_inj fin_b.2 in
+          let sp = store_slot_preserves c s st1 dest v rv.3 ok.0 ok64.0 room fo.0 rv.4 rv.5 rv.6 wt inv1 in
+          let eq_app = step_append (lower_rvalue types e ok.1 ok64.1) (x64_mov_store_rbp rax (8 + dest * 8) (slot_off_ok dest) ∷ []) st in
+          let st_end = step_x64 (x64_mov_store_rbp rax (8 + dest * 8) (slot_off_ok dest)) st1 in
+          (xf_norm st_end,
+           ap (λ s'. exec_ok (xf_norm s')) eq_app,
+           ap (λ s'. exec_ok (xf_norm s')) eq_app,
+           subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_norm st_end)) fl_eq sp)
+  x64_stmt_sound {edge = edge} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      c types (call dest (function id []) args) s st ok ok64 bound mir_callee x64_u x64_g fl pw room hlt64 hroom wt inv hcal hrun =
+      let b1 = run_ct_option_bind_some mir_callee (traverse (read c s) args) _ fl hrun in
+      let b2 = run_ct_option_bind_some mir_callee (bind (get_elem? types dest) (RattleDenotation.Context.concrete c)) _ fl b1.2 in
+      let bc = cal_some b1.0 (mir_callee id ok.1 b1.0).value b2.2 in
+      let la = lower_args_sound c s st 0 args ok.2 ok64.2 b1.0 pw (omega ok64.1) inv b1.1 in
+      let st1 = step_x64_list (lower_args 0 args ok64.2) st in
+      let cr = hcal id ok.1 b1.0 bc.0 st1 bc.1 (subst (λ n. n ≤ 8) (sym la.3) ok64.1)
+                 (λ j vj hj. let m = la.5 j vj hj in let z0 : 0 + j ≡ j = omega in (m.0, m.1, m.2, subst (λ k. st1.regs (arg_reg_of k) ≡ m.0) z0 m.3))
+                 (omega (hroom, la.0)) (omega (la.0, inv.1, hlt64)) (omega (la.1, inv.0, hlt64)) in
+      let st2 = cr.1 in
+      let inv2 : FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s st2 =
+          (cr.8 ∙ la.1 ∙ inv.0, cr.7 ∙ la.0 ∙ inv.1,
+           cr.9 st2.rbp (inr (omega (cr.8, cr.7, la.1, la.0, inv.0, inv.1))) ∙ rw (cr.8, la.1, la.2) inv.2,
+           cr.9 (init_rsp - 8) (inr (omega (la.0, inv.1, room))) ∙ rw la.2 inv.3,
+           (λ a out.
+              let out1 : (a < floor) ⊎ (st1.rsp ≤ a) =
+                  elim out [
+                    | inl lt ↦ inl lt
+                    | inr ge ↦ inr (omega (ge, la.0, inv.1))
+                  ] in
+              cr.9 a out1 ∙ rw la.2 (inv.4 a out)),
+           (λ i vi sli sli64 hi.
+              let ilt = get_elem_lt types i sli.0 sli.1 in
+              let ifits = x64_frame_fits_locals (length types) i ilt in
+              let m = inv.5 i vi sli sli64 hi in
+              (m.0, m.1, m.2,
+               cr.9 (st2.rbp - (8 + i * 8)) (inr (omega (cr.8, cr.7, la.1, la.0, inv.0, inv.1, room, ifits)))
+               ∙ rw (cr.8, la.1, la.2) m.3))) in
+      let fin_eq = run_ct_option_some mir_callee _ fl bc.2 in
+      let fin_b = bind_some (bind (get_elem? types dest) (λ ty. only_if (has_type c bc.0 ty) (update s dest bc.0))) _ fl fin_eq in
+      let fin_t : only_if (has_type c bc.0 ok.0.0) (update s dest bc.0) ≡ some fin_b.0 =
+          subst (λ ox. bind ox (λ ty. only_if (has_type c bc.0 ty) (update s dest bc.0)) ≡ some fin_b.0) ok.0.1 fin_b.1 in
+      let fo = only_if_some (has_type c bc.0 ok.0.0) (update s dest bc.0) fin_b.0 fin_t in
+      let fl_eq : normally (update s dest bc.0) ≡ fl = ap normally fo.1 ∙ some_inj fin_b.2 in
+      let sp = store_slot_preserves c s st2 dest bc.0 cr.0 ok.0 ok64.0 room fo.0 cr.2 cr.3 cr.4 wt inv2 in
+      let st_end = step_x64 (x64_mov_store_rbp rax (8 + dest * 8) (slot_off_ok dest)) st2 in
+      (xf_norm st_end,
+       rw cr.5 refl, rw cr.6 refl,
+       subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_norm st_end)) fl_eq sp)
+    where
+      cal_some : (vals : List Value) (ov : Option Value) →
+          (elim ov as (λ _. RunResult Flow)
+            [ none ↦ record { value = none; peak = (mir_callee id ok.1 vals).peak }
+            | some v ↦ let rest = run_ct mir_callee (finish_ct {edge = edge} c types s dest v) in
+                       record { value = rest.value; peak = max (mir_callee id ok.1 vals).peak rest.peak } ]).value ≡ some fl →
+          (v : Value) × (ov ≡ some v) × ((run_ct mir_callee (finish_ct {edge = edge} c types s dest v)).value ≡ some fl)
+      cal_some _ none bad = absurd (none-ne-some fl bad)
+      cal_some _ (some v) h = (v, refl, h)
+  x64_stmt_sound _ _ (call _ (function _ (_ ∷ _)) _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad.1
+  x64_stmt_sound _ _ (call _ (FunctionRef.method _ _ _ _) _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad.1
+  x64_stmt_sound _ _ (call _ (FunctionRef.indirect _) _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad.1
+  x64_stmt_sound _ _ (call _ (FunctionRef.indirect_c _) _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad.1
+  x64_stmt_sound {edge = edge} {depth = depth} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      c types (cond test on_true on_false) s st ok ok64 bound mir_callee x64_u x64_g fl pw room hlt64 hroom wt inv hcal hrun =
+      let b1 = run_ct_option_bind_some mir_callee (bind (read c s test) as_bool) _ fl hrun in
+      let b2 = bind_some (read c s test) as_bool b1.0 b1.1 in
+      let ld = x64_load_op_sound c s st rax test ok.0 ok64.0 b2.0 pw inv b2.1 in
+      let st1 = step_x64_list (lower_load_op rax test ok64.0) st in
+      let inv1 : FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s st1 =
+          (ld.1 ∙ inv.0, ld.0 ∙ inv.1, rw (ld.1, ld.2) inv.2,
+           rw ld.2 inv.3,
+           (λ a out. rw ld.2 (inv.4 a out)),
+           (λ i vi sl sl64 hi. let m = inv.5 i vi sl sl64 hi in (m.0, m.1, m.2, rw (ld.1, ld.2) m.3))) in
+      branch b2.0 b1.0 ld.4 b2.2 ld.5 ld.7 ld.0 b1.2 inv1
+        (λ hrsp inv1' ht. x64_body_sound c types on_true s st1 ok.1 ok64.1 bound mir_callee x64_u x64_g fl pw room hlt64 (grind_qf (hroom, hrsp)) wt inv1' hcal ht)
+        (λ hrsp inv1' hf. x64_body_sound c types on_false s st1 ok.2 ok64.2 bound mir_callee x64_u x64_g fl pw room hlt64 (grind_qf (hroom, hrsp)) wt inv1' hcal hf)
+    where
+      branch : (vt : Value) (bv : Bool) (bits : ℕ) → as_bool vt ≡ some bv →
+          encode_val vt ≡ some bits →
+          (step_x64_list (lower_load_op rax test ok64.0) st).regs rax ≡ bits →
+          (step_x64_list (lower_load_op rax test ok64.0) st).rsp ≡ st.rsp →
+          (run_ct mir_callee (elim bv [ true ↦ body_ct edge c types on_true s ok.1 | false ↦ body_ct edge c types on_false s ok.2 ])).value ≡ some fl →
+          FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s (step_x64_list (lower_load_op rax test ok64.0) st) →
+          ((step_x64_list (lower_load_op rax test ok64.0) st).rsp ≡ st.rsp →
+            FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s (step_x64_list (lower_load_op rax test ok64.0) st) →
+            (run_ct mir_callee (body_ct edge c types on_true s ok.1)).value ≡ some fl →
+            (xfl : X64Flow) ×
+            (exec_x64_code x64_u (lower_body {edge = edge} {depth = depth} types on_true ok.1 ok64.1) (step_x64_list (lower_load_op rax test ok64.0) st) ≡ exec_ok xfl) ×
+            (exec_x64_code x64_g (lower_body {edge = edge} {depth = depth} types on_true ok.1 ok64.1) (step_x64_list (lower_load_op rax test ok64.0) st) ≡ exec_ok xfl) ×
+            FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl) →
+          ((step_x64_list (lower_load_op rax test ok64.0) st).rsp ≡ st.rsp →
+            FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s (step_x64_list (lower_load_op rax test ok64.0) st) →
+            (run_ct mir_callee (body_ct edge c types on_false s ok.2)).value ≡ some fl →
+            (xfl : X64Flow) ×
+            (exec_x64_code x64_u (lower_body {edge = edge} {depth = depth} types on_false ok.2 ok64.2) (step_x64_list (lower_load_op rax test ok64.0) st) ≡ exec_ok xfl) ×
+            (exec_x64_code x64_g (lower_body {edge = edge} {depth = depth} types on_false ok.2 ok64.2) (step_x64_list (lower_load_op rax test ok64.0) st) ≡ exec_ok xfl) ×
+            FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl) →
+          (xfl : X64Flow) ×
+          (exec_x64_code x64_u (lower_stmt {edge = edge} {depth = depth} types (cond test on_true on_false) ok ok64) st ≡ exec_ok xfl) ×
+          (exec_x64_code x64_g (lower_stmt {edge = edge} {depth = depth} types (cond test on_true on_false) ok ok64) st ≡ exec_ok xfl) ×
+          FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl
+      branch (Value.bool true) true _ _ enc hrax hrsp ht inv1' rec_t _ =
+          let b1_eq : (step_x64_list (lower_load_op rax test ok64.0) st).regs rax ≡ 1 = hrax ∙ some_inj (sym enc) in
+          let rec = rec_t hrsp inv1' ht in
+          (rec.0, rw b1_eq rec.1, rw b1_eq rec.2, rec.3)
+      branch (Value.bool false) false _ _ enc hrax hrsp hf inv1' _ rec_f =
+          let b0_eq : (step_x64_list (lower_load_op rax test ok64.0) st).regs rax ≡ 0 = hrax ∙ some_inj (sym enc) in
+          let rec = rec_f hrsp inv1' hf in
+          (rec.0, rw b0_eq rec.1, rw b0_eq rec.2, rec.3)
+      branch (Value.bool true) false _ bad _ _ _ _ _ _ _ = absurd (false≢true (sym (some_inj bad)))
+      branch (Value.bool false) true _ bad _ _ _ _ _ _ _ = absurd (false≢true (some_inj bad))
+      branch (Value.int _ _) bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+      branch Value.unit bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+      branch (Value.float _ _) bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+      branch (Value.maybe_nan _ _) bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+      branch (Value.ptr _) bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+      branch (Value.any_bytes _ _) bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+      branch (Value.aggregate _ _ _) bv _ bad _ _ _ _ _ _ _ = absurd (none-ne-some bv bad)
+  x64_stmt_sound {edge = edge} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      c types (block b) s st ok ok64 bound mir_callee x64_u x64_g fl pw room hlt64 hroom wt inv hcal hrun =
+      let bb = run_ct_bind_some mir_callee (body_ct edge c types b s ok) _ fl hrun in
+      let rec = x64_body_sound c types b s st ok ok64 bound mir_callee x64_u x64_g bb.0
+                  pw room hlt64 hroom wt inv hcal bb.1 in
+      let fl_eq : after_block bb.0 ≡ fl = some_inj bb.2 in
+      (after_x64_block rec.0, rw rec.1 refl, rw rec.2 refl,
+       subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (after_x64_block rec.0)) fl_eq (after_matches bb.0 rec.0 rec.3))
+    where
+      after_matches : (f1 : Flow) (xf1 : X64Flow) →
+          FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f1 xf1 →
+          FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem (after_block f1) (after_x64_block xf1)
+      after_matches (normally _) (xf_norm _) m = m
+      after_matches (exiting zero _) (xf_exit zero _) m = (m.1, m.2)
+      after_matches (exiting (suc _) _) (xf_exit (suc _) _) m = (omega m.0, m.1, m.2)
+      after_matches (exiting zero _) (xf_exit (suc _) _) m = absurd (omega m.0)
+      after_matches (exiting (suc _) _) (xf_exit zero _) m = absurd (omega m.0)
+      after_matches (returning _) (xf_ret _) m = m
+      after_matches (normally _) (xf_exit _ _) bad = absurd bad
+      after_matches (normally _) (xf_ret _) bad = absurd bad
+      after_matches (exiting _ _) (xf_norm _) bad = absurd bad
+      after_matches (exiting _ _) (xf_ret _) bad = absurd bad
+      after_matches (returning _) (xf_norm _) bad = absurd bad
+      after_matches (returning _) (xf_exit _ _) bad = absurd bad
+  x64_stmt_sound {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      _ types (exit d) s st _ _ _ _ _ _ fl _ _ _ _ wt inv _ hrun =
+      let fl_eq : exiting d s ≡ fl = some_inj hrun in
+      (xf_exit d st, refl, refl,
+       subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_exit d st)) fl_eq (refl, wt, inv))
+  x64_stmt_sound {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      c types (return x) s st ok ok64 _ mir_callee _ _ fl pw _ _ _ _ inv _ hrun =
+      let hopt = run_ct_option_some mir_callee _ fl hrun in
+      let br = bind_some (read c s x) _ fl hopt in
+      let fl_eq : returning br.0 ≡ fl = some_inj br.2 in
+      let ld = x64_load_op_sound c s st rax x ok ok64 br.0 pw inv br.1 in
+      let st1 = step_x64_list (lower_load_op rax x ok64) st in
+      (xf_ret st1, refl, refl,
+       subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_ret st1)) fl_eq
+         (ld.4, ld.5, ld.6, ld.7,
+          ld.1 ∙ inv.0, ld.0 ∙ inv.1, rw (ld.1, ld.2) inv.2,
+          rw ld.2 inv.3,
+          (λ a out. rw ld.2 (inv.4 a out))))
+  x64_stmt_sound _ _ (Statement.store _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.vector _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.bulk _ _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.read_constant _ _ _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.with_storage _ _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.with_witness _ _ _ _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.switch _ _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.loop _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.label _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ (Statement.abort _) _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+  x64_stmt_sound _ _ Statement.unreachable _ _ bad _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd bad
+
+  pub x64_body_sound : {edge : Edge} {depth floor ret_addr init_rsp init_rbp : ℕ} {init_mem : ℕ → ℕ}
+      (c : Context) (types : List Ty) (b : Body) (s : Locals) (st : X64State)
+      (ok : BodyOK edge types b) (ok64 : Body64 depth types b)
+      (bound : FunctionId → ℕ)
+      (mir_callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+      (x64_u x64_g : FunctionId → X64State → ExecResult X64State) (fl : Flow) →
+      c.declarations.target.pointer_size ≡ bits64 →
+      floor + x64_frame_size (length types) ≤ init_rsp →
+      init_rsp < 2 ^ 64 →
+      floor + body_stack bound b ≤ st.rsp →
+      WellTypedLocals s →
+      FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s st →
+      CalleeSound edge floor bound mir_callee x64_u x64_g →
+      (run_ct mir_callee (body_ct edge c types b s ok)).value ≡ some fl →
+      (xfl : X64Flow) ×
+      (exec_x64_code x64_u (lower_body types b ok ok64) st ≡ exec_ok xfl) ×
+      (exec_x64_code x64_g (lower_body types b ok ok64) st ≡ exec_ok xfl) ×
+      FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl
+  x64_body_sound {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      _ types skip s st _ _ _ _ _ _ fl _ _ _ _ wt inv _ hrun =
+      let fl_eq : normally s ≡ fl = some_inj hrun in
+      (xf_norm st, refl, refl,
+       subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_norm st)) fl_eq (wt, inv))
+  x64_body_sound {edge = edge} {depth = depth} {floor = floor} {ret_addr = ret_addr} {init_rsp = init_rsp} {init_rbp = init_rbp} {init_mem = init_mem}
+      c types (first ⨾ rest) s st ok ok64 bound mir_callee x64_u x64_g fl pw room hlt64 hroom wt inv hcal hrun =
+      let bf = run_ct_bind_some mir_callee (stmt_ct edge c types first s ok.0) _ fl hrun in
+      let r1 = x64_stmt_sound c types first s st ok.0 ok64.0 bound mir_callee x64_u x64_g bf.0
+                 pw room hlt64 (grind_qf hroom) wt inv hcal bf.1 in
+      cont bf.0 r1.0 r1.1 r1.2 r1.3 bf.2
+        (λ s1 st1 m1 h2. x64_body_sound c types rest s1 st1 ok.1 ok64.1 bound mir_callee x64_u x64_g fl pw room hlt64 (grind_qf (hroom, m1.1.1, inv.1)) m1.0 m1.1 hcal h2)
+    where
+      cont : (f1 : Flow) (xf1 : X64Flow) →
+          exec_x64_code x64_u (lower_stmt {edge = edge} {depth = depth} types first ok.0 ok64.0) st ≡ exec_ok xf1 →
+          exec_x64_code x64_g (lower_stmt {edge = edge} {depth = depth} types first ok.0 ok64.0) st ≡ exec_ok xf1 →
+          FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f1 xf1 →
+          (run_ct mir_callee (flow_bind (λ l. body_ct edge c types rest l ok.1) f1)).value ≡ some fl →
+          ((s1 : Locals) (st1 : X64State) →
+            (WellTypedLocals s1 × FrameInv types (length types) floor ret_addr init_rsp init_rbp init_mem s1 st1) →
+            (run_ct mir_callee (body_ct edge c types rest s1 ok.1)).value ≡ some fl →
+            (xfl : X64Flow) ×
+            (exec_x64_code x64_u (lower_body {edge = edge} {depth = depth} types rest ok.1 ok64.1) st1 ≡ exec_ok xfl) ×
+            (exec_x64_code x64_g (lower_body {edge = edge} {depth = depth} types rest ok.1 ok64.1) st1 ≡ exec_ok xfl) ×
+            FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl) →
+          (xfl : X64Flow) ×
+          (exec_x64_code x64_u (lower_body {edge = edge} {depth = depth} types (first ⨾ rest) ok ok64) st ≡ exec_ok xfl) ×
+          (exec_x64_code x64_g (lower_body {edge = edge} {depth = depth} types (first ⨾ rest) ok ok64) st ≡ exec_ok xfl) ×
+          FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem fl xfl
+      cont (normally s1) (xf_norm st1) hu1 hg1 m1 h2 rec_r =
+          let r2 = rec_r s1 st1 m1 h2 in
+          (r2.0, rw hu1 r2.1, rw hg1 r2.2, r2.3)
+      cont (exiting d s1) (xf_exit d' st1) hu1 hg1 m1 h2 _ =
+          let fl_eq : exiting d s1 ≡ fl = some_inj h2 in
+          (xf_exit d' st1, rw hu1 refl, rw hg1 refl,
+           subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_exit d' st1)) fl_eq m1)
+      cont (returning v1) (xf_ret st1) hu1 hg1 m1 h2 _ =
+          let fl_eq : returning v1 ≡ fl = some_inj h2 in
+          (xf_ret st1, rw hu1 refl, rw hg1 refl,
+           subst (λ f'. FlowMatches types (length types) floor ret_addr init_rsp init_rbp init_mem f' (xf_ret st1)) fl_eq m1)
+      cont (normally _) (xf_exit _ _) _ _ bad _ _ = absurd bad
+      cont (normally _) (xf_ret _) _ _ bad _ _ = absurd bad
+      cont (exiting _ _) (xf_norm _) _ _ bad _ _ = absurd bad
+      cont (exiting _ _) (xf_ret _) _ _ bad _ _ = absurd bad
+      cont (returning _) (xf_norm _) _ _ bad _ _ = absurd bad
+      cont (returning _) (xf_exit _ _) _ _ bad _ _ = absurd bad
+
+
+-- 6. Function-level & whole-DAG machine compiler soundness + guard elimination!
+
+pub x64_fn_sound : {edge : Edge} {floor : ℕ}
+    (c : Context) (ret_addr : ℕ) (f : Function) (ok : FunctionOK edge f) (ok64 : Fn64 f)
+    (bound : FunctionId → ℕ)
+    (mir_callee : (id : FunctionId) → edge id → List Value → RunResult Value)
+    (x64_u x64_g : FunctionId → X64State → ExecResult X64State)
+    (vals : List Value) (v : Value) (st : X64State) →
+    c.declarations.target.pointer_size ≡ bits64 →
+    floor + (x64_frame_size (length (local_types f)) + body_stack bound f.body) ≤ st.rsp →
+    st.rsp < 2 ^ 64 → st.rbp < 2 ^ 64 →
+    ((j : ℕ) (vj : Value) → get_elem? vals j ≡ some vj →
+        (bj : ℕ) × (encode_val vj ≡ some bj) × (bj < 2 ^ 64) × (st.regs (arg_reg_of j) ≡ bj)) →
+    CalleeSound edge floor bound mir_callee x64_u x64_g →
+    (run_ct mir_callee (fn_ct edge c f vals ok)).value ≡ some v →
+    (bits : ℕ) × (st_out : X64State) × (encode_val v ≡ some bits) × (bits < 2 ^ 64) ×
+    (st_out.regs rax ≡ bits) ×
+    (exec_x64_fn none ret_addr (length f.parameters) (length (local_types f)) (lower_body (local_types f) f.body ok.3 ok64.3) x64_u st ≡ exec_ok st_out) ×
+    (exec_x64_fn (some floor) ret_addr (length f.parameters) (length (local_types f)) (lower_body (local_types f) f.body ok.3 ok64.3) x64_g st ≡ exec_ok st_out) ×
+    (st_out.rsp ≡ st.rsp) × (st_out.rbp ≡ st.rbp) ×
+    ((a : ℕ) → (a < floor) ⊎ (st.rsp ≤ a) → st_out.mem a ≡ st.mem a)
+x64_fn_sound {floor = floor} c ret_addr f ok ok64 bound mir_callee x64_u x64_g vals v st pw hroom hrsp64 hrbp64 hargs hcal hrun =
+    let n_locals = length (local_types f) in
+    let fsz = x64_frame_size n_locals in
+    let room : floor + fsz ≤ st.rsp = omega hroom in
+    let not_trapped : ltb st.rsp (floor + fsz) ≡ false = grind_qf hroom in
+    let b1 = run_ct_option_bind_some mir_callee (only_if (have_types c vals f.parameters) (get_elem? vals)) _ v hrun in
+    let o1 = only_if_some (have_types c vals f.parameters) (get_elem? vals) b1.0 b1.1 in
+    let hti = have_types_info c vals f.parameters ok.1 o1.0 in
+    let b2 = run_ct_bind_some mir_callee (body_ct _ c (local_types f) f.body b1.0 ok.3) _ v b1.2 in
+    let hret = run_ct_option_some mir_callee (returned_value c f.result b2.0) v b2.2 in
+    let st_call = record st { rsp = st.rsp - 8; mem = write_mem st.mem (st.rsp - 8) ret_addr } in
+    let pro = prologue_state floor ret_addr n_locals st room in
+    let st_p = step_x64_list (x64_push_rbp ∷ x64_mov_rsp_rbp ∷ x64_sub_rsp (x64_locals_bytes n_locals) (x64_locals_aligned n_locals) ∷ []) st_call in
+    let np_le : 0 + length f.parameters ≤ n_locals = omega (length_append f.parameters f.variables) in
+    let sp = store_params_preserves 0 (length f.parameters) n_locals floor st.rsp st_p room pro.0 pro.1 np_le in
+    let st_frame = step_x64_list (store_params_insts 0 (length f.parameters)) st_p in
+    let wt0 : WellTypedLocals b1.0 = λ i vi hi. hti.1 i vi (subst (λ l. l i ≡ some vi) (sym o1.1) hi) in
+    let inv0 : FrameInv (local_types f) n_locals floor ret_addr st.rsp st.rbp st.mem b1.0 st_frame =
+        (sp.1 ∙ pro.0, sp.0 ∙ pro.1,
+         rw sp.1 (sp.2 ∙ pro.2),
+         sp.3 ∙ pro.3,
+         (λ a out. sp.4 a out ∙ pro.4 a out),
+         (λ i vi _ _ hi.
+            let hi' : get_elem? vals i ≡ some vi = subst (λ l. l i ≡ some vi) (sym o1.1) hi in
+            let ilt : i < length f.parameters = rw (sym hti.0) (get_elem_lt vals i vi hi') in
+            let am = hargs i vi hi' in
+            (am.0, am.1, am.2,
+             rw sp.1 (sp.6 i omega (omega ilt) ∙ ap (λ r. r % (2 ^ 64)) am.3 ∙ grind_qf am.2)))) in
+    let body_res = x64_body_sound c (local_types f) f.body b1.0 st_frame ok.3 ok64.3 bound mir_callee x64_u x64_g b2.0
+                     pw room hrsp64 (omega (hroom, sp.0, pro.1)) wt0 inv0 hcal b2.1 in
+    finish b2.0 body_res.0 body_res.1 body_res.2 body_res.3 hret not_trapped
+  where
+    n_locals' : ℕ
+    n_locals' = length (local_types f)
+
+    finish : (fl : Flow) (xfl : X64Flow) →
+        let st_call' = record st { rsp = st.rsp - 8; mem = write_mem st.mem (st.rsp - 8) ret_addr } in
+        let st_p' = step_x64_list (x64_push_rbp ∷ x64_mov_rsp_rbp ∷ x64_sub_rsp (x64_locals_bytes n_locals') (x64_locals_aligned n_locals') ∷ []) st_call' in
+        let st_frame' = step_x64_list (store_params_insts 0 (length f.parameters)) st_p' in
+        exec_x64_code x64_u (lower_body (local_types f) f.body ok.3 ok64.3) st_frame' ≡ exec_ok xfl →
+        exec_x64_code x64_g (lower_body (local_types f) f.body ok.3 ok64.3) st_frame' ≡ exec_ok xfl →
+        FlowMatches (local_types f) n_locals' floor ret_addr st.rsp st.rbp st.mem fl xfl →
+        returned_value c f.result fl ≡ some v →
+        ltb st.rsp (floor + x64_frame_size n_locals') ≡ false →
+        (bits : ℕ) × (st_out : X64State) × (encode_val v ≡ some bits) × (bits < 2 ^ 64) ×
+        (st_out.regs rax ≡ bits) ×
+        (exec_x64_fn none ret_addr (length f.parameters) n_locals' (lower_body (local_types f) f.body ok.3 ok64.3) x64_u st ≡ exec_ok st_out) ×
+        (exec_x64_fn (some floor) ret_addr (length f.parameters) n_locals' (lower_body (local_types f) f.body ok.3 ok64.3) x64_g st ≡ exec_ok st_out) ×
+        (st_out.rsp ≡ st.rsp) × (st_out.rbp ≡ st.rbp) ×
+        ((a : ℕ) → (a < floor) ⊎ (st.rsp ≤ a) → st_out.mem a ≡ st.mem a)
+    finish (returning vr) (xf_ret st_after) hu hg fm hret nt =
+        let oret = only_if_some (has_type c vr f.result) vr v hret in
+        let st_ep = step_x64_list (x64_mov_rbp_rsp ∷ x64_pop_rbp ∷ []) st_after in
+        let st_out = record st_ep { rsp = st_ep.rsp + 8 } in
+        let ep_rsp : st_ep.rsp ≡ st.rsp - 8 = omega (fm.4, hroom) in
+        let ret_ok : eqb (st_ep.mem st_ep.rsp) (ret_addr % (2 ^ 64)) ≡ true =
+            rw (ep_rsp, fm.7) (grind_qf) in
+        (fm.0, st_out,
+         subst (λ z. encode_val z ≡ some fm.0) oret.1 fm.1, fm.2,
+         fm.3,
+         rw (hu, ret_ok) refl,
+         rw (nt, hg, ret_ok) refl,
+         omega (fm.4, hroom),
+         fm.6 ∙ grind_qf hrbp64,
+         fm.8)
+    finish (normally _) _ _ _ _ bad _ = absurd (none-ne-some v bad)
+    finish (exiting _ _) _ _ _ _ bad _ = absurd (none-ne-some v bad)
+    finish (returning _) (xf_norm _) _ _ bad _ _ = absurd bad
+    finish (returning _) (xf_exit _ _) _ _ bad _ _ = absurd bad
+
+-- Proof-irrelevance of `run_ct` across any two `FunctionOK` proofs for the same `Function`
+-- when `mir_callee` is proof-irrelevant on `edge id`.
+pub data SameCT (edge : Edge) {A : Type 0} : CallTree edge A → CallTree edge A → Type 0 where
+  sct_pure : (a : A) → SameCT edge (ct_pure a) (ct_pure a)
+  sct_fault : SameCT edge ct_fault ct_fault
+  sct_call : (id : FunctionId) (ok1 ok2 : edge id) (args : List Value) (res : RattleLanguage.Types.Concrete)
+      (k1 k2 : Value → CallTree edge A) →
+      ((v : Value) → SameCT edge (k1 v) (k2 v)) →
+      SameCT edge (ct_call id ok1 args res k1) (ct_call id ok2 args res k2)
+
+pub sct_refl : {edge : Edge} {A : Type 0} (t : CallTree edge A) → SameCT edge t t
+sct_refl (ct_pure a) = sct_pure a
+sct_refl ct_fault = sct_fault
+sct_refl (ct_call id ok args res k) = sct_call id ok ok args res k k (λ v. sct_refl (k v))
+
+pub sct_bind : {edge : Edge} {A B : Type 0} {t1 t2 : CallTree edge A} {k1 k2 : A → CallTree edge B} →
+    SameCT edge t1 t2 → ((a : A) → SameCT edge (k1 a) (k2 a)) →
+    SameCT edge (ct_bind t1 k1) (ct_bind t2 k2)
+sct_bind (sct_pure a) hk = hk a
+sct_bind sct_fault _ = sct_fault
+sct_bind (sct_call id o1 o2 args res f1 f2 hf) hk =
+    sct_call id o1 o2 args res (λ v. ct_bind (f1 v) _) (λ v. ct_bind (f2 v) _) (λ v. sct_bind (hf v) hk)
+
+pub sct_run_ct : {edge : Edge} {A : Type 0} {t1 t2 : CallTree edge A}
+    (f : (id : FunctionId) → edge id → List Value → RunResult Value) →
+    ((id : FunctionId) (o1 o2 : edge id) (args : List Value) → f id o1 args ≡ f id o2 args) →
+    SameCT edge t1 t2 → run_ct f t1 ≡ run_ct f t2
+sct_run_ct _ _ (sct_pure _) = refl
+sct_run_ct _ _ sct_fault = refl
+sct_run_ct {A = A} f hirr (sct_call id o1 o2 args _ k1 k2 hk) =
+    rw (hirr id o1 o2 args) (go (f id o2 args).value (λ v. sct_run_ct f hirr (hk v)))
+  where
+    go : (ov : Option Value) → ((v : Value) → run_ct f (k1 v) ≡ run_ct f (k2 v)) →
+        (elim ov as (λ _. RunResult A)
+          [ none ↦ record { value = none; peak = (f id o2 args).peak }
+          | some v ↦ let rest = run_ct f (k1 v) in record { value = rest.value; peak = max (f id o2 args).peak rest.peak } ])
+        ≡
+        (elim ov as (λ _. RunResult A)
+          [ none ↦ record { value = none; peak = (f id o2 args).peak }
+          | some v ↦ let rest = run_ct f (k2 v) in record { value = rest.value; peak = max (f id o2 args).peak rest.peak } ])
+    go none _ = refl
+    go (some v) rec = ap (λ rest. record { value = rest.value; peak = max (f id o2 args).peak rest.peak }) (rec v)
+
+mutual
+  pub stmt_ct_same_ok : (edge : Edge) (c : Context) (types : List Ty) (stmt : Statement) (s : Locals)
+      (o1 o2 : Check edge types stmt) →
+      SameCT edge (stmt_ct edge c types stmt s o1) (stmt_ct edge c types stmt s o2)
+  stmt_ct_same_ok edge c types (assign dest e) s o1 o2 =
+      go (run_rvalue_pure c s types e o1.1) (run_rvalue_pure c s types e o2.1)
+    where
+      go : (p1 p2 : Rules.Expr.PureTree (RattleDenotation.Denotation.run_rvalue c.declarations.target e (evaluate c s e))) →
+          SameCT edge
+            (elim p1 [ std.Logic.inl _ ↦ ct_fault | std.Logic.inr pair ↦ finish_ct {edge = edge} c types s dest pair.0 ])
+            (elim p2 [ std.Logic.inl _ ↦ ct_fault | std.Logic.inr pair ↦ finish_ct {edge = edge} c types s dest pair.0 ])
+      go (std.Logic.inl _) (std.Logic.inl _) = sct_fault
+      go (std.Logic.inl h1) (std.Logic.inr pair) = absurd (Rules.Agree.fault_ne_pure (sym h1 ∙ pair.1))
+      go (std.Logic.inr pair) (std.Logic.inl h2) = absurd (Rules.Agree.fault_ne_pure (sym h2 ∙ pair.1))
+      go (std.Logic.inr p1) (std.Logic.inr p2) =
+          let veq : p1.0 ≡ p2.0 = Rules.Agree.pure_inj (sym p1.1 ∙ p2.1) in
+          rw veq (sct_refl (finish_ct {edge = edge} c types s dest p2.0))
+  stmt_ct_same_ok edge c types (call dest (function id []) args) s o1 o2 =
+      sct_bind (sct_refl (ct_option {edge = edge} (traverse (read c s) args)))
+        (λ vals. sct_bind (sct_refl (ct_option {edge = edge} (bind (get_elem? types dest) (RattleDenotation.Context.concrete c))))
+          (λ res. sct_call id o1.1 o2.1 vals res _ _ (λ v. sct_refl (finish_ct {edge = edge} c types s dest v))))
+  stmt_ct_same_ok _ _ _ (call _ (function _ (_ ∷ _)) _) _ bad _ = absurd bad.1
+  stmt_ct_same_ok _ _ _ (call _ (FunctionRef.method _ _ _ _) _) _ bad _ = absurd bad.1
+  stmt_ct_same_ok _ _ _ (call _ (FunctionRef.indirect _) _) _ bad _ = absurd bad.1
+  stmt_ct_same_ok _ _ _ (call _ (FunctionRef.indirect_c _) _) _ bad _ = absurd bad.1
+  stmt_ct_same_ok edge c types (cond test on_true on_false) s o1 o2 =
+      sct_bind (sct_refl (ct_option {edge = edge} (bind (read c s test) as_bool)))
+        (λ b. go_b b (body_ct_same_ok edge c types on_true s o1.1 o2.1)
+                     (body_ct_same_ok edge c types on_false s o1.2 o2.2))
+    where
+      go_b : (b : Bool) →
+          SameCT edge (body_ct edge c types on_true s o1.1) (body_ct edge c types on_true s o2.1) →
+          SameCT edge (body_ct edge c types on_false s o1.2) (body_ct edge c types on_false s o2.2) →
+          SameCT edge
+            (elim b [ true ↦ body_ct edge c types on_true s o1.1 | false ↦ body_ct edge c types on_false s o1.2 ])
+            (elim b [ true ↦ body_ct edge c types on_true s o2.1 | false ↦ body_ct edge c types on_false s o2.2 ])
+      go_b true ht _ = ht
+      go_b false _ hf = hf
+  stmt_ct_same_ok edge c types (block b) s o1 o2 =
+      sct_bind (body_ct_same_ok edge c types b s o1 o2) (λ fl. sct_pure (after_block fl))
+  stmt_ct_same_ok _ _ _ (exit d) s _ _ = sct_pure (exiting d s)
+  stmt_ct_same_ok edge c _ (return x) s _ _ = sct_refl (ct_option {edge = edge} (bind (read c s x) (λ v. some (returning v))))
+  stmt_ct_same_ok _ _ _ (Statement.store _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.vector _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.bulk _ _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.read_constant _ _ _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.with_storage _ _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.with_witness _ _ _ _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.switch _ _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.loop _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.label _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ (Statement.abort _) _ bad _ = absurd bad
+  stmt_ct_same_ok _ _ _ Statement.unreachable _ bad _ = absurd bad
+
+  pub body_ct_same_ok : (edge : Edge) (c : Context) (types : List Ty) (b : Body) (s : Locals)
+      (o1 o2 : BodyOK edge types b) →
+      SameCT edge (body_ct edge c types b s o1) (body_ct edge c types b s o2)
+  body_ct_same_ok _ _ _ skip s _ _ = sct_pure (normally s)
+  body_ct_same_ok edge c types (first ⨾ rest) s o1 o2 =
+      sct_bind (stmt_ct_same_ok edge c types first s o1.0 o2.0)
+        (λ fl. cont fl (λ l. body_ct_same_ok edge c types rest l o1.1 o2.1))
+    where
+      cont : (fl : Flow) →
+          ((l : Locals) → SameCT edge (body_ct edge c types rest l o1.1) (body_ct edge c types rest l o2.1)) →
+          SameCT edge
+            (flow_bind (λ l. body_ct edge c types rest l o1.1) fl)
+            (flow_bind (λ l. body_ct edge c types rest l o2.1) fl)
+      cont (normally l) rec = rec l
+      cont (exiting d l) _ = sct_pure (exiting d l)
+      cont (returning v) _ = sct_pure (returning v)
+
+pub eval_node_irrel : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c : Context) (cost : FunctionId → ℕ)
+    (k : ℕ) (id : FunctionId)
+    (m1 m2 : adm.graph.marked id ≡ true) (l1 l2 : adm.graph.rank id < k) (args : List Value) →
+    eval_node adm c cost k id m1 l1 args ≡ eval_node adm c cost k id m2 l2 args
+unfolding eval_node
+eval_node_irrel _ _ _ zero _ _ _ l1 _ _ = absurd omega
+eval_node_irrel adm c cost (suc k) id m1 m2 l1 l2 args =
+    let i1 = adm.closed id m1 in
+    let i2 = adm.closed id m2 in
+    let feq : i1.0 ≡ i2.0 = ap (elim [ [] ↦ i1.0 | f ∷ _ ↦ f ]) (sym i1.1 ∙ i2.1) in
+    let step1 : run_ct (λ cid e ca. eval_node adm c cost k cid e.0 (omega (e.1, l1)) ca) (fn_ct (Child adm.graph id) c i1.0 args i1.2)
+              ≡ run_ct (λ cid e ca. eval_node adm c cost k cid e.0 (omega (e.1, l2)) ca) (fn_ct (Child adm.graph id) c i1.0 args i1.2) =
+        Rules.Agree.sim_run_ct
+          (λ cid e ca. eval_node adm c cost k cid e.0 (omega (e.1, l1)) ca)
+          (λ cid e ca. eval_node adm c cost k cid e.0 (omega (e.1, l2)) ca)
+          (λ cid e ca. eval_node_irrel adm c cost k cid e.0 e.0 (omega (e.1, l1)) (omega (e.1, l2)) ca)
+          (Rules.Agree.fn_ct_agrees (Child adm.graph id) c c i1.0 args i1.2 refl) in
+    let cal2 : (cid : FunctionId) → Child adm.graph id cid → List Value → RunResult Value =
+        λ cid e ca. eval_node adm c cost k cid e.0 (omega (e.1, l2)) ca in
+    let hirr : (cid : FunctionId) (o1 o2 : Child adm.graph id cid) (ca : List Value) → cal2 cid o1 ca ≡ cal2 cid o2 ca =
+        λ cid o1 o2 ca. eval_node_irrel adm c cost k cid o1.0 o2.0 (omega (o1.1, l2)) (omega (o2.1, l2)) ca in
+    let step2 : run_ct cal2 (fn_ct (Child adm.graph id) c i1.0 args i1.2)
+              ≡ run_ct cal2 (fn_ct (Child adm.graph id) c i2.0 args i2.2) =
+        subst_fn_ct cal2 hirr i1.0 i2.0 feq i1.2 i2.2 in
+    ap (λ r. record { value = r.value; peak = cost id + r.peak }) (step1 ∙ step2)
+  where
+    subst_fn_ct : (cal : (cid : FunctionId) → Child adm.graph id cid → List Value → RunResult Value)
+        (hirr' : (cid : FunctionId) (a b : Child adm.graph id cid) (ca : List Value) → cal cid a ca ≡ cal cid b ca)
+        (f1 f2 : Function) (e : f1 ≡ f2)
+        (o1 : FunctionOK (Child adm.graph id) f1) (o2 : FunctionOK (Child adm.graph id) f2) →
+        run_ct cal (fn_ct (Child adm.graph id) c f1 args o1)
+        ≡ run_ct cal (fn_ct (Child adm.graph id) c f2 args o2)
+    subst_fn_ct cal hirr' f1 f2 e o1 o2 =
+        let h : (o : FunctionOK (Child adm.graph id) f2) →
+                run_ct cal (fn_ct (Child adm.graph id) c f1 args o1) ≡ run_ct cal (fn_ct (Child adm.graph id) c f2 args o) =
+            subst (λ f. (o : FunctionOK (Child adm.graph id) f) →
+                     run_ct cal (fn_ct (Child adm.graph id) c f1 args o1) ≡ run_ct cal (fn_ct (Child adm.graph id) c f args o))
+                  e (λ o. sct_run_ct cal hirr'
+                       (sct_bind (sct_refl (ct_option {edge = Child adm.graph id} (only_if (have_types c args f1.parameters) (get_elem? args))))
+                         (λ l. sct_bind (body_ct_same_ok (Child adm.graph id) c (local_types f1) f1.body l o1.3 o.3)
+                                 (λ fl. sct_refl (ct_option {edge = Child adm.graph id} (returned_value c f1.result fl)))))) in
+        h o2
+
+-- Recursive whole-DAG machine soundness over arbitrary call graphs (`k = suc (rank id)`).
+pub x64_node_sound : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (ok64 : BackendAdmitted adm)
+    (c : Context) (link : FunctionId → ℕ) (floor : ℕ) (k : ℕ) (id : FunctionId)
+    (marked : adm.graph.marked id ≡ true) (lt : adm.graph.rank id < k)
+    (vals : List Value) (v : Value) (st : X64State) →
+    c.declarations.target.pointer_size ≡ bits64 →
+    floor + dag_stack units adm.graph (x64_cost units) k id ≤ st.rsp →
+    st.rsp < 2 ^ 64 → st.rbp < 2 ^ 64 →
+    length vals ≤ 8 →
+    ((j : ℕ) (vj : Value) → get_elem? vals j ≡ some vj →
+        (bj : ℕ) × (encode_val vj ≡ some bj) × (bj < 2 ^ 64) × (st.regs (arg_reg_of j) ≡ bj)) →
+    (eval_node adm c (x64_cost units) k id marked lt vals).value ≡ some v →
+    (bits : ℕ) × (st_out : X64State) × (encode_val v ≡ some bits) × (bits < 2 ^ 64) ×
+    (st_out.regs rax ≡ bits) ×
+    (exec_x64_node adm ok64 none link k id marked lt st ≡ exec_ok st_out) ×
+    (exec_x64_node adm ok64 (some floor) link k id marked lt st ≡ exec_ok st_out) ×
+    (st_out.rsp ≡ st.rsp) × (st_out.rbp ≡ st.rbp) ×
+    ((a : ℕ) → (a < floor) ⊎ (st.rsp ≤ a) → st_out.mem a ≡ st.mem a)
+unfolding eval_node exec_x64_node
+x64_node_sound _ _ _ _ _ zero _ _ lt _ _ _ _ _ _ _ _ _ _ = absurd omega
+x64_node_sound {units = units} adm ok64 c link floor (suc k) id marked lt vals v st pw hroom hrsp64 hrbp64 _ hargs hrun =
+    let info_adm = adm.closed id marked in
+    let info64 = ok64 id marked in
+    let feq : info_adm.0 ≡ info64.0 =
+        ap (elim [ [] ↦ info_adm.0 | f ∷ _ ↦ f ]) (sym info_adm.1 ∙ info64.1) in
+    let dag_eq : dag_stack units adm.graph (x64_cost units) (suc k) id
+                 ≡ x64_frame_size (length (local_types info64.0)) + body_stack (dag_stack units adm.graph (x64_cost units) k) info64.0.body =
+        rw (marked, info64.1)
+          (ap (λ n. x64_frame_size n + body_stack (dag_stack units adm.graph (x64_cost units) k) info64.0.body)
+              (sym (length_append info64.0.parameters info64.0.variables))) in
+    let mir_cal : (cid : FunctionId) → Child adm.graph id cid → List Value → RunResult Value =
+        λ cid e ca. eval_node adm c (x64_cost units) k cid e.0 (omega (e.1, lt)) ca in
+    let hrun' : (run_ct mir_cal (fn_ct (Child adm.graph id) c info64.0 vals info64.2)).value ≡ some v =
+        rw (sym (ap (λ r. r.value) (fn_eq_run info_adm.0 info64.0 feq info_adm.2 info64.2))) hrun in
+    let hcal : CalleeSound (Child adm.graph id) floor (dag_stack units adm.graph (x64_cost units) k)
+                 mir_cal
+                 (call_x64_child adm ok64 none link k)
+                 (call_x64_child adm ok64 (some floor) link k) =
+        λ cid edge cargs cv cst hcv hclen hcargs hcroom hcrsp64 hcrbp.
+          let m_true = edge.0 in
+          let r_lt : adm.graph.rank cid < k = omega (edge.1, lt) in
+          let r_true : ltb (adm.graph.rank cid) k ≡ true = grind_qf r_lt in
+          let hcv' : (eval_node adm c (x64_cost units) k cid m_true (ltb_to_lt (adm.graph.rank cid) k r_true) cargs).value ≡ some cv =
+              rw (sym (ap (λ r. r.value) (eval_node_irrel adm c (x64_cost units) k cid m_true m_true (omega (edge.1, lt)) (ltb_to_lt (adm.graph.rank cid) k r_true) cargs))) hcv in
+          let sub = x64_node_sound adm ok64 c link floor k cid m_true (ltb_to_lt (adm.graph.rank cid) k r_true) cargs cv cst pw hcroom hcrsp64 hcrbp hclen hcargs hcv' in
+          (sub.0, sub.1, sub.2, sub.3, sub.4,
+           dispatch_child_eq (adm.graph.marked cid) (ltb (adm.graph.rank cid) k) m_true r_true
+             (λ hm hr. exec_x64_node adm ok64 none link k cid hm (ltb_to_lt (adm.graph.rank cid) k hr) cst) ∙ sub.5,
+           dispatch_child_eq (adm.graph.marked cid) (ltb (adm.graph.rank cid) k) m_true r_true
+             (λ hm hr. exec_x64_node adm ok64 (some floor) link k cid hm (ltb_to_lt (adm.graph.rank cid) k hr) cst) ∙ sub.6,
+           sub.7, sub.8, sub.9) in
+    x64_fn_sound c (link id) info64.0 info64.2 info64.3 (dag_stack units adm.graph (x64_cost units) k)
+      mir_cal
+      (call_x64_child adm ok64 none link k) (call_x64_child adm ok64 (some floor) link k)
+      vals v st pw (rw (sym dag_eq) hroom) hrsp64 hrbp64 hargs hcal hrun'
+  where
+    fn_eq_run : (f1 f2 : Function) → f1 ≡ f2 →
+        (o1 : FunctionOK (Child adm.graph id) f1) (o2 : FunctionOK (Child adm.graph id) f2) →
+        run_ct (λ cid e ca. eval_node adm c (x64_cost units) k cid e.0 (omega (e.1, lt)) ca) (fn_ct (Child adm.graph id) c f1 vals o1)
+        ≡ run_ct (λ cid e ca. eval_node adm c (x64_cost units) k cid e.0 (omega (e.1, lt)) ca) (fn_ct (Child adm.graph id) c f2 vals o2)
+    fn_eq_run f1 f2 e o1 o2 =
+        let cal : (cid : FunctionId) → Child adm.graph id cid → List Value → RunResult Value =
+            λ cid ed ca. eval_node adm c (x64_cost units) k cid ed.0 (omega (ed.1, lt)) ca in
+        let hirr : (cid : FunctionId) (a b : Child adm.graph id cid) (ca : List Value) → cal cid a ca ≡ cal cid b ca =
+            λ cid a b ca. eval_node_irrel adm c (x64_cost units) k cid a.0 b.0 (omega (a.1, lt)) (omega (b.1, lt)) ca in
+        let step1 : (o : FunctionOK (Child adm.graph id) f2) →
+                    run_ct cal (fn_ct (Child adm.graph id) c f1 vals o1) ≡ run_ct cal (fn_ct (Child adm.graph id) c f2 vals o) =
+            subst (λ f. (o : FunctionOK (Child adm.graph id) f) →
+                     run_ct cal (fn_ct (Child adm.graph id) c f1 vals o1) ≡ run_ct cal (fn_ct (Child adm.graph id) c f vals o))
+                  e (λ o. sct_run_ct cal hirr
+                       (sct_bind (sct_refl (ct_option {edge = Child adm.graph id} (only_if (have_types c vals f1.parameters) (get_elem? vals))))
+                         (λ l. sct_bind (body_ct_same_ok (Child adm.graph id) c (local_types f1) f1.body l o1.3 o.3)
+                                 (λ fl. sct_refl (ct_option {edge = Child adm.graph id} (returned_value c f1.result fl)))))) in
+        step1 o2
+
+-- Entry returns a `u8` value, so `movzbl %al, %edi` (`bits % 256`) preserves `bits` exactly.
+x64_node_typed : {units : Units} {entry : FunctionId} (adm : Admitted units entry)
+    (c : Context) (cost : FunctionId → ℕ) (k : ℕ) (id : FunctionId)
+    (marked : adm.graph.marked id ≡ true) (lt : adm.graph.rank id < k)
+    (args : List Value) (v : Value) →
+    (eval_node adm c cost k id marked lt args).value ≡ some v →
+    has_type c v (adm.closed id marked).0.result ≡ true
+unfolding eval_node
+x64_node_typed _ _ _ zero _ _ lt _ _ _ = absurd omega
+x64_node_typed adm c cost (suc k) id marked lt args v h =
+    let info = adm.closed id marked in
+    let mir_cal : (cid : FunctionId) → Child adm.graph id cid → List Value → RunResult Value =
+        λ cid e ca. eval_node adm c cost k cid e.0 (omega (e.1, lt)) ca in
+    let b1 = run_ct_option_bind_some mir_cal (only_if (have_types c args info.0.parameters) (get_elem? args)) _ v h in
+    let b2 = run_ct_bind_some mir_cal (body_ct _ c (local_types info.0) info.0.body b1.0 info.2.3) _ v b1.2 in
+    let hret = run_ct_option_some mir_cal (returned_value c info.0.result b2.0) v b2.2 in
+    go b2.0 hret
+  where
+    go : (fl : Flow) → returned_value c (adm.closed id marked).0.result fl ≡ some v →
+        has_type c v (adm.closed id marked).0.result ≡ true
+    go (returning vr) hr =
+        let o = only_if_some (has_type c vr (adm.closed id marked).0.result) vr v hr in
+        subst (λ x. has_type c x (adm.closed id marked).0.result ≡ true) o.1 o.0
+    go (normally _) hr = absurd (none-ne-some v hr)
+    go (exiting _ _) hr = absurd (none-ne-some v hr)
+
+x64_returns_u8 : {units : Units} {entry : FunctionId} (adm : Admitted units entry)
+    (c : Context) (v : Value) →
+    (eval_admitted adm c (x64_cost units)).value ≡ some v →
+    has_type c v (Ty.int u8) ≡ true
+unfolding eval_admitted
+x64_returns_u8 {units = units} {entry = entry} adm c v h =
+    let info = adm.closed entry adm.start in
+    let same : info.0 ≡ adm.main = unique units entry info.0 adm.main info.1 adm.found in
+    subst (λ ty. has_type c v ty ≡ true) (ap (λ f. f.result) same ∙ adm.output)
+      (x64_node_typed adm c (x64_cost units) (suc (adm.graph.rank entry)) entry adm.start omega [] v h)
+
+u8_bits_lt_256 : (c : Context) (v : Value) (bits : ℕ) →
+    has_type c v (Ty.int u8) ≡ true → encode_val v ≡ some bits → bits < 256
+u8_bits_lt_256 c v bits ht henc =
+    let h = has_type_int c u8 v ht in
+    let enc_eq : some (RattleLanguage.Value.to_bits u8 h.0) ≡ some bits =
+        subst (λ x. encode_val x ≡ some bits) h.1 henc in
+    subst (λ n. n < 256) (some_inj enc_eq) (to_bits-lt u8 h.0)
+
+-- Complete x86-64 whole-program machine outcome (mirroring Arm64Codegen.Sound.A64Outcome).
+pub record X64Outcome {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (ok64 : BackendAdmitted adm)
+    (link : FunctionId → ℕ) (floor : ℕ) (init_st : X64State) (bits : ℕ) : Type 0 where
+  pub final : X64State
+  pub unguarded_ok : exec_x64_unguarded link adm ok64 init_st ≡ exec_ok final
+  pub guarded_ok : exec_x64_guarded floor link adm ok64 init_st ≡ exec_ok final
+  pub rax_result : final.regs rax ≡ bits
+  pub exit_code : final.regs rdi ≡ bits
+  pub rsp_aligned : final.rsp ≡ init_st.rsp - init_st.rsp % 16
+  pub rbp_kept : final.rbp ≡ init_st.rbp
+  pub mem_kept : (a : ℕ) → (a < floor) ⊎ (init_st.rsp ≤ a) → final.mem a ≡ init_st.mem a
+
+-- REAL X86-64 MACHINE-LEVEL COMPILER SOUNDNESS & GUARD-ELIMINATION THEOREM:
+-- For EVERY admitted 64-bit MIR program `adm`, EVERY 64-bit context `c`,
+-- EVERY return-address map `link`, EVERY non-faulting MIR execution
+-- `(eval_admitted adm c (x64_cost units)).value ≡ some v` with `encode_val v ≡ some bits`,
+-- and EVERY funded stack budget `x64_entry_bound adm ≤ budget` (`floor + budget ≤ init_st.rsp`):
+--   1. Executing `_start` (`andq $-16, %rsp`, `call main`, `movzbl %al, %edi`) and the full
+--      lowered `X64Inst`/`X64Code` call DAG with ZERO per-call stack guards (`exec_x64_unguarded`)
+--      returns `exec_ok final` with exact MIR bits in BOTH `%rax` (after epilogue + verified `ret`)
+--      AND `%rdi` (exact Linux `exit_group` status byte)!
+--   2. Unguarded execution equals guarded trapping execution (`exec_x64_guarded floor`),
+--      proving ZERO runtime stack-overflow traps!
+--   3. Preserves caller `rbp`, aligns `rsp` via `andq $-16`, and leaves ALL memory outside
+--      `[floor, init_st.rsp)` (both `a < floor` and `init_st.rsp ≤ a`) completely untouched!
+pub x64_compiler_sound : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (ok64 : BackendAdmitted adm)
+    (c : Context) (link : FunctionId → ℕ) (floor budget : ℕ) (v : Value) (bits : ℕ) (init_st : X64State) →
+    c.declarations.target.pointer_size ≡ bits64 →
+    (eval_admitted adm c (x64_cost units)).value ≡ some v →
+    encode_val v ≡ some bits →
+    x64_entry_bound adm ≤ budget →
+    floor + budget ≤ init_st.rsp →
+    init_st.rsp < 2 ^ 64 → init_st.rbp < 2 ^ 64 →
+    X64Outcome adm ok64 link floor init_st bits
+unfolding eval_admitted exec_x64_unguarded exec_x64_guarded
+x64_compiler_sound {units = units} {entry = entry} adm ok64 c link floor budget v bits init_st pw hev henc hbud hrsp hrsp64 hrbp64 =
+    let st_al = record init_st { rsp = init_st.rsp - init_st.rsp % 16 } in
+    let h16 : ltb init_st.rsp (floor + 16) ≡ false = grind_qf (hbud, hrsp) in
+    let hroom1 : floor + dag_stack units adm.graph (x64_cost units) (suc (adm.graph.rank entry)) entry ≤ st_al.rsp =
+        grind_qf (hbud, hrsp) in
+    let sub = x64_node_sound adm ok64 c link floor (suc (adm.graph.rank entry)) entry adm.start omega
+                [] v st_al pw hroom1 (grind_qf hrsp64) hrbp64 omega
+                (λ _ vj hj. absurd (none-ne-some vj hj)) hev in
+    let b_eq : sub.0 ≡ bits = some_inj (sym sub.2 ∙ henc) in
+    let lt256 : bits < 256 = u8_bits_lt_256 c v bits (x64_returns_u8 adm c v hev) henc in
+    let st_final = set_reg sub.1 rdi (sub.1.regs rax % 256) in
+    record {
+      final = st_final;
+      unguarded_ok = rw sub.5 refl;
+      guarded_ok = rw (h16, sub.6) refl;
+      rax_result = sub.4 ∙ b_eq;
+      exit_code = rw (sub.4, b_eq) (grind_qf lt256);
+      rsp_aligned = sub.7;
+      rbp_kept = sub.8;
+      mem_kept = λ a out.
+          let out_al : (a < floor) ⊎ (st_al.rsp ≤ a) =
+              elim out [
+                | inl lt ↦ inl lt
+                | inr ge ↦ inr (grind_qf ge)
+              ] in
+          sub.9 a out_al;
+    }

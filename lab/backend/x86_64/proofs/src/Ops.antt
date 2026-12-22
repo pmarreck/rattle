@@ -1,0 +1,528 @@
+from Deterministic.Admission use Expression, allowed
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌
+from RattleIntegers.Integer use ℤ, eqb_ℤ, leb_ℤ, ltb_ℤ
+from RattleLanguage.Operators use binary_value, int_binary, unary_value
+from RattleLanguage.Syntax use
+    BinaryOp, IntTy, Operand, Rvalue, Ty, UnaryOp,
+    binary, bit_and, bit_or, bit_xor, bool, constant, copy, eq, ge, gt,
+    i8, i16, i32, i64, i128, isize, le, lt, ne, operand, u8, u16, u32, u64, u128,
+    unary
+from RattleLanguage.Value use Value, fits, from_bits, is_signed, to_bits, width
+from Rules.Machine use Arg64, Expr64, encode_val, scalar64
+from X64Codegen.Inst use
+    X64Inst, x64_and_imm1, x64_and_rcx_rax, x64_cmp_rcx_rax, x64_mov_load_rbp,
+    x64_movabs, x64_not_rax, x64_or_rcx_rax, x64_setcc_rax, x64_sext,
+    x64_xor_imm1, x64_xor_rcx_rax, x64_zext
+from X64Codegen.Ir use
+    Reg, Width, X64Cond, cc_a, cc_ae, cc_b, cc_be, cc_e, cc_g, cc_ge, cc_l, cc_le, cc_ne,
+    cmp64_signed_sound, cmp64_unsigned_sound, rax, rcx, slot_off_ok, w8, w16, w32, w64
+from X64Codegen.Machine use
+    X64State, sext_preserves_signed, sext_val, step_x64, step_x64_list
+from native.Bits use bit_and-div-two-pow, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_and
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- 1. Real x86-64 expression lowering matching lab/backend/x86_64/emit.rt 1-for-1.
+
+abbrev pub lower_load_op : {types : List Ty} → Reg → (op : Operand) → Arg64 types op → List X64Inst
+lower_load_op reg (copy id) _ = x64_mov_load_rbp reg (8 + id * 8) (slot_off_ok id) ∷ []
+lower_load_op reg (constant _ bits) ok = x64_movabs reg bits ok.1 ∷ []
+
+abbrev pub ty_width : Ty → Width
+ty_width (Ty.int u8)  = w8
+ty_width (Ty.int i8)  = w8
+ty_width (Ty.int u16) = w16
+ty_width (Ty.int i16) = w16
+ty_width (Ty.int u32) = w32
+ty_width (Ty.int i32) = w32
+ty_width _            = w64
+
+abbrev pub ty_signed : Ty → Bool
+ty_signed (Ty.int it) = is_signed it
+ty_signed isize       = true
+ty_signed _           = false
+
+abbrev pub lower_mask_rax : Ty → List X64Inst
+lower_mask_rax bool          = x64_and_imm1 rax ∷ []
+lower_mask_rax (Ty.int u8)   = x64_zext rax w8 ∷ []
+lower_mask_rax (Ty.int i8)   = x64_zext rax w8 ∷ []
+lower_mask_rax (Ty.int u16)  = x64_zext rax w16 ∷ []
+lower_mask_rax (Ty.int i16)  = x64_zext rax w16 ∷ []
+lower_mask_rax (Ty.int u32)  = x64_zext rax w32 ∷ []
+lower_mask_rax (Ty.int i32)  = x64_zext rax w32 ∷ []
+lower_mask_rax _             = []
+
+abbrev pub lower_norm_cmp : Reg → Ty → List X64Inst
+lower_norm_cmp reg bool          = x64_and_imm1 reg ∷ []
+lower_norm_cmp reg (Ty.int u8)   = x64_zext reg w8 ∷ []
+lower_norm_cmp reg (Ty.int i8)   = x64_sext reg w8 ∷ []
+lower_norm_cmp reg (Ty.int u16)  = x64_zext reg w16 ∷ []
+lower_norm_cmp reg (Ty.int i16)  = x64_sext reg w16 ∷ []
+lower_norm_cmp reg (Ty.int u32)  = x64_zext reg w32 ∷ []
+lower_norm_cmp reg (Ty.int i32)  = x64_sext reg w32 ∷ []
+lower_norm_cmp _   _             = []
+
+abbrev pub lower_cmp_cc : BinaryOp → Bool → X64Cond
+lower_cmp_cc eq _      = cc_e
+lower_cmp_cc ne _      = cc_ne
+lower_cmp_cc lt true   = cc_l
+lower_cmp_cc lt false  = cc_b
+lower_cmp_cc le true   = cc_le
+lower_cmp_cc le false  = cc_be
+lower_cmp_cc gt true   = cc_g
+lower_cmp_cc gt false  = cc_a
+lower_cmp_cc ge true   = cc_ge
+lower_cmp_cc ge false  = cc_ae
+lower_cmp_cc _  _      = cc_e
+
+abbrev pub lower_rvalue : (types : List Ty) (e : Rvalue) →
+    Expression types e → Expr64 types e → List X64Inst
+lower_rvalue _ (operand x) _ ok64 = lower_load_op rax x ok64
+lower_rvalue _ (unary _ bool x) _ ok64 =
+    lower_load_op rax x ok64.1 ++ (x64_and_imm1 rax ∷ x64_xor_imm1 rax ∷ [])
+lower_rvalue _ (unary _ ty x) _ ok64 =
+    lower_load_op rax x ok64.1 ++ (x64_not_rax ∷ lower_mask_rax ty)
+lower_rvalue _ (binary bit_and ty x y) _ ok64 =
+    lower_load_op rax x ok64.1 ++ (lower_load_op rcx y ok64.2
+      ++ (x64_and_rcx_rax ∷ lower_mask_rax ty))
+lower_rvalue _ (binary bit_or ty x y) _ ok64 =
+    lower_load_op rax x ok64.1 ++ (lower_load_op rcx y ok64.2
+      ++ (x64_or_rcx_rax ∷ lower_mask_rax ty))
+lower_rvalue _ (binary bit_xor ty x y) _ ok64 =
+    lower_load_op rax x ok64.1 ++ (lower_load_op rcx y ok64.2
+      ++ (x64_xor_rcx_rax ∷ lower_mask_rax ty))
+lower_rvalue _ (binary op ty x y) _ ok64 =
+    lower_load_op rax x ok64.1 ++ (lower_load_op rcx y ok64.2
+      ++ (lower_norm_cmp rax ty ++ (lower_norm_cmp rcx ty
+      ++ (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op (ty_signed ty)) ∷ []))))
+lower_rvalue _ _ bad _ = absurd bad
+
+-- 2. List-step composition lemma.
+pub step_append : (a b : List X64Inst) (st : X64State) →
+    step_x64_list (a ++ b) st ≡ step_x64_list b (step_x64_list a st)
+step_append [] _ _ = refl
+step_append (i ∷ rest) b st = step_append rest b (step_x64 i st)
+
+-- 3. Soundness of lowered x86-64 instructions across ALL 8 integer widths
+--    (u8, i8, u16, i16, u32, i32, u64, i64) and ALL 10 admitted binary ops + not!
+
+pub to_bits_lt : (ty : IntTy) (z : ℤ) → to_bits ty z < 2 ^ width ty
+to_bits_lt u8  z = grind_qf
+to_bits_lt i8  z = grind_qf
+to_bits_lt u16 z = grind_qf
+to_bits_lt i16 z = grind_qf
+to_bits_lt u32 z = grind_qf
+to_bits_lt i32 z = grind_qf
+to_bits_lt u64 z = grind_qf
+to_bits_lt i64 z = grind_qf
+to_bits_lt u128 z = grind_qf
+to_bits_lt i128 z = grind_qf
+
+pub fits_roundtrip : (ty : IntTy) (z : ℤ) → fits ty z ≡ true → from_bits ty (to_bits ty z) ≡ z
+fits_roundtrip u8  z h = grind_qf h
+fits_roundtrip i8  z h = grind_qf h
+fits_roundtrip u16 z h = grind_qf h
+fits_roundtrip i16 z h = grind_qf h
+fits_roundtrip u32 z h = grind_qf h
+fits_roundtrip i32 z h = grind_qf h
+fits_roundtrip u64 z h = grind_qf h
+fits_roundtrip i64 z h = grind_qf h
+fits_roundtrip u128 z h = grind_qf h
+fits_roundtrip i128 z h = grind_qf h
+
+pub to_bits_from_bits : (ty : IntTy) (n : ℕ) → to_bits ty (from_bits ty n) ≡ n % (2 ^ width ty)
+to_bits_from_bits u8  n = grind_qf
+to_bits_from_bits i8  n = grind_qf
+to_bits_from_bits u16 n = grind_qf
+to_bits_from_bits i16 n = grind_qf
+to_bits_from_bits u32 n = grind_qf
+to_bits_from_bits i32 n = grind_qf
+to_bits_from_bits u64 n = grind_qf
+to_bits_from_bits i64 n = grind_qf
+to_bits_from_bits u128 n = grind_qf
+to_bits_from_bits i128 n = grind_qf
+
+-- Bitwise NOT (`notq %rax` + `lower_mask_rax`) agrees with `unary_value not` for ALL 8 64-bit IntTys!
+pub x64_not_int_sound : (ty : IntTy) (z : ℤ) (st : X64State) →
+    scalar64 (Ty.int ty) ≡ true →
+    st.regs rax ≡ to_bits ty z →
+    let st' = step_x64_list (x64_not_rax ∷ lower_mask_rax (Ty.int ty)) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (unary_value UnaryOp.not (Value.int ty z) ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_not_int_sound u8  z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt u8 z)))
+x64_not_int_sound i8  z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt i8 z)))
+x64_not_int_sound u16 z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt u16 z)))
+x64_not_int_sound i16 z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt i16 z)))
+x64_not_int_sound u32 z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt u32 z)))
+x64_not_int_sound i32 z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt i32 z)))
+x64_not_int_sound u64 z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt u64 z)))
+x64_not_int_sound i64 z st _ hr = (refl, refl, refl, _, refl, rw hr (grind_qf (to_bits_lt i64 z)))
+x64_not_int_sound u128 _ _ bad _ = absurd (false≢true bad)
+x64_not_int_sound i128 _ _ bad _ = absurd (false≢true bad)
+
+-- Bitwise AND / OR / XOR (`andq`/`orq`/`xorq %rcx, %rax` + `lower_mask_rax`) for ALL 8 64-bit IntTys!
+pub x64_and_int_sound : (ty : IntTy) (a b : ℤ) (st : X64State) →
+    scalar64 (Ty.int ty) ≡ true →
+    st.regs rax ≡ to_bits ty a → st.regs rcx ≡ to_bits ty b →
+    let st' = step_x64_list (x64_and_rcx_rax ∷ lower_mask_rax (Ty.int ty)) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (int_binary bit_and ty a b ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_and_int_sound u8  a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u8 a, to_bits_lt u8 b, bit_and-div-two-pow 8 (to_bits u8 a) (to_bits u8 b), zero-bit_and 0)))
+x64_and_int_sound i8  a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i8 a, to_bits_lt i8 b, bit_and-div-two-pow 8 (to_bits i8 a) (to_bits i8 b), zero-bit_and 0)))
+x64_and_int_sound u16 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u16 a, to_bits_lt u16 b, bit_and-div-two-pow 16 (to_bits u16 a) (to_bits u16 b), zero-bit_and 0)))
+x64_and_int_sound i16 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i16 a, to_bits_lt i16 b, bit_and-div-two-pow 16 (to_bits i16 a) (to_bits i16 b), zero-bit_and 0)))
+x64_and_int_sound u32 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u32 a, to_bits_lt u32 b, bit_and-div-two-pow 32 (to_bits u32 a) (to_bits u32 b), zero-bit_and 0)))
+x64_and_int_sound i32 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i32 a, to_bits_lt i32 b, bit_and-div-two-pow 32 (to_bits i32 a) (to_bits i32 b), zero-bit_and 0)))
+x64_and_int_sound u64 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u64 a, to_bits_lt u64 b, bit_and-div-two-pow 64 (to_bits u64 a) (to_bits u64 b), zero-bit_and 0)))
+x64_and_int_sound i64 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i64 a, to_bits_lt i64 b, bit_and-div-two-pow 64 (to_bits i64 a) (to_bits i64 b), zero-bit_and 0)))
+x64_and_int_sound u128 _ _ _ bad _ _ = absurd (false≢true bad)
+x64_and_int_sound i128 _ _ _ bad _ _ = absurd (false≢true bad)
+
+pub x64_or_int_sound : (ty : IntTy) (a b : ℤ) (st : X64State) →
+    scalar64 (Ty.int ty) ≡ true →
+    st.regs rax ≡ to_bits ty a → st.regs rcx ≡ to_bits ty b →
+    let st' = step_x64_list (x64_or_rcx_rax ∷ lower_mask_rax (Ty.int ty)) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (int_binary bit_or ty a b ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_or_int_sound u8  a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u8 a, to_bits_lt u8 b, bit_or-lt-two-pow 8 (to_bits u8 a) (to_bits u8 b) (to_bits_lt u8 a) (to_bits_lt u8 b))))
+x64_or_int_sound i8  a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i8 a, to_bits_lt i8 b, bit_or-lt-two-pow 8 (to_bits i8 a) (to_bits i8 b) (to_bits_lt i8 a) (to_bits_lt i8 b))))
+x64_or_int_sound u16 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u16 a, to_bits_lt u16 b, bit_or-lt-two-pow 16 (to_bits u16 a) (to_bits u16 b) (to_bits_lt u16 a) (to_bits_lt u16 b))))
+x64_or_int_sound i16 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i16 a, to_bits_lt i16 b, bit_or-lt-two-pow 16 (to_bits i16 a) (to_bits i16 b) (to_bits_lt i16 a) (to_bits_lt i16 b))))
+x64_or_int_sound u32 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u32 a, to_bits_lt u32 b, bit_or-lt-two-pow 32 (to_bits u32 a) (to_bits u32 b) (to_bits_lt u32 a) (to_bits_lt u32 b))))
+x64_or_int_sound i32 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i32 a, to_bits_lt i32 b, bit_or-lt-two-pow 32 (to_bits i32 a) (to_bits i32 b) (to_bits_lt i32 a) (to_bits_lt i32 b))))
+x64_or_int_sound u64 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u64 a, to_bits_lt u64 b, bit_or-lt-two-pow 64 (to_bits u64 a) (to_bits u64 b) (to_bits_lt u64 a) (to_bits_lt u64 b))))
+x64_or_int_sound i64 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i64 a, to_bits_lt i64 b, bit_or-lt-two-pow 64 (to_bits i64 a) (to_bits i64 b) (to_bits_lt i64 a) (to_bits_lt i64 b))))
+x64_or_int_sound u128 _ _ _ bad _ _ = absurd (false≢true bad)
+x64_or_int_sound i128 _ _ _ bad _ _ = absurd (false≢true bad)
+
+pub x64_xor_int_sound : (ty : IntTy) (a b : ℤ) (st : X64State) →
+    scalar64 (Ty.int ty) ≡ true →
+    st.regs rax ≡ to_bits ty a → st.regs rcx ≡ to_bits ty b →
+    let st' = step_x64_list (x64_xor_rcx_rax ∷ lower_mask_rax (Ty.int ty)) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (int_binary bit_xor ty a b ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_xor_int_sound u8  a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u8 a, to_bits_lt u8 b, bit_xor-lt-two-pow 8 (to_bits u8 a) (to_bits u8 b) (to_bits_lt u8 a) (to_bits_lt u8 b))))
+x64_xor_int_sound i8  a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i8 a, to_bits_lt i8 b, bit_xor-lt-two-pow 8 (to_bits i8 a) (to_bits i8 b) (to_bits_lt i8 a) (to_bits_lt i8 b))))
+x64_xor_int_sound u16 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u16 a, to_bits_lt u16 b, bit_xor-lt-two-pow 16 (to_bits u16 a) (to_bits u16 b) (to_bits_lt u16 a) (to_bits_lt u16 b))))
+x64_xor_int_sound i16 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i16 a, to_bits_lt i16 b, bit_xor-lt-two-pow 16 (to_bits i16 a) (to_bits i16 b) (to_bits_lt i16 a) (to_bits_lt i16 b))))
+x64_xor_int_sound u32 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u32 a, to_bits_lt u32 b, bit_xor-lt-two-pow 32 (to_bits u32 a) (to_bits u32 b) (to_bits_lt u32 a) (to_bits_lt u32 b))))
+x64_xor_int_sound i32 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i32 a, to_bits_lt i32 b, bit_xor-lt-two-pow 32 (to_bits i32 a) (to_bits i32 b) (to_bits_lt i32 a) (to_bits_lt i32 b))))
+x64_xor_int_sound u64 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt u64 a, to_bits_lt u64 b, bit_xor-lt-two-pow 64 (to_bits u64 a) (to_bits u64 b) (to_bits_lt u64 a) (to_bits_lt u64 b))))
+x64_xor_int_sound i64 a b st _ ha hb =
+    (refl, refl, refl, _, refl, rw (ha, hb) (grind_qf (to_bits_lt i64 a, to_bits_lt i64 b, bit_xor-lt-two-pow 64 (to_bits i64 a) (to_bits i64 b) (to_bits_lt i64 a) (to_bits_lt i64 b))))
+x64_xor_int_sound u128 _ _ _ bad _ _ = absurd (false≢true bad)
+x64_xor_int_sound i128 _ _ _ bad _ _ = absurd (false≢true bad)
+
+-- All 6 integer comparisons (`eq`, `ne`, `lt`, `le`, `gt`, `ge`) across ALL 8 64-bit IntTys
+-- executing the ACTUAL `lower_norm_cmp` + `x64_cmp_rcx_rax` + `x64_setcc_rax` instructions!
+abbrev pub is_cmp_op : BinaryOp → Bool
+is_cmp_op eq = true
+is_cmp_op ne = true
+is_cmp_op lt = true
+is_cmp_op le = true
+is_cmp_op gt = true
+is_cmp_op ge = true
+is_cmp_op _  = false
+
+pub x64_cmp_unsigned_step : (op : BinaryOp) (ty : IntTy) (a b : ℤ) (st : X64State) →
+    is_cmp_op op ≡ true → scalar64 (Ty.int ty) ≡ true → is_signed ty ≡ false →
+    fits ty a ≡ true → fits ty b ≡ true →
+    st.regs rax ≡ to_bits ty a → st.regs rcx ≡ to_bits ty b →
+    let code = lower_norm_cmp rax (Ty.int ty) ++ (lower_norm_cmp rcx (Ty.int ty)
+               ++ (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op false) ∷ [])) in
+    let st' = step_x64_list code st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (int_binary op ty a b ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_cmp_unsigned_step op ty a b st hop h64 huns fa fb ha hb =
+    go_ty ty h64 huns fa fb ha hb
+  where
+    go_cmp : (t : IntTy) (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+        (eqb x y ≡ eqb_ℤ a b) → (ltb x y ≡ ltb_ℤ a b) → (leb x y ≡ leb_ℤ a b) →
+        (ltb y x ≡ ltb_ℤ b a) → (leb y x ≡ leb_ℤ b a) →
+        (st1 : X64State) → st1.regs rax ≡ x → st1.regs rcx ≡ y →
+        let st2 = step_x64_list (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op false) ∷ []) st1 in
+        (v : Value) × (int_binary op t a b ≡ some v) × (encode_val v ≡ some (st2.regs rax))
+    go_cmp t x y hx hy heq hlt hle hgt hge st1 r1 r2 =
+        dispatch op hop
+      where
+        dispatch : (o : BinaryOp) → is_cmp_op o ≡ true →
+            let st2 = step_x64_list (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc o false) ∷ []) st1 in
+            (v : Value) × (int_binary o t a b ≡ some v) × (encode_val v ≡ some (st2.regs rax))
+        dispatch eq _ = (_, refl, rw (r1, r2, (cmp64_unsigned_sound x y hx hy).0, heq) grind_qf)
+        dispatch ne _ = (_, refl, rw (r1, r2, (cmp64_unsigned_sound x y hx hy).1, heq) grind_qf)
+        dispatch lt _ = (_, refl, rw (r1, r2, (cmp64_unsigned_sound x y hx hy).2, hlt) grind_qf)
+        dispatch le _ = (_, refl, rw (r1, r2, (cmp64_unsigned_sound x y hx hy).3, hle) grind_qf)
+        dispatch gt _ = (_, refl, rw (r1, r2, (cmp64_unsigned_sound x y hx hy).4, hgt) grind_qf)
+        dispatch ge _ = (_, refl, rw (r1, r2, (cmp64_unsigned_sound x y hx hy).5, hge) grind_qf)
+        dispatch (BinaryOp.add _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.sub _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.mul _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.div _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.rem _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.min _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.max _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.minimum _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.maximum _) bad = absurd (false≢true bad)
+        dispatch BinaryOp.copy_sign bad = absurd (false≢true bad)
+        dispatch bit_and bad = absurd (false≢true bad)
+        dispatch bit_or bad = absurd (false≢true bad)
+        dispatch bit_xor bad = absurd (false≢true bad)
+        dispatch BinaryOp.bit_nand bad = absurd (false≢true bad)
+        dispatch (BinaryOp.shl _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.shr _) bad = absurd (false≢true bad)
+        dispatch BinaryOp.rotate_left bad = absurd (false≢true bad)
+        dispatch BinaryOp.rotate_right bad = absurd (false≢true bad)
+        dispatch BinaryOp.bit_deposit bad = absurd (false≢true bad)
+        dispatch BinaryOp.bit_extract bad = absurd (false≢true bad)
+        dispatch BinaryOp.carryless_mul bad = absurd (false≢true bad)
+        dispatch BinaryOp.three_way bad = absurd (false≢true bad)
+
+    go_ty : (t : IntTy) → scalar64 (Ty.int t) ≡ true → is_signed t ≡ false →
+        fits t a ≡ true → fits t b ≡ true →
+        st.regs rax ≡ to_bits t a → st.regs rcx ≡ to_bits t b →
+        let code = lower_norm_cmp rax (Ty.int t) ++ (lower_norm_cmp rcx (Ty.int t)
+                   ++ (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op false) ∷ [])) in
+        let st' = step_x64_list code st in
+        (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+        (v : Value) × (int_binary op t a b ≡ some v) × (encode_val v ≡ some (st'.regs rax))
+    go_ty u8  _ _ fa' fb' ha' hb' =
+        let st1 = step_x64_list (x64_zext rax w8 ∷ x64_zext rcx w8 ∷ []) st in
+        let res = go_cmp u8 (to_bits u8 a) (to_bits u8 b) (grind_qf (to_bits_lt u8 a)) (grind_qf (to_bits_lt u8 b))
+                    (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb'))
+                    st1 (rw ha' (grind_qf (to_bits_lt u8 a)))
+                        (rw hb' (grind_qf (to_bits_lt u8 b))) in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty u16 _ _ fa' fb' ha' hb' =
+        let st1 = step_x64_list (x64_zext rax w16 ∷ x64_zext rcx w16 ∷ []) st in
+        let res = go_cmp u16 (to_bits u16 a) (to_bits u16 b) (grind_qf (to_bits_lt u16 a)) (grind_qf (to_bits_lt u16 b))
+                    (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb'))
+                    st1 (rw ha' (grind_qf (to_bits_lt u16 a)))
+                        (rw hb' (grind_qf (to_bits_lt u16 b))) in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty u32 _ _ fa' fb' ha' hb' =
+        let st1 = step_x64_list (x64_zext rax w32 ∷ x64_zext rcx w32 ∷ []) st in
+        let res = go_cmp u32 (to_bits u32 a) (to_bits u32 b) (grind_qf (to_bits_lt u32 a)) (grind_qf (to_bits_lt u32 b))
+                    (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb'))
+                    st1 (rw ha' (grind_qf (to_bits_lt u32 a)))
+                        (rw hb' (grind_qf (to_bits_lt u32 b))) in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty u64 _ _ fa' fb' ha' hb' =
+        let res = go_cmp u64 (to_bits u64 a) (to_bits u64 b) (to_bits_lt u64 a) (to_bits_lt u64 b)
+                    (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb')) (grind_qf (fa', fb'))
+                    st ha' hb' in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty i8  _ bad _ _ _ _ = absurd (false≢true (sym bad))
+    go_ty i16 _ bad _ _ _ _ = absurd (false≢true (sym bad))
+    go_ty i32 _ bad _ _ _ _ = absurd (false≢true (sym bad))
+    go_ty i64 _ bad _ _ _ _ = absurd (false≢true (sym bad))
+    go_ty u128 bad _ _ _ _ _ = absurd (false≢true bad)
+    go_ty i128 bad _ _ _ _ _ = absurd (false≢true bad)
+
+pub x64_cmp_signed_step : (op : BinaryOp) (ty : IntTy) (a b : ℤ) (st : X64State) →
+    is_cmp_op op ≡ true → scalar64 (Ty.int ty) ≡ true → is_signed ty ≡ true →
+    fits ty a ≡ true → fits ty b ≡ true →
+    st.regs rax ≡ to_bits ty a → st.regs rcx ≡ to_bits ty b →
+    let code = lower_norm_cmp rax (Ty.int ty) ++ (lower_norm_cmp rcx (Ty.int ty)
+               ++ (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op true) ∷ [])) in
+    let st' = step_x64_list code st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (int_binary op ty a b ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_cmp_signed_step op ty a b st hop h64 hsig fa fb ha hb =
+    go_ty ty h64 hsig fa fb ha hb
+  where
+    go_cmp : (t : IntTy) (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+        from_bits i64 x ≡ a → from_bits i64 y ≡ b →
+        (st1 : X64State) → st1.regs rax ≡ x → st1.regs rcx ≡ y →
+        let st2 = step_x64_list (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op true) ∷ []) st1 in
+        (v : Value) × (int_binary op t a b ≡ some v) × (encode_val v ≡ some (st2.regs rax))
+    go_cmp t x y hx hy ea eb st1 r1 r2 =
+        dispatch op hop
+      where
+        dispatch : (o : BinaryOp) → is_cmp_op o ≡ true →
+            let st2 = step_x64_list (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc o true) ∷ []) st1 in
+            (v : Value) × (int_binary o t a b ≡ some v) × (encode_val v ≡ some (st2.regs rax))
+        dispatch eq _ = (_, refl, rw (r1, r2, (cmp64_signed_sound x y hx hy).0, ea, eb) grind_qf)
+        dispatch ne _ = (_, refl, rw (r1, r2, (cmp64_signed_sound x y hx hy).1, ea, eb) grind_qf)
+        dispatch lt _ = (_, refl, rw (r1, r2, (cmp64_signed_sound x y hx hy).2, ea, eb) grind_qf)
+        dispatch le _ = (_, refl, rw (r1, r2, (cmp64_signed_sound x y hx hy).3, ea, eb) grind_qf)
+        dispatch gt _ = (_, refl, rw (r1, r2, (cmp64_signed_sound x y hx hy).4, ea, eb) grind_qf)
+        dispatch ge _ = (_, refl, rw (r1, r2, (cmp64_signed_sound x y hx hy).5, ea, eb) grind_qf)
+        dispatch (BinaryOp.add _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.sub _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.mul _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.div _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.rem _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.min _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.max _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.minimum _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.maximum _) bad = absurd (false≢true bad)
+        dispatch BinaryOp.copy_sign bad = absurd (false≢true bad)
+        dispatch bit_and bad = absurd (false≢true bad)
+        dispatch bit_or bad = absurd (false≢true bad)
+        dispatch bit_xor bad = absurd (false≢true bad)
+        dispatch BinaryOp.bit_nand bad = absurd (false≢true bad)
+        dispatch (BinaryOp.shl _) bad = absurd (false≢true bad)
+        dispatch (BinaryOp.shr _) bad = absurd (false≢true bad)
+        dispatch BinaryOp.rotate_left bad = absurd (false≢true bad)
+        dispatch BinaryOp.rotate_right bad = absurd (false≢true bad)
+        dispatch BinaryOp.bit_deposit bad = absurd (false≢true bad)
+        dispatch BinaryOp.bit_extract bad = absurd (false≢true bad)
+        dispatch BinaryOp.carryless_mul bad = absurd (false≢true bad)
+        dispatch BinaryOp.three_way bad = absurd (false≢true bad)
+
+    go_ty : (t : IntTy) → scalar64 (Ty.int t) ≡ true → is_signed t ≡ true →
+        fits t a ≡ true → fits t b ≡ true →
+        st.regs rax ≡ to_bits t a → st.regs rcx ≡ to_bits t b →
+        let code = lower_norm_cmp rax (Ty.int t) ++ (lower_norm_cmp rcx (Ty.int t)
+                   ++ (x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc op true) ∷ [])) in
+        let st' = step_x64_list code st in
+        (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+        (v : Value) × (int_binary op t a b ≡ some v) × (encode_val v ≡ some (st'.regs rax))
+    go_ty i8  _ _ fa' fb' ha' hb' =
+        let sx_a = sext_preserves_signed w8 (to_bits i8 a) (to_bits_lt i8 a) in
+        let sx_b = sext_preserves_signed w8 (to_bits i8 b) (to_bits_lt i8 b) in
+        let st1 = step_x64_list (x64_sext rax w8 ∷ x64_sext rcx w8 ∷ []) st in
+        let res = go_cmp i8 (sext_val w8 (to_bits i8 a)) (sext_val w8 (to_bits i8 b)) sx_a.0 sx_b.0
+                    (sx_a.1 ∙ fits_roundtrip i8 a fa') (sx_b.1 ∙ fits_roundtrip i8 b fb')
+                    st1 (rw ha' (grind_qf sx_a.0)) (rw hb' (grind_qf sx_b.0)) in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty i16 _ _ fa' fb' ha' hb' =
+        let sx_a = sext_preserves_signed w16 (to_bits i16 a) (to_bits_lt i16 a) in
+        let sx_b = sext_preserves_signed w16 (to_bits i16 b) (to_bits_lt i16 b) in
+        let st1 = step_x64_list (x64_sext rax w16 ∷ x64_sext rcx w16 ∷ []) st in
+        let res = go_cmp i16 (sext_val w16 (to_bits i16 a)) (sext_val w16 (to_bits i16 b)) sx_a.0 sx_b.0
+                    (sx_a.1 ∙ fits_roundtrip i16 a fa') (sx_b.1 ∙ fits_roundtrip i16 b fb')
+                    st1 (rw ha' (grind_qf sx_a.0)) (rw hb' (grind_qf sx_b.0)) in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty i32 _ _ fa' fb' ha' hb' =
+        let sx_a = sext_preserves_signed w32 (to_bits i32 a) (to_bits_lt i32 a) in
+        let sx_b = sext_preserves_signed w32 (to_bits i32 b) (to_bits_lt i32 b) in
+        let st1 = step_x64_list (x64_sext rax w32 ∷ x64_sext rcx w32 ∷ []) st in
+        let res = go_cmp i32 (sext_val w32 (to_bits i32 a)) (sext_val w32 (to_bits i32 b)) sx_a.0 sx_b.0
+                    (sx_a.1 ∙ fits_roundtrip i32 a fa') (sx_b.1 ∙ fits_roundtrip i32 b fb')
+                    st1 (rw ha' (grind_qf sx_a.0)) (rw hb' (grind_qf sx_b.0)) in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty i64 _ _ fa' fb' ha' hb' =
+        let res = go_cmp i64 (to_bits i64 a) (to_bits i64 b) (to_bits_lt i64 a) (to_bits_lt i64 b)
+                    (fits_roundtrip i64 a fa') (fits_roundtrip i64 b fb')
+                    st ha' hb' in
+        (refl, refl, refl, res.0, res.1, res.2)
+    go_ty u8  _ bad _ _ _ _ = absurd (false≢true bad)
+    go_ty u16 _ bad _ _ _ _ = absurd (false≢true bad)
+    go_ty u32 _ bad _ _ _ _ = absurd (false≢true bad)
+    go_ty u64 _ bad _ _ _ _ = absurd (false≢true bad)
+    go_ty u128 bad _ _ _ _ _ = absurd (false≢true bad)
+    go_ty i128 bad _ _ _ _ _ = absurd (false≢true bad)
+
+-- All 10 admitted Bool operations (`not`, `bit_and`, `bit_or`, `bit_xor`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`)
+-- executing the ACTUAL lowered X64Inst instructions via `step_x64_list`!
+pub x64_not_bool_step : (a : Bool) (st : X64State) →
+    st.regs rax ≡ cond a 1 0 →
+    let st' = step_x64_list (x64_and_imm1 rax ∷ x64_xor_imm1 rax ∷ []) st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (unary_value UnaryOp.not (Value.bool a) ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+x64_not_bool_step true  st ha = (refl, refl, refl, _, refl, rw ha refl)
+x64_not_bool_step false st ha = (refl, refl, refl, _, refl, rw ha refl)
+
+pub x64_bool_binary_step : (op : BinaryOp) (a b : Bool) (st : X64State) →
+    allowed op ≡ true →
+    st.regs rax ≡ cond a 1 0 → st.regs rcx ≡ cond b 1 0 →
+    let code : List X64Inst = elim op [
+      | bit_and ↦ x64_and_rcx_rax ∷ x64_and_imm1 rax ∷ []
+      | bit_or  ↦ x64_or_rcx_rax  ∷ x64_and_imm1 rax ∷ []
+      | bit_xor ↦ x64_xor_rcx_rax ∷ x64_and_imm1 rax ∷ []
+      | o       ↦ x64_and_imm1 rax ∷ x64_and_imm1 rcx ∷ x64_cmp_rcx_rax ∷ x64_setcc_rax (lower_cmp_cc o false) ∷ []
+    ] in
+    let st' = step_x64_list code st in
+    (st'.rsp ≡ st.rsp) × (st'.rbp ≡ st.rbp) × (st'.mem ≡ st.mem) ×
+    (v : Value) × (binary_value op (Value.bool a) (Value.bool b) ≡ some v) ×
+    (encode_val v ≡ some (st'.regs rax))
+unfolding std.Bool.xor
+x64_bool_binary_step bit_and true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_and true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_and false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_and false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_or  true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_or  true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_or  false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_or  false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_xor true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_xor true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_xor false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step bit_xor false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step eq      true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step eq      true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step eq      false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step eq      false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ne      true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ne      true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ne      false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ne      false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step lt      true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step lt      true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step lt      false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step lt      false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step le      true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step le      true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step le      false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step le      false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step gt      true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step gt      true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step gt      false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step gt      false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ge      true  true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ge      true  false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ge      false true  st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step ge      false false st _ ha hb = (refl, refl, refl, _, refl, rw (ha, hb) refl)
+x64_bool_binary_step (BinaryOp.add _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.sub _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.mul _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.div _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.rem _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.min _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.max _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.minimum _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.maximum _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.copy_sign _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.bit_nand _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.shl _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step (BinaryOp.shr _) _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.rotate_left _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.rotate_right _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.bit_deposit _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.bit_extract _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.carryless_mul _ _ _ bad _ _ = absurd (false≢true bad)
+x64_bool_binary_step BinaryOp.three_way _ _ _ bad _ _ = absurd (false≢true bad)

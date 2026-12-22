@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Run the emitted Mach-O programs on an AArch64 Mac and compare their exit codes.
+#
+#   run-native HOST   over ssh, from the x86-64 Linux host that has the emitter
+#
+# Needs ARM64_EMIT, MIR_FILTER and MIR_CORE, as `check` does. HOST needs only
+# clang. Everything there stays in /tmp/arm64-native-test, removed at the end.
+set -euo pipefail
+set +f
+host=${1:?usage: run-native HOST}
+remote=/tmp/arm64-native-test
+here=lab/backend/arm64
+cd "$(dirname "$0")/../../.."
+work=$(mktemp -d)
+clean() {
+  rm -rf -- "$work"
+  ssh -o BatchMode=yes "$host" "rm -rf -- $remote" || echo "Left $remote on the remote host" >&2
+}
+
+emit_bin=${ARM64_EMIT:?ARM64_EMIT must point to arm64-emit}
+filter_bin=${MIR_FILTER:?MIR_FILTER must point to filter}
+core_dir=${MIR_CORE:?MIR_CORE must point to rattle/library/core}
+
+to_mir() {
+  rm -f "$work/main.rt"
+  cp "$1" "$work/main.rt"
+  tar --format=ustar --dereference --hard-dereference -cf - -C "$core_dir" src -C "$work" main.rt |
+    "$filter_bin" mir --library-crates core core=src/lib.rt app=main.rt,core >"$work/mir"
+}
+
+system=$(ssh -o BatchMode=yes "$host" uname -sm)
+[[ $system == 'Darwin arm64' ]] || { echo "Expected an AArch64 Mac, found $system" >&2; exit 1; }
+# Take the directory only if it is new, and remove it only if it is ours.
+ssh -o BatchMode=yes "$host" "mkdir $remote"
+trap clean EXIT
+
+bash "$here/fixtures/many-locals" 4101 >"$work/far.rt"
+mkdir "$work/asm"
+while read -r src want _; do
+  name=$(basename "$src" .rt)
+  to_mir "$src"
+  "$emit_bin" darwin <"$work/mir" >"$work/asm/$name.s"
+  echo "$name $want" >>"$work/asm/expected"
+done < <(cat "$here/fixtures/expected"; echo "$work/far.rt 42 1")
+
+# A signed comparison turned unsigned assembles and runs. Only its exit code
+# can tell, so this shows that the codes are really compared.
+sed 's/cset x9, lt$/cset x9, lo/' "$work/asm/widths.s" >"$work/asm/unsigned.s"
+if cmp -s "$work/asm/widths.s" "$work/asm/unsigned.s"; then echo 'Missing mutation' >&2; exit 1; fi
+
+cat >"$work/asm/run" <<'REMOTE'
+set -eu
+cd "$(dirname "$0")"
+run() {
+  clang -arch arm64 -o "$1" "$1.s"
+  got=0
+  "./$1" || got=$?
+}
+while read -r name want; do
+  run "$name"
+  if [ "$got" != "$want" ]; then echo "$name returned $got, expected $want" >&2; exit 1; fi
+  echo "Ran $name natively: exit=$got"
+done <expected
+run unsigned
+want=$(sed -n 's/^widths //p' expected)
+if [ "$got" = "$want" ]; then echo 'Expected the unsigned comparison to fail' >&2; exit 1; fi
+echo "Caught a signed comparison made unsigned: exit=$got, not $want"
+REMOTE
+tar -cf - -C "$work/asm" . | ssh -o BatchMode=yes "$host" "tar -xf - -C $remote && sh $remote/run"
+echo "All programs returned the expected codes on $system"

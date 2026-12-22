@@ -1,0 +1,487 @@
+from Arm64Codegen.Inst use
+    A64Cond, A64Inst, and_imm, and_reg, cc_eq, cc_ge, cc_gt, cc_hi, cc_hs, cc_le, cc_lo, cc_ls,
+    cc_lt, cc_ne, cmp_reg, cset, eor_imm1, eor_reg, mvn_reg, orr_reg
+from Arm64Codegen.Ir use Reg, x10, x9
+from Arm64Codegen.Lower use binary_code, compare_to, extend, mask_to, not_code
+from Arm64Codegen.Machine use A64State, cmp_flags, holds, put, run_insts, step_a64
+from Arm64Codegen.Straight use Runs, run_then, runs_as, runs_then, writes
+from Arm64Codegen.Values use Enc, Typed, resolve, same_int
+from Deterministic.Admission use allowed
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, ℤ
+from RattleLanguage.Operators use binary_value, int_binary, unary_value
+from RattleLanguage.Proofs.Value use fits-from_bits, to_bits-from_bits, to_bits-lt
+from RattleLanguage.Syntax use
+    BinaryOp, IntTy, Ty, UnaryOp, i128, i16, i32, i64, i8, isize, u128, u16, u32, u64, u8, usize
+from RattleLanguage.Value use Value, eqb_IntTy, fits, from_bits, is_signed, to_bits, width
+from Rules.Machine use exec_ok
+from native.Bits use
+    bit_and-le_left, bit_and-le_right, bit_and-two-pow-sub-one, bit_or-lt-two-pow,
+    bit_xor-lt-two-pow, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, false, false≢true, not, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the flags of `cmp` say
+
+flags_eq : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → holds cc_eq (cmp_flags a b) ≡ eqb a b
+flags_eq a b ha hb = grind_qf
+
+flags_unsigned : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    (holds cc_lo (cmp_flags a b) ≡ ltb a b) × (holds cc_ls (cmp_flags a b) ≡ leb a b)
+    × (holds cc_hi (cmp_flags a b) ≡ ltb b a) × (holds cc_hs (cmp_flags a b) ≡ leb b a)
+flags_unsigned a b ha hb = (grind_qf, grind_qf, grind_qf, grind_qf)
+
+signed_eq : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true →
+    holds cc_eq (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ eqb_ℤ a b
+signed_eq a b ha hb = grind_qf
+
+signed_lt : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true →
+    holds cc_lt (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ ltb_ℤ a b
+unfolding std.Bool.xor
+signed_lt a b ha hb = grind_qf
+
+signed_le : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true →
+    holds cc_le (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ leb_ℤ a b
+unfolding std.Bool.xor
+signed_le a b ha hb = grind_qf
+
+signed_gt : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true →
+    holds cc_gt (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ ltb_ℤ b a
+unfolding std.Bool.xor
+signed_gt a b ha hb = grind_qf
+
+signed_ge : (a b : ℤ) → fits i64 a ≡ true → fits i64 b ≡ true →
+    holds cc_ge (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ leb_ℤ b a
+unfolding std.Bool.xor
+signed_ge a b ha hb = grind_qf
+
+-- ---- Extending and cutting back
+
+-- What `extend` leaves: the number itself, in 64 bits.
+abbrev pub wide_bits : IntTy → ℤ → ℕ
+wide_bits it z = cond (is_signed it) (to_bits i64 z) (to_bits it z)
+
+one_step : (i : A64Inst) (s : A64State) (r : Reg) (v w : ℕ) →
+    run_insts [ i ] s ≡ exec_ok (record s { regs = put s.regs r v }) → v ≡ w → Runs [ i ] s r w
+one_step i s r v w run e =
+    record { to = record s { regs = put s.regs r v }; run = run; sets = writes s r v w e }
+
+stays : (s : A64State) (r : Reg) (v : ℕ) → s.regs r ≡ v → Runs [] s r v
+stays s r v at = record {
+  to = s; run = refl;
+  sets = record { at = at; others = λ _ _ _. refl; sp = refl; fp = refl; mem = refl };
+}
+
+extend_ok : (r : Reg) (it : IntTy) (z : ℤ) (s : A64State) → width it ≤ 64 → fits it z ≡ true →
+    s.regs r ≡ to_bits it z → Runs (extend r (Ty.int it)) s r (wide_bits it z)
+extend_ok r u8 z s _ fit at = one_step _ s r _ _ refl (rw at (bit_and-two-pow-sub-one 8 (to_bits u8 z) ∙ grind_qf fit))
+extend_ok r i8 z s _ fit at = one_step _ s r _ _ refl (rw at (grind_qf fit))
+extend_ok r u16 z s _ fit at = one_step _ s r _ _ refl (rw at (bit_and-two-pow-sub-one 16 (to_bits u16 z) ∙ grind_qf fit))
+extend_ok r i16 z s _ fit at = one_step _ s r _ _ refl (rw at (grind_qf fit))
+extend_ok r u32 z s _ fit at = one_step _ s r _ _ refl (rw at (grind_qf fit))
+extend_ok r i32 z s _ fit at = one_step _ s r _ _ refl (rw at (grind_qf fit))
+extend_ok r u64 z s _ fit at = stays s r _ at
+extend_ok r i64 z s _ fit at = stays s r _ at
+extend_ok _ u128 _ _ small _ _ = absurd (omega small)
+extend_ok _ i128 _ _ small _ _ = absurd (omega small)
+
+mask_ok : (r : Reg) (it : IntTy) (v : ℕ) (s : A64State) → width it ≤ 64 → v < 2 ^ 64 →
+    s.regs r ≡ v → Runs (mask_to r (Ty.int it)) s r (v % 2 ^ width it)
+mask_ok r u8 v s _ lt at = one_step _ s r _ _ refl (rw at (bit_and-two-pow-sub-one 8 v))
+mask_ok r i8 v s _ lt at = one_step _ s r _ _ refl (rw at (bit_and-two-pow-sub-one 8 v))
+mask_ok r u16 v s _ lt at = one_step _ s r _ _ refl (rw at (bit_and-two-pow-sub-one 16 v))
+mask_ok r i16 v s _ lt at = one_step _ s r _ _ refl (rw at (bit_and-two-pow-sub-one 16 v))
+mask_ok r u32 v s _ lt at = one_step _ s r _ _ refl (rw at refl)
+mask_ok r i32 v s _ lt at = one_step _ s r _ _ refl (rw at refl)
+mask_ok r u64 v s _ lt at = stays s r _ (at ∙ grind_qf lt)
+mask_ok r i64 v s _ lt at = stays s r _ (at ∙ grind_qf lt)
+mask_ok _ u128 _ _ small _ _ = absurd (omega small)
+mask_ok _ i128 _ _ small _ _ = absurd (omega small)
+
+-- ---- Bitwise operators
+
+-- A result cut back to its width encodes the value with those bits.
+bits_enc : (it : IntTy) (v : ℕ) → width it ≤ 64 → v < 2 ^ width it →
+    Enc (Value.int it (from_bits it v)) v
+bits_enc it v small lt = (small, fits-from_bits it v lt, to_bits-from_bits it v lt)
+
+pow_le : (it : IntTy) → width it ≤ 64 → 2 ^ width it ≤ 2 ^ 64
+pow_le it small = two-pow-le-two-pow (width it) 64 small
+
+-- One instruction that leaves `v` in x9, then the mask.
+masked : (i : A64Inst) (it : IntTy) (v w : ℕ) (s : A64State) → width it ≤ 64 → v < 2 ^ 64 →
+    Runs [ i ] s x9 v → v % 2 ^ width it ≡ w → Runs (i ∷ mask_to x9 (Ty.int it)) s x9 w
+masked i it v w s small lt first e =
+    runs_as _ w e (runs_then first (mask_ok x9 it v first.to small lt first.sets.at))
+
+not_bits : (it : IntTy) (n : ℕ) → width it ≤ 64 → n < 2 ^ width it →
+    (2 ^ 64 - 1 - n) % 2 ^ width it ≡ 2 ^ width it - 1 - n
+not_bits it n small lt = grind_qf
+
+-- An admitted operator on an integer takes an integer of the same type.
+int_right : (op : BinaryOp) → allowed op ≡ true → (it : IntTy) (a : ℤ) (w r : Value) →
+    binary_value op (Value.int it a) w ≡ some r → (b : ℤ) × (w ≡ Value.int it b)
+int_right op ok it a (Value.int own b) r h =
+    let same : eqb_IntTy it own ≡ true = grind_qf in
+    (b, ap (λ t. Value.int t b) (sym (same_int it own same)))
+int_right op ok it a _ r h = absurd grind_qf
+
+bool_right : (op : BinaryOp) → allowed op ≡ true → (a : Bool) (w r : Value) →
+    binary_value op (Value.bool a) w ≡ some r → (b : Bool) × (w ≡ Value.bool b)
+bool_right op ok a (Value.bool b) r h = (b, refl)
+bool_right op ok a _ r h = absurd grind_qf
+
+no_unit : (op : BinaryOp) → allowed op ≡ true → (w r : Value) →
+    binary_value op Value.unit w ≡ some r → ⊥
+no_unit op ok _ r h = grind_qf
+
+same_self : (it : IntTy) → eqb_IntTy it it ≡ true
+same_self it = grind_qf
+
+-- ---- Operators, by the type of their operands. Each leaves its result in x9.
+
+pub record Gives (is : List A64Inst) (s : A64State) (r : Value) : Type 0 where
+  pub to : A64State
+  pub run : run_insts is s ≡ exec_ok to
+  pub result : Enc r (to.regs x9)
+  pub sp : to.sp ≡ s.sp
+  pub fp : to.fp ≡ s.fp
+  pub mem : to.mem ≡ s.mem
+
+pub gives : {is : List A64Inst} {s : A64State} {v : ℕ} {r : Value} →
+    (run : Runs is s x9 v) → Enc r v → Gives is s r
+gives {r = r} run e = record {
+  to = run.to; run = run.run;
+  result = subst (Enc r) (sym run.sets.at) e;
+  sp = run.sets.sp; fp = run.sets.fp; mem = run.sets.mem;
+}
+
+int_not : (it : IntTy) (z : ℤ) (r : Value) (n : ℕ) (s : A64State) → Enc (Value.int it z) n →
+    unary_value UnaryOp.not (Value.int it z) ≡ some r → s.regs x9 ≡ n →
+    Gives (not_code (Ty.int it)) s r
+int_not it z r n s (small, fit, is) h at =
+    let v = 2 ^ 64 - 1 - n in
+    let w = 2 ^ width it - 1 - n in
+    let n_lt : n < 2 ^ width it = subst (λ k. k < 2 ^ width it) is (to_bits-lt it z) in
+    let pos_w : 0 < 2 ^ width it = two-pow-pos (width it) in
+    let first : Runs [ mvn_reg x9 x9 ] s x9 v =
+        one_step _ s x9 _ _ refl (ap (λ k. 2 ^ 64 - 1 - k) at) in
+    gives (masked (mvn_reg x9 x9) it v w s small omega first (not_bits it n small n_lt))
+      (subst (λ u. Enc u w) (ap (λ k. Value.int it (from_bits it (2 ^ width it - 1 - k))) (sym is) ∙ some_inj.0 h)
+        (bits_enc it w small omega))
+
+bool_not : (b : Bool) (r : Value) (n : ℕ) (s : A64State) → Enc (Value.bool b) n →
+    unary_value UnaryOp.not (Value.bool b) ≡ some r → s.regs x9 ≡ n →
+    Gives (not_code Ty.bool) s r
+bool_not b r n s is h at =
+    let flip : (c : Bool) → bit_xor (cond c 1 0) 1 ≡ cond (not c) 1 0 =
+        elim [ true ↦ refl | false ↦ refl ] in
+    gives (one_step (eor_imm1 x9 x9) s x9 _ (cond (not b) 1 0) refl (rw (at, ← is) (flip b)))
+      (subst (λ u. Enc u (cond (not b) 1 0)) (some_inj.0 h) refl)
+
+-- `and`, `orr` and `eor`, for a function on bits that stays within a width.
+int_bitwise : (f : ℕ → ℕ → ℕ) (i : A64Inst) (it : IntTy) (a b : ℤ) (m n : ℕ) (s : A64State) →
+    run_insts [ i ] s ≡ exec_ok (record s { regs = put s.regs x9 (f (s.regs x9) (s.regs x10)) }) →
+    (m < 2 ^ width it → n < 2 ^ width it → f m n < 2 ^ width it) →
+    Enc (Value.int it a) m → Enc (Value.int it b) n → s.regs x9 ≡ m → s.regs x10 ≡ n →
+    Gives (i ∷ mask_to x9 (Ty.int it)) s (Value.int it (from_bits it (f (to_bits it a) (to_bits it b))))
+int_bitwise f i it a b m n s run bound (small, _, is_m) (_, _, is_n) at_m at_n =
+    let v = f m n in
+    let lt : v < 2 ^ width it = bound (subst (λ k. k < 2 ^ width it) is_m (to_bits-lt it a))
+                                      (subst (λ k. k < 2 ^ width it) is_n (to_bits-lt it b)) in
+    let first : Runs [ i ] s x9 v = one_step i s x9 _ v run (rw (at_m, at_n) refl) in
+    let big = pow_le it small in
+    gives (masked i it v v s small omega first (mod-eq_of_lt lt))
+      (rw (is_m, is_n) (bits_enc it v small lt))
+
+-- `cmp x9, x10; cset x9, cc` on the extended operands.
+int_compare : (it : IntTy) (cc : A64Cond) (truth : Bool) (a b : ℤ) (m n : ℕ) (s : A64State) →
+    holds cc (cmp_flags (wide_bits it a) (wide_bits it b)) ≡ truth →
+    Enc (Value.int it a) m → Enc (Value.int it b) n → s.regs x9 ≡ m → s.regs x10 ≡ n →
+    Gives (compare_to (Ty.int it) cc) s (Value.bool truth)
+int_compare it cc truth a b m n s truly (small, fit_a, is_m) (_, fit_b, is_n) at_m at_n =
+    let left = extend_ok x9 it a s small fit_a (at_m ∙ sym is_m) in
+    let kept : left.to.regs x10 ≡ to_bits it b =
+        left.sets.others x10 omega omega ∙ at_n ∙ sym is_n in
+    let right = extend_ok x10 it b left.to small fit_b kept in
+    let u = right.to in
+    let at_a : u.regs x9 ≡ wide_bits it a = right.sets.others x9 omega omega ∙ left.sets.at in
+    let done = step_a64 (cset x9 cc) (step_a64 (cmp_reg x9 x10) u) in
+    record {
+      to = done;
+      run = run_then (extend x9 (Ty.int it)) _ s left.to left.run
+          (run_then (extend x10 (Ty.int it)) [ cmp_reg x9 x10, cset x9 cc ] left.to u right.run refl);
+      result = rw (at_a, right.sets.at, truly) refl;
+      sp = right.sets.sp ∙ left.sets.sp;
+      fp = right.sets.fp ∙ left.sets.fp;
+      mem = right.sets.mem ∙ left.sets.mem;
+    }
+
+fits_wide : (it : IntTy) (a : ℤ) → is_signed it ≡ true → width it ≤ 64 → fits it a ≡ true →
+    fits i64 a ≡ true
+fits_wide it a signed small fit = grind_qf
+
+unsigned_order : (it : IntTy) (a b : ℤ) → is_signed it ≡ false → fits it a ≡ true → fits it b ≡ true →
+    (eqb (to_bits it a) (to_bits it b) ≡ eqb_ℤ a b) × (ltb (to_bits it a) (to_bits it b) ≡ ltb_ℤ a b)
+    × (leb (to_bits it a) (to_bits it b) ≡ leb_ℤ a b)
+unsigned_order it a b signless ha hb = (grind_qf, grind_qf, grind_qf)
+
+-- The condition that `condition` picks tells the truth, for either sign.
+int_truth : (it : IntTy) (cc_signed cc_unsigned : A64Cond) (truth : Bool) (a b : ℤ) → width it ≤ 64 →
+    fits it a ≡ true → fits it b ≡ true →
+    (fits i64 a ≡ true → fits i64 b ≡ true →
+        holds cc_signed (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ truth) →
+    (is_signed it ≡ false → to_bits it a < 2 ^ 64 → to_bits it b < 2 ^ 64 →
+        holds cc_unsigned (cmp_flags (to_bits it a) (to_bits it b)) ≡ truth) →
+    holds (cond (is_signed it) cc_signed cc_unsigned) (cmp_flags (wide_bits it a) (wide_bits it b)) ≡ truth
+int_truth it cs cu truth a b small fit_a fit_b if_signed if_unsigned = go (is_signed it) refl
+  where
+    go : (sign : Bool) → is_signed it ≡ sign →
+        holds (cond sign cs cu) (cmp_flags (cond sign (to_bits i64 a) (to_bits it a))
+                                           (cond sign (to_bits i64 b) (to_bits it b))) ≡ truth
+    go true e = if_signed (fits_wide it a e small fit_a) (fits_wide it b e small fit_b)
+    go false e =
+        let big = pow_le it small in
+        if_unsigned e (omega (to_bits-lt it a, big)) (omega (to_bits-lt it b, big))
+
+pub record Lowered (op : BinaryOp) (ty : Ty) (s : A64State) (r : Value) : Type 0 where
+  pub code : List A64Inst
+  pub is : binary_code op ty ≡ some code
+  pub does : Gives code s r
+
+-- To show something of every admitted operator, show it of these nine.
+pub by_op : (P : BinaryOp → Type 0) → P BinaryOp.bit_and → P BinaryOp.bit_or → P BinaryOp.bit_xor →
+    P BinaryOp.eq → P BinaryOp.ne → P BinaryOp.lt → P BinaryOp.le → P BinaryOp.gt → P BinaryOp.ge →
+    (op : BinaryOp) → allowed op ≡ true → P op
+by_op _ p _ _ _ _ _ _ _ _ BinaryOp.bit_and _ = p
+by_op _ _ p _ _ _ _ _ _ _ BinaryOp.bit_or _ = p
+by_op _ _ _ p _ _ _ _ _ _ BinaryOp.bit_xor _ = p
+by_op _ _ _ _ p _ _ _ _ _ BinaryOp.eq _ = p
+by_op _ _ _ _ _ p _ _ _ _ BinaryOp.ne _ = p
+by_op _ _ _ _ _ _ p _ _ _ BinaryOp.lt _ = p
+by_op _ _ _ _ _ _ _ p _ _ BinaryOp.le _ = p
+by_op _ _ _ _ _ _ _ _ p _ BinaryOp.gt _ = p
+by_op _ _ _ _ _ _ _ _ _ p BinaryOp.ge _ = p
+by_op _ _ _ _ _ _ _ _ _ _ _ bad = absurd (false≢true bad)
+
+cond_same : (b : Bool) (cc : A64Cond) → cond b cc cc ≡ cc
+cond_same true _ = refl
+cond_same false _ = refl
+
+int_binary_ok : (op : BinaryOp) → allowed op ≡ true → (it : IntTy) (a b : ℤ) (r : Value) (m n : ℕ)
+    (s : A64State) → Enc (Value.int it a) m → Enc (Value.int it b) n →
+    int_binary op it a b ≡ some r → s.regs x9 ≡ m → s.regs x10 ≡ n → Lowered op (Ty.int it) s r
+int_binary_ok op ok it a b r m n s ea eb h at_m at_n =
+    by_op (λ o. int_binary o it a b ≡ some r → Lowered o (Ty.int it) s r)
+      (λ e. bits BinaryOp.bit_and (and_reg x9 x9 x10) bit_and refl refl
+          (λ ha hb. omega (bit_and-le_left m n, ha)) (some_inj.0 e))
+      (λ e. bits BinaryOp.bit_or (orr_reg x9 x9 x10) bit_or refl refl
+          (bit_or-lt-two-pow (width it) m n) (some_inj.0 e))
+      (λ e. bits BinaryOp.bit_xor (eor_reg x9 x9 x10) bit_xor refl refl
+          (bit_xor-lt-two-pow (width it) m n) (some_inj.0 e))
+      (λ e. compares BinaryOp.eq cc_eq cc_eq (eqb_ℤ a b) (same_code cc_eq)
+          (signed_eq a b)
+          (λ sign la lb. flags_eq _ _ la lb ∙ (unsigned_order it a b sign ea.1 eb.1).0)
+          (some_inj.0 e))
+      (λ e. compares BinaryOp.ne cc_ne cc_ne (not (eqb_ℤ a b)) (same_code cc_ne)
+          (λ fa fb. ap not (signed_eq a b fa fb))
+          (λ sign la lb. ap not (flags_eq _ _ la lb ∙ (unsigned_order it a b sign ea.1 eb.1).0))
+          (some_inj.0 e))
+      (λ e. compares BinaryOp.lt cc_lt cc_lo (ltb_ℤ a b) refl (signed_lt a b)
+          (λ sign la lb. (flags_unsigned _ _ la lb).0 ∙ (unsigned_order it a b sign ea.1 eb.1).1)
+          (some_inj.0 e))
+      (λ e. compares BinaryOp.le cc_le cc_ls (leb_ℤ a b) refl (signed_le a b)
+          (λ sign la lb. (flags_unsigned _ _ la lb).1 ∙ (unsigned_order it a b sign ea.1 eb.1).2)
+          (some_inj.0 e))
+      (λ e. compares BinaryOp.gt cc_gt cc_hi (ltb_ℤ b a) refl (signed_gt a b)
+          (λ sign la lb. (flags_unsigned _ _ la lb).2 ∙ (unsigned_order it b a sign eb.1 ea.1).1)
+          (some_inj.0 e))
+      (λ e. compares BinaryOp.ge cc_ge cc_hs (leb_ℤ b a) refl (signed_ge a b)
+          (λ sign la lb. (flags_unsigned _ _ la lb).3 ∙ (unsigned_order it b a sign eb.1 ea.1).2)
+          (some_inj.0 e))
+      op ok h
+  where
+    same_code : (cc : A64Cond) → some (compare_to (Ty.int it) cc)
+        ≡ some (compare_to (Ty.int it) (cond (is_signed it) cc cc))
+    same_code cc = ap (λ c. some (compare_to (Ty.int it) c)) (sym (cond_same (is_signed it) cc))
+
+    bits : (o : BinaryOp) (i : A64Inst) (f : ℕ → ℕ → ℕ) →
+        binary_code o (Ty.int it) ≡ some (i ∷ mask_to x9 (Ty.int it)) →
+        run_insts [ i ] s ≡ exec_ok (record s { regs = put s.regs x9 (f (s.regs x9) (s.regs x10)) }) →
+        (m < 2 ^ width it → n < 2 ^ width it → f m n < 2 ^ width it) →
+        Value.int it (from_bits it (f (to_bits it a) (to_bits it b))) ≡ r → Lowered o (Ty.int it) s r
+    bits o i f is run bound e = record {
+      code = i ∷ mask_to x9 (Ty.int it);
+      is = is;
+      does = subst (Gives _ s) e (int_bitwise f i it a b m n s run bound ea eb at_m at_n);
+    }
+
+    compares : (o : BinaryOp) (cs cu : A64Cond) (truth : Bool) →
+        binary_code o (Ty.int it) ≡ some (compare_to (Ty.int it) (cond (is_signed it) cs cu)) →
+        (fits i64 a ≡ true → fits i64 b ≡ true →
+            holds cs (cmp_flags (to_bits i64 a) (to_bits i64 b)) ≡ truth) →
+        (is_signed it ≡ false → to_bits it a < 2 ^ 64 → to_bits it b < 2 ^ 64 →
+            holds cu (cmp_flags (to_bits it a) (to_bits it b)) ≡ truth) →
+        Value.bool truth ≡ r → Lowered o (Ty.int it) s r
+    compares o cs cu truth is if_signed if_unsigned e = record {
+      code = compare_to (Ty.int it) (cond (is_signed it) cs cu);
+      is = is;
+      does = subst (Gives _ s) e
+          (int_compare it (cond (is_signed it) cs cu) truth a b m n s
+            (int_truth it cs cu truth a b ea.0 ea.1 eb.1 if_signed if_unsigned) ea eb at_m at_n);
+    }
+
+one_bit : (k : ℕ) → k ≤ 1 → cond (eqb k 1) 1 0 ≡ k
+one_bit k le = grind only (le)
+
+pub is_bit : (b : Bool) → bit_and (cond b 1 0) 1 ≡ cond b 1 0
+is_bit true = refl
+is_bit false = refl
+
+by_bools : (P : Bool → Bool → Type 0) → P true true → P true false → P false true → P false false →
+    (a b : Bool) → P a b
+by_bools _ p _ _ _ true true = p
+by_bools _ _ p _ _ true false = p
+by_bools _ _ _ p _ false true = p
+by_bools _ _ _ _ p false false = p
+
+-- What a lowered operator computes on two booleans.
+abbrev alu_table : BinaryOp → (ℕ → ℕ → ℕ) → Bool → Bool → Type 0
+alu_table o f a b = binary_value o (Value.bool a) (Value.bool b)
+    ≡ some (Value.bool (eqb (bit_and (f (cond a 1 0) (cond b 1 0)) 1) 1))
+
+abbrev test_table : BinaryOp → A64Cond → Bool → Bool → Type 0
+test_table o cc a b = binary_value o (Value.bool a) (Value.bool b)
+    ≡ some (Value.bool (holds cc (cmp_flags (cond a 1 0) (cond b 1 0))))
+
+-- Booleans are the bits 0 and 1, so four cases decide each operator.
+bool_binary_ok : (op : BinaryOp) → allowed op ≡ true → (a b : Bool) (r : Value) (m n : ℕ)
+    (s : A64State) → cond a 1 0 ≡ m → cond b 1 0 ≡ n →
+    binary_value op (Value.bool a) (Value.bool b) ≡ some r → s.regs x9 ≡ m → s.regs x10 ≡ n →
+    Lowered op Ty.bool s r
+unfolding std.Bool.xor
+bool_binary_ok op ok a b r m n s ea eb h at_m at_n =
+    by_op (λ o. binary_value o (Value.bool a) (Value.bool b) ≡ some r → Lowered o Ty.bool s r)
+      (alu BinaryOp.bit_and (and_reg x9 x9 x10) bit_and refl refl refl refl refl refl)
+      (alu BinaryOp.bit_or (orr_reg x9 x9 x10) bit_or refl refl refl refl refl refl)
+      (alu BinaryOp.bit_xor (eor_reg x9 x9 x10) bit_xor refl refl refl refl refl refl)
+      (test BinaryOp.eq cc_eq refl refl refl refl refl)
+      (test BinaryOp.ne cc_ne refl refl refl refl refl)
+      (test BinaryOp.lt cc_lo refl refl refl refl refl)
+      (test BinaryOp.le cc_ls refl refl refl refl refl)
+      (test BinaryOp.gt cc_hi refl refl refl refl refl)
+      (test BinaryOp.ge cc_hs refl refl refl refl refl)
+      op ok h
+  where
+    at_a : s.regs x9 ≡ cond a 1 0
+    at_a = at_m ∙ sym ea
+    at_b : s.regs x10 ≡ cond b 1 0
+    at_b = at_n ∙ sym eb
+
+    alu : (o : BinaryOp) (i : A64Inst) (f : ℕ → ℕ → ℕ) →
+        binary_code o Ty.bool ≡ some [ i, and_imm x9 x9 1 refl ] →
+        run_insts [ i ] s ≡ exec_ok (record s { regs = put s.regs x9 (f (s.regs x9) (s.regs x10)) }) →
+        alu_table o f true true → alu_table o f true false →
+        alu_table o f false true → alu_table o f false false →
+        binary_value o (Value.bool a) (Value.bool b) ≡ some r → Lowered o Ty.bool s r
+    alu o i f is run both left right neither e =
+        let value = by_bools (alu_table o f) both left right neither a b in
+        let v = f (cond a 1 0) (cond b 1 0) in
+        let k = bit_and v 1 in
+        let first = one_step i s x9 _ v run (rw (at_a, at_b) refl) in
+        let second = one_step (and_imm x9 x9 1 refl) first.to x9 _ k refl (ap (λ u. bit_and u 1) first.sets.at) in
+        record {
+          code = [ i, and_imm x9 x9 1 refl ];
+          is = is;
+          does = gives (runs_then first second)
+              (subst (λ u. Enc u k) (some_inj.0 (sym value ∙ e)) (one_bit k (bit_and-le_right v 1)));
+        }
+
+    test : (o : BinaryOp) (cc : A64Cond) → binary_code o Ty.bool ≡ some (compare_to Ty.bool cc) →
+        test_table o cc true true → test_table o cc true false →
+        test_table o cc false true → test_table o cc false false →
+        binary_value o (Value.bool a) (Value.bool b) ≡ some r → Lowered o Ty.bool s r
+    test o cc is both left right neither e =
+        let value = by_bools (test_table o cc) both left right neither a b in
+        let done = step_a64 (cset x9 cc) (step_a64 (cmp_reg x9 x10)
+            (step_a64 (and_imm x10 x10 1 refl) (step_a64 (and_imm x9 x9 1 refl) s))) in
+        let k = cond (holds cc (cmp_flags (cond a 1 0) (cond b 1 0))) 1 0 in
+        let at_k : done.regs x9 ≡ k = rw (at_a, at_b, is_bit a, is_bit b) refl in
+        record {
+          code = compare_to Ty.bool cc;
+          is = is;
+          does = record {
+            to = done; run = refl;
+            result = subst (λ u. Enc u (done.regs x9)) (some_inj.0 (sym value ∙ e)) (sym at_k);
+            sp = refl; fp = refl; mem = refl;
+          };
+        }
+
+int_value : (op : BinaryOp) → allowed op ≡ true → (it : IntTy) (a b : ℤ) (r : Value) →
+    binary_value op (Value.int it a) (Value.int it b) ≡ some r → int_binary op it a b ≡ some r
+int_value op ok it a b r h =
+    by_op (λ o. binary_value o (Value.int it a) (Value.int it b) ≡ some r → int_binary o it a b ≡ some r)
+      (enter _) (enter _) (enter _) (enter _) (enter _) (enter _) (enter _) (enter _) (enter _) op ok h
+  where
+    enter : (o : Option Value) → cond (eqb_IntTy it it) o none ≡ some r → o ≡ some r
+    enter o e = rw (same_self it) at e
+
+-- ---- `usize` and `isize` compile as `u64` and `i64`
+
+same_not : (ty : Ty) → not_code ty ≡ not_code (resolve ty)
+same_not usize = refl
+same_not isize = refl
+same_not _ = refl
+
+same_binary : (op : BinaryOp) → allowed op ≡ true → (ty : Ty) →
+    binary_code op ty ≡ binary_code op (resolve ty)
+same_binary op ok usize = by_op (λ o. binary_code o usize ≡ binary_code o (Ty.int u64))
+    refl refl refl refl refl refl refl refl refl op ok
+same_binary op ok isize = by_op (λ o. binary_code o isize ≡ binary_code o (Ty.int i64))
+    refl refl refl refl refl refl refl refl refl op ok
+same_binary _ _ _ = refl
+
+not_typed : (ty : Ty) (v r : Value) (n : ℕ) (s : A64State) → Typed v ty → Enc v n →
+    unary_value UnaryOp.not v ≡ some r → s.regs x9 ≡ n → Gives (not_code ty) s r
+not_typed (Ty.int it) v r n s (z, is, _) enc h at =
+    int_not it z r n s (subst (λ w. Enc w n) is enc) (rw is at h) at
+not_typed Ty.bool v r n s (b, is) enc h at =
+    bool_not b r n s (subst (λ w. Enc w n) is enc) (rw is at h) at
+not_typed Ty.unit v r n s is enc h at = absurd (none-ne-some r (rw is at h))
+not_typed _ _ _ _ _ bad _ _ _ = absurd bad
+
+pub unary_ok : (ty : Ty) (v r : Value) (n : ℕ) (s : A64State) → Typed v (resolve ty) → Enc v n →
+    unary_value UnaryOp.not v ≡ some r → s.regs x9 ≡ n → Gives (not_code ty) s r
+unary_ok ty v r n s has enc h at =
+    subst (λ is. Gives is s r) (sym (same_not ty)) (not_typed (resolve ty) v r n s has enc h at)
+
+binary_typed : (op : BinaryOp) → allowed op ≡ true → (ty : Ty) (v w r : Value) (m n : ℕ)
+    (s : A64State) → Typed v ty → Enc v m → Enc w n → binary_value op v w ≡ some r →
+    s.regs x9 ≡ m → s.regs x10 ≡ n → Lowered op ty s r
+binary_typed op ok (Ty.int it) v w r m n s (a, is, _) ev ew h at_m at_n =
+    let h' : binary_value op (Value.int it a) w ≡ some r = subst (λ u. binary_value op u w ≡ some r) is h in
+    let right = int_right op ok it a w r h' in
+    let both : binary_value op (Value.int it a) (Value.int it right.0) ≡ some r =
+        subst (λ u. binary_value op (Value.int it a) u ≡ some r) right.1 h' in
+    int_binary_ok op ok it a right.0 r m n s (subst (λ u. Enc u m) is ev)
+      (subst (λ u. Enc u n) right.1 ew) (int_value op ok it a right.0 r both) at_m at_n
+binary_typed op ok Ty.bool v w r m n s (a, is) ev ew h at_m at_n =
+    let h' : binary_value op (Value.bool a) w ≡ some r = subst (λ u. binary_value op u w ≡ some r) is h in
+    let right = bool_right op ok a w r h' in
+    bool_binary_ok op ok a right.0 r m n s (subst (λ u. Enc u m) is ev)
+      (subst (λ u. Enc u n) right.1 ew)
+      (subst (λ u. binary_value op (Value.bool a) u ≡ some r) right.1 h') at_m at_n
+binary_typed op ok Ty.unit v w r m n s is ev ew h at_m at_n =
+    absurd (no_unit op ok w r (subst (λ u. binary_value op u w ≡ some r) is h))
+binary_typed _ _ _ _ _ _ _ _ _ bad _ _ _ _ _ = absurd bad
+
+pub binary_ok : (op : BinaryOp) → allowed op ≡ true → (ty : Ty) (v w r : Value) (m n : ℕ)
+    (s : A64State) → Typed v (resolve ty) → Enc v m → Enc w n → binary_value op v w ≡ some r →
+    s.regs x9 ≡ m → s.regs x10 ≡ n → Lowered op ty s r
+binary_ok op ok ty v w r m n s has ev ew h at_m at_n =
+    let l = binary_typed op ok (resolve ty) v w r m n s has ev ew h at_m at_n in
+    record { code = l.code; is = same_binary op ok ty ∙ l.is; does = l.does }

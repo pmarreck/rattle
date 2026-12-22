@@ -1,0 +1,317 @@
+from Arm64Codegen.Alu use is_bit
+from Arm64Codegen.Frame use
+    Activation, CallsOK, Held, Kept, arg_regs_rise, args_ok, assign_ok, held_mem, kept_mem,
+    kept_sets, operand_ok, passed_link, rvalue_ok
+from Arm64Codegen.Inst use A64Code, A64Inst, a64_call, a64_if_nz, a64_ret, a64_seq, and_imm, insts
+from Arm64Codegen.Ir use x0, x30, x9
+from Arm64Codegen.Lower use
+    arg_regs, load_operand, lower_a64_body, lower_a64_stmt, slot, store_local
+from Arm64Codegen.Machine use
+    A64Flow, A64State, and_run, end_block, exec_code, go_on, goes_on, leaves, returns, run_inst,
+    run_insts, set_reg
+from Arm64Codegen.Source use Callee, as_bool_inv, bind_run, call_run, option_run
+from Arm64Codegen.Straight use Runs, run_then, runs_then, writes
+from Arm64Codegen.Values use Enc, bind_inv, only_if_inv
+from Deterministic.Admission use BodyOK, Check, Edge
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Context use as_bool, concrete, has_type
+from RattleDenotation.Denotation use Flow, after_block, exiting, normally, returning, run_rvalue
+from RattleDenotation.Expressions use Locals, evaluate, read, update
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Syntax use
+    Body, FunctionId, FunctionRef, Local, Operand, Rvalue, Statement, assign, block, call,
+    cond as branch, exit, function, return, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from Rules.Dag use body_stack, run_ct, stmt_stack
+from Rules.Expr use run_rvalue_is_action, run_rvalue_pure
+from Rules.Machine use Arg64, Body64, ExecResult, Stmt64, exec_fault, exec_ok, exec_trap
+from Rules.Stmt use
+    CallTree, body_ct, ct_bind, ct_call, ct_fault, ct_option, ct_pure, finish_ct, stmt_ct
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub exec_insts : (machine : FunctionId → A64State → ExecResult A64State) (link : FunctionId → ℕ)
+    (is : List A64Inst) (s : A64State) →
+    exec_code machine link (insts is) s ≡ and_run (run_insts is s) (λ t. exec_ok (goes_on t))
+exec_insts machine link [] s = refl
+exec_insts machine link (i ∷ is) s = go (run_inst i s) (exec_insts machine link is)
+  where
+    go : (r : ExecResult A64State) → ((t : A64State) → exec_code machine link (insts is) t
+          ≡ and_run (run_insts is t) (λ u. exec_ok (goes_on u))) →
+        and_run (and_run r (λ t. exec_ok (goes_on t))) (go_on (exec_code machine link (insts is)))
+          ≡ and_run (and_run r (run_insts is)) (λ t. exec_ok (goes_on t))
+    go (exec_ok t) rest = rest t
+    go exec_trap _ = refl
+    go exec_fault _ = refl
+
+-- ---- Statements and bodies
+
+mod _ (here : Activation) (edge : Edge) (callee : Callee edge) (machine : FunctionId → A64State → ExecResult A64State)
+    (link : FunctionId → ℕ) (bound : FunctionId → ℕ)
+    (calls_ok : CallsOK edge callee machine here.floor bound) where
+
+  open here use c, types, floor, base, base_aligned, base_top, room
+
+
+  -- The machine is where the source is.
+  abbrev pub After : Flow → A64Flow → Type 0
+  After (normally l) (goes_on t) = Kept here t × Held here l t
+  After (exiting d l) (leaves e t) = (d ≡ e) × Kept here t × Held here l t
+  After (returning v) (returns t) = Kept here t × Enc v (t.regs x0)
+  After _ _ = ⊥
+
+  pub record Does (code : A64Code) (s : A64State) (flow : Flow) : Type 0 where
+    pub to : A64Flow
+    pub run : exec_code machine link code s ≡ exec_ok to
+    pub after : After flow to
+
+  run_seq : (p q : A64Code) (s : A64State) (m : A64Flow) →
+      exec_code machine link p s ≡ exec_ok m →
+      exec_code machine link (a64_seq p q) s ≡ go_on (exec_code machine link q) m
+  run_seq p q s m first = ap (λ r. and_run r (go_on (exec_code machine link q))) first
+
+  run_is : (is : List A64Inst) (s t : A64State) → run_insts is s ≡ exec_ok t →
+      exec_code machine link (insts is) s ≡ exec_ok (goes_on t)
+  run_is is s t run = exec_insts machine link is s ∙ ap (λ r. and_run r (λ u. exec_ok (goes_on u))) run
+
+  finish_inv : (l : Locals) (dest : Local) (v : Value) (flow : Flow) →
+      (run_ct callee (finish_ct {edge = edge} c types l dest v)).value ≡ some flow →
+      normally (update l dest v) ≡ flow
+  finish_inv l dest v flow h =
+      let wrote = option_run {edge = edge} callee
+          (bind (bind (get_elem? types dest) λ ty. only_if (has_type c v ty) (update l dest v))
+            λ ch. some (normally ch)) flow h in
+      let step = bind_inv
+          (bind (get_elem? types dest) λ ty. only_if (has_type c v ty) (update l dest v))
+          (λ ch. some (normally ch)) flow wrote in
+      let ty = bind_inv (get_elem? types dest)
+          (λ ty. only_if (has_type c v ty) (update l dest v)) step.0 step.1 in
+      ap normally (only_if_inv (has_type c v ty.0) (update l dest v) step.0 ty.2).1
+        ∙ some_inj.0 step.2
+
+  assign_sim : (dest : Local) (e : Rvalue) (l : Locals) (ok : Check edge types (assign dest e))
+      (s : A64State) (flow : Flow) → Stmt64 0 types (assign dest e) → Kept here s → Held here l s →
+      (run_ct callee (stmt_ct edge c types (assign dest e) l ok)).value ≡ some flow →
+      Does (lower_a64_stmt (assign dest e)) s flow
+  assign_sim dest e l ok s flow ok64 k h has = go (run_rvalue_pure c l types e ok.1) has
+    where
+      go : (p : Rules.Expr.PureTree (run_rvalue c.declarations.target e (evaluate c l e))) →
+          (run_ct callee (elim p [
+            | inl _ ↦ ct_fault
+            | inr pair ↦ finish_ct {edge = edge} c types l dest pair.0 ])).value ≡ some flow →
+          Does (lower_a64_stmt (assign dest e)) s flow
+      go (inl _) bad = absurd (none-ne-some flow bad)
+      go (inr (v, gave)) has' =
+          let r = rvalue_ok here e l s v k h ok.1 ok64.1
+              (sym (run_rvalue_is_action c types e (evaluate c l e) ok.1) ∙ gave) in
+          let t = r.does.to in
+          let w = assign_ok here x9 dest v l t omega
+              (kept_mem here s t r.does.sp r.does.fp r.does.mem k) (held_mem here l s t r.does.mem h) ok64.0
+              r.does.result in
+          let code = r.code ++ store_local x9 dest in
+          record {
+            to = goes_on w.to;
+            run = rw (r.is) (run_is code s w.to (run_then r.code (store_local x9 dest) s t r.does.run w.run));
+            after = subst (λ f. After f (goes_on w.to)) (finish_inv l dest v flow has') (w.kept, w.held);
+          }
+
+  call_sim : (dest : Local) (id : FunctionId) (args : List Operand) (l : Locals)
+      (ok : Check edge types (call dest (function id []) args)) (s : A64State) (flow : Flow) →
+      Stmt64 0 types (call dest (function id []) args) → Kept here s → Held here l s → floor + bound id ≤ base →
+      (run_ct callee (stmt_ct edge c types (call dest (function id []) args) l ok)).value ≡ some flow →
+      Does (lower_a64_stmt (call dest (function id []) args)) s flow
+  call_sim dest id args l ok s flow ok64 k h funded has =
+      let one = bind_run callee (ct_option (traverse (read c l) args))
+          (λ vals. ct_bind (ct_option (bind (get_elem? types dest) (concrete c))) λ res.
+            ct_call id ok.1 vals res (finish_ct c types l dest)) flow has in
+      let vals = one.0 in
+      let two = bind_run callee (ct_option (bind (get_elem? types dest) (concrete c)))
+          (λ res. ct_call id ok.1 vals res (finish_ct c types l dest)) flow one.2 in
+      let three = call_run callee id ok.1 vals two.0 (finish_ct c types l dest) flow two.2 in
+      let v = three.0 in
+      let a = args_ok here arg_regs args vals 0 l s arg_regs_rise omega ok64.1 k h ok64.2
+          (option_run {edge = edge} callee (traverse (read c l) args) vals one.1) in
+      let t = a.to in
+      let kt = kept_mem here s t a.sp a.fp a.mem k in
+      let entry = set_reg t x30 (link id) in
+      let sp_base : entry.sp ≡ base = kt.sp in
+      let r = calls_ok id ok.1 vals v entry three.1 (passed_link arg_regs vals 0 t (link id) arg_regs_rise a.passed)
+          (rw sp_base base_aligned) (rw sp_base omega) (rw sp_base funded) in
+      let u = r.to in
+      let above : (x : ℕ) → base ≤ x → u.mem x ≡ t.mem x = λ x le. r.same x (inr (rw sp_base le)) in
+      let ku : Kept here u = record {
+        sp = r.sp ∙ kt.sp;
+        fp = r.fp ∙ kt.fp;
+        saved_fp = above base omega ∙ kt.saved_fp;
+        saved_lr = above (base + 8) omega ∙ kt.saved_lr;
+        same = λ x where'. r.same x (rw sp_base omega) ∙ kt.same x where';
+      } in
+      let hu : Held here l u = λ i w slot_ok is.
+          subst (Enc w) (sym (above (base + slot i) omega)) (held_mem here l s t a.mem h i w slot_ok is) in
+      let w = assign_ok here x0 dest v l u omega ku hu ok64.0 r.result in
+      let tail : exec_code machine link (a64_seq (a64_call id) (insts (store_local x0 dest))) t ≡ exec_ok (goes_on w.to) =
+          run_seq (a64_call id) (insts (store_local x0 dest)) t (goes_on u) (rw (r.run) refl)
+            ∙ run_is (store_local x0 dest) u w.to w.run in
+      record {
+        to = goes_on w.to;
+        run = rw (a.is) (run_seq (insts a.code) (a64_seq (a64_call id) (insts (store_local x0 dest))) s
+            (goes_on t) (run_is a.code s t a.run) ∙ tail);
+        after = subst (λ f. After f (goes_on w.to)) (finish_inv l dest v flow three.2) (w.kept, w.held);
+      }
+
+  return_sim : (x : Operand) (l : Locals) (s : A64State) (flow : Flow) → Kept here s → Held here l s →
+      Arg64 types x →
+      (run_ct callee (ct_option {edge = edge} (bind (read c l x) λ v. some (returning v)))).value ≡ some flow →
+      Does (lower_a64_stmt (return x)) s flow
+  return_sim x l s flow k h ok has =
+      let got = bind_inv (read c l x) (λ v. some (returning v)) flow
+          (option_run {edge = edge} callee (bind (read c l x) λ v. some (returning v)) flow has) in
+      let load = operand_ok here x0 x l s got.0 k h ok got.1 in
+      let t = load.1.to in
+      record {
+        to = returns t;
+        run = run_seq (insts (load_operand x0 x)) a64_ret s (goes_on t)
+            (run_is (load_operand x0 x) s t load.1.run);
+        after = subst (λ f. After f (returns t)) (some_inj.0 got.2)
+            (kept_sets here load.1 k, subst (Enc got.0) (sym load.1.sets.at) load.2);
+      }
+
+  -- `and x9, x9, #1` keeps a boolean, and `cbnz` then takes its branch.
+  test_ok : (x : Operand) (l : Locals) (s : A64State) (b : Bool) → Kept here s → Held here l s → Arg64 types x →
+      bind (read c l x) as_bool ≡ some b →
+      Runs (load_operand x9 x ++ [ and_imm x9 x9 1 refl ]) s x9 (cond b 1 0)
+  test_ok x l s b k h ok has =
+      let got = bind_inv (read c l x) as_bool b has in
+      let load = operand_ok here x9 x l s got.0 k h ok got.1 in
+      let bit : cond b 1 0 ≡ load.0 = subst (λ v. Enc v load.0) (as_bool_inv got.0 b got.2) load.2 in
+      let t = load.1.to in
+      let mask : Runs [ and_imm x9 x9 1 refl ] t x9 (cond b 1 0) = record {
+        to = set_reg t x9 (bit_and (t.regs x9) 1);
+        run = refl;
+        sets = writes t x9 (bit_and (t.regs x9) 1) (cond b 1 0)
+            (rw (load.1.sets.at, ← bit) (is_bit b));
+      } in
+      runs_then load.1 mask
+
+  if_true : (p q : A64Code) (s : A64State) (b : Bool) → s.regs x9 ≡ cond b 1 0 →
+      exec_code machine link (a64_if_nz x9 p q) s
+        ≡ cond b (exec_code machine link p s) (exec_code machine link q s)
+  if_true p q s true at = rw at refl
+  if_true p q s false at = rw at refl
+
+  end_after : (flow : Flow) (m : A64Flow) → After flow m → After (after_block flow) (end_block m)
+  end_after (normally _) (goes_on _) h = h
+  end_after (exiting zero _) (leaves zero _) h = (h.1, h.2)
+  end_after (exiting (suc _) _) (leaves (suc _) _) h = (omega h.0, h.1, h.2)
+  end_after (exiting zero _) (leaves (suc _) _) h = absurd (omega h.0)
+  end_after (exiting (suc _) _) (leaves zero _) h = absurd (omega h.0)
+  end_after (returning _) (returns _) h = h
+  end_after (normally _) (leaves _ _) bad = absurd bad
+  end_after (normally _) (returns _) bad = absurd bad
+  end_after (exiting _ _) (goes_on _) bad = absurd bad
+  end_after (exiting _ _) (returns _) bad = absurd bad
+  end_after (returning _) (goes_on _) bad = absurd bad
+  end_after (returning _) (leaves _ _) bad = absurd bad
+
+  mutual
+    pub stmt_sim : (stmt : Statement) (depth : ℕ) (l : Locals) (ok : Check edge types stmt)
+        (s : A64State) (flow : Flow) → Stmt64 depth types stmt → Kept here s → Held here l s →
+        floor + stmt_stack bound stmt ≤ base →
+        (run_ct callee (stmt_ct edge c types stmt l ok)).value ≡ some flow →
+        Does (lower_a64_stmt stmt) s flow
+    stmt_sim (assign dest e) depth l ok s flow ok64 k h _ has = assign_sim dest e l ok s flow ok64 k h has
+    stmt_sim (call dest (function id []) args) depth l ok s flow ok64 k h funded has =
+        call_sim dest id args l ok s flow ok64 k h funded has
+    stmt_sim (branch x on_true on_false) depth l ok s flow ok64 k h funded has =
+        let split = bind_run callee (ct_option (bind (read c l x) as_bool))
+            (elim [
+              | true ↦ body_ct edge c types on_true l ok.1
+              | false ↦ body_ct edge c types on_false l ok.2 ]) flow has in
+        let b = split.0 in
+        let test = test_ok x l s b k h ok64.0
+            (option_run {edge = edge} callee (bind (read c l x) as_bool) b split.1) in
+        let t = test.to in
+        let kt = kept_sets here test k in
+        let ht = held_mem here l s t test.sets.mem h in
+        let p = lower_a64_body on_true in
+        let q = lower_a64_body on_false in
+        let load = insts (load_operand x9 x ++ [ and_imm x9 x9 1 refl ]) in
+        let taken = join on_true on_false b t flow l ok split.2
+            (λ e. body_sim on_true depth l ok.1 t flow ok64.1 kt ht omega e)
+            (λ e. body_sim on_false depth l ok.2 t flow ok64.2 kt ht omega e) in
+        record {
+          to = taken.0;
+          run = run_seq load (a64_if_nz x9 p q) s (goes_on t)
+              (run_is (load_operand x9 x ++ [ and_imm x9 x9 1 refl ]) s t test.run)
+            ∙ if_true p q t b test.sets.at ∙ taken.1;
+          after = taken.2;
+        }
+      where
+        join : (y n : Body) (b : Bool) (t : A64State) (f : Flow) (l' : Locals)
+            (ok' : Check edge types (branch x y n)) →
+            (run_ct callee (elim b as (λ _. CallTree edge Flow) [
+              | true ↦ body_ct edge c types y l' ok'.1
+              | false ↦ body_ct edge c types n l' ok'.2 ])).value ≡ some f →
+            ((run_ct callee (body_ct edge c types y l' ok'.1)).value ≡ some f → Does (lower_a64_body y) t f) →
+            ((run_ct callee (body_ct edge c types n l' ok'.2)).value ≡ some f → Does (lower_a64_body n) t f) →
+            (m : A64Flow) × (cond b (exec_code machine link (lower_a64_body y) t)
+                (exec_code machine link (lower_a64_body n) t) ≡ exec_ok m) × After f m
+        join y n true t f l' ok' e yes_case _ = let d = yes_case e in (d.to, d.run, d.after)
+        join y n false t f l' ok' e _ no_case = let d = no_case e in (d.to, d.run, d.after)
+    stmt_sim (block b) depth l ok s flow ok64 k h funded has =
+        let inner = bind_run callee (body_ct edge c types b l ok) (λ f. ct_pure (after_block f)) flow has in
+        let d = body_sim b (suc depth) l ok s inner.0 ok64 k h funded inner.1 in
+        record {
+          to = end_block d.to;
+          run = rw (d.run) refl;
+          after = subst (λ f. After f (end_block d.to)) (some_inj.0 inner.2) (end_after inner.0 d.to d.after);
+        }
+    stmt_sim (exit d) depth l ok s flow ok64 k h _ has =
+        record { to = leaves d s; run = refl; after = subst (λ f. After f (leaves d s)) (some_inj.0 has) (refl, k, h) }
+    stmt_sim (return x) depth l ok s flow ok64 k h _ has = return_sim x l s flow k h ok64 has
+    stmt_sim (call _ (function _ (_ ∷ _)) _) _ _ bad _ _ _ _ _ _ _ = absurd bad.1
+    stmt_sim (call _ (FunctionRef.method _ _ _ _) _) _ _ bad _ _ _ _ _ _ _ = absurd bad.1
+    stmt_sim (call _ (FunctionRef.indirect _) _) _ _ bad _ _ _ _ _ _ _ = absurd bad.1
+    stmt_sim (call _ (FunctionRef.indirect_c _) _) _ _ bad _ _ _ _ _ _ _ = absurd bad.1
+    stmt_sim _ _ _ bad _ _ _ _ _ _ _ = absurd bad
+
+    pub body_sim : (b : Body) (depth : ℕ) (l : Locals) (ok : BodyOK edge types b) (s : A64State)
+        (flow : Flow) → Body64 depth types b → Kept here s → Held here l s →
+        floor + body_stack bound b ≤ base →
+        (run_ct callee (body_ct edge c types b l ok)).value ≡ some flow →
+        Does (lower_a64_body b) s flow
+    body_sim skip depth l ok s flow ok64 k h _ has =
+        record { to = goes_on s; run = refl; after = subst (λ f. After f (goes_on s)) (some_inj.0 has) (k, h) }
+    body_sim (first ⨾ rest) depth l ok s flow ok64 k h funded has =
+        let split = bind_run callee (stmt_ct edge c types first l ok.0)
+            (Rules.Stmt.flow_bind (λ l'. body_ct edge c types rest l' ok.1)) flow has in
+        let d = stmt_sim first depth l ok.0 s split.0 ok64.0 k h omega split.1 in
+        let n = next split.0 d.to d.after split.2
+            (λ l' t k' h' e. body_sim rest depth l' ok.1 t flow ok64.1 k' h' omega e) in
+        record {
+          to = n.0;
+          run = run_seq (lower_a64_stmt first) (lower_a64_body rest) s d.to d.run ∙ n.1;
+          after = n.2;
+        }
+      where
+        next : (f : Flow) (m : A64Flow) → After f m →
+            (run_ct callee (Rules.Stmt.flow_bind (λ l'. body_ct edge c types rest l' ok.1) f)).value ≡ some flow →
+            ((l' : Locals) (t : A64State) → Kept here t → Held here l' t →
+                (run_ct callee (body_ct edge c types rest l' ok.1)).value ≡ some flow →
+                Does (lower_a64_body rest) t flow) →
+            (m' : A64Flow) × (go_on (exec_code machine link (lower_a64_body rest)) m ≡ exec_ok m') × After flow m'
+        next (normally l') (goes_on t) a e rec = let d = rec l' t a.0 a.1 e in (d.to, d.run, d.after)
+        next (exiting i l') (leaves j t) a e _ =
+            (leaves j t, refl, subst (λ f. After f (leaves j t)) (some_inj.0 e) a)
+        next (returning v) (returns t) a e _ =
+            (returns t, refl, subst (λ f. After f (returns t)) (some_inj.0 e) a)
+        next (normally _) (leaves _ _) bad _ _ = absurd bad
+        next (normally _) (returns _) bad _ _ = absurd bad
+        next (exiting _ _) (goes_on _) bad _ _ = absurd bad
+        next (exiting _ _) (returns _) bad _ _ = absurd bad
+        next (returning _) (goes_on _) bad _ _ = absurd bad
+        next (returning _) (leaves _ _) bad _ _ = absurd bad

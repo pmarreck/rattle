@@ -1,26 +1,66 @@
 #![targets("x86_64-linux")]
 
+mod dag;
 mod emit;
+mod inst;
 mod streams;
 
 use std::env;
+
+const USAGE: &str = "usage: arm64-emit <darwin|linux|cert> [--max-stack <bytes>]\n";
+
+fn usage() -> u8 {
+    streams::report(USAGE.as_bytes());
+    2
+}
+
+// A decimal number of bytes, or `None` if it is anything else or too large.
+fn bytes(text: &str) -> Option<u64> {
+    let digits = text.as_bytes();
+    if digits.len() == 0 || digits.len() > 18 {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for &digit in digits {
+        if digit < b'0' || digit > b'9' {
+            return None;
+        }
+        value = value * 10 + ((digit - b'0') as u64);
+    }
+    Some(value)
+}
 
 fn main() -> u8 {
     let mut args = env::args();
     let _ = args.next();
     let Some(mode) = args.next() else {
-        streams::report("usage: arm64-emit <darwin|linux|cert>\n".as_bytes());
-        return 2;
+        return usage();
     };
+    let mode = mode.as_str();
+    if mode != "darwin" && mode != "linux" && mode != "cert" {
+        return usage();
+    }
+    let mut max_stack = emit::DEFAULT_MAX_STACK;
+    if let Some(flag) = args.next() {
+        if flag.as_str() != "--max-stack" {
+            return usage();
+        }
+        let Some(value) = args.next() else {
+            return usage();
+        };
+        let Some(value) = bytes(value.as_str()) else {
+            return usage();
+        };
+        max_stack = value;
+    }
     if args.next().is_some() {
-        streams::report("usage: arm64-emit <darwin|linux|cert>\n".as_bytes());
-        return 2;
+        return usage();
     }
     let Some(input) = streams::read_input() else {
         return 1;
     };
     let input = input.as_slice();
-    match emit::run(mode.as_str(), input) {
+    match emit::run(mode, max_stack, input) {
         Ok(output) => streams::write_output(input, output.as_slice()),
         Err(mut message) => {
             message.push('\n');

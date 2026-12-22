@@ -22,7 +22,7 @@ from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
 
 -- Scalar concrete types depend ONLY on target.
 pub scalar_concrete_target : (c1 c2 : Context) (ty : Ty) →
-    c1.declarations.target ≡ c2.declarations.target → scalar ty ≡ true →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size → scalar ty ≡ true →
     concrete c1 ty ≡ concrete c2 ty
 scalar_concrete_target c1 c2 (Ty.int _) _ _ = refl
 scalar_concrete_target c1 c2 bool _ _ = refl
@@ -40,7 +40,7 @@ scalar_concrete_target _ _ (Ty.maybe_uninit _) _ bad = absurd (false≢true bad)
 scalar_concrete_target _ _ (Ty.generic _) _ bad = absurd (false≢true bad)
 
 pub have_types_agrees : (c1 c2 : Context) (vs : List Value) (ps : List Ty) →
-    c1.declarations.target ≡ c2.declarations.target → Parameters ps →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size → Parameters ps →
     have_types c1 vs ps ≡ have_types c2 vs ps
 have_types_agrees _ _ [] [] _ _ = refl
 have_types_agrees _ _ [] (_ ∷ _) _ _ = refl
@@ -51,7 +51,7 @@ have_types_agrees c1 c2 (v ∷ vs) (p ∷ ps) st ok =
     rw (h1, h2) refl
 
 pub args_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (xs : List Operand) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     SameLocals types s1 s2 → Deterministic.Admission.Args types xs →
     traverse (read c1 s1) xs ≡ traverse (read c2 s2) xs
 args_agrees _ _ _ _ _ [] _ _ _ = refl
@@ -107,7 +107,7 @@ sim_option_eq (some a) _ h = subst (λ o. SimCT _ _ (ct_pure a) (ct_option o)) h
 
 pub sim_finish : {edge : Edge} (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals)
     (target : Local) (v : Value) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     SameLocals types s1 s2 → Slot types target →
     SimCT edge (SameFlow types) (finish_ct {edge = edge} c1 types s1 target v)
                                 (finish_ct {edge = edge} c2 types s2 target v)
@@ -183,7 +183,7 @@ pure_inj {v1} {v2} p =
 mutual
   pub stmt_ct_agrees : (edge : Edge) (c1 c2 : Context) (types : List Ty)
       (stmt : Statement) (s1 s2 : Locals) (ok : Check edge types stmt) →
-      c1.declarations.target ≡ c2.declarations.target →
+      c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
       SameLocals types s1 s2 →
       SimCT edge (SameFlow types) (stmt_ct edge c1 types stmt s1 ok)
                                   (stmt_ct edge c2 types stmt s2 ok)
@@ -277,7 +277,7 @@ mutual
 
   pub body_ct_agrees : (edge : Edge) (c1 c2 : Context) (types : List Ty)
       (b : Body) (s1 s2 : Locals) (ok : BodyOK edge types b) →
-      c1.declarations.target ≡ c2.declarations.target →
+      c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
       SameLocals types s1 s2 →
       SimCT edge (SameFlow types) (body_ct edge c1 types b s1 ok)
                                   (body_ct edge c2 types b s2 ok)
@@ -305,7 +305,7 @@ mutual
 
 pub fn_ct_agrees : (edge : Edge) (c1 c2 : Context) (f : Function) (args : List Value)
     (ok : FunctionOK edge f) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     SimCT edge (λ x y. x ≡ y) (fn_ct edge c1 f args ok) (fn_ct edge c2 f args ok)
 fn_ct_agrees edge c1 c2 f args ok st =
     sim_bind (sim_option_eq _ _ (ap (λ b. only_if b (get_elem? args))
@@ -338,7 +338,7 @@ pub eval_node_agrees : {units : Units} {entry : FunctionId}
     (adm : Admitted units entry) (c1 c2 : Context) (cost : FunctionId → ℕ)
     (k : ℕ) (id : FunctionId) (marked : adm.graph.marked id ≡ true) (lt : adm.graph.rank id < k)
     (args : List Value) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     eval_node adm c1 cost k id marked lt args ≡ eval_node adm c2 cost k id marked lt args
 unfolding eval_node
 eval_node_agrees _ _ _ _ zero _ _ lt _ _ = absurd omega
@@ -353,8 +353,24 @@ eval_node_agrees adm c1 c2 cost (suc k) id marked lt args st =
 
 pub dag_deterministic : {units : Units} {entry : FunctionId}
     (adm : Admitted units entry) (c1 c2 : Context) (cost : FunctionId → ℕ) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     eval_admitted adm c1 cost ≡ eval_admitted adm c2 cost
 unfolding eval_admitted
 dag_deterministic {entry = entry} adm c1 c2 cost st =
     eval_node_agrees adm c1 c2 cost (suc (adm.graph.rank entry)) entry adm.start omega [] st
+
+-- Concrete distinct Apple Silicon M4 Max target (16 KiB pages, LSE atomics, different target record!)
+-- vs upstream x86_64 Linux target (4 KiB pages): proves dag_deterministic genuinely spans both!
+abbrev pub apple_m4_target : RattleLanguage.Target.Target
+apple_m4_target = record RattleLanguage.Target.x86_64 {
+  page_size = 16384;
+  has_fetch = λ _ _. true;
+}
+
+pub x86_64_apple_m4_same_pointer_size :
+    RattleLanguage.Target.x86_64.pointer_size ≡ apple_m4_target.pointer_size
+x86_64_apple_m4_same_pointer_size = refl
+
+pub x86_64_apple_m4_distinct_pages :
+    RattleLanguage.Target.x86_64.page_size ≡ apple_m4_target.page_size → ⊥
+x86_64_apple_m4_distinct_pages h = omega h

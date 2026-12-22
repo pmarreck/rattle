@@ -1,0 +1,261 @@
+// The instructions that the backend may emit, one variant for each that
+// Arm64Codegen.Inst gives a machine step, and their assembly text. x18 has no
+// name here, so no code can mention it.
+use mir::{BinaryOp, IntTy, Ty};
+
+// `stp`/`ldp` with writeback scale a signed 7-bit immediate by 8. 496 is the
+// largest offset that also keeps sp 16-byte aligned: `ldp #512` has no encoding.
+pub const PAIR_LIMIT: u64 = 496;
+// `ldr`/`str` scale an unsigned 12-bit immediate by 8.
+pub const SLOT_LIMIT: u64 = 32760;
+
+#[derive(Clone, Copy, Drop)]
+pub enum Reg { X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11 }
+
+#[derive(Clone, Copy, Drop)]
+pub enum A64Cond { Eq, Ne, Lo, Ls, Hi, Hs, Lt, Le, Gt, Ge }
+
+// Every label is local to the function with this rank.
+#[derive(Clone, Copy, Drop)]
+pub enum Label {
+    Then(usize, u32),
+    Else(usize, u32),
+    End(usize, u32),
+    Block(usize, u32),
+    Epilogue(usize),
+}
+
+#[derive(Clone, Copy, Drop)]
+pub enum A64Inst {
+    StpPre(u64),
+    LdpPost(u64),
+    SubSpReg(Reg),
+    AddSpReg(Reg),
+    StpBase,
+    LdpBase,
+    MovFpSp,
+    Movz(Reg, u64),
+    // The shift is 16, 32 or 48.
+    Movk(Reg, u64, u32),
+    LdrFp(Reg, u64),
+    StrFp(Reg, u64),
+    AddFp(Reg, Reg),
+    LdrInd(Reg, Reg),
+    StrInd(Reg, Reg),
+    MvnReg(Reg, Reg),
+    AndImm(Reg, Reg, u64),
+    AndReg(Reg, Reg, Reg),
+    OrrReg(Reg, Reg, Reg),
+    EorReg(Reg, Reg, Reg),
+    EorImm1(Reg, Reg),
+    Sxtb(Reg, Reg),
+    Sxth(Reg, Reg),
+    Uxtw(Reg, Reg),
+    Sxtw(Reg, Reg),
+    CmpReg(Reg, Reg),
+    Cset(Reg, A64Cond),
+    MovReg(Reg, Reg),
+    // Control flow, which Arm64Codegen.Inst.A64Code has as structure.
+    Mark(Label),
+    B(Label),
+    Cbnz(Reg, Label),
+    Bl(usize),
+    Ret,
+    Svc,
+}
+
+// Arm64Codegen.Ir's LdpImmOk, LdrOffOk, MovImmOk and MaskOk. The proofs state
+// them in types. Here each instruction has to pass before it is printed.
+pub fn encodable(inst: A64Inst) -> bool {
+    match inst {
+        A64Inst::StpPre(imm) | A64Inst::LdpPost(imm) => imm <= PAIR_LIMIT && imm % 16 == 0,
+        A64Inst::LdrFp(_, off) | A64Inst::StrFp(_, off) => off <= SLOT_LIMIT && off % 8 == 0,
+        A64Inst::Movz(_, imm) => imm < 65536,
+        A64Inst::Movk(_, imm, shift) => imm < 65536 && (shift == 16 || shift == 32 || shift == 48),
+        A64Inst::AndImm(_, _, mask) => mask == 1 || mask == 0xff || mask == 0xffff,
+        _ => true,
+    }
+}
+
+pub fn condition(op: BinaryOp, signed: bool) -> Option<A64Cond> {
+    match op {
+        BinaryOp::Eq => Some(A64Cond::Eq),
+        BinaryOp::Ne => Some(A64Cond::Ne),
+        BinaryOp::Lt => Some(if signed { A64Cond::Lt } else { A64Cond::Lo }),
+        BinaryOp::Le => Some(if signed { A64Cond::Le } else { A64Cond::Ls }),
+        BinaryOp::Gt => Some(if signed { A64Cond::Gt } else { A64Cond::Hi }),
+        BinaryOp::Ge => Some(if signed { A64Cond::Ge } else { A64Cond::Hs }),
+        _ => None,
+    }
+}
+
+pub fn arg_reg(index: usize) -> Option<Reg> {
+    match index {
+        0 => Some(Reg::X0),
+        1 => Some(Reg::X1),
+        2 => Some(Reg::X2),
+        3 => Some(Reg::X3),
+        4 => Some(Reg::X4),
+        5 => Some(Reg::X5),
+        6 => Some(Reg::X6),
+        7 => Some(Reg::X7),
+        _ => None,
+    }
+}
+
+// ---- Short sequences
+
+pub fn mov_u64(code: &mut Vec<A64Inst>, reg: Reg, value: u64) {
+    code.push(A64Inst::Movz(reg, value & 0xffff));
+    for shift in [16u32, 32, 48] {
+        let half = (value >> shift) & 0xffff;
+        if half != 0 {
+            code.push(A64Inst::Movk(reg, half, shift));
+        }
+    }
+}
+
+// Reserves a frame, saves [x29, x30] at its bottom and points x29 there.
+pub fn push_frame(code: &mut Vec<A64Inst>, size: u64) {
+    if size <= PAIR_LIMIT {
+        code.push(A64Inst::StpPre(size));
+    } else {
+        mov_u64(code, Reg::X11, size);
+        code.push(A64Inst::SubSpReg(Reg::X11));
+        code.push(A64Inst::StpBase);
+    }
+    code.push(A64Inst::MovFpSp);
+}
+
+pub fn pop_frame(code: &mut Vec<A64Inst>, size: u64) {
+    if size <= PAIR_LIMIT {
+        code.push(A64Inst::LdpPost(size));
+    } else {
+        code.push(A64Inst::LdpBase);
+        mov_u64(code, Reg::X11, size);
+        code.push(A64Inst::AddSpReg(Reg::X11));
+    }
+}
+
+// Cuts a result back to its type's width.
+pub fn mask_to(code: &mut Vec<A64Inst>, r: Reg, ty: Ty) {
+    match ty {
+        Ty::Bool => code.push(A64Inst::AndImm(r, r, 1)),
+        Ty::Int(IntTy::U8) | Ty::Int(IntTy::I8) => code.push(A64Inst::AndImm(r, r, 0xff)),
+        Ty::Int(IntTy::U16) | Ty::Int(IntTy::I16) => code.push(A64Inst::AndImm(r, r, 0xffff)),
+        Ty::Int(IntTy::U32) | Ty::Int(IntTy::I32) => code.push(A64Inst::Uxtw(r, r)),
+        _ => {}
+    }
+}
+
+// Extends an operand of a comparison to all 64 bits, by its type's sign.
+pub fn extend(code: &mut Vec<A64Inst>, r: Reg, ty: Ty) {
+    match ty {
+        Ty::Int(IntTy::I8) => code.push(A64Inst::Sxtb(r, r)),
+        Ty::Int(IntTy::I16) => code.push(A64Inst::Sxth(r, r)),
+        Ty::Int(IntTy::I32) => code.push(A64Inst::Sxtw(r, r)),
+        _ => mask_to(code, r, ty),
+    }
+}
+
+fn number(reg: Reg) -> u32 {
+    match reg {
+        Reg::X0 => 0,
+        Reg::X1 => 1,
+        Reg::X2 => 2,
+        Reg::X3 => 3,
+        Reg::X4 => 4,
+        Reg::X5 => 5,
+        Reg::X6 => 6,
+        Reg::X7 => 7,
+        Reg::X8 => 8,
+        Reg::X9 => 9,
+        Reg::X10 => 10,
+        Reg::X11 => 11,
+    }
+}
+
+fn suffix(cc: A64Cond) -> &'static str {
+    match cc {
+        A64Cond::Eq => "eq",
+        A64Cond::Ne => "ne",
+        A64Cond::Lo => "lo",
+        A64Cond::Ls => "ls",
+        A64Cond::Hi => "hi",
+        A64Cond::Hs => "hs",
+        A64Cond::Lt => "lt",
+        A64Cond::Le => "le",
+        A64Cond::Gt => "gt",
+        A64Cond::Ge => "ge",
+    }
+}
+
+fn name(darwin: bool, label: Label) -> String {
+    let p = if darwin { "L" } else { ".L" };
+    match label {
+        Label::Then(f, n) => format!("{p}then_{f}_{n}"),
+        Label::Else(f, n) => format!("{p}else_{f}_{n}"),
+        Label::End(f, n) => format!("{p}end_{f}_{n}"),
+        Label::Block(f, n) => format!("{p}blk_{f}_{n}"),
+        Label::Epilogue(f) => format!("{p}ret_{f}"),
+    }
+}
+
+fn three(op: &str, d: Reg, a: Reg, b: Reg) -> String {
+    let (d, a, b) = (number(d), number(a), number(b));
+    format!("{op} x{d}, x{a}, x{b}")
+}
+
+fn text(darwin: bool, inst: A64Inst) -> String {
+    match inst {
+        A64Inst::StpPre(imm) => format!("stp x29, x30, [sp, #-{imm}]!"),
+        A64Inst::LdpPost(imm) => format!("ldp x29, x30, [sp], #{imm}"),
+        A64Inst::SubSpReg(r) => format!("sub sp, sp, x{}", number(r)),
+        A64Inst::AddSpReg(r) => format!("add sp, sp, x{}", number(r)),
+        A64Inst::StpBase => String::from("stp x29, x30, [sp]"),
+        A64Inst::LdpBase => String::from("ldp x29, x30, [sp]"),
+        A64Inst::MovFpSp => String::from("mov x29, sp"),
+        A64Inst::Movz(r, imm) => format!("movz x{}, #{imm}", number(r)),
+        A64Inst::Movk(r, imm, shift) => format!("movk x{}, #{imm}, lsl #{shift}", number(r)),
+        A64Inst::LdrFp(r, off) => format!("ldr x{}, [x29, #{off}]", number(r)),
+        A64Inst::StrFp(r, off) => format!("str x{}, [x29, #{off}]", number(r)),
+        A64Inst::AddFp(d, r) => format!("add x{}, x29, x{}", number(d), number(r)),
+        A64Inst::LdrInd(d, b) => format!("ldr x{}, [x{}]", number(d), number(b)),
+        A64Inst::StrInd(r, b) => format!("str x{}, [x{}]", number(r), number(b)),
+        A64Inst::MvnReg(d, r) => format!("mvn x{}, x{}", number(d), number(r)),
+        A64Inst::AndImm(d, r, mask) => format!("and x{}, x{}, #{mask}", number(d), number(r)),
+        A64Inst::AndReg(d, a, b) => three("and", d, a, b),
+        A64Inst::OrrReg(d, a, b) => three("orr", d, a, b),
+        A64Inst::EorReg(d, a, b) => three("eor", d, a, b),
+        A64Inst::EorImm1(d, r) => format!("eor x{}, x{}, #1", number(d), number(r)),
+        A64Inst::Sxtb(d, r) => format!("sxtb x{}, w{}", number(d), number(r)),
+        A64Inst::Sxth(d, r) => format!("sxth x{}, w{}", number(d), number(r)),
+        // Writing a w register clears the upper half of its x register.
+        A64Inst::Uxtw(d, r) => format!("mov w{}, w{}", number(d), number(r)),
+        A64Inst::Sxtw(d, r) => format!("sxtw x{}, w{}", number(d), number(r)),
+        A64Inst::CmpReg(a, b) => format!("cmp x{}, x{}", number(a), number(b)),
+        A64Inst::Cset(d, cc) => format!("cset x{}, {}", number(d), suffix(cc)),
+        A64Inst::MovReg(d, r) => format!("mov x{}, x{}", number(d), number(r)),
+        A64Inst::Mark(label) => format!("{}:", name(darwin, label)),
+        A64Inst::B(label) => format!("b {}", name(darwin, label)),
+        A64Inst::Cbnz(r, label) => format!("cbnz x{}, {}", number(r), name(darwin, label)),
+        A64Inst::Bl(rank) => format!("bl _rattle_fn_{rank}"),
+        A64Inst::Ret => String::from("ret"),
+        A64Inst::Svc => String::from("svc #0"),
+    }
+}
+
+pub fn print(out: &mut String, darwin: bool, code: &[A64Inst]) -> Result<(), String> {
+    for &inst in code {
+        let line = text(darwin, inst);
+        if !encodable(inst) {
+            return Err(format!("internal error: no encoding for {}", line.as_str()));
+        }
+        if !matches!(inst, A64Inst::Mark(_)) {
+            out.push_str("    ");
+        }
+        out.push_str(line.as_str());
+        out.push('\n');
+    }
+    Ok(())
+}

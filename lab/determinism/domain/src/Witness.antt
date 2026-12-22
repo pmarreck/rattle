@@ -40,12 +40,12 @@ graph = record {
 pub functions : (i : ℕ) → graph.marked i ≡ true →
     (f : Function) × (matches i units ≡ [ f ]) × FunctionOK (Child graph i) f
 functions zero _ = (flip, refl, (refl, (refl, tt), refl,
-    (((byte, refl, refl), (refl, refl, refl, (byte, refl, refl), refl)), ((byte, refl, refl), tt))))
+    (((byte, refl, refl), (refl, refl, refl, (byte, refl, refl), refl)), ((byte, refl, refl), tt)), refl))
 functions (suc zero) _ = (twice, refl, (refl, (refl, tt), refl,
     (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)),
-     (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)), ((byte, refl, refl), tt)))))
+     (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)), ((byte, refl, refl), tt))), refl))
 functions (suc (suc zero)) _ = (start, refl, (refl, tt, refl,
-    (((byte, refl, refl), (refl, omega), (refl, tt)), ((byte, refl, refl), tt))))
+    (((byte, refl, refl), (refl, omega), (refl, tt)), ((byte, refl, refl), tt)), refl))
 functions (suc (suc (suc _))) impossible = absurd (false≢true impossible)
 
 pub shared : Admitted units 2

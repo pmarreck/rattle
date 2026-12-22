@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Check the AArch64 backend's proofs, then break the machine, the lowering and
+# the statements in turn. Each break has to be refused at the named theorem.
 set -euo pipefail
 set +f
 work=$(mktemp -d)
@@ -11,27 +13,74 @@ ln -s "$PWD/$project/antt-project.json" "$work/$project/"
 ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
 export ANTT_CACHE_DIR="$work/cache"
 cd "$work/$project"
-antt check -j 2 --no-cache src
+antt check -j 2 --no-cache src | tee log
+if grep -E ': (note|warning):' log; then echo 'Expected no notes or warnings' >&2; exit 1; fi
 
+# Unchanged modules come from this run's own cache, so a break costs only what
+# depends on it. The whole library is checked: a break in the machine may first
+# show in another module.
+antt check -j 2 src >log 2>&1 || { cat log >&2; exit 1; }
 refuse() {
   local module=$1 change=$2 theorem=$3 status=0
   mv "src/$module.antt" original
   sed "$change" original >"src/$module.antt"
   if cmp -s original "src/$module.antt"; then echo "Missing mutation at $theorem" >&2; exit 1; fi
-  antt check -j 2 --no-cache "src/$module.antt" >error 2>&1 || status=$?
-  if [[ $status != 1 ]] || grep -Eq '^(Parse|Layout|Scope)' error || ! grep -Fq "in \`$theorem\`" error; then
-    cat error >&2
+  antt check -j 2 src >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^[^ ]+: (Parse|Layout|Scope):' error ||
+    ! grep -E '^[^ ]+: [A-Z][A-Za-z]+: ' error | grep -v ': DependsOnUnadmitted: ' | grep -Fq "in \`$theorem\`"; then
+    grep -E '^[^ ]+: [A-Z][A-Za-z]+:' error >&2 || cat error >&2
+    echo "Expected a refusal at $theorem for $module: $change" >&2
     exit 1
   fi
   echo "Rejected mutation at $theorem"
   mv original "src/$module.antt"
 }
+
+# Registers, immediates and frames
 refuse Ir '/^reg_num x11 =/s/= 11/= 18/' all_regs_not_x18
+refuse Ir '/^LdpImmOk imm =/s/496/512/' ldp_512_unencodable
+refuse Ir '/^LdrOffOk off =/s/32760/32768/' ldr_32768_unencodable
 refuse Ir '/^frame_size n =/s/+ 15/+ 7/' frame_fits_locals
 refuse Ir '/^frame_size n =/s/\* 16/* 8/' frame_aligned
 refuse Ir '/^    + ((v \/ 65536)/s/65536) \* 65536/65536) * 32768/' mov_u64_exact
-refuse Lower '/^a64_xor_u8 a b =/s/Nat.bit_xor/Nat.bit_or/' bit_xor_u8_sound
-refuse Lower '/^a64_not_u8 x =/s/255 -/254 -/' not_u8_sound
-refuse Lower '/^sxtb bits =/s/128/64/' sxtb_matches_from_bits
-refuse Lower '/^    (int_binary lt u8/s/ltb a b/leb a b/' cmp_u8_sound
-refuse Lower '/^    16 + dag_stack/s/16 + /0 + /' dag_zero_guards
+refuse Lower '/^push_frame n =/s/496/512/' push_frame
+refuse Lower '/frame_near :/s/≤ 496/≤ 512/' frame_near
+
+# The machine: 64-bit complement, NZCV, extensions, sp, fp and lr
+refuse Machine '/^step_a64 (mvn_reg/s/2 ^ 64 - 1/2 ^ 32 - 1/' int_not
+refuse Machine 's/xor (sign64 a) (sign64 b) && xor (sign64 r) (sign64 a)/xor (sign64 a) (sign64 a)/' signed_lt
+refuse Machine 's/xor (sign64 a) (sign64 b) && xor (sign64 r) (sign64 a)/xor (sign64 a) (sign64 a)/' signs_64
+refuse Machine 's/^  carry = leb b a;/  carry = ltb b a;/' flags_unsigned
+refuse Machine 's/^  zeroed = eqb r 0;/  zeroed = eqb r 1;/' flags_eq
+refuse Machine 's/^  negative = sign64 r;/  negative = leb 1 r;/' signed_ge
+refuse Machine '/^holds cc_hi f =/s/f.carry && //' flags_unsigned
+refuse Machine '/^step_a64 (sxth/s/sext 16/sext 8/' extend_ok
+refuse Machine '/^step_a64 (uxtw/s/2 ^ 32/2 ^ 16/' mask_ok
+refuse Machine '/^    record s { sp = base; mem = store64/s/ s.fp) / s.sp) /' push_ok
+refuse Machine '/^  regs = put s.regs x30 (s.mem/s/add64 s.sp 8/add64 s.sp 16/' pop_ok
+refuse Machine '/^  sp = add64 s.sp imm;/s/imm/0/' pop_ok
+refuse Machine '/^aligned (ldr_fp/s/% 8) 0/% 8) 1/' load_ok
+
+# Lowering across widths and signs
+refuse Lower '/^condition lt signed =/s/cc_lt/cc_lo/' int_binary_ok
+refuse Lower '/^condition gt signed =/s/cc_hi/cc_hs/' int_binary_ok
+refuse Lower '/^extend r (Ty.int i8) =/s/sxtb r r/and_imm r r 255 refl/' extend_ok
+refuse Lower '/^extend r (Ty.int i32) =/s/sxtw/uxtw/' extend_ok
+refuse Lower '/^mask_to r (Ty.int u16) =/s/65535/255/' mask_ok
+refuse Lower '/^mask_to r (Ty.int i32) =/s/= .*/= []/' mask_ok
+refuse Lower '/^not_code bool =/s/eor_imm1/mvn_reg/' bool_not
+refuse Lower '/^binary_code bit_or ty =/s/orr_reg/eor_reg/' int_binary_ok
+refuse Lower '/^slot i =/s/16/8/' assign_ok
+refuse Lower 's/(mov_reg r x9 ∷ rest)/(mov_reg x0 x9 ∷ rest)/' args_ok
+refuse Lower 's/(a64_if_nz x9 (lower_a64_body on_true) (lower_a64_body on_false))/(a64_if_nz x9 (lower_a64_body on_false) (lower_a64_body on_true))/' stmt_sim
+refuse Lower '/^pop_sized n (no _) =/s/ldp_base ∷ //' pop_ok
+
+# Guards, the static bound and the whole theorem
+refuse Machine '/^guarded floor sp frame =/s/floor + frame/floor/' shared_underfunded
+refuse Machine '/^unguarded _ _ =/s/true/not true/' fn_refines
+refuse Lower '/^  | f ∷ \[\] ↦ frame_size/s/frame_size (length f.parameters + length f.variables)/16/' cost_is
+refuse Lower '/^    16 + dag_stack/s/16 + /0 + /' a64_compiler_sound
+refuse Lower 's/(insts \[ and_imm x0 x0 255 refl \])/(insts [ and_imm x0 x0 1 refl ])/' a64_compiler_sound
+refuse Sound '/^    arm64_entry_bound adm ≤ budget → A64Ready/s/arm64_entry_bound adm/0/' a64_compiler_sound
+refuse Sound '/^  pub fp_kept :/s/s.fp/s.sp/' a64_compiler_sound
+refuse Examples '/^pub sample_value :/,/^    (eval/s/pos 42/pos 73/' sample_value

@@ -1,0 +1,44 @@
+#![targets("x86_64-linux")]
+
+// Every width and sign through every admitted operator. The low bit of each
+// pick is a comparison that would flip if its operands were extended wrongly,
+// and MIN < 1 overflows a 64-bit subtraction, so it also needs the V flag.
+fn small(a: i8, b: u8, c: i16, d: u16) -> u8 {
+    let one = if a < 0 { 1 } else { 0 };
+    let two = if b >= 0x80 { 2 } else { 0 };
+    let four = if c <= -300 { 4 } else { 0 };
+    let eight = if !d == 0x00ff { 8 } else { 0 };
+    one | two | four | eight
+}
+
+fn large(a: i32, b: u32, c: i64, d: u64) -> u8 {
+    let one = if a > -2 { 1 } else { 0 };
+    let two = if (b ^ 0xffff_ffff) < b { 2 } else { 0 };
+    let four = if c < 1 { 4 } else { 0 };
+    let eight = if (d & 0xffff_0000_0000_0000) != 0 { 8 } else { 0 };
+    one | two | four | eight
+}
+
+fn words(a: isize, b: usize, c: bool, d: bool) -> u8 {
+    let one = if !a >= 0 { 1 } else { 0 };
+    let two = if b > 0x7fff_ffff_ffff_ffff { 2 } else { 0 };
+    let four = if c != d { 4 } else { 0 };
+    let eight = if !(c & d) | d { 8 } else { 0 };
+    one | two | four | eight
+}
+
+fn main() -> u8 {
+    let x = small(-5, 0xc8, -301, 0xff00);
+    let y = large(-1, 0xf000_0000, -0x8000_0000_0000_0000, 0x1234_0000_0000_0000);
+    let z = words(-9, 0x8000_0000_0000_0000, true, false);
+    if x == 15 {
+        if y == 15 {
+            if z == 15 {
+                return 97;
+            }
+            return z;
+        }
+        return y | 0x40;
+    }
+    x | 0x80
+}

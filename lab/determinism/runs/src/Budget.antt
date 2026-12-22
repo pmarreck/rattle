@@ -38,7 +38,7 @@ graph = record { marked = elim [ zero ↦ true | suc _ ↦ false ]; rank = λ _.
 pub accepted : Admitted units 0
 accepted = record {
   main = answer; graph = graph; start = refl; inputs = refl; output = refl; found = refl;
-  closed = elim [ zero ↦ λ _. (answer, refl, (refl, tt, refl, (refl, tt)))
+  closed = elim [ zero ↦ λ _. (answer, refl, (refl, tt, refl, (refl, tt), refl))
                 | suc _ ↦ λ h. absurd (false≢true h) ];
 }
 

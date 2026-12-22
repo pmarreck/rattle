@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Print a program whose main has more than the given number of locals, one after
+# another. Past local 4093 a slot is out of an immediate's reach. The program
+# returns 42 if every step reads the slot that the step before it wrote.
+set -euo pipefail
+count=$1
+printf '#![targets("x86_64-linux")]\n\nfn main() -> u8 {\n    let v0: u8 = 42;\n'
+for ((i = 1; i < count; i++)); do
+  printf '    let v%d = v%d ^ %d;\n' "$i" "$((i - 1))" "$(((i + 1) / 2 % 256))"
+done
+printf '    v%d\n}\n' "$((count - 1))"

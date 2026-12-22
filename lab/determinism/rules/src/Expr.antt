@@ -1,5 +1,5 @@
 from Deterministic.Admission use Arg, Expression, Slot, allowed, scalar
-from RattleDenotation.Context use Action, Context, gives, has_type, type_layout
+from RattleDenotation.Context use Action, Context, gives, has_type
 from RattleDenotation.Denotation use run_action, run_rvalue
 from RattleDenotation.Expressions use Locals, evaluate, gives_in, read, read_as, scalar_value
 from RattleDenotation.Operations use Call, Op
@@ -12,11 +12,12 @@ from RattleLanguage.Syntax use
 from RattleLanguage.Value use Value
 from RattleTrees.Node use fault, ◌⊕◌
 from RattleTrees.Tree use Tree, node, pure
-from std.Bool use true, false≢true
+from Prim.Native.Nat use ◌/◌
+from std.Bool use true, false≢true, ◌&&◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, sym, subst, ◌≡◌
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
 
 -- An admitted expression either faults (none) or produces a pure value
 -- without any choice, memory access, world effect, or table reservation.
@@ -150,52 +151,96 @@ allowed_strict BinaryOp.bit_deposit bad = absurd (false≢true bad)
 allowed_strict BinaryOp.bit_extract bad = absurd (false≢true bad)
 allowed_strict BinaryOp.carryless_mul bad = absurd (false≢true bad)
 
--- Scalar layout, concrete type, and has_type depend ONLY on target.
-pub scalar_layout_target : (c1 c2 : Context) (ty : Ty) →
-    c1.declarations.target ≡ c2.declarations.target → scalar ty ≡ true →
-    type_layout c1 ty ≡ type_layout c2 ty
-scalar_layout_target c1 c2 (Ty.int _) same _ = rw same refl
-scalar_layout_target c1 c2 bool same _ = rw same refl
-scalar_layout_target c1 c2 unit _ _ = refl
-scalar_layout_target c1 c2 usize same _ = rw same refl
-scalar_layout_target c1 c2 isize same _ = rw same refl
-scalar_layout_target _ _ (Ty.float _) _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ (Ty.maybe_nan _) _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ Ty.raw_pointer _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ Ty.non_null _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ (Ty.named _) _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ (Ty.array _ _) _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ (Ty.simd _ _) _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ (Ty.maybe_uninit _) _ bad = absurd (false≢true bad)
-scalar_layout_target _ _ (Ty.generic _) _ bad = absurd (false≢true bad)
+-- Scalar `has_type` depends ONLY on `target.pointer_size` (NOT on page_size,
+-- endianness, int_max_align, has_fetch, or OS capabilities!).
+pub int_has_type_indep : (c1 c2 : Context) (it : RattleLanguage.Syntax.IntTy) (v : Value) →
+    has_type c1 v (RattleLanguage.Syntax.int it) ≡ has_type c2 v (RattleLanguage.Syntax.int it)
+int_has_type_indep c1 c2 it (Value.int own n) =
+    go (RattleLanguage.Value.eqb_IntTy own it && RattleLanguage.Value.fits it n)
+  where
+    go : (b : std.Bool.Bool) →
+        RattleLanguage.Options.is_some
+          (RattleLanguage.Options.only_if b (RattleLanguage.Bytes.number_bytes c1.declarations.target.endianness (RattleLanguage.Value.width it / 8) (RattleLanguage.Value.to_bits it n) RattleLanguage.Value.no_provenance))
+        ≡
+        RattleLanguage.Options.is_some
+          (RattleLanguage.Options.only_if b (RattleLanguage.Bytes.number_bytes c2.declarations.target.endianness (RattleLanguage.Value.width it / 8) (RattleLanguage.Value.to_bits it n) RattleLanguage.Value.no_provenance))
+    go std.Bool.true = refl
+    go std.Bool.false = refl
+int_has_type_indep _ _ _ (Value.bool _) = refl
+int_has_type_indep _ _ _ Value.unit = refl
+int_has_type_indep _ _ _ (Value.float _ _) = refl
+int_has_type_indep _ _ _ (Value.maybe_nan _ _) = refl
+int_has_type_indep _ _ _ (Value.ptr _) = refl
+int_has_type_indep _ _ _ (Value.aggregate _ _ _) = refl
+int_has_type_indep _ _ _ (Value.any_bytes _ _) = refl
 
 pub scalar_has_type_target : (c1 c2 : Context) (ty : Ty) (v : Value) →
-    c1.declarations.target ≡ c2.declarations.target → scalar ty ≡ true →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size → scalar ty ≡ true →
     has_type c1 v ty ≡ has_type c2 v ty
-scalar_has_type_target c1 c2 ty v same ok =
-    ap (λ lo. RattleLanguage.Options.is_some (bind lo λ layout. layout.encode 0 v))
-      (scalar_layout_target c1 c2 ty same ok)
+scalar_has_type_target c1 c2 (Ty.int it) v _ _ = int_has_type_indep c1 c2 it v
+scalar_has_type_target _ _ bool (Value.bool _) _ _ = refl
+scalar_has_type_target _ _ bool (Value.int _ _) _ _ = refl
+scalar_has_type_target _ _ bool Value.unit _ _ = refl
+scalar_has_type_target _ _ bool (Value.float _ _) _ _ = refl
+scalar_has_type_target _ _ bool (Value.maybe_nan _ _) _ _ = refl
+scalar_has_type_target _ _ bool (Value.ptr _) _ _ = refl
+scalar_has_type_target _ _ bool (Value.aggregate _ _ _) _ _ = refl
+scalar_has_type_target _ _ bool (Value.any_bytes _ _) _ _ = refl
+scalar_has_type_target _ _ unit _ _ _ = refl
+scalar_has_type_target c1 c2 usize v same_pw _ =
+    rw same_pw (int_has_type_indep c1 c2 (RattleLanguage.Target.unsigned_word c2.declarations.target) v)
+scalar_has_type_target c1 c2 isize v same_pw _ =
+    rw same_pw (int_has_type_indep c1 c2 (RattleLanguage.Target.signed_word c2.declarations.target) v)
+scalar_has_type_target _ _ (Ty.float _) _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ (Ty.maybe_nan _) _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ Ty.raw_pointer _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ Ty.non_null _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ (Ty.named _) _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ (Ty.array _ _) _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ (Ty.simd _ _) _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ (Ty.maybe_uninit _) _ _ bad = absurd (false≢true bad)
+scalar_has_type_target _ _ (Ty.generic _) _ _ bad = absurd (false≢true bad)
 
--- Context-independence for scalar evaluation: if two contexts share target
--- and two local maps agree on all scalar slots, every admitted operand and
--- expression evaluates identically regardless of memory, statics, or tables.
+-- Context-independence for scalar evaluation: if two contexts share ONLY
+-- `target.pointer_size` (e.g. Linux x86-64 with 4 KiB pages vs Apple Silicon
+-- with 16 KiB pages) and two local maps agree on all scalar slots, every
+-- admitted operand and expression evaluates identically.
 abbrev pub SameLocals : List Ty → Locals → Locals → Type 0
 SameLocals types s1 s2 = (i : Local) → Slot types i → s1 i ≡ s2 i
 
 pub read_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (x : Operand) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     SameLocals types s1 s2 → Arg types x →
     read c1 s1 x ≡ read c2 s2 x
 read_agrees c1 c2 types s1 s2 (copy i) _ same slot = same i slot
-read_agrees c1 c2 types s1 s2 (constant ty bits) same_t _ ok = scalar_const ty ok
+read_agrees c1 c2 types s1 s2 (constant ty bits) same_pw _ ok = scalar_const ty ok
   where
+    check_opt : (t : Ty) → scalar t ≡ true → (ov : Option Value) →
+        bind ov (λ v. RattleLanguage.Options.only_if (has_type c1 v t) v)
+        ≡ bind ov (λ v. RattleLanguage.Options.only_if (has_type c2 v t) v)
+    check_opt _ _ none = refl
+    check_opt t sc (some v) =
+        ap (λ b. RattleLanguage.Options.only_if b v) (scalar_has_type_target c1 c2 t v same_pw sc)
+
     scalar_const : (t : Ty) → scalar t ≡ true →
         scalar_value c1 t bits ≡ scalar_value c2 t bits
-    scalar_const (Ty.int _) _ = rw same_t refl
-    scalar_const bool _ = rw same_t refl
-    scalar_const unit _ = refl
-    scalar_const usize _ = rw same_t refl
-    scalar_const isize _ = rw same_t refl
+    scalar_const (Ty.int it) _ = check_opt (Ty.int it) refl (RattleLanguage.Operators.constant_value (Ty.int it) bits)
+    scalar_const bool _ = check_opt bool refl (RattleLanguage.Operators.constant_value bool bits)
+    scalar_const unit _ = check_opt unit refl (RattleLanguage.Operators.constant_value unit bits)
+    scalar_const usize _ =
+        let eq_word : RattleLanguage.Target.unsigned_word c1.declarations.target ≡ RattleLanguage.Target.unsigned_word c2.declarations.target =
+            ap (elim [ RattleLanguage.Target.bits32 ↦ RattleLanguage.Syntax.u32 | RattleLanguage.Target.bits64 ↦ RattleLanguage.Syntax.u64 ]) same_pw in
+        let step1 : bind (RattleLanguage.Operators.constant_value (Ty.int (RattleLanguage.Target.unsigned_word c1.declarations.target)) bits) (λ v. RattleLanguage.Options.only_if (has_type c1 v usize) v)
+                  ≡ bind (RattleLanguage.Operators.constant_value (Ty.int (RattleLanguage.Target.unsigned_word c2.declarations.target)) bits) (λ v. RattleLanguage.Options.only_if (has_type c1 v usize) v) =
+            ap (λ w. bind (RattleLanguage.Operators.constant_value (Ty.int w) bits) (λ v. RattleLanguage.Options.only_if (has_type c1 v usize) v)) eq_word in
+        step1 ∙ check_opt usize refl (RattleLanguage.Operators.constant_value (Ty.int (RattleLanguage.Target.unsigned_word c2.declarations.target)) bits)
+    scalar_const isize _ =
+        let eq_word : RattleLanguage.Target.signed_word c1.declarations.target ≡ RattleLanguage.Target.signed_word c2.declarations.target =
+            ap (elim [ RattleLanguage.Target.bits32 ↦ RattleLanguage.Syntax.i32 | RattleLanguage.Target.bits64 ↦ RattleLanguage.Syntax.i64 ]) same_pw in
+        let step1 : bind (RattleLanguage.Operators.constant_value (Ty.int (RattleLanguage.Target.signed_word c1.declarations.target)) bits) (λ v. RattleLanguage.Options.only_if (has_type c1 v isize) v)
+                  ≡ bind (RattleLanguage.Operators.constant_value (Ty.int (RattleLanguage.Target.signed_word c2.declarations.target)) bits) (λ v. RattleLanguage.Options.only_if (has_type c1 v isize) v) =
+            ap (λ w. bind (RattleLanguage.Operators.constant_value (Ty.int w) bits) (λ v. RattleLanguage.Options.only_if (has_type c1 v isize) v)) eq_word in
+        step1 ∙ check_opt isize refl (RattleLanguage.Operators.constant_value (Ty.int (RattleLanguage.Target.signed_word c2.declarations.target)) bits)
     scalar_const (Ty.float _) bad = absurd (false≢true bad)
     scalar_const (Ty.maybe_nan _) bad = absurd (false≢true bad)
     scalar_const Ty.raw_pointer bad = absurd (false≢true bad)
@@ -207,13 +252,11 @@ read_agrees c1 c2 types s1 s2 (constant ty bits) same_t _ ok = scalar_const ty o
     scalar_const (Ty.generic _) bad = absurd (false≢true bad)
 
 pub read_as_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (ty : Ty) (x : Operand) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     SameLocals types s1 s2 → scalar ty ≡ true → Arg types x →
     read_as c1 s1 ty x ≡ read_as c2 s2 ty x
-read_as_agrees c1 c2 types s1 s2 ty x same_t same_s sc ok =
-    let r = read_agrees c1 c2 types s1 s2 x same_t same_s ok in
-    let ht : (v : Value) → has_type c1 v ty ≡ has_type c2 v ty =
-        λ v. scalar_has_type_target c1 c2 ty v same_t sc in
+read_as_agrees c1 c2 types s1 s2 ty x same_pw same_s sc ok =
+    let r = read_agrees c1 c2 types s1 s2 x same_pw same_s ok in
     rw r (go (read c2 s2 x))
   where
     go : (o : Option Value) →
@@ -221,10 +264,10 @@ read_as_agrees c1 c2 types s1 s2 ty x same_t same_s sc ok =
         ≡ bind o (λ v. RattleLanguage.Options.only_if (has_type c2 v ty) v)
     go none = refl
     go (some v) = ap (λ b. RattleLanguage.Options.only_if b v)
-        (scalar_has_type_target c1 c2 ty v same_t sc)
+        (scalar_has_type_target c1 c2 ty v same_pw sc)
 
 pub expr_agrees : (c1 c2 : Context) (types : List Ty) (s1 s2 : Locals) (e : Rvalue) →
-    c1.declarations.target ≡ c2.declarations.target →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
     SameLocals types s1 s2 → Expression types e →
     evaluate c1 s1 e ≡ evaluate c2 s2 e
 expr_agrees c1 c2 types s1 s2 (operand x) st ss ok =

@@ -1,0 +1,230 @@
+// Structured x86-64 machine instruction IR mirroring X64Codegen.Inst 1-for-1.
+// Enforces slot-offset and 16-byte stack-alignment invariants before printing.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reg {
+    Rax,
+    Rcx,
+    Rdx,
+    Rsi,
+    Rdi,
+    R8,
+    R9,
+    R10,
+    R11,
+}
+
+impl Reg {
+    pub fn from_arg(idx: usize) -> Result<Reg, String> {
+        match idx {
+            0 => Ok(Reg::Rdi),
+            1 => Ok(Reg::Rsi),
+            2 => Ok(Reg::Rdx),
+            3 => Ok(Reg::Rcx),
+            4 => Ok(Reg::R8),
+            5 => Ok(Reg::R9),
+            6 => Ok(Reg::R10),
+            7 => Ok(Reg::R11),
+            _ => Err(String::from("more than 8 call arguments")),
+        }
+    }
+
+    pub fn name64(self) -> &'static str {
+        match self {
+            Reg::Rax => "%rax",
+            Reg::Rcx => "%rcx",
+            Reg::Rdx => "%rdx",
+            Reg::Rsi => "%rsi",
+            Reg::Rdi => "%rdi",
+            Reg::R8 => "%r8",
+            Reg::R9 => "%r9",
+            Reg::R10 => "%r10",
+            Reg::R11 => "%r11",
+        }
+    }
+
+    pub fn name32(self) -> &'static str {
+        match self {
+            Reg::Rax => "%eax",
+            Reg::Rcx => "%ecx",
+            Reg::Rdx => "%edx",
+            Reg::Rsi => "%esi",
+            Reg::Rdi => "%edi",
+            Reg::R8 => "%r8d",
+            Reg::R9 => "%r9d",
+            Reg::R10 => "%r10d",
+            Reg::R11 => "%r11d",
+        }
+    }
+
+    pub fn name16(self) -> &'static str {
+        match self {
+            Reg::Rax => "%ax",
+            Reg::Rcx => "%cx",
+            Reg::Rdx => "%dx",
+            Reg::Rsi => "%si",
+            Reg::Rdi => "%di",
+            Reg::R8 => "%r8w",
+            Reg::R9 => "%r9w",
+            Reg::R10 => "%r10w",
+            Reg::R11 => "%r11w",
+        }
+    }
+
+    pub fn name8(self) -> &'static str {
+        match self {
+            Reg::Rax => "%al",
+            Reg::Rcx => "%cl",
+            Reg::Rdx => "%dl",
+            Reg::Rsi => "%sil",
+            Reg::Rdi => "%dil",
+            Reg::R8 => "%r8b",
+            Reg::R9 => "%r9b",
+            Reg::R10 => "%r10b",
+            Reg::R11 => "%r11b",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    W8,
+    W16,
+    W32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cond {
+    E,
+    Ne,
+    B,
+    Be,
+    A,
+    Ae,
+    L,
+    Le,
+    G,
+    Ge,
+}
+
+impl Cond {
+    pub fn setcc(self) -> &'static str {
+        match self {
+            Cond::E => "sete",
+            Cond::Ne => "setne",
+            Cond::B => "setb",
+            Cond::Be => "setbe",
+            Cond::A => "seta",
+            Cond::Ae => "setae",
+            Cond::L => "setl",
+            Cond::Le => "setle",
+            Cond::G => "setg",
+            Cond::Ge => "setge",
+        }
+    }
+}
+
+#[derive(Drop)]
+pub enum X64Inst {
+    MovAbs(Reg, u64),
+    MovLoadRbp(Reg, u64),
+    MovStoreRbp(Reg, u64),
+    NotRax,
+    AndImm1(Reg),
+    XorImm1(Reg),
+    AndRcxRax,
+    OrRcxRax,
+    XorRcxRax,
+    Zext(Reg, Width),
+    Sext(Reg, Width),
+    CmpRcxRax,
+    SetccRax(Cond),
+    PushRbp,
+    MovRspRbp,
+    SubRsp(u64),
+    MovRbpRsp,
+    PopRbp,
+    TestBit0Rax,
+    Je(String),
+    Jmp(String),
+    CallFn(usize),
+    Label(String),
+    Ret,
+}
+
+fn push_line(out: &mut String, line: &str) {
+    out.push_str(line);
+    out.push('\n');
+}
+
+pub fn print_insts(out: &mut String, insts: &[X64Inst]) -> Result<(), String> {
+    let mut i = 0;
+    while i < insts.len() {
+        match &insts[i] {
+            X64Inst::MovAbs(dst, val) => {
+                push_line(out, format!("    movabsq ${val}, {}", dst.name64()).as_str());
+            }
+            X64Inst::MovLoadRbp(dst, off) => {
+                if *off < 8 || *off % 8 != 0 || *off > 2147483648 {
+                    return Err(String::from("internal error: invalid stack slot load offset"));
+                }
+                push_line(out, format!("    movq -{off}(%rbp), {}", dst.name64()).as_str());
+            }
+            X64Inst::MovStoreRbp(src, off) => {
+                if *off < 8 || *off % 8 != 0 || *off > 2147483648 {
+                    return Err(String::from("internal error: invalid stack slot store offset"));
+                }
+                push_line(out, format!("    movq {}, -{off}(%rbp)", src.name64()).as_str());
+            }
+            X64Inst::NotRax => push_line(out, "    notq %rax"),
+            X64Inst::AndImm1(dst) => push_line(out, format!("    andq $1, {}", dst.name64()).as_str()),
+            X64Inst::XorImm1(dst) => push_line(out, format!("    xorq $1, {}", dst.name64()).as_str()),
+            X64Inst::AndRcxRax => push_line(out, "    andq %rcx, %rax"),
+            X64Inst::OrRcxRax => push_line(out, "    orq %rcx, %rax"),
+            X64Inst::XorRcxRax => push_line(out, "    xorq %rcx, %rax"),
+            X64Inst::Zext(dst, Width::W8) => {
+                push_line(out, format!("    movzbq {}, {}", dst.name8(), dst.name64()).as_str());
+            }
+            X64Inst::Zext(dst, Width::W16) => {
+                push_line(out, format!("    movzwq {}, {}", dst.name16(), dst.name64()).as_str());
+            }
+            X64Inst::Zext(dst, Width::W32) => {
+                push_line(out, format!("    movl {}, {}", dst.name32(), dst.name32()).as_str());
+            }
+            X64Inst::Sext(dst, Width::W8) => {
+                push_line(out, format!("    movsbq {}, {}", dst.name8(), dst.name64()).as_str());
+            }
+            X64Inst::Sext(dst, Width::W16) => {
+                push_line(out, format!("    movswq {}, {}", dst.name16(), dst.name64()).as_str());
+            }
+            X64Inst::Sext(dst, Width::W32) => {
+                push_line(out, format!("    movslq {}, {}", dst.name32(), dst.name64()).as_str());
+            }
+            X64Inst::CmpRcxRax => push_line(out, "    cmpq %rcx, %rax"),
+            X64Inst::SetccRax(cc) => {
+                push_line(out, format!("    {} %al", cc.setcc()).as_str());
+                push_line(out, "    movzbq %al, %rax");
+            }
+            X64Inst::PushRbp => push_line(out, "    pushq %rbp"),
+            X64Inst::MovRspRbp => push_line(out, "    movq %rsp, %rbp"),
+            X64Inst::SubRsp(n) => {
+                if *n % 16 != 0 || *n > 2147483632 {
+                    return Err(String::from("internal error: unaligned or oversized stack frame decrement"));
+                }
+                if *n > 0 {
+                    push_line(out, format!("    subq ${n}, %rsp").as_str());
+                }
+            }
+            X64Inst::MovRbpRsp => push_line(out, "    movq %rbp, %rsp"),
+            X64Inst::PopRbp => push_line(out, "    popq %rbp"),
+            X64Inst::TestBit0Rax => push_line(out, "    testb $1, %al"),
+            X64Inst::Je(lbl) => push_line(out, format!("    je {}", lbl.as_str()).as_str()),
+            X64Inst::Jmp(lbl) => push_line(out, format!("    jmp {}", lbl.as_str()).as_str()),
+            X64Inst::CallFn(idx) => push_line(out, format!("    call _rattle_fn_{idx}").as_str()),
+            X64Inst::Label(lbl) => push_line(out, format!("{}:", lbl.as_str()).as_str()),
+            X64Inst::Ret => push_line(out, "    retq"),
+        }
+        i += 1;
+    }
+    Ok(())
+}

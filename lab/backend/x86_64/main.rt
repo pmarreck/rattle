@@ -1,0 +1,76 @@
+#![targets("x86_64-linux")]
+
+mod dag;
+mod emit;
+mod inst;
+mod streams;
+
+use std::env;
+
+fn parse_u64(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    if bytes.len() == 0 {
+        return None;
+    }
+    let mut acc: u64 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 48 || b > 57 {
+            return None;
+        }
+        let d = (b - 48) as u64;
+        if acc > (u64::MAX - d) / 10 {
+            return None;
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    Some(acc)
+}
+
+fn main() -> u8 {
+    let mut args = env::args();
+    let _ = args.next();
+    let Some(mode) = args.next() else {
+        streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
+        return 2;
+    };
+    let mode_str = mode.as_str();
+    if mode_str != "linux" && mode_str != "cert" {
+        streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
+        return 2;
+    }
+    let mut max_stack: u64 = 65536;
+    if let Some(flag) = args.next() {
+        if flag.as_str() != "--max-stack" {
+            streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
+            return 2;
+        }
+        let Some(val_str) = args.next() else {
+            streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
+            return 2;
+        };
+        let Some(parsed) = parse_u64(val_str.as_str()) else {
+            streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
+            return 2;
+        };
+        max_stack = parsed;
+    }
+    if args.next().is_some() {
+        streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
+        return 2;
+    }
+    let Some(input) = streams::read_input() else {
+        return 1;
+    };
+    let input = input.as_slice();
+    match emit::run(mode.as_str(), max_stack, input) {
+        Ok(output) => streams::write_output(input, output.as_slice()),
+        Err(mut message) => {
+            message.push('\n');
+            streams::report(message.as_bytes());
+            1
+        }
+    }
+}

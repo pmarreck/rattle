@@ -1,0 +1,307 @@
+// Real MIR-to-x86-64 ELF compiler lowering admitted MIR into structured Vec<X64Inst>.
+// Uses an internal 8-register calling convention (rdi..r11) with 16-byte-aligned frames,
+// enforces a compile-time stack budget (--max-stack), emits zero per-call stack guards,
+// and marks the stack non-executable (.note.GNU-stack).
+// Trusts the Rattle frontend for well-typed, initialized, non-faulting MIR.
+use base::ItemId;
+use cli::mir_file::MirFile;
+use mir::{BinaryOp, Body, FunctionRef, IntTy, Operand, Rvalue, Statement, Ty, UnaryOp};
+
+use crate::dag;
+use crate::inst::{self, Cond, Reg, Width, X64Inst};
+
+fn push_line(out: &mut String, line: &str) {
+    out.push_str(line);
+    out.push('\n');
+}
+
+fn slot_offset(id: u32) -> u64 {
+    8u64 + (id as u64) * 8
+}
+
+fn emit_load_op(insts: &mut Vec<X64Inst>, reg: Reg, op: Operand) -> Result<(), String> {
+    match op {
+        Operand::Copy(id) => {
+            insts.push(X64Inst::MovLoadRbp(reg, slot_offset(id)));
+            Ok(())
+        }
+        Operand::Constant(_, bits) => {
+            insts.push(X64Inst::MovAbs(reg, bits));
+            Ok(())
+        }
+        Operand::WideConstant(_, bits) => {
+            if bits > u64::MAX as u128 {
+                return Err(String::from("constant exceeds 64 bits"));
+            }
+            insts.push(X64Inst::MovAbs(reg, bits as u64));
+            Ok(())
+        }
+    }
+}
+
+fn emit_mask_rax(insts: &mut Vec<X64Inst>, ty: Ty) {
+    match ty {
+        Ty::Bool => insts.push(X64Inst::AndImm1(Reg::Rax)),
+        Ty::Int(IntTy::U8) | Ty::Int(IntTy::I8) => insts.push(X64Inst::Zext(Reg::Rax, Width::W8)),
+        Ty::Int(IntTy::U16) | Ty::Int(IntTy::I16) => {
+            insts.push(X64Inst::Zext(Reg::Rax, Width::W16))
+        }
+        Ty::Int(IntTy::U32) | Ty::Int(IntTy::I32) => {
+            insts.push(X64Inst::Zext(Reg::Rax, Width::W32))
+        }
+        _ => {}
+    }
+}
+
+fn emit_norm_cmp(insts: &mut Vec<X64Inst>, reg: Reg, ty: Ty) {
+    match ty {
+        Ty::Bool => insts.push(X64Inst::AndImm1(reg)),
+        Ty::Int(IntTy::U8) => insts.push(X64Inst::Zext(reg, Width::W8)),
+        Ty::Int(IntTy::I8) => insts.push(X64Inst::Sext(reg, Width::W8)),
+        Ty::Int(IntTy::U16) => insts.push(X64Inst::Zext(reg, Width::W16)),
+        Ty::Int(IntTy::I16) => insts.push(X64Inst::Sext(reg, Width::W16)),
+        Ty::Int(IntTy::U32) => insts.push(X64Inst::Zext(reg, Width::W32)),
+        Ty::Int(IntTy::I32) => insts.push(X64Inst::Sext(reg, Width::W32)),
+        _ => {}
+    }
+}
+
+fn emit_body(
+    insts: &mut Vec<X64Inst>,
+    body: Body<'_>,
+    order: &[ItemId],
+    fn_idx: usize,
+    blocks: &mut Vec<u32>,
+    next_lbl: &mut u32,
+) -> Result<(), String> {
+    for stmt in body {
+        match stmt {
+            Statement::Assign(dest, rval) => {
+                match rval {
+                    Rvalue::Operand(op) => {
+                        emit_load_op(insts, Reg::Rax, op)?;
+                    }
+                    Rvalue::Unary(UnaryOp::Not, ty, op) => {
+                        emit_load_op(insts, Reg::Rax, op)?;
+                        match ty {
+                            Ty::Bool => {
+                                insts.push(X64Inst::AndImm1(Reg::Rax));
+                                insts.push(X64Inst::XorImm1(Reg::Rax));
+                            }
+                            _ => {
+                                insts.push(X64Inst::NotRax);
+                                emit_mask_rax(insts, ty);
+                            }
+                        }
+                    }
+                    Rvalue::Binary(op, ty, left, right) => {
+                        emit_load_op(insts, Reg::Rax, left)?;
+                        emit_load_op(insts, Reg::Rcx, right)?;
+                        match op {
+                            BinaryOp::BitAnd => {
+                                insts.push(X64Inst::AndRcxRax);
+                                emit_mask_rax(insts, ty);
+                            }
+                            BinaryOp::BitOr => {
+                                insts.push(X64Inst::OrRcxRax);
+                                emit_mask_rax(insts, ty);
+                            }
+                            BinaryOp::BitXor => {
+                                insts.push(X64Inst::XorRcxRax);
+                                emit_mask_rax(insts, ty);
+                            }
+                            BinaryOp::Eq
+                            | BinaryOp::Ne
+                            | BinaryOp::Lt
+                            | BinaryOp::Le
+                            | BinaryOp::Gt
+                            | BinaryOp::Ge => {
+                                emit_norm_cmp(insts, Reg::Rax, ty);
+                                emit_norm_cmp(insts, Reg::Rcx, ty);
+                                insts.push(X64Inst::CmpRcxRax);
+                                let signed = dag::is_signed(ty);
+                                let cc = match op {
+                                    BinaryOp::Eq => Cond::E,
+                                    BinaryOp::Ne => Cond::Ne,
+                                    BinaryOp::Lt => if signed { Cond::L } else { Cond::B },
+                                    BinaryOp::Le => if signed { Cond::Le } else { Cond::Be },
+                                    BinaryOp::Gt => if signed { Cond::G } else { Cond::A },
+                                    BinaryOp::Ge => if signed { Cond::Ge } else { Cond::Ae },
+                                    _ => return Err(String::from("unexpected comparison")),
+                                };
+                                insts.push(X64Inst::SetccRax(cc));
+                            }
+                            _ => return Err(String::from("unsupported binary op")),
+                        }
+                    }
+                    _ => return Err(String::from("unsupported rvalue")),
+                }
+                insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(dest)));
+            }
+            Statement::Call(dest, FunctionRef::Function(id, _), args) => {
+                let Some(callee_idx) = dag::index_of(order, id) else {
+                    return Err(String::from("missing callee index"));
+                };
+                let mut ai: usize = 0;
+                for arg in args {
+                    let r = Reg::from_arg(ai)?;
+                    emit_load_op(insts, r, arg)?;
+                    ai += 1;
+                }
+                insts.push(X64Inst::CallFn(callee_idx));
+                insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(dest)));
+            }
+            Statement::Cond(op, on_true, on_false) => {
+                let lbl = *next_lbl;
+                *next_lbl += 1;
+                emit_load_op(insts, Reg::Rax, op)?;
+                insts.push(X64Inst::TestBit0Rax);
+                insts.push(X64Inst::Je(format!(".Lelse_{fn_idx}_{lbl}")));
+                emit_body(insts, on_true, order, fn_idx, blocks, next_lbl)?;
+                insts.push(X64Inst::Jmp(format!(".Lend_{fn_idx}_{lbl}")));
+                insts.push(X64Inst::Label(format!(".Lelse_{fn_idx}_{lbl}")));
+                emit_body(insts, on_false, order, fn_idx, blocks, next_lbl)?;
+                insts.push(X64Inst::Label(format!(".Lend_{fn_idx}_{lbl}")));
+            }
+            Statement::Block(inner) => {
+                let lbl = *next_lbl;
+                *next_lbl += 1;
+                blocks.push(lbl);
+                emit_body(insts, inner, order, fn_idx, blocks, next_lbl)?;
+                let _ = blocks.pop();
+                insts.push(X64Inst::Label(format!(".Lblk_{fn_idx}_{lbl}")));
+            }
+            Statement::Exit(depth) => {
+                let d = depth as usize;
+                if d >= blocks.len() {
+                    return Err(String::from("exit depth out of range"));
+                }
+                let target = blocks[blocks.len() - 1 - d];
+                insts.push(X64Inst::Jmp(format!(".Lblk_{fn_idx}_{target}")));
+            }
+            Statement::Return(op) => {
+                emit_load_op(insts, Reg::Rax, op)?;
+                insts.push(X64Inst::Jmp(format!(".Lret_{fn_idx}")));
+            }
+            _ => return Err(String::from("unsupported statement")),
+        }
+    }
+    Ok(())
+}
+
+pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> {
+    if mode != "linux" && mode != "cert" {
+        return Err(String::from("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]"));
+    }
+    let Ok(file) = encoding::from_bytes::<MirFile>(input) else {
+        return Err(String::from("error: the input isn't a file of MIR"));
+    };
+    let ((_limits, main), (crates, _hints)) = file;
+    let crates = crates.as_slice();
+    let plan = dag::analyze(crates, main)?;
+
+    let body_max = plan.peaks[plan.main_idx];
+    let entry_max = body_max + 16; // +16 entry alignment slack at _start
+    if entry_max > max_stack {
+        return Err(format!(
+            "stack budget exceeded: entry_max_stack={entry_max} > max_stack={max_stack}"
+        ));
+    }
+    let mut out = String::new();
+
+    if mode == "cert" {
+        push_line(&mut out, format!("entry_rank={}", plan.main_idx).as_str());
+        push_line(&mut out, format!("entry_id={}", main.to_bits()).as_str());
+        push_line(&mut out, format!("functions={}", plan.order.len()).as_str());
+        push_line(&mut out, format!("x64_body_max_stack={body_max}").as_str());
+        push_line(&mut out, format!("x64_entry_max_stack={entry_max}").as_str());
+        push_line(&mut out, format!("max_stack_budget={max_stack}").as_str());
+        let mut ci: usize = 0;
+        while ci < plan.order.len() {
+            let (ui, fi) = plan.locs[ci];
+            let name = crates[ui].functions()[fi].name().as_str();
+            push_line(
+                &mut out,
+                format!(
+                    "fn rank={ci} id={} frame={} peak={} name={name}",
+                    plan.order[ci].to_bits(),
+                    plan.frames[ci],
+                    plan.peaks[ci]
+                )
+                .as_str(),
+            );
+            ci += 1;
+        }
+        return Ok(out.into_bytes());
+    }
+
+    push_line(&mut out, "# Compiler-emitted x86-64 from admitted Rattle MIR (structured X64Inst IR)");
+    push_line(
+        &mut out,
+        format!(
+            "# target={mode} functions={} body_max_stack={body_max} entry_max_stack={entry_max} budget={max_stack}",
+            plan.order.len()
+        )
+        .as_str(),
+    );
+    push_line(&mut out, "# Internal 8-reg ABI (rdi..r11); zero per-call stack guards (budget checked at compile time)");
+    push_line(&mut out, ".text");
+    push_line(&mut out, ".p2align 4");
+    push_line(&mut out, ".globl _start");
+    push_line(&mut out, "_start:");
+    push_line(&mut out, "    andq $-16, %rsp");
+    push_line(&mut out, format!("    call _rattle_fn_{}", plan.main_idx).as_str());
+    push_line(&mut out, "    movzbl %al, %edi");
+    push_line(&mut out, "    movl $231, %eax");
+    push_line(&mut out, "    syscall");
+
+    let mut fi_idx: usize = 0;
+    while fi_idx < plan.order.len() {
+        let (ui, fi) = plan.locs[fi_idx];
+        let item = &crates[ui].functions()[fi];
+        let function = item.item().get();
+        let n_locals = function.parameters.len() + function.variables.len();
+        let loc_bytes = dag::locals_bytes(n_locals);
+        push_line(
+            &mut out,
+            format!(
+                "# {} (rank={fi_idx}, frame={}, peak={})",
+                item.name().as_str(),
+                plan.frames[fi_idx],
+                plan.peaks[fi_idx]
+            )
+            .as_str(),
+        );
+        let mut insts: Vec<X64Inst> = Vec::new();
+        insts.push(X64Inst::Label(format!("_rattle_fn_{fi_idx}")));
+        insts.push(X64Inst::PushRbp);
+        insts.push(X64Inst::MovRspRbp);
+        insts.push(X64Inst::SubRsp(loc_bytes));
+        let n_params = function.parameters.len();
+        let mut pi: usize = 0;
+        while pi < n_params {
+            let r = Reg::from_arg(pi)?;
+            insts.push(X64Inst::MovStoreRbp(r, slot_offset(pi as u32)));
+            pi += 1;
+        }
+        let mut blocks: Vec<u32> = Vec::new();
+        let mut next_lbl: u32 = 0;
+        emit_body(
+            &mut insts,
+            function.body.clone(),
+            plan.order.as_slice(),
+            fi_idx,
+            &mut blocks,
+            &mut next_lbl,
+        )?;
+        insts.push(X64Inst::Label(format!(".Lret_{fi_idx}")));
+        insts.push(X64Inst::MovRbpRsp);
+        insts.push(X64Inst::PopRbp);
+        insts.push(X64Inst::Ret);
+        inst::print_insts(&mut out, insts.as_slice())?;
+        fi_idx += 1;
+    }
+
+    push_line(&mut out, ".section .note.GNU-stack,\"\",@progbits");
+    Ok(out.into_bytes())
+}

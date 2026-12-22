@@ -1,0 +1,381 @@
+from Arm64Codegen.Alu use Gives, binary_ok, gives, unary_ok
+from Arm64Codegen.Inst use A64Inst, mov_reg
+from Arm64Codegen.Ir use Reg, reg_num, x0, x10, x30, x9
+from Arm64Codegen.Lower use
+    arg_regs, load_operand, lower_a64_rvalue, lower_args, not_code, slot, store_local, store_params,
+    store_params
+from Arm64Codegen.Machine use A64State, run_insts, set_reg, store64
+from Arm64Codegen.Source use Callee, action_bind, action_end, in_range
+from Arm64Codegen.Straight use
+    Runs, load_ok, mov_ok, put_other, put_same, run_then, store_ok, store_other, store_same
+from Arm64Codegen.Values use Enc, Wide, bind_inv, constant_enc, only_if_inv, typed
+from Deterministic.Admission use Edge, Expression
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, gives as pure_action, has_type
+from RattleDenotation.Denotation use run_action
+from RattleDenotation.Expressions use Locals, evaluate, gives_in, read, read_as, update
+from RattleDenotation.Operations use Call, Op
+from RattleLanguage.Operators use binary_value, unary_value
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Syntax use
+    FunctionId, Local, Operand, Rvalue, Ty, UnaryOp, binary, constant, copy, operand, unary
+from RattleLanguage.Value use Value
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use pure
+from Rules.Machine use Arg64, Args64, ExecResult, Expr64, Slot64, exec_ok, scalar64
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Calling convention
+
+-- Consecutive argument registers, from number `low` on and all below x8.
+abbrev pub Rising : ℕ → List Reg → Type 0
+Rising _ [] = Unit
+Rising low (r ∷ rs) = (low ≤ reg_num r) × (reg_num r < 8) × Rising (suc (reg_num r)) rs
+
+pub arg_regs_rise : Rising 0 arg_regs
+arg_regs_rise = omega
+
+abbrev pub Passed : List Reg → List Value → A64State → Type 0
+Passed _ [] _ = Unit
+Passed [] (_ ∷ _) _ = ⊥
+Passed (r ∷ rs) (v ∷ vs) s = Enc v (s.regs r) × Passed rs vs s
+
+pub passed_link : (rs : List Reg) (vs : List Value) (low : ℕ) (s : A64State) (n : ℕ) → Rising low rs →
+    Passed rs vs s → Passed rs vs (set_reg s x30 n)
+passed_link rs [] low s n up p = tt
+passed_link [] (_ ∷ _) low s n up p = p
+passed_link (r ∷ rs) (v ∷ vs) low s n up p =
+    (subst (Enc v) (sym (put_other s.regs x30 r n omega)) p.0,
+     passed_link rs vs (suc (reg_num r)) s n up.2 p.1)
+
+pub passed_regs : (rs : List Reg) (vs : List Value) (low : ℕ) (s t : A64State) → Rising low rs →
+    ((q : Reg) → reg_num q ≢ 11 → t.regs q ≡ s.regs q) → Passed rs vs s → Passed rs vs t
+passed_regs rs [] low s t up same p = tt
+passed_regs [] (_ ∷ _) low s t up same p = p
+passed_regs (r ∷ rs) (v ∷ vs) low s t up same p =
+    (subst (Enc v) (sym (same r omega)) p.0,
+     passed_regs rs vs (suc (reg_num r)) s t up.2 same p.1)
+
+-- A call that returns `v` in x0, restores sp and fp, and writes only between
+-- `floor` and the caller's sp.
+pub record Called (r : ExecResult A64State) (floor : ℕ) (v : Value) (s : A64State) : Type 0 where
+  pub to : A64State
+  pub run : r ≡ exec_ok to
+  pub result : Enc v (to.regs x0)
+  pub sp : to.sp ≡ s.sp
+  pub fp : to.fp ≡ s.fp
+  pub same : (a : ℕ) → (a < floor) ⊎ (s.sp ≤ a) → to.mem a ≡ s.mem a
+
+-- What a body may assume of the machine's calls: each does what the source's
+-- does, if `bound` bytes of stack are left above `floor`.
+abbrev pub CallsOK : (edge : Edge) → Callee edge → (FunctionId → A64State → ExecResult A64State) →
+    (floor : ℕ) → (bound : FunctionId → ℕ) → Type 0
+CallsOK edge callee machine floor bound =
+    (id : FunctionId) (e : edge id) (vs : List Value) (v : Value) (s : A64State) →
+    (callee id e vs).value ≡ some v → Passed arg_regs vs s → s.sp % 16 ≡ 0 → s.sp < 2 ^ 64 →
+    floor + bound id ≤ s.sp → Called (machine id s) floor v s
+
+-- ---- One function's body, in its frame
+
+-- `base` is the frame's address and `size` its length. `floor` is the lowest
+-- address that this call may touch. `caller_fp` and `caller_lr` are what the
+-- frame has saved, and `outside` is the memory that the caller sees.
+pub record Activation : Type 0 where
+  pub c : Context
+  pub wide : Wide c
+  pub types : List Ty
+  pub floor : ℕ
+  pub base : ℕ
+  pub size : ℕ
+  pub caller_fp : ℕ
+  pub caller_lr : ℕ
+  pub outside : ℕ → ℕ
+  pub base_aligned : base % 16 ≡ 0
+  pub base_top : base + size < 2 ^ 64
+  pub base_low : floor ≤ base
+  pub room : (i : ℕ) → i < length types → slot i + 8 ≤ size
+
+mod _ (here : Activation) where
+  open here use c, wide, types, floor, base, size, caller_fp, caller_lr, outside, base_aligned, base_top, base_low, room
+
+  pub record Kept (s : A64State) : Type 0 where
+    pub sp : s.sp ≡ base
+    pub fp : s.fp ≡ base
+    pub saved_fp : s.mem base ≡ caller_fp
+    pub saved_lr : s.mem (base + 8) ≡ caller_lr
+    pub same : (a : ℕ) → (a < floor) ⊎ (base + size ≤ a) → s.mem a ≡ outside a
+
+  -- Every admitted local with a value has its encoding in its slot.
+  abbrev pub Held : Locals → A64State → Type 0
+  Held l s = (i : Local) (v : Value) → Slot64 types i → l i ≡ some v → Enc v (s.mem (base + slot i))
+
+  pub kept_mem : (s t : A64State) → t.sp ≡ s.sp → t.fp ≡ s.fp → t.mem ≡ s.mem → Kept s → Kept t
+  kept_mem s t sp fp mem k = record {
+    sp = sp ∙ k.sp;
+    fp = fp ∙ k.fp;
+    saved_fp = ap (λ m. m base) mem ∙ k.saved_fp;
+    saved_lr = ap (λ m. m (base + 8)) mem ∙ k.saved_lr;
+    same = λ a where'. ap (λ m. m a) mem ∙ k.same a where';
+  }
+
+  pub held_mem : (l : Locals) (s t : A64State) → t.mem ≡ s.mem → Held l s → Held l t
+  held_mem l s t mem h i v ok has = subst (λ m. Enc v (m (base + slot i))) (sym mem) (h i v ok has)
+
+  below_top : (i : Local) → Slot64 types i → base + slot i < 2 ^ 64
+  below_top i ok = omega (room i (in_range types i ok.0 ok.1), base_top)
+
+  -- Any operand loads into any register as its value's encoding.
+  pub operand_ok : (r : Reg) (x : Operand) (l : Locals) (s : A64State) (v : Value) → Kept s → Held l s →
+      Arg64 types x → read c l x ≡ some v → (n : ℕ) × Runs (load_operand r x) s r n × Enc v n
+  operand_ok r (copy i) l s v k h ok has =
+      (s.mem (base + slot i),
+       load_ok r i base (s.mem (base + slot i)) s k.fp base_aligned (below_top i ok) refl,
+       h i v ok has)
+  operand_ok r (constant ty bits) l s v k h ok has =
+      (bits, mov_ok r bits s ok.1, constant_enc c l ty bits v wide ok.0 has)
+
+  pub record Computes (e : Rvalue) (s : A64State) (v : Value) : Type 0 where
+    pub code : List A64Inst
+    pub is : lower_a64_rvalue e ≡ some code
+    pub does : Gives code s v
+
+  -- `gives` follows loads: put them in front of what comes next.
+  before : {is js : List A64Inst} {s : A64State} {r : Reg} {n : ℕ} {v : Value}
+      (first : Runs is s r n) → Gives js first.to v → Gives (is ++ js) s v
+  before {is} {js} {s} first next = record {
+    to = next.to;
+    run = run_then is js s first.to first.run next.run;
+    result = next.result;
+    sp = next.sp ∙ first.sets.sp;
+    fp = next.fp ∙ first.sets.fp;
+    mem = next.mem ∙ first.sets.mem;
+  }
+
+  pub kept_sets : {is : List A64Inst} {s : A64State} {r : Reg} {n : ℕ} (run : Runs is s r n) →
+      Kept s → Kept run.to
+  kept_sets {s = s} run = kept_mem s run.to run.sets.sp run.sets.fp run.sets.mem
+
+  read_as_inv : (l : Locals) (ty : Ty) (x : Operand) (v : Value) → read_as c l ty x ≡ some v →
+      (read c l x ≡ some v) × (has_type c v ty ≡ true)
+  read_as_inv l ty x v h =
+      let a = bind_inv (read c l x) (λ u. only_if (has_type c u ty) u) v h in
+      let b = only_if_inv (has_type c a.0 ty) a.0 v a.2 in
+      (a.1 ∙ ap some b.1, subst (λ u. has_type c u ty ≡ true) b.1 b.0)
+
+  unary_sim : (ty : Ty) (x : Operand) (l : Locals) (s : A64State) (v : Value) → Kept s → Held l s →
+      scalar64 ty ≡ true → Arg64 types x →
+      run_action (evaluate c l (unary UnaryOp.not ty x)) ≡ pure {E = Op ⊕ Call} v →
+      Computes (unary UnaryOp.not ty x) s v
+  unary_sim ty x l s v k h ok_ty ok_x has =
+      let value = action_end (bind (read_as c l ty x) (unary_value UnaryOp.not)) v has in
+      let arg = bind_inv (read_as c l ty x) (unary_value UnaryOp.not) v value in
+      let got = read_as_inv l ty x arg.0 arg.1 in
+      let load = operand_ok x9 x l s arg.0 k h ok_x got.0 in
+      let alu = unary_ok ty arg.0 v load.0 load.1.to (typed c ty arg.0 wide ok_ty got.1) load.2
+          arg.2 load.1.sets.at in
+      record { code = load_operand x9 x ++ not_code ty; is = refl; does = before load.1 alu }
+
+  binary_sim : (op : RattleLanguage.Syntax.BinaryOp) (ty : Ty) (x y : Operand) (l : Locals)
+      (s : A64State) (v : Value) → Kept s → Held l s →
+      Deterministic.Admission.allowed op ≡ true → scalar64 ty ≡ true → Arg64 types x → Arg64 types y →
+      run_action (bind (read_as c l ty x) λ a. bind (read c l y) λ b.
+          bind (binary_value op a b) pure_action) ≡ pure {E = Op ⊕ Call} v →
+      Computes (binary op ty x y) s v
+  binary_sim op ty x y l s v k h ok_op ok_ty ok_x ok_y has =
+      let left = action_bind (read_as c l ty x)
+          (λ a. bind (read c l y) λ b. bind (binary_value op a b) pure_action) v has in
+      let a = left.0 in
+      let right = action_bind (read c l y) (λ b. bind (binary_value op a b) pure_action) v left.2 in
+      let b = right.0 in
+      let value = action_end (binary_value op a b) v right.2 in
+      let got = read_as_inv l ty x a left.1 in
+      let first = operand_ok x9 x l s a k h ok_x got.0 in
+      let t = first.1.to in
+      let second = operand_ok x10 y l t b (kept_sets first.1 k)
+          (held_mem l s t first.1.sets.mem h) ok_y right.1 in
+      let u = second.1.to in
+      let at_a : u.regs x9 ≡ first.0 = second.1.sets.others x9 omega omega ∙ first.1.sets.at in
+      let alu = binary_ok op ok_op ty a b v first.0 second.0 u (typed c ty a wide ok_ty got.1)
+          first.2 second.2 value at_a second.1.sets.at in
+      record {
+        code = load_operand x9 x ++ (load_operand x10 y ++ alu.code);
+        is = rw (alu.is) refl;
+        does = before first.1 (before second.1 alu.does);
+      }
+
+  pub rvalue_ok : (e : Rvalue) (l : Locals) (s : A64State) (v : Value) → Kept s → Held l s →
+      Expression types e → Expr64 types e →
+      run_action (evaluate c l e) ≡ pure {E = Op ⊕ Call} v → Computes e s v
+  rvalue_ok (operand x) l s v k h _ ok has =
+      let load = operand_ok x9 x l s v k h ok (action_end (read c l x) v has) in
+      record { code = load_operand x9 x; is = refl; does = gives load.1 load.2 }
+  rvalue_ok (unary op ty x) l s v k h ok ok64 has =
+      subst (λ o. run_action (evaluate c l (unary o ty x)) ≡ pure {E = Op ⊕ Call} v →
+                  Computes (unary o ty x) s v)
+        (sym ok.0) (unary_sim ty x l s v k h ok64.0 ok64.1) has
+  rvalue_ok (binary op ty x y) l s v k h ok ok64 has =
+      binary_sim op ty x y l s v k h ok.0 ok64.0 ok64.1 ok64.2
+        (subst (λ m. run_action (bind (read_as c l ty x) λ a. bind (read c l y) λ b.
+                  bind (binary_value op a b) (gives_in m)) ≡ pure {E = Op ⊕ Call} v) ok.1 has)
+  rvalue_ok _ l s v k h bad _ _ = absurd bad
+
+  -- ---- Assigning a local
+
+  pub record Wrote (is : List A64Inst) (s : A64State) (l : Locals) : Type 0 where
+    pub to : A64State
+    pub run : run_insts is s ≡ exec_ok to
+    pub kept : Kept to
+    pub held : Held l to
+
+  pub assign_ok : (r : Reg) (dest : Local) (v : Value) (l : Locals) (s : A64State) → reg_num r ≢ 11 →
+      Kept s → Held l s → Slot64 types dest → Enc v (s.regs r) →
+      Wrote (store_local r dest) s (update l dest v)
+  assign_ok r dest v l s far k h ok enc =
+      let addr = base + slot dest in
+      let inside = room dest (in_range types dest ok.0 ok.1) in
+      let st = store_ok r dest base (s.regs r) s k.fp base_aligned (below_top dest ok) far refl in
+      let elsewhere : (a : ℕ) → a ≢ addr → st.to.mem a ≡ s.mem a =
+          λ a ne. ap (λ m. m a) st.mem ∙ store_other s.mem addr a (s.regs r) ne in
+      record {
+        to = st.to;
+        run = st.run;
+        kept = record {
+          sp = st.sp ∙ k.sp;
+          fp = st.fp ∙ k.fp;
+          saved_fp = elsewhere base omega ∙ k.saved_fp;
+          saved_lr = elsewhere (base + 8) omega ∙ k.saved_lr;
+          same = λ a where'. elsewhere a (omega (where', inside, base_low)) ∙ k.same a where';
+        };
+        held = λ i w slot_ok is. go st.to st.mem i w slot_ok (eqb i dest) refl is;
+      }
+    where
+      go : (t : A64State) → t.mem ≡ store64 s.mem (base + slot dest) (s.regs r) →
+          (i : Local) (w : Value) → Slot64 types i → (b : Bool) → eqb i dest ≡ b →
+          cond b (some v) (l i) ≡ some w → Enc w (t.mem (base + slot i))
+      go t mem i w slot_ok true at is =
+          let same : i ≡ dest = (eqb-eq-true_iff i dest).0 at in
+          let read_back : t.mem (base + slot i) ≡ s.regs r =
+              rw (mem, same) (store_same s.mem (base + slot dest) (s.regs r)) in
+          subst (Enc w) (sym read_back) (subst (λ u. Enc u (s.regs r)) (some_inj.0 is) enc)
+      go t mem i w slot_ok false at is =
+          let apart : i ≢ dest = (eqb-eq-false_iff i dest).0 at in
+          let kept_slot : t.mem (base + slot i) ≡ s.mem (base + slot i) =
+              rw mem (store_other s.mem (base + slot dest) (base + slot i) (s.regs r) (omega apart)) in
+          subst (Enc w) (sym kept_slot) (h i w slot_ok is)
+
+  -- ---- Arguments
+
+
+  pub record Loads (rs : List Reg) (xs : List Operand) (vs : List Value) (low : ℕ) (s : A64State)
+      : Type 0 where
+    pub code : List A64Inst
+    pub is : lower_args rs xs ≡ some code
+    pub to : A64State
+    pub run : run_insts code s ≡ exec_ok to
+    pub passed : Passed rs vs to
+    pub earlier : (q : Reg) → reg_num q < low → to.regs q ≡ s.regs q
+    pub sp : to.sp ≡ s.sp
+    pub fp : to.fp ≡ s.fp
+    pub mem : to.mem ≡ s.mem
+
+  pub args_ok : (rs : List Reg) (xs : List Operand) (vs : List Value) (low : ℕ) (l : Locals) (s : A64State) →
+      Rising low rs → low ≤ 8 → length xs ≤ length rs → Kept s → Held l s → Args64 types xs →
+      traverse (read c l) xs ≡ some vs → Loads rs xs vs low s
+  args_ok rs [] vs low l s up lo8 fits k h ok has = record {
+    code = []; is = refl; to = s; run = refl;
+    passed = subst (λ us. Passed rs us s) (some_inj.0 has) tt;
+    earlier = λ _ _. refl;
+    sp = refl; fp = refl; mem = refl;
+  }
+  args_ok [] (x ∷ xs) vs low l s up lo8 fits k h ok has = absurd omega
+  args_ok (r ∷ rs) (x ∷ xs) vs low l s up lo8 fits k h ok has =
+      let first = bind_inv (read c l x) (λ v. bind (traverse (read c l) xs) λ us. some (v ∷ us)) vs has in
+      let others = bind_inv (traverse (read c l) xs) (λ us. some (first.0 ∷ us)) vs first.2 in
+      let v = first.0 in
+      let load = operand_ok x9 x l s v k h ok.0 first.1 in
+      let n = load.0 in
+      let a = load.1.to in
+      let b = set_reg a r (a.regs x9) in
+      let mem_b : b.mem ≡ s.mem = load.1.sets.mem in
+      let rest = args_ok rs xs others.0 (suc (reg_num r)) l b up.2 omega omega
+          (kept_mem s b load.1.sets.sp load.1.sets.fp mem_b k) (held_mem l s b mem_b h) ok.1 others.1 in
+      let at_r : rest.to.regs r ≡ n =
+          rest.earlier r omega ∙ put_same a.regs r (a.regs x9) ∙ load.1.sets.at in
+      record {
+        code = load_operand x9 x ++ (mov_reg r x9 ∷ rest.code);
+        is = rw (rest.is) refl;
+        to = rest.to;
+        run = run_then (load_operand x9 x) (mov_reg r x9 ∷ rest.code) s a load.1.run rest.run;
+        passed = subst (λ us. Passed (r ∷ rs) us rest.to) (some_inj.0 others.2)
+            (subst (Enc v) (sym at_r) load.2, rest.passed);
+        earlier = λ q lt. rest.earlier q omega ∙ put_other a.regs r q (a.regs x9) omega
+            ∙ load.1.sets.others q omega omega;
+        sp = rest.sp ∙ load.1.sets.sp;
+        fp = rest.fp ∙ load.1.sets.fp;
+        mem = rest.mem ∙ mem_b;
+      }
+
+
+  -- ---- Parameters, which the prologue spills to the first locals
+
+  pub record Spills (rs : List Reg) (vs : List Value) (i : ℕ) (s : A64State) : Type 0 where
+    pub code : List A64Inst
+    pub is : store_params rs i (length vs) ≡ some code
+    pub to : A64State
+    pub run : run_insts code s ≡ exec_ok to
+    pub kept : Kept to
+    pub stored : (j : ℕ) (v : Value) → get_elem? vs j ≡ some v → Enc v (to.mem (base + slot (i + j)))
+    pub earlier : (a : ℕ) → a < base + slot i → to.mem a ≡ s.mem a
+
+  pub params_ok : (rs : List Reg) (vs : List Value) (low i : ℕ) (s : A64State) → Rising low rs →
+      Passed rs vs s → Kept s → i + length vs ≤ length types → Spills rs vs i s
+  params_ok rs [] low i s up p k fits = record {
+    code = []; is = refl; to = s; run = refl; kept = k;
+    stored = λ j v h. absurd (none-ne-some v h);
+    earlier = λ _ _. refl;
+  }
+  params_ok [] (_ ∷ _) low i s up p k fits = absurd p
+  params_ok (r ∷ rs) (v ∷ vs) low i s up p k fits =
+      let inside : slot i + 8 ≤ size = room i omega in
+      let st = store_ok r i base (s.regs r) s k.fp base_aligned omega omega refl in
+      let t = st.to in
+      let elsewhere : (a : ℕ) → a ≢ base + slot i → t.mem a ≡ s.mem a =
+          λ a ne. ap (λ m. m a) st.mem ∙ store_other s.mem (base + slot i) a (s.regs r) ne in
+      let kt : Kept t = record {
+        sp = st.sp ∙ k.sp;
+        fp = st.fp ∙ k.fp;
+        saved_fp = elsewhere base omega ∙ k.saved_fp;
+        saved_lr = elsewhere (base + 8) omega ∙ k.saved_lr;
+        same = λ a where'. elsewhere a (omega (where', inside, base_low)) ∙ k.same a where';
+      } in
+      let rest = params_ok rs vs (suc (reg_num r)) (suc i) t up.2
+          (passed_regs rs vs (suc (reg_num r)) s t up.2 st.regs p.1) kt omega in
+      let here_now : rest.to.mem (base + slot i) ≡ s.regs r =
+          rest.earlier (base + slot i) omega ∙ ap (λ m. m (base + slot i)) st.mem
+            ∙ store_same s.mem (base + slot i) (s.regs r) in
+      record {
+        code = store_local r i ++ rest.code;
+        is = rw (rest.is) refl;
+        to = rest.to;
+        run = run_then (store_local r i) rest.code s t st.run rest.run;
+        kept = rest.kept;
+        stored = λ j w h. each rest.to rest.stored here_now j w h;
+        earlier = λ a lt. rest.earlier a omega ∙ elsewhere a omega;
+      }
+    where
+      each : (u : A64State) →
+          ((j : ℕ) (w : Value) → get_elem? vs j ≡ some w → Enc w (u.mem (base + slot (suc i + j)))) →
+          u.mem (base + slot i) ≡ s.regs r →
+          (j : ℕ) (w : Value) → get_elem? (v ∷ vs) j ≡ some w → Enc w (u.mem (base + slot (i + j)))
+      each u later now zero w h =
+          let at : u.mem (base + slot (i + zero)) ≡ s.regs r = ap u.mem omega ∙ now in
+          subst (Enc w) (sym at) (subst (λ x. Enc x (s.regs r)) (some_inj.0 h) p.0)
+      each u later now (suc j) w h =
+          let same : base + slot (suc i + j) ≡ base + slot (i + suc j) = omega in
+          subst (λ a. Enc w (u.mem a)) same (later j w h)

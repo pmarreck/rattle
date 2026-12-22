@@ -33,10 +33,19 @@ let
     arm64-codegen = {
       # General AArch64 lowering & zero-per-call-guard soundness proofs.
       paths = lib.subtractLists [ "lab/determinism/rules" ] components.rules.paths
-        ++ modules "rules" [ "Agree" "Dag" "Expr" "Stmt" ]
+        ++ modules "rules" [ "Agree" "Dag" "Expr" "Machine" "Stmt" ]
         ++ [ "lab/backend/arm64/proofs" ];
       tools = [ bootstrap.antt ];
       run = "bash lab/backend/arm64/proofs/check";
+    };
+    x64-codegen = {
+      # General x86-64 lowering, zero-guard & cross-architecture equivalence proofs.
+      paths = lib.subtractLists [ "lab/backend/arm64/proofs" ] components.arm64-codegen.paths
+        ++ [ "lab/backend/arm64/proofs/antt-project.json"
+             "lab/backend/arm64/proofs/src"
+             "lab/backend/x86_64/proofs" ];
+      tools = [ bootstrap.antt ];
+      run = "bash lab/backend/x86_64/proofs/check";
     };
     runs = {
       paths = components.domain.paths ++ [ "lab/determinism/runs"

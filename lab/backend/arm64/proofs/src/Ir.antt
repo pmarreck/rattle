@@ -1,10 +1,14 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use true, ◌||◌
 from std.Path use ◌≡◌
 
--- Emittable AArch64 register set of lab/backend/arm64/emit.rt.
--- Platform-reserved x18 (Apple ARM64 ABI) is structurally excluded.
+-- Registers that lab/backend/arm64/inst.rt can name as an instruction operand.
+-- The platform-reserved x18 (Apple ARM64 ABI) is structurally excluded. The frame
+-- pointer x29 and sp are separate fields of the machine state, reachable only
+-- through the dedicated frame instructions of `Inst`.
 pub data Reg : Type 0 where
-  x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x29 x30 sp : Reg
+  x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x30 : Reg
 
 abbrev pub reg_num : Reg → ℕ
 reg_num x0 = 0
@@ -19,9 +23,7 @@ reg_num x8 = 8
 reg_num x9 = 9
 reg_num x10 = 10
 reg_num x11 = 11
-reg_num x29 = 29
 reg_num x30 = 30
-reg_num sp = 31
 
 pub all_regs_not_x18 : (r : Reg) → reg_num r ≡ 18 → ⊥
 all_regs_not_x18 x0 h = omega h
@@ -36,11 +38,36 @@ all_regs_not_x18 x8 h = omega h
 all_regs_not_x18 x9 h = omega h
 all_regs_not_x18 x10 h = omega h
 all_regs_not_x18 x11 h = omega h
-all_regs_not_x18 x29 h = omega h
 all_regs_not_x18 x30 h = omega h
-all_regs_not_x18 sp h = omega h
 
--- Exact 16-byte-aligned AArch64 frame size formula from emit.rt:
+-- Type-level encodability. The writeback forms `stp [sp, #-imm]!` and
+-- `ldp [sp], #imm` scale a signed 7-bit immediate by 8, so the largest offset
+-- that also keeps sp 16-byte aligned is 496. In particular `ldp #512` has no encoding.
+abbrev pub LdpImmOk : ℕ → Type 0
+LdpImmOk imm = (imm ≤ 496) × (imm % 16 ≡ 0)
+
+-- `ldr`/`str` scale an unsigned 12-bit immediate by 8.
+abbrev pub LdrOffOk : ℕ → Type 0
+LdrOffOk off = (off ≤ 32760) × (off % 8 ≡ 0)
+
+-- `movz`/`movk` hold one 16-bit chunk.
+abbrev pub MovImmOk : ℕ → Type 0
+MovImmOk imm = imm < 65536
+
+-- A logical immediate is a rotated run of ones. These are the masks in use.
+abbrev pub MaskOk : ℕ → Type 0
+MaskOk mask = (eqb mask 1 || eqb mask 255 || eqb mask 65535) ≡ true
+
+pub ldp_512_unencodable : LdpImmOk 512 → ⊥
+ldp_512_unencodable h = omega h.0
+
+pub ldp_496_encodable : LdpImmOk 496
+ldp_496_encodable = omega
+
+pub ldr_32768_unencodable : LdrOffOk 32768 → ⊥
+ldr_32768_unencodable h = omega h.0
+
+-- Exact 16-byte-aligned AArch64 frame size formula from dag.rt:
 --   16 bytes for [x29, x30] + 8 bytes per local, rounded up to a multiple of 16.
 abbrev pub frame_size : ℕ → ℕ
 frame_size n = 16 + ((n * 8 + 15) / 16) * 16
@@ -54,7 +81,7 @@ frame_nonempty n = omega
 pub frame_fits_locals : (n i : ℕ) → i < n → 16 + i * 8 + 8 ≤ frame_size n
 frame_fits_locals n i lt = grind_qf lt
 
--- 4-chunk movz / movk constant materialization from emit_mov_u64.
+-- 4-chunk movz / movk constant materialization from inst.rt's `mov_u64`.
 abbrev pub mov_u64_val : ℕ → ℕ
 mov_u64_val v =
     (v % 65536)

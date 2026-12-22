@@ -28,7 +28,7 @@ refuse() {
 }
 # Semantic mutations across Expr, Stmt, Dag, and Agree must fail at the named theorem.
 refuse Expr '/^allowed_strict (BinaryOp.add/s/false≢true bad/refl/' allowed_strict
-refuse Expr '/^scalar_layout_target c1 c2 usize/s/rw same refl/refl/' scalar_layout_target
+refuse Expr '/^scalar_has_type_target c1 c2 usize/{n;s/rw same_pw //;}' scalar_has_type_target
 refuse Stmt '/^pub no_builds_tables/{n;s/false/true/;}' no_builds_tables
 refuse Stmt '/^  body_ct _ _ _ skip/s/normally s/exiting 0 s/' body_sound
 refuse Dag '/^  stmt_stack child (cond/s/max (body_stack child on_true) (body_stack child on_false)/body_stack child on_true/' stmt_peak_le

@@ -6,10 +6,13 @@ let
   compilerFiles = lib.fileset.unions [
     ../lab/backend/arm64/build
     ../lab/backend/arm64/main.rt
+    ../lab/backend/arm64/dag.rt
+    ../lab/backend/arm64/inst.rt
     ../lab/backend/arm64/emit.rt
     ../rattle/compiler/cli/verified/src/streams.rt
   ];
   checkFiles = lib.fileset.unions [
+    compilerFiles
     ../lab/backend/arm64/check
     ../lab/backend/arm64/fixtures
     ../lab/determinism/mir/answer.rt
@@ -32,8 +35,11 @@ let
     install -Dm755 "$TMPDIR/out/arm64-emit" "$out/bin/arm64-emit"
   '';
   check = pkgs.runCommand "rattle-arm64-emit-check" {
-    nativeBuildInputs = with pkgs; [ bash coreutils gnutar gnugrep gnused llvmPackages.llvm ];
+    nativeBuildInputs = with pkgs; [
+      bootstrap.rattle bash coreutils diffutils gnutar gnugrep gnused llvmPackages.llvm
+    ];
     ARM64_EMIT = "${compiler}/bin/arm64-emit";
+    MIR_BASE = restriction.base;
     MIR_FILTER = "${restriction.filter}/bin/filter";
     MIR_CORE = "${restriction.core}/rattle/library/core";
     src = src [ checkFiles ];

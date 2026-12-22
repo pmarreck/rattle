@@ -1,0 +1,230 @@
+from Arm64Codegen.Inst use
+    A64Code, A64Cond, A64Fn, A64Inst, Half, a64_block, a64_call, a64_exit, a64_if_nz, a64_inst,
+    a64_nop, a64_ret, a64_seq, a64_udf, add_fp, add_sp_reg, and_imm, and_reg, cc_eq, cc_ge, cc_gt,
+    cc_hi, cc_hs, cc_le, cc_lo, cc_ls, cc_lt, cc_ne, cmp_reg, cset, eor_imm1, eor_reg, ldp_base,
+    ldp_post, ldr_fp, ldr_ind, lsl16, lsl32, lsl48, mov_fp_sp, mov_reg, movk, movz, mvn_reg,
+    orr_reg, stp_base, stp_pre, str_fp, str_ind, sub_sp_reg, sxtb, sxth, sxtw, uxtw
+from Arm64Codegen.Ir use Reg, reg_num, x30
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleLanguage.Syntax use FunctionId
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, beq, cond, not, true, xor, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub record NZCV : Type 0 where
+  pub negative : Bool
+  pub zeroed : Bool
+  pub carry : Bool
+  pub overflow : Bool
+
+-- `mem` gives the 64-bit doubleword at each byte address that is a multiple of 8.
+-- Every access of the emitted code has that size, and `aligned` below makes the
+-- machine fault on any other address, so two accesses never overlap in part.
+pub record A64State : Type 0 where
+  pub regs : Reg → ℕ
+  pub sp : ℕ
+  pub fp : ℕ
+  pub flags : NZCV
+  pub mem : ℕ → ℕ
+
+abbrev pub add64 : ℕ → ℕ → ℕ
+add64 a b = (a + b) % 2 ^ 64
+
+abbrev pub sub64 : ℕ → ℕ → ℕ
+sub64 a b = (a + (2 ^ 64 - b % 2 ^ 64)) % 2 ^ 64
+
+abbrev pub put : (Reg → ℕ) → Reg → ℕ → Reg → ℕ
+put regs r v q = cond (eqb (reg_num q) (reg_num r)) v (regs q)
+
+abbrev pub store64 : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+store64 mem addr v a = cond (eqb a addr) v (mem a)
+
+abbrev pub set_reg : A64State → Reg → ℕ → A64State
+set_reg s r v = record s { regs = put s.regs r v }
+
+-- Sign extension of the low `w` bits to 64.
+abbrev pub sext : ℕ → ℕ → ℕ
+sext w v = let low = v % 2 ^ w in cond (ltb low (2 ^ (w - 1))) low (2 ^ 64 - 2 ^ w + low)
+
+abbrev pub scale : Half → ℕ
+scale lsl16 = 65536
+scale lsl32 = 4294967296
+scale lsl48 = 281474976710656
+
+-- Replaces one halfword and keeps the other three.
+abbrev pub insert_half : ℕ → ℕ → Half → ℕ
+insert_half old imm h = old % scale h + imm * scale h + old / (scale h * 65536) * (scale h * 65536)
+
+abbrev pub sign64 : ℕ → Bool
+sign64 v = leb (2 ^ 63) v
+
+-- `cmp a, b` is `subs xzr, a, b`. C means that no borrow happened.
+abbrev pub cmp_flags : ℕ → ℕ → NZCV
+cmp_flags a b = let r = sub64 a b in record {
+  negative = sign64 r;
+  zeroed = eqb r 0;
+  carry = leb b a;
+  overflow = xor (sign64 a) (sign64 b) && xor (sign64 r) (sign64 a);
+}
+
+abbrev pub holds : A64Cond → NZCV → Bool
+holds cc_eq f = f.zeroed
+holds cc_ne f = not f.zeroed
+holds cc_lo f = not f.carry
+holds cc_hs f = f.carry
+holds cc_ls f = not f.carry || f.zeroed
+holds cc_hi f = f.carry && not f.zeroed
+holds cc_lt f = xor f.negative f.overflow
+holds cc_ge f = beq f.negative f.overflow
+holds cc_le f = f.zeroed || xor f.negative f.overflow
+holds cc_gt f = not f.zeroed && beq f.negative f.overflow
+
+abbrev pub step_a64 : A64Inst → A64State → A64State
+step_a64 (stp_pre imm _) s =
+    let base = sub64 s.sp imm in
+    record s { sp = base; mem = store64 (store64 s.mem base s.fp) (add64 base 8) (s.regs x30) }
+step_a64 (ldp_post imm _) s = record s {
+  fp = s.mem s.sp;
+  regs = put s.regs x30 (s.mem (add64 s.sp 8));
+  sp = add64 s.sp imm;
+}
+step_a64 (sub_sp_reg r) s = record s { sp = sub64 s.sp (s.regs r) }
+step_a64 (add_sp_reg r) s = record s { sp = add64 s.sp (s.regs r) }
+step_a64 stp_base s =
+    record s { mem = store64 (store64 s.mem s.sp s.fp) (add64 s.sp 8) (s.regs x30) }
+step_a64 ldp_base s = record s { fp = s.mem s.sp; regs = put s.regs x30 (s.mem (add64 s.sp 8)) }
+step_a64 mov_fp_sp s = record s { fp = s.sp }
+step_a64 (movz r imm _) s = set_reg s r imm
+step_a64 (movk r imm _ h) s = set_reg s r (insert_half (s.regs r) imm h)
+step_a64 (ldr_fp r off _) s = set_reg s r (s.mem (add64 s.fp off))
+step_a64 (str_fp r off _) s = record s { mem = store64 s.mem (add64 s.fp off) (s.regs r) }
+step_a64 (add_fp d r) s = set_reg s d (add64 s.fp (s.regs r))
+step_a64 (ldr_ind d b) s = set_reg s d (s.mem (s.regs b))
+step_a64 (str_ind r b) s = record s { mem = store64 s.mem (s.regs b) (s.regs r) }
+step_a64 (mvn_reg d r) s = set_reg s d (2 ^ 64 - 1 - s.regs r)
+step_a64 (and_imm d r mask _) s = set_reg s d (bit_and (s.regs r) mask)
+step_a64 (and_reg d a b) s = set_reg s d (bit_and (s.regs a) (s.regs b))
+step_a64 (orr_reg d a b) s = set_reg s d (bit_or (s.regs a) (s.regs b))
+step_a64 (eor_reg d a b) s = set_reg s d (bit_xor (s.regs a) (s.regs b))
+step_a64 (eor_imm1 d r) s = set_reg s d (bit_xor (s.regs r) 1)
+step_a64 (sxtb d r) s = set_reg s d (sext 8 (s.regs r))
+step_a64 (sxth d r) s = set_reg s d (sext 16 (s.regs r))
+step_a64 (uxtw d r) s = set_reg s d (s.regs r % 2 ^ 32)
+step_a64 (sxtw d r) s = set_reg s d (sext 32 (s.regs r))
+step_a64 (cmp_reg a b) s = record s { flags = cmp_flags (s.regs a) (s.regs b) }
+step_a64 (cset d cc) s = set_reg s d (cond (holds cc s.flags) 1 0)
+step_a64 (mov_reg d r) s = set_reg s d (s.regs r)
+
+-- sp-relative accesses need a 16-byte-aligned sp, and every address a multiple of 8.
+abbrev pub aligned : A64Inst → A64State → Bool
+aligned (stp_pre _ _) s = eqb (s.sp % 16) 0
+aligned (ldp_post _ _) s = eqb (s.sp % 16) 0
+aligned stp_base s = eqb (s.sp % 16) 0
+aligned ldp_base s = eqb (s.sp % 16) 0
+aligned (ldr_fp _ off _) s = eqb (add64 s.fp off % 8) 0
+aligned (str_fp _ off _) s = eqb (add64 s.fp off % 8) 0
+aligned (ldr_ind _ b) s = eqb (s.regs b % 8) 0
+aligned (str_ind _ b) s = eqb (s.regs b % 8) 0
+aligned _ _ = true
+
+abbrev pub and_run : {A B : Type 0} → ExecResult A → (A → ExecResult B) → ExecResult B
+and_run (exec_ok a) k = k a
+and_run exec_trap _ = exec_trap
+and_run exec_fault _ = exec_fault
+
+abbrev pub run_inst : A64Inst → A64State → ExecResult A64State
+run_inst i s = cond (aligned i s) (exec_ok (step_a64 i s)) exec_fault
+
+abbrev pub run_insts : List A64Inst → A64State → ExecResult A64State
+run_insts [] s = exec_ok s
+run_insts (i ∷ rest) s = and_run (run_inst i s) (run_insts rest)
+
+-- Where control goes after a piece of code.
+pub data A64Flow : Type 0 where
+  goes_on : A64State → A64Flow
+  leaves : (depth : ℕ) → A64State → A64Flow
+  returns : A64State → A64Flow
+
+abbrev pub end_block : A64Flow → A64Flow
+end_block (leaves zero s) = goes_on s
+end_block (leaves (suc d) s) = leaves d s
+end_block flow = flow
+
+abbrev pub go_on : (A64State → ExecResult A64Flow) → A64Flow → ExecResult A64Flow
+go_on rest (goes_on s) = rest s
+go_on _ (leaves d s) = exec_ok (leaves d s)
+go_on _ (returns s) = exec_ok (returns s)
+
+-- Falling off the end of a body runs into the epilogue, as the printed code does.
+abbrev pub at_epilogue : A64Flow → ExecResult A64State
+at_epilogue (goes_on s) = exec_ok s
+at_epilogue (returns s) = exec_ok s
+at_epilogue (leaves _ _) = exec_fault
+
+-- `link id` stands for the return address that `bl id` leaves in x30. Theorems
+-- quantify over it, so they hold for every placement of the code.
+abbrev pub exec_code :
+    (call : FunctionId → A64State → ExecResult A64State) (link : FunctionId → ℕ)
+    → A64Code → A64State → ExecResult A64Flow
+exec_code _ _ a64_nop s = exec_ok (goes_on s)
+exec_code _ _ (a64_inst i) s = and_run (run_inst i s) (λ t. exec_ok (goes_on t))
+exec_code call link (a64_seq p q) s = and_run (exec_code call link p s) (go_on (exec_code call link q))
+exec_code call link (a64_if_nz r p q) s =
+    cond (eqb (s.regs r) 0) (exec_code call link q s) (exec_code call link p s)
+exec_code call link (a64_block p) s =
+    and_run (exec_code call link p s) (λ flow. exec_ok (end_block flow))
+exec_code _ _ (a64_exit d) s = exec_ok (leaves d s)
+exec_code call link (a64_call id) s =
+    and_run (call id (set_reg s x30 (link id))) (λ t. exec_ok (goes_on t))
+exec_code _ _ a64_ret s = exec_ok (returns s)
+exec_code _ _ a64_udf _ = exec_fault
+
+-- A per-call stack check: may a frame of this size be pushed at this sp?
+abbrev pub Guard : Type 0
+Guard = (sp frame : ℕ) → Bool
+
+-- The final `ret` jumps to x30, so it goes back to the caller only if the
+-- epilogue has restored the address that x30 held on entry.
+abbrev pub exec_fn :
+    Guard → (call : FunctionId → A64State → ExecResult A64State) (link : FunctionId → ℕ)
+    → A64Fn → A64State → ExecResult A64State
+exec_fn guard call link f s = cond (guard s.sp f.frame)
+    (and_run (run_insts f.prologue s) λ entered.
+      and_run (exec_code call link f.body entered) λ flow.
+        and_run (at_epilogue flow) λ left.
+          and_run (run_insts f.epilogue left) λ done.
+            cond (eqb (done.regs x30) (s.regs x30)) (exec_ok done) exec_fault)
+    exec_trap
+
+-- `fuel` bounds the call depth. Running out is a fault, never a result.
+abbrev pub exec_call :
+    Guard → (program : FunctionId → Option A64Fn) (link : FunctionId → ℕ) (fuel : ℕ)
+    → FunctionId → A64State → ExecResult A64State
+exec_call _ _ _ zero _ _ = exec_fault
+exec_call guard program link (suc fuel) id s = elim (program id) [
+  | some f ↦ exec_fn guard (exec_call guard program link fuel) link f s
+  | none ↦ exec_fault
+]
+
+abbrev pub unguarded : Guard
+unguarded _ _ = true
+
+-- Traps when `sp - frame` would go below `floor`.
+abbrev pub guarded : (floor : ℕ) → Guard
+guarded floor sp frame = leb (floor + frame) sp
+
+-- Run a whole program from `start`, with and without the check on each call.
+abbrev pub exec_a64_unguarded :
+    (program : FunctionId → Option A64Fn) (link : FunctionId → ℕ) (fuel : ℕ)
+    → (start : A64Fn) → A64State → ExecResult A64State
+exec_a64_unguarded program link fuel start =
+    exec_fn unguarded (exec_call unguarded program link fuel) link start
+
+abbrev pub exec_a64_guarded :
+    (budget : ℕ) (program : FunctionId → Option A64Fn) (link : FunctionId → ℕ) (fuel : ℕ)
+    → (start : A64Fn) → A64State → ExecResult A64State
+exec_a64_guarded budget program link fuel start s =
+    let guard = guarded (s.sp - budget) in
+    exec_fn guard (exec_call guard program link fuel) link start s

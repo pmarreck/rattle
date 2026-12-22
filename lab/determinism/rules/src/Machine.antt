@@ -1,0 +1,94 @@
+from Deterministic.Admission use FunctionOK
+from Deterministic.Closure use Admitted, Child, Units, matches
+from Prim.Native.Nat use ℕ, suc, ◌<◌, ◌≤◌, ◌^◌
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, Local, Operand, Rvalue, Statement,
+    Ty, assign, binary, block, bool, call, cond, constant, copy, exit, function,
+    i128, isize, local_types, operand, return, skip, u128, unary, unit, usize, ◌⨾◌
+from RattleLanguage.Value use Value, to_bits, width
+from native.Bool use leb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond as bcond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Shared observable machine execution outcome for both AArch64 and x86-64 backends.
+-- Distinguishes normal return, runtime stack-overflow trap, and illegal/fault states.
+pub data ExecResult (A : Type 0) : Type 0 where
+  exec_ok : A → ExecResult A
+  exec_trap : ExecResult A
+  exec_fault : ExecResult A
+
+-- 64-bit register-encodable scalar types admitted by both native backends
+-- (excludes 128-bit integers u128/i128).
+abbrev pub scalar64 : Ty → Bool
+scalar64 (Ty.int u128) = false
+scalar64 (Ty.int i128) = false
+scalar64 (Ty.int _) = true
+scalar64 bool = true
+scalar64 unit = true
+scalar64 usize = true
+scalar64 isize = true
+scalar64 _ = false
+
+-- Canonical zero-extended 64-bit hardware register representation of a MIR Value.
+-- Shared identically between AArch64 (x0..x11) and x86-64 (rax..r11).
+abbrev pub encode_val : Value → Option ℕ
+encode_val (Value.int ty z) = bcond (leb (width ty) 64) (some (to_bits ty z)) none
+encode_val (Value.bool b) = some (bcond b 1 0)
+encode_val Value.unit = some 0
+encode_val _ = none
+
+abbrev pub Slot64 : List Ty → Local → Type 0
+Slot64 types i = (ty : Ty) × (get_elem? types i ≡ some ty) × (scalar64 ty ≡ true)
+
+abbrev pub Arg64 : List Ty → Operand → Type 0
+Arg64 types (copy i) = Slot64 types i
+Arg64 _ (constant ty bits) = (scalar64 ty ≡ true) × (bits < 2 ^ 64)
+
+abbrev pub Args64 : List Ty → List Operand → Type 0
+Args64 _ [] = Unit
+Args64 types (x ∷ xs) = Arg64 types x × Args64 types xs
+
+abbrev pub Expr64 : List Ty → Rvalue → Type 0
+Expr64 types (operand x) = Arg64 types x
+Expr64 types (unary _ ty x) = (scalar64 ty ≡ true) × Arg64 types x
+Expr64 types (binary _ ty x y) = (scalar64 ty ≡ true) × Arg64 types x × Arg64 types y
+Expr64 _ _ = ⊥
+
+-- Well-scoped 64-bit backend-admissible statement & body (tracks block nesting depth
+-- so Exit depth is verified in-bounds during admission, and calls take <= 8 args).
+abbrev mutual
+  pub Stmt64 : ℕ → List Ty → Statement → Type 0
+  Stmt64 _ types (assign dest e) = Slot64 types dest × Expr64 types e
+  Stmt64 _ types (call dest (function _ []) args) =
+      Slot64 types dest × (length args ≤ 8) × Args64 types args
+  Stmt64 depth types (cond x on_true on_false) =
+      Arg64 types x × Body64 depth types on_true × Body64 depth types on_false
+  Stmt64 depth types (block b) = Body64 (suc depth) types b
+  Stmt64 depth _ (exit d) = d < depth
+  Stmt64 _ types (return x) = Arg64 types x
+  Stmt64 _ _ _ = ⊥
+
+  pub Body64 : ℕ → List Ty → Body → Type 0
+  Body64 _ _ skip = Unit
+  Body64 depth types (first ⨾ rest) = Stmt64 depth types first × Body64 depth types rest
+
+abbrev pub Params64 : List Ty → Type 0
+Params64 [] = Unit
+Params64 (ty ∷ rest) = (scalar64 ty ≡ true) × Params64 rest
+
+abbrev pub Fn64 : Function → Type 0
+Fn64 f = (length f.parameters ≤ 8) × Params64 f.parameters
+    × (scalar64 f.result ≡ true) × Body64 0 (local_types f) f.body
+
+-- Complete backend-admissible DAG: Admitted + every reachable function satisfies Fn64.
+abbrev pub BackendAdmitted : {units : Units} {entry : FunctionId} → Admitted units entry → Type 0
+BackendAdmitted {units = units} adm =
+    (id : FunctionId) → adm.graph.marked id ≡ true →
+    (f : Function) × (matches id units ≡ [ f ]) × FunctionOK (Child adm.graph id) f × Fn64 f
+
+pub encode_bool_lt : (b : Bool) → bcond b 1 0 < 2 ^ 64
+encode_bool_lt true = omega
+encode_bool_lt false = omega

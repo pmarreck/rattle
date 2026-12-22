@@ -1,0 +1,162 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Value use from_bits
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, not, xor, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- Emittable general-purpose x86-64 register set of lab/backend/x86_64/emit.rt.
+-- Baseline's runtime stack-guard register r15 (number 15) is structurally excluded.
+-- rsp and rbp are dedicated fields of X64State (no aliasing with Reg).
+pub data Reg : Type 0 where
+  rax rcx rdx rsi rdi r8 r9 r10 r11 : Reg
+
+abbrev pub reg_num : Reg → ℕ
+reg_num rax = 0
+reg_num rcx = 1
+reg_num rdx = 2
+reg_num rsi = 6
+reg_num rdi = 7
+reg_num r8  = 8
+reg_num r9  = 9
+reg_num r10 = 10
+reg_num r11 = 11
+
+abbrev pub eqb_Reg : Reg → Reg → Bool
+eqb_Reg a b = eqb (reg_num a) (reg_num b)
+
+pub all_regs_not_r15 : (r : Reg) → reg_num r ≡ 15 → ⊥
+all_regs_not_r15 rax h = omega h
+all_regs_not_r15 rcx h = omega h
+all_regs_not_r15 rdx h = omega h
+all_regs_not_r15 rsi h = omega h
+all_regs_not_r15 rdi h = omega h
+all_regs_not_r15 r8  h = omega h
+all_regs_not_r15 r9  h = omega h
+all_regs_not_r15 r10 h = omega h
+all_regs_not_r15 r11 h = omega h
+
+-- Internal 8-register calling convention matching lab/backend/x86_64/emit.rt.
+abbrev pub arg_reg_of : ℕ → Reg
+arg_reg_of zero = rdi
+arg_reg_of (suc zero) = rsi
+arg_reg_of (suc (suc zero)) = rdx
+arg_reg_of (suc (suc (suc zero))) = rcx
+arg_reg_of (suc (suc (suc (suc zero)))) = r8
+arg_reg_of (suc (suc (suc (suc (suc zero))))) = r9
+arg_reg_of (suc (suc (suc (suc (suc (suc zero)))))) = r10
+arg_reg_of _ = r11
+
+-- Scalar integer/word bit widths handled by x86-64 extension & masking instructions.
+pub data Width : Type 0 where
+  w8 w16 w32 w64 : Width
+
+abbrev pub width_bits : Width → ℕ
+width_bits w8  = 8
+width_bits w16 = 16
+width_bits w32 = 32
+width_bits w64 = 64
+
+-- Real x86-64 SETcc condition codes.
+pub data X64Cond : Type 0 where
+  cc_e cc_ne cc_b cc_be cc_a cc_ae cc_l cc_le cc_g cc_ge : X64Cond
+
+-- Real x86-64 RFLAGS arithmetic status bits set by `cmpq %rcx, %rax`.
+pub record RFlags : Type 0 where
+  pub zf : Bool
+  pub sf : Bool
+  pub cf : Bool
+  pub of : Bool
+
+abbrev pub empty_flags : RFlags
+empty_flags = record { zf = false; sf = false; cf = false; of = false }
+
+-- Intel SDM SETcc evaluation equations over RFLAGS.
+abbrev pub eval_cond : X64Cond → RFlags → Bool
+eval_cond cc_e  f = f.zf
+eval_cond cc_ne f = not f.zf
+eval_cond cc_b  f = f.cf
+eval_cond cc_be f = f.cf || f.zf
+eval_cond cc_a  f = not f.cf && not f.zf
+eval_cond cc_ae f = not f.cf
+eval_cond cc_l  f = xor f.sf f.of
+eval_cond cc_le f = f.zf || xor f.sf f.of
+eval_cond cc_g  f = not f.zf && not (xor f.sf f.of)
+eval_cond cc_ge f = not (xor f.sf f.of)
+
+-- Exact 64-bit hardware `cmpq %rcx, %rax` (computes rax - rcx in 64-bit two's complement).
+abbrev pub cmp64_flags : ℕ → ℕ → RFlags
+cmp64_flags a b =
+    let a64 = a % (2 ^ 64) in
+    let b64 = b % (2 ^ 64) in
+    let diff = (a64 + 2 ^ 64 - b64) % (2 ^ 64) in
+    let sa = leb (2 ^ 63) a64 in
+    let sb = leb (2 ^ 63) b64 in
+    let sf = leb (2 ^ 63) diff in
+    record {
+      zf = eqb a64 b64;
+      sf = sf;
+      cf = ltb a64 b64;
+      of = xor sa sb && xor sa sf;
+    }
+
+-- Hardware RFLAGS soundness: proves all 10 SETcc condition codes on `cmpq %rcx, %rax`
+-- match exact unsigned and signed 64-bit integer comparisons for ALL 64-bit values!
+pub cmp64_unsigned_sound : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    (eval_cond cc_e  (cmp64_flags a b) ≡ eqb a b) ×
+    (eval_cond cc_ne (cmp64_flags a b) ≡ not (eqb a b)) ×
+    (eval_cond cc_b  (cmp64_flags a b) ≡ ltb a b) ×
+    (eval_cond cc_be (cmp64_flags a b) ≡ leb a b) ×
+    (eval_cond cc_a  (cmp64_flags a b) ≡ ltb b a) ×
+    (eval_cond cc_ae (cmp64_flags a b) ≡ leb b a)
+cmp64_unsigned_sound a b ha hb =
+    (grind_qf (ha, hb), grind_qf (ha, hb), grind_qf (ha, hb),
+     grind_qf (ha, hb), grind_qf (ha, hb), grind_qf (ha, hb))
+
+pub cmp64_signed_sound : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    (eval_cond cc_e  (cmp64_flags a b) ≡ eqb_ℤ (from_bits i64 a) (from_bits i64 b)) ×
+    (eval_cond cc_ne (cmp64_flags a b) ≡ not (eqb_ℤ (from_bits i64 a) (from_bits i64 b))) ×
+    (eval_cond cc_l  (cmp64_flags a b) ≡ ltb_ℤ (from_bits i64 a) (from_bits i64 b)) ×
+    (eval_cond cc_le (cmp64_flags a b) ≡ leb_ℤ (from_bits i64 a) (from_bits i64 b)) ×
+    (eval_cond cc_g  (cmp64_flags a b) ≡ ltb_ℤ (from_bits i64 b) (from_bits i64 a)) ×
+    (eval_cond cc_ge (cmp64_flags a b) ≡ leb_ℤ (from_bits i64 b) (from_bits i64 a))
+unfolding std.Bool.xor
+cmp64_signed_sound a b ha hb =
+    (grind_qf (ha, hb), grind_qf (ha, hb), grind_qf (ha, hb),
+     grind_qf (ha, hb), grind_qf (ha, hb), grind_qf (ha, hb))
+
+-- Frame sizing & encodability invariants matching lab/backend/x86_64/dag.rt.
+abbrev pub x64_locals_bytes : ℕ → ℕ
+x64_locals_bytes n = ((n * 8 + 15) / 16) * 16
+
+abbrev pub x64_frame_size : ℕ → ℕ
+x64_frame_size n = 16 + x64_locals_bytes n
+
+-- Type-level encodability constraints for stack slot offsets and frame decrements.
+abbrev pub SlotOffOk : ℕ → Type 0
+SlotOffOk off = (8 ≤ off) × (off % 8 ≡ 0)
+
+abbrev pub StackAlignOk : ℕ → Type 0
+StackAlignOk n = n % 16 ≡ 0
+
+pub x64_frame_aligned : (n : ℕ) → StackAlignOk (x64_frame_size n)
+x64_frame_aligned n = grind_qf
+
+pub x64_locals_aligned : (n : ℕ) → StackAlignOk (x64_locals_bytes n)
+x64_locals_aligned n = grind_qf
+
+pub x64_frame_nonempty : (n : ℕ) → 16 ≤ x64_frame_size n
+x64_frame_nonempty n = omega
+
+pub x64_frame_fits_locals : (n i : ℕ) → i < n → 8 + i * 8 ≤ x64_locals_bytes n
+x64_frame_fits_locals n i lt = grind_qf lt
+
+pub slot_off_ok : (i : ℕ) → SlotOffOk (8 + i * 8)
+slot_off_ok i = (omega, grind_qf)
+
+abbrev pub movabs_val : ℕ → ℕ
+movabs_val v = v % (2 ^ 64)
+
+pub movabs_exact : (v : ℕ) → v < 2 ^ 64 → movabs_val v ≡ v
+movabs_exact v lt = grind_qf lt

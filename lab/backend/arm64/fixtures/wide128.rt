@@ -1,0 +1,10 @@
+#![targets("x86_64-linux")]
+
+// A 128-bit integer has no single register, so the backend refuses it.
+fn high(x: u128) -> bool {
+    x > 0xffff_ffff_ffff_ffff
+}
+
+fn main() -> u8 {
+    if high(7) { 1 } else { 2 }
+}

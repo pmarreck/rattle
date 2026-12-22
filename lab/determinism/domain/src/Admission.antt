@@ -80,4 +80,4 @@ Parameters (ty ∷ rest) = (scalar ty ≡ true) × Parameters rest
 
 abbrev pub FunctionOK : Edge → Function → Type 0
 FunctionOK edge f = (f.generics.parameter_count ≡ 0) × Parameters f.parameters
-    × (scalar f.result ≡ true) × BodyOK edge (local_types f) f.body
+    × (scalar f.result ≡ true) × BodyOK edge (local_types f) f.body × (f.generics.terms ≡ [])

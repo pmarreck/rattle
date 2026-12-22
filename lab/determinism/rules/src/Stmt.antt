@@ -75,10 +75,10 @@ no_late_method _ _ (Statement.label _) bad = absurd bad
 no_late_method _ _ (Statement.abort _) bad = absurd bad
 no_late_method _ _ Statement.unreachable bad = absurd bad
 
--- A non-generic admitted function with no generic terms never builds tables.
+-- Every admitted function (parameter_count = 0 and terms = [] in FunctionOK) never builds tables.
 pub no_builds_tables : (edge : Edge) (f : Function) →
-    FunctionOK edge f → f.generics.terms ≡ [] → builds_tables f ≡ false
-no_builds_tables _ f ok empty_terms = rw (ok.0, empty_terms) refl
+    FunctionOK edge f → builds_tables f ≡ false
+no_builds_tables _ f ok = rw (ok.0, ok.4) refl
 
 -- Finite, choice-free, effect-free call tree whose ONLY operations are direct
 -- non-generic calls satisfying `edge`. Rules out choose, on_memory, on_world,

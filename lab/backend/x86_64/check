@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# End-to-end check of the compiler-emitted zero-guard MIR-to-x86-64 backend.
+# Driven from the shared corpus (`lab/backend/arm64/fixtures/expected`, including
+# widths, blocks, frame512, and order-sensitive 8-argument calls):
+#   1. Runs Rattle baseline x86-64 reference (verifying baseline emits r15 guard)
+#   2. Cross-checks x86-64 vs ARM64 static DAG certificates & exact stack budgets
+#      (exact entry_stack passes; entry_stack - 1 is refused)
+#   3. Assembles & links standalone zero-libc x86-64 ELFs, verifies explicit
+#      non-executable GNU_STACK (RW, not RWE) and ZERO per-call stack guards,
+#      executes natively and matches expected exit codes
+#   4. Runs all 8 admission refusal controls + bad CLI argument checks
+#   5. Rebuilds 4 mutated emitters (sext, cmp_lt, budget, exit-depth) and
+#      verifies every mutation is caught!
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+x64_bin=${X86_64_EMIT:?X86_64_EMIT must point to x86_64-emit}
+arm64_bin=${ARM64_EMIT:?ARM64_EMIT must point to arm64-emit}
+filter_bin=${MIR_FILTER:?MIR_FILTER must point to filter}
+core_dir=${MIR_CORE:?MIR_CORE must point to rattle/library/core}
+: "${MIR_BASE:?MIR_BASE must point to the compiler libraries, to rebuild broken emitters}"
+command -v rattle >/dev/null || { echo 'rattle must be on PATH, to rebuild broken emitters' >&2; exit 1; }
+fixtures=lab/backend/arm64/fixtures
+
+to_mir() {
+  local src=$1 dst=$2
+  rm -f "$work/main.rt"
+  cp "$src" "$work/main.rt"
+  tar --format=ustar --dereference --hard-dereference -cf - -C "$core_dir" src -C "$work" main.rt |
+    "$filter_bin" mir --library-crates core core=src/lib.rt app=main.rt,core >"$dst"
+}
+
+over_budget() {
+  local bin=$1 mir=$2 budget=$3 rc=0
+  "$bin" linux --max-stack "$budget" <"$mir" >"$work/over.s" 2>"$work/over.err" || rc=$?
+  [[ $rc == 1 && ! -s $work/over.s ]] && grep -Fq "stack budget exceeded" "$work/over.err"
+}
+
+check_prog() {
+  local src=$1 want=$2 min_fns=$3 name
+  name=$(basename "$src" .rt)
+  to_mir "$src" "$work/$name.mir"
+
+  # 1. Baseline x86-64 reference (emits per-call r15 stack guards)
+  "$filter_bin" compile --unproved --baseline <"$work/$name.mir" >"$work/$name.base"
+  chmod +x "$work/$name.base"
+  local base_got=0
+  "$work/$name.base" || base_got=$?
+  [[ $base_got == "$want" ]] || { echo "$name baseline returned $base_got, expected $want" >&2; exit 1; }
+  llvm-objdump -d "$work/$name.base" >"$work/$name.base.dis"
+  grep -Eq '%r15|r15' "$work/$name.base.dis" || {
+    echo "Expected baseline ELF for $name to contain r15 stack guard" >&2
+    exit 1
+  }
+
+  # 2. Emit & cross-check x86-64 vs ARM64 static DAG certificates + exact stack budget
+  "$x64_bin" cert <"$work/$name.mir" >"$work/$name.x64.cert"
+  "$arm64_bin" cert <"$work/$name.mir" >"$work/$name.arm64.cert"
+  local fns body_stack entry_stack
+  fns=$(sed -n 's/^functions=//p' "$work/$name.x64.cert")
+  body_stack=$(sed -n 's/^x64_body_max_stack=//p' "$work/$name.x64.cert")
+  entry_stack=$(sed -n 's/^x64_entry_max_stack=//p' "$work/$name.x64.cert")
+  (( fns >= min_fns ))
+  (( body_stack > 0 && body_stack % 16 == 0 ))
+  (( entry_stack == body_stack + 16 && entry_stack % 16 == 0 ))
+  diff -u \
+    <(grep -E '^(entry_rank|entry_id|functions)=' "$work/$name.x64.cert"; sed -n 's/^fn \(rank=[0-9]* id=[0-9]*\) .* \(name=.*\)$/\1 \2/p' "$work/$name.x64.cert") \
+    <(grep -E '^(entry_rank|entry_id|functions)=' "$work/$name.arm64.cert"; sed -n 's/^fn \(rank=[0-9]* id=[0-9]*\) .* \(name=.*\)$/\1 \2/p' "$work/$name.arm64.cert")
+
+  # Exact budget boundary: entry_stack passes, entry_stack - 1 is refused
+  "$x64_bin" cert --max-stack "$entry_stack" <"$work/$name.mir" >"$work/$name.exact.cert"
+  grep -Fqx "x64_entry_max_stack=$entry_stack" "$work/$name.exact.cert"
+  over_budget "$x64_bin" "$work/$name.mir" "$((entry_stack - 1))" || {
+    echo "Expected refusal of $name one byte under its bound ($((entry_stack - 1)))" >&2
+    cat "$work/over.err" >&2
+    exit 1
+  }
+
+  # 3. Emit zero-guard x86-64 ELF, assemble, link standalone (zero libc), verify & execute!
+  "$x64_bin" linux <"$work/$name.mir" >"$work/$name.x64.s"
+  llvm-mc -triple=x86_64-unknown-linux-musl -filetype=obj "$work/$name.x64.s" -o "$work/$name.x64.o"
+  ld -static -nostdlib -e _start "$work/$name.x64.o" -o "$work/$name.x64"
+  chmod +x "$work/$name.x64"
+
+  # Verify explicit non-executable stack (GNU_STACK present with RW, never RWE)
+  readelf -lW "$work/$name.x64" >"$work/$name.phdr"
+  grep -Eq 'GNU_STACK[[:space:]].*[[:space:]]RW[[:space:]]' "$work/$name.phdr" || {
+    echo "Expected explicit non-executable RW GNU_STACK header in $name" >&2
+    cat "$work/$name.phdr" >&2
+    exit 1
+  }
+  if grep -E 'GNU_STACK.*RWE' "$work/$name.phdr"; then
+    echo "Unexpected executable GNU_STACK in $name" >&2
+    exit 1
+  fi
+
+  # Verify ZERO per-call stack guards / r15 / ud2 / _overflow in linked disassembly
+  llvm-objdump -d "$work/$name.x64" >"$work/$name.x64.dis"
+  if grep -Eq 'r15|ud2|_overflow|cmp.*rsp' "$work/$name.x64.dis"; then
+    echo "Unexpected runtime stack guard in zero-guard x86-64 ELF for $name" >&2
+    cat "$work/$name.x64.dis" >&2
+    exit 1
+  fi
+
+  local got=0
+  "$work/$name.x64" || got=$?
+  [[ $got == "$want" ]] || { echo "$name zero-guard x86-64 returned $got, expected $want" >&2; exit 1; }
+  echo "Compiled $name: zero_guard_x64=$got baseline_x64=$base_got fns=$fns x64_entry_max_stack=$entry_stack (zero guards, RW GNU_STACK, exact budget, cert == arm64)"
+}
+
+while read -r src want min_fns; do
+  check_prog "$src" "$want" "$min_fns"
+done <"$fixtures/expected"
+
+# 4. Bad CLI arguments must exit 2 with usage message and empty stdout
+for bad in '' 'darwin' 'linux --max-stack' 'linux --max-stack 1x' 'linux --max-stack -1' 'linux --stack 5' 'cert --max-stack 5 6'; do
+  rc=0
+  # shellcheck disable=SC2086
+  "$x64_bin" $bad </dev/null >"$work/bad.s" 2>"$work/bad.err" || rc=$?
+  [[ $rc == 2 && ! -s $work/bad.s ]] && grep -Fq 'usage: x86_64-emit <linux|cert> [--max-stack <bytes>]' "$work/bad.err" || {
+    echo "Expected usage error (exit 2) for: $bad (got rc=$rc)" >&2
+    cat "$work/bad.err" >&2
+    exit 1
+  }
+done
+
+# 5. Admission refusal controls (8 cases matching ARM64)
+deny() {
+  local src=$1 reason=$2 rc=0
+  to_mir "$src" "$work/bad.mir"
+  "$x64_bin" linux <"$work/bad.mir" >"$work/bad.s" 2>"$work/bad.err" || rc=$?
+  if [[ $rc != 1 || -s $work/bad.s ]] || ! grep -Fx "restriction rejected $reason" "$work/bad.err"; then
+    echo "Expected refusal of $src for $reason (got rc=$rc)" >&2
+    cat "$work/bad.err" >&2
+    exit 1
+  fi
+  echo "Refused $src: $reason"
+}
+
+deny lab/determinism/mir/storage.rt 'app::main: unsupported statement'
+deny lab/determinism/mir/cycle.rt 'app::left: recursive call'
+deny lab/determinism/mir/nested.rt 'app::spin: loop'
+deny lab/determinism/mir/indirect.rt 'app::main: function pointer'
+deny lab/determinism/mir/generic.rt 'app::main: generic call'
+deny lab/determinism/mir/missing.rt 'unresolved call'
+deny "$fixtures/wide128.rt" 'app::main: non-scalar argument'
+deny "$fixtures/params9.rt" 'app::main: more than 8 call arguments'
+
+# 6. Real emitter-mutation negative controls (rebuild mutated compiler & test!)
+build_mutant() {
+  local label=$1 file=$2 expr=$3
+  local mdir="$work/mut-$label"
+  mkdir -p "$mdir/src"
+  cp rattle/compiler/cli/verified/src/streams.rt \
+     lab/backend/x86_64/main.rt \
+     lab/backend/x86_64/dag.rt \
+     lab/backend/x86_64/inst.rt \
+     lab/backend/x86_64/emit.rt \
+     "$mdir/src/"
+  chmod u+w "$mdir/src/$file"
+  sed -i "$expr" "$mdir/src/$file"
+  if cmp -s "lab/backend/x86_64/$file" "$mdir/src/$file"; then
+    echo "Missing emitter mutation for $label" >&2
+    exit 1
+  fi
+  local args=()
+  while read -r dep; do
+    args+=(--interface "$MIR_BASE/$dep.interface" --codegen-interface "$MIR_BASE/$dep.codegen-interface")
+  done <"$MIR_BASE/dependencies"
+  rattle object --baseline --crate-name x86_64_emit "${args[@]}" --output "$mdir/o" "$mdir/src/main.rt"
+  rattle link --unproved --crate-name x86_64_emit --output "$mdir/bin" "$mdir/o" "$MIR_BASE"/*.object
+  chmod +x "$mdir/bin"
+  mutant_bin="$mdir/bin"
+}
+
+run_mutant_prog() {
+  local label=$1 prog=$2 good_code=$3 bad_code=$4
+  local mdir="$work/mut-$label"
+  "$mutant_bin" linux <"$work/$prog.mir" >"$mdir/$prog.s"
+  llvm-mc -triple=x86_64-unknown-linux-musl -filetype=obj "$mdir/$prog.s" -o "$mdir/$prog.o"
+  ld -static -nostdlib -e _start "$mdir/$prog.o" -o "$mdir/$prog"
+  chmod +x "$mdir/$prog"
+  local mgot=0
+  "$mdir/$prog" || mgot=$?
+  # Match the exact expected wrong computed exit code (proving a clean wrong result, not a crash)
+  if [[ $mgot == "$good_code" || $mgot != "$bad_code" ]]; then
+    echo "Emitter mutation $label on $prog returned $mgot (expected exact wrong code $bad_code != $good_code)" >&2
+    exit 1
+  fi
+  echo "Caught emitter mutation $label on $prog (exact wrong exit=$mgot != $good_code)"
+}
+
+build_mutant sext inst.rt 's/movsbq/movzbq/'
+run_mutant_prog sext widths 97 142
+
+build_mutant cmp_lt emit.rt 's/if signed { Cond::L }/if signed { Cond::Ge }/'
+run_mutant_prog cmp_lt dag_bits 142 34
+
+build_mutant budget emit.rt 's/if entry_max > max_stack/if false/'
+if over_budget "$mutant_bin" "$work/frame512.mir" 64; then
+  echo "Expected budget-ignoring mutant not to refuse --max-stack 64" >&2
+  exit 1
+fi
+echo "Caught emitter mutation budget (ignored --max-stack 64)"
+
+build_mutant depth dag.rt 's/inspect_body(types, inner, depth + 1, stack)/inspect_body(types, inner, depth, stack)/'
+rc=0
+"$mutant_bin" linux <"$work/blocks.mir" >"$work/mblk.s" 2>"$work/mblk.err" || rc=$?
+[[ $rc == 1 && ! -s $work/mblk.s ]] && grep -Fqx 'restriction rejected app::main: exit depth out of range' "$work/mblk.err" || {
+  echo "Expected depth mutant to reject blocks.rt (got rc=$rc)" >&2
+  cat "$work/mblk.err" >&2
+  exit 1
+}
+echo "Caught emitter mutation depth (rejected valid nested exit in blocks.rt)"

@@ -1,0 +1,225 @@
+from Arm64Codegen.Calls use fn_ok, framed, guard_opens, pop_ok, push_ok, ran
+from Arm64Codegen.Frame use Called, Passed
+from Arm64Codegen.Guards use fn_refines, guard_only_traps
+from Arm64Codegen.Ir use frame_size, x0, x30
+from Arm64Codegen.Lower use
+    a64_start, arg_regs, arm64_cost, arm64_entry_bound, local_count, lower_a64_fn, lower_a64_program
+from Arm64Codegen.Machine use
+    A64State, exec_a64_guarded, exec_a64_unguarded, exec_call, exec_code, exec_fn, goes_on, guarded,
+    set_reg, store64, unguarded
+from Arm64Codegen.Straight use store_other, store_same
+from Arm64Codegen.Values use Enc, Wide, enc_encode, typed
+from Deterministic.Closure use Admitted, Child, Graph, Units, matches, unique
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, has_type
+from RattleLanguage.Proofs.Value use to_bits-lt
+from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
+from RattleLanguage.Target use bits64
+from RattleLanguage.Value use Value
+from Rules.Agree use dag_deterministic
+from Rules.Dag use body_stack, dag_stack, eval_admitted, eval_node, static_bound_eliminates_guards
+from Rules.Machine use BackendAdmitted, Fn64, encode_val, exec_ok
+from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use mod-eq_of_lt
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr, ◌⊎◌
+from std.Option use some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Every call of the DAG
+
+-- One step of the static bound, at a node that is marked and unique.
+dag_step : (units : Units) (g : Graph) (cost : FunctionId → ℕ) (k : ℕ) (id : FunctionId) (f : Function) →
+    g.marked id ≡ true → matches id units ≡ [ f ] →
+    dag_stack units g cost (suc k) id ≡ cost id + body_stack (dag_stack units g cost k) f.body
+dag_step units g cost k id f marked found = rw (marked, found) refl
+
+cost_is : (units : Units) (id : FunctionId) (f : Function) → matches id units ≡ [ f ] →
+    arm64_cost units id ≡ frame_size (local_count f)
+cost_is units id f found = rw found refl
+
+program_is : (units : Units) (id : FunctionId) (f : Function) → matches id units ≡ [ f ] →
+    lower_a64_program units id ≡ lower_a64_fn f
+program_is units id f found = rw found refl
+
+-- At rank bound `k`, with `fuel` for at least that depth, the machine's call
+-- of `id` returns the encoding of what `eval_node` gives.
+pub node_ok : {units : Units} {entry : FunctionId} (adm : Admitted units entry) → BackendAdmitted adm →
+    (c : Context) → Wide c → (link : FunctionId → ℕ) (floor k fuel : ℕ) → k ≤ fuel →
+    (id : FunctionId) (marked : adm.graph.marked id ≡ true) (lt : adm.graph.rank id < k)
+    (args : List Value) (v : Value) (s : A64State) →
+    (eval_node adm c (arm64_cost units) k id marked lt args).value ≡ some v →
+    Passed arg_regs args s → s.sp % 16 ≡ 0 → s.sp < 2 ^ 64 →
+    floor + dag_stack units adm.graph (arm64_cost units) k id ≤ s.sp →
+    Called (exec_call (guarded floor) (lower_a64_program units) link fuel id s) floor v s
+unfolding eval_node
+node_ok adm badm c wide link floor zero fuel deep id marked lt args v s has passed al top funded = absurd omega
+node_ok adm badm c wide link floor (suc k) zero deep id marked lt args v s has passed al top funded = absurd omega
+node_ok {units = units} adm badm c wide link floor (suc k) (suc fuel) deep id marked lt args v s has passed al top funded =
+    let info = adm.closed id marked in
+    let f = info.0 in
+    let mine = badm id marked in
+    let f64 : Fn64 f = subst Fn64 (unique units id mine.0 f mine.1 info.1) mine.3 in
+    let cost = arm64_cost units in
+    let stack = dag_stack units adm.graph cost k in
+    let machine = exec_call (guarded floor) (lower_a64_program units) link fuel in
+    let room : floor + (frame_size (local_count f) + body_stack stack f.body) ≤ s.sp =
+        omega (dag_step units adm.graph cost k id f marked info.1, cost_is units id f info.1, funded) in
+    let low = fn_ok (Child adm.graph id)
+        (λ cid edge cargs. eval_node adm c cost k cid edge.0 (omega (edge.1, lt)) cargs)
+        c wide machine link floor stack
+        (λ cid edge vs w t has' passed' al' top' funded'.
+          node_ok adm badm c wide link floor k fuel omega cid edge.0 (omega (edge.1, lt)) vs w t
+            has' passed' al' top' funded')
+        f info.2 f64 args v s has passed al top room in
+    let resolved : lower_a64_program units id ≡ some low.fn =
+        program_is units id f info.1 ∙ low.is in
+    let enters : exec_call (guarded floor) (lower_a64_program units) link (suc fuel) id s
+        ≡ exec_fn (guarded floor) machine link low.fn s = rw resolved refl in
+    subst (λ r. Called r floor v s) (sym enters) low.called
+
+-- What a function returns has its declared type.
+node_typed : {units : Units} {entry : FunctionId} (adm : Admitted units entry) (c : Context)
+    (cost : FunctionId → ℕ) (k : ℕ) (id : FunctionId) (marked : adm.graph.marked id ≡ true)
+    (lt : adm.graph.rank id < k) (args : List Value) (v : Value) →
+    (eval_node adm c cost k id marked lt args).value ≡ some v →
+    has_type c v (adm.closed id marked).0.result ≡ true
+unfolding eval_node
+node_typed adm c cost zero id marked lt args v h = absurd omega
+node_typed adm c cost (suc k) id marked lt args v h =
+    let info = adm.closed id marked in
+    (ran (Child adm.graph id)
+      (λ cid edge cargs. eval_node adm c cost k cid edge.0 (omega (edge.1, lt)) cargs)
+      c info.0 args info.2 v h).result
+
+pub returns_u8 : {units : Units} {entry : FunctionId} (adm : Admitted units entry) (c : Context)
+    (cost : FunctionId → ℕ) (v : Value) → (eval_admitted adm c cost).value ≡ some v →
+    has_type c v (Ty.int u8) ≡ true
+unfolding eval_admitted
+returns_u8 {units = units} {entry = entry} adm c cost v h =
+    let info = adm.closed entry adm.start in
+    let same : info.0 ≡ adm.main = unique units entry info.0 adm.main info.1 adm.found in
+    subst (λ ty. has_type c v ty ≡ true) (ap (λ f. f.result) same ∙ adm.output)
+      (node_typed adm c cost (suc (adm.graph.rank entry)) entry adm.start omega [] v h)
+
+-- ---- The whole program
+
+-- A machine about to run the entry point: any registers, flags and memory, an
+-- aligned sp, and `budget` bytes of address space below it.
+pub record A64Ready (budget : ℕ) (s : A64State) : Type 0 where
+  pub sp_aligned : s.sp % 16 ≡ 0
+  pub sp_in_range : s.sp < 2 ^ 64
+  pub budget_below : budget ≤ s.sp
+
+pub record A64Outcome (units : Units) (entry : FunctionId) (link : FunctionId → ℕ)
+    (fuel budget : ℕ) (s : A64State) (bits : ℕ) : Type 0 where
+  pub final : A64State
+  -- The same final state with no stack check on any call and with one on every call.
+  pub unguarded_ok :
+      exec_a64_unguarded (lower_a64_program units) link fuel (a64_start entry) s ≡ exec_ok final
+  pub guarded_ok :
+      exec_a64_guarded budget (lower_a64_program units) link fuel (a64_start entry) s ≡ exec_ok final
+  pub result : final.regs x0 ≡ bits
+  -- The caller gets back its sp, x29 and return address, and its memory.
+  pub sp_kept : final.sp ≡ s.sp
+  pub fp_kept : final.fp ≡ s.fp
+  pub lr_kept : final.regs x30 ≡ s.regs x30
+  pub mem_kept : (a : ℕ) → (a < s.sp - budget) ⊎ (s.sp ≤ a) → final.mem a ≡ s.mem a
+
+small_byte : (c : Context) (v : Value) (n : ℕ) → Wide c → has_type c v (Ty.int u8) ≡ true → Enc v n →
+    bit_and n 255 ≡ n
+small_byte c v n wide has enc =
+    let t = typed c (Ty.int u8) v wide refl has in
+    let e = subst (λ w. Enc w n) t.1 enc in
+    let lt : n < 256 = subst (λ m. m < 256) e.2 (to_bits-lt u8 t.0) in
+    bit_and-two-pow-sub-one 8 n ∙ mod-eq_of_lt lt
+
+pub a64_compiler_sound : {units : Units} {entry : FunctionId} (adm : Admitted units entry) →
+    BackendAdmitted adm → (c : Context) (link : FunctionId → ℕ) (fuel budget : ℕ) (s : A64State)
+    (v : Value) (bits : ℕ) →
+    c.declarations.target.pointer_size ≡ bits64 →
+    arm64_entry_bound adm ≤ budget → A64Ready budget s → adm.graph.rank entry < fuel →
+    (eval_admitted adm c (arm64_cost units)).value ≡ some v → encode_val v ≡ some bits →
+    A64Outcome units entry link fuel budget s bits
+unfolding eval_admitted
+a64_compiler_sound {units = units} {entry = entry} adm badm c link fuel budget s v bits wide bounded ready deep has coded =
+    let al = ready.sp_aligned in
+    let top = ready.sp_in_range in
+    let paid = ready.budget_below in
+    let floor = s.sp - budget in
+    let base = s.sp - 16 in
+    let base_aligned : base % 16 ≡ 0 = grind only (al, paid, bounded) in
+    let start = a64_start entry in
+    let program = lower_a64_program units in
+    let machine = exec_call (guarded floor) program link fuel in
+    let push = push_ok 0 base s omega top base_aligned in
+    let entered = push.to in
+    let bl = set_reg entered x30 (link entry) in
+    let sp_bl : bl.sp ≡ base = push.sp in
+    let call = node_ok adm badm c wide link floor (suc (adm.graph.rank entry)) fuel omega entry adm.start
+        omega [] v bl has tt (rw sp_bl base_aligned) (rw sp_bl omega) (rw sp_bl omega) in
+    let t = call.to in
+    let u = set_reg t x0 (bit_and (t.regs x0) 255) in
+    let body : exec_code machine link start.body entered ≡ exec_ok (goes_on u) = rw (call.run) refl in
+    let pop = pop_ok 0 base u (call.sp ∙ push.sp) omega base_aligned in
+    let done = pop.to in
+    let above : (a : ℕ) → (a < floor) ⊎ (base ≤ a) → t.mem a ≡ entered.mem a =
+        λ a where'. call.same a (rw sp_bl where') in
+    let pushed_fp : entered.mem base ≡ s.fp =
+        rw (push.mem) (store_other (store64 s.mem base s.fp) (base + 8) base (s.regs x30) omega
+          ∙ store_same s.mem base s.fp) in
+    let pushed_lr : entered.mem (base + 8) ≡ s.regs x30 =
+        rw (push.mem) (store_same (store64 s.mem base s.fp) (base + 8) (s.regs x30)) in
+    let lr : done.regs x30 ≡ s.regs x30 = pop.lr ∙ above (base + 8) (inr omega) ∙ pushed_lr in
+    let checked : exec_a64_guarded budget program link fuel start s ≡ exec_ok done =
+        guard_opens floor start machine link s omega
+          ∙ framed machine link start s entered (goes_on u) u done push.run body refl pop.run lr in
+    record {
+      final = done;
+      unguarded_ok = fn_refines (guarded floor) machine (exec_call unguarded program link fuel) link
+          (guard_only_traps (guarded floor) program link fuel) start s done checked;
+      guarded_ok = checked;
+      result = pop.regs x0 omega omega
+          ∙ small_byte c v (t.regs x0) wide (returns_u8 adm c (arm64_cost units) v has) call.result
+          ∙ some_inj.0 (sym (enc_encode v (t.regs x0) call.result) ∙ coded);
+      sp_kept = pop.sp ∙ omega;
+      fp_kept = pop.fp ∙ above base (inr omega) ∙ pushed_fp;
+      lr_kept = lr;
+      mem_kept = λ a where'. ap (λ m. m a) pop.mem ∙ above a (omega (where', paid))
+          ∙ ap (λ m. m a) push.mem
+          ∙ store_other (store64 s.mem base s.fp) (base + 8) a (s.regs x30) (omega (where', paid, bounded))
+          ∙ store_other s.mem base a s.fp (omega (where', paid, bounded));
+    }
+
+-- ---- What follows
+
+-- Neither the machine's initial contents, nor the code's placement, nor any
+-- part of the target but its pointer width can change the result.
+pub a64_result_determined : {units : Units} {entry : FunctionId} (adm : Admitted units entry) →
+    BackendAdmitted adm → (c1 c2 : Context) (link1 link2 : FunctionId → ℕ) (fuel1 fuel2 : ℕ)
+    (budget1 budget2 : ℕ) (s1 s2 : A64State) (v : Value) (bits : ℕ) →
+    c1.declarations.target.pointer_size ≡ bits64 → c2.declarations.target.pointer_size ≡ bits64 →
+    arm64_entry_bound adm ≤ budget1 → arm64_entry_bound adm ≤ budget2 →
+    A64Ready budget1 s1 → A64Ready budget2 s2 →
+    adm.graph.rank entry < fuel1 → adm.graph.rank entry < fuel2 →
+    (eval_admitted adm c1 (arm64_cost units)).value ≡ some v → encode_val v ≡ some bits →
+    A64Outcome units entry link1 fuel1 budget1 s1 bits × A64Outcome units entry link2 fuel2 budget2 s2 bits
+a64_result_determined {units = units} adm badm c1 c2 l1 l2 f1 f2 b1 b2 s1 s2 v bits w1 w2 e1 e2 r1 r2 d1 d2 has coded =
+    let same = dag_deterministic adm c1 c2 (arm64_cost units) (w1 ∙ sym w2) in
+    (a64_compiler_sound adm badm c1 l1 f1 b1 s1 v bits w1 e1 r1 d1 has coded,
+     a64_compiler_sound adm badm c2 l2 f2 b2 s2 v bits w2 e2 r2 d2
+       (sym (ap (λ r. r.value) same) ∙ has) coded)
+
+-- The source-level form: every dynamic peak stays within the static bound, and
+-- contexts that share a pointer width agree.
+pub dag_zero_guards : {units : Units} {entry : FunctionId}
+    (adm : Admitted units entry) (c1 c2 : Context) (q : ℕ) →
+    c1.declarations.target.pointer_size ≡ c2.declarations.target.pointer_size →
+    arm64_entry_bound adm ≤ q →
+    ((eval_admitted adm c1 (arm64_cost units)).peak + 16 ≤ q) ×
+    (eval_admitted adm c1 (arm64_cost units) ≡ eval_admitted adm c2 (arm64_cost units))
+dag_zero_guards {units = units} {entry = entry} adm c1 c2 q same_t funded =
+    let p = static_bound_eliminates_guards adm c1 (arm64_cost units)
+              (dag_stack units adm.graph (arm64_cost units) (suc (adm.graph.rank entry)) entry) omega in
+    (omega (p, funded), dag_deterministic adm c1 c2 (arm64_cost units) same_t)

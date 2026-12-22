@@ -1,0 +1,38 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from RattleLanguage.Syntax use FunctionId
+from X64Codegen.Ir use Reg, SlotOffOk, StackAlignOk, Width, X64Cond
+from std.List use List
+
+-- Structured x86-64 machine instruction set with type-level encodability constraints,
+-- mirroring lab/backend/x86_64/inst.rt 1-for-1.
+pub data X64Inst : Type 0 where
+  x64_movabs        : (dst : Reg) → (imm : ℕ) → imm < 2 ^ 64 → X64Inst
+  x64_mov_load_rbp  : (dst : Reg) → (off : ℕ) → SlotOffOk off → X64Inst
+  x64_mov_store_rbp : (src : Reg) → (off : ℕ) → SlotOffOk off → X64Inst
+  x64_not_rax       : X64Inst
+  x64_and_imm1      : (dst : Reg) → X64Inst
+  x64_xor_imm1      : (dst : Reg) → X64Inst
+  x64_and_rcx_rax   : X64Inst
+  x64_or_rcx_rax    : X64Inst
+  x64_xor_rcx_rax   : X64Inst
+  x64_zext          : (dst : Reg) → Width → X64Inst
+  x64_sext          : (dst : Reg) → Width → X64Inst
+  x64_cmp_rcx_rax   : X64Inst
+  x64_setcc_rax     : X64Cond → X64Inst
+  x64_push_rbp      : X64Inst
+  x64_mov_rsp_rbp   : X64Inst
+  x64_sub_rsp       : (n : ℕ) → StackAlignOk n → X64Inst
+  x64_mov_rbp_rsp   : X64Inst
+  x64_pop_rbp       : X64Inst
+
+-- Structured x86-64 lowered program IR (basic blocks of real X64Inst + control flow).
+-- Flattening to assembly labels (.Lelse / .Lend / .Lblk / .Lret) is a 1-to-1 print.
+pub data X64Code : Type 0 where
+  xc_nop      : X64Code
+  xc_insts    : List X64Inst → X64Code
+  xc_seq      : X64Code → X64Code → X64Code
+  xc_if_bit0  : X64Code → X64Code → X64Code
+  xc_block    : X64Code → X64Code
+  xc_exit     : ℕ → X64Code
+  xc_call     : (callee : FunctionId) → (arg_count : ℕ) → (dest_off : ℕ) → SlotOffOk dest_off → X64Code
+  xc_ret      : X64Code

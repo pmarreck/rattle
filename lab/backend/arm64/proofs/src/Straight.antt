@@ -1,0 +1,239 @@
+from Arm64Codegen.Inst use
+    A64Inst, Half, add_fp, ldr_fp, ldr_ind, lsl16, lsl32, lsl48, movk, movz, str_fp, str_ind
+from Arm64Codegen.Ir use Reg, mov_u64_exact, reg_num, x11
+from Arm64Codegen.Lower use
+    chunk, load_local, load_slot, mov_u64, movk_nonzero, slot, slot_near,
+    store_local, store_slot
+from Arm64Codegen.Machine use
+    A64State, add64, aligned, and_run, insert_half, put, run_inst, run_insts, scale, step_a64,
+    store64
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Decide use dec_le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+-- ---- Register and memory updates
+
+pub put_same : (regs : Reg → ℕ) (r : Reg) (v : ℕ) → put regs r v r ≡ v
+put_same regs r v = rw ((eqb-eq-true_iff (reg_num r) (reg_num r)).1 refl) refl
+
+pub put_other : (regs : Reg → ℕ) (r q : Reg) (v : ℕ) → reg_num q ≢ reg_num r →
+    put regs r v q ≡ regs q
+put_other regs r q v ne = rw ((eqb-eq-false_iff (reg_num q) (reg_num r)).1 ne) refl
+
+pub store_same : (mem : ℕ → ℕ) (a v : ℕ) → store64 mem a v a ≡ v
+store_same mem a v = rw ((eqb-eq-true_iff a a).1 refl) refl
+
+pub store_other : (mem : ℕ → ℕ) (a b v : ℕ) → b ≢ a → store64 mem a v b ≡ mem b
+store_other mem a b v ne = rw ((eqb-eq-false_iff b a).1 ne) refl
+
+-- ---- Straight-line code
+
+pub run_append : (xs ys : List A64Inst) (s : A64State) →
+    run_insts (xs ++ ys) s ≡ and_run (run_insts xs s) (run_insts ys)
+run_append [] ys s = refl
+run_append (x ∷ xs) ys s = go (run_inst x s) (run_append xs ys)
+  where
+    go : (r : ExecResult A64State) →
+        ((t : A64State) → run_insts (xs ++ ys) t ≡ and_run (run_insts xs t) (run_insts ys)) →
+        and_run r (run_insts (xs ++ ys)) ≡ and_run (and_run r (run_insts xs)) (run_insts ys)
+    go (exec_ok t) rest = rest t
+    go exec_trap _ = refl
+    go exec_fault _ = refl
+
+pub run_then : (xs ys : List A64Inst) (s t : A64State) {u : ExecResult A64State} →
+    run_insts xs s ≡ exec_ok t → run_insts ys t ≡ u → run_insts (xs ++ ys) s ≡ u
+run_then xs ys s t first second =
+    run_append xs ys s ∙ ap (λ r. and_run r (run_insts ys)) first ∙ second
+
+-- From `s` to `t`, `r` gets the value `v` and nothing else changes, except that
+-- x11, the scratch register of long offsets, may.
+pub record Sets (r : Reg) (v : ℕ) (s t : A64State) : Type 0 where
+  pub at : t.regs r ≡ v
+  pub others : (q : Reg) → reg_num q ≢ reg_num r → reg_num q ≢ 11 → t.regs q ≡ s.regs q
+  pub sp : t.sp ≡ s.sp
+  pub fp : t.fp ≡ s.fp
+  pub mem : t.mem ≡ s.mem
+
+pub record Runs (is : List A64Inst) (s : A64State) (r : Reg) (v : ℕ) : Type 0 where
+  pub to : A64State
+  pub run : run_insts is s ≡ exec_ok to
+  pub sets : Sets r v s to
+
+pub runs_then : {xs ys : List A64Inst} {s : A64State} {r : Reg} {v w : ℕ}
+    (first : Runs xs s r v) → Runs ys first.to r w → Runs (xs ++ ys) s r w
+runs_then {xs} {ys} {s} a b = record {
+  to = b.to;
+  run = run_then xs ys s a.to a.run b.run;
+  sets = record {
+    at = b.sets.at;
+    others = λ q ne far. b.sets.others q ne far ∙ a.sets.others q ne far;
+    sp = b.sets.sp ∙ a.sets.sp;
+    fp = b.sets.fp ∙ a.sets.fp;
+    mem = b.sets.mem ∙ a.sets.mem;
+  };
+}
+
+-- An instruction that writes one register.
+pub writes : (s : A64State) (r : Reg) (v w : ℕ) → v ≡ w →
+    Sets r w s (record s { regs = put s.regs r v })
+writes s r v w e = record {
+  at = put_same s.regs r v ∙ e;
+  others = λ q ne _. put_other s.regs r q v ne;
+  sp = refl; fp = refl; mem = refl;
+}
+
+insert_fresh : (h : Half) (old imm : ℕ) → old < scale h → insert_half old imm h ≡ old + imm * scale h
+insert_fresh lsl16 old imm lt = grind_qf lt
+insert_fresh lsl32 old imm lt = grind_qf lt
+insert_fresh lsl48 old imm lt = grind_qf lt
+
+movk_ok : (r : Reg) (w : ℕ) (h : Half) (s : A64State) (old : ℕ) → s.regs r ≡ old → old < scale h →
+    Runs (movk_nonzero r w h) s r (old + w % 65536 * scale h)
+movk_ok r w h s old is lt = go (eqb (w % 65536) 0) refl
+  where
+    go : (b : Bool) → eqb (w % 65536) 0 ≡ b →
+        Runs (cond b [] [ movk r (w % 65536) (omega (chunk w)) h ]) s r (old + w % 65536 * scale h)
+    go true zero_chunk =
+        let z : w % 65536 ≡ 0 = (eqb-eq-true_iff (w % 65536) 0).0 zero_chunk in
+        record {
+          to = s;
+          run = refl;
+          sets = record {
+            at = is ∙ rw z omega;
+            others = λ _ _ _. refl;
+            sp = refl; fp = refl; mem = refl;
+          };
+        }
+    go false _ = record {
+      to = record s { regs = put s.regs r (insert_half (s.regs r) (w % 65536) h) };
+      run = refl;
+      sets = writes s r _ _ (rw is (insert_fresh h old (w % 65536) lt));
+    }
+
+pub runs_as : {is : List A64Inst} {s : A64State} {r : Reg} (v w : ℕ) → v ≡ w →
+    Runs is s r v → Runs is s r w
+runs_as {is} {s} {r} v w e run = subst (Runs is s r) e run
+
+pub mov_ok : (r : Reg) (v : ℕ) (s : A64State) → v < 2 ^ 64 → Runs (mov_u64 r v) s r v
+mov_ok r v s lt =
+    let s0 = record s { regs = put s.regs r (v % 65536) } in
+    let v0 = v % 65536 in
+    let v1 = v0 + v / 65536 % 65536 * 65536 in
+    let v2 = v1 + v / 4294967296 % 65536 * 4294967296 in
+    let v3 = v2 + v / 281474976710656 % 65536 * 281474976710656 in
+    let a : Runs (movk_nonzero r (v / 65536) lsl16) s0 r v1 =
+        movk_ok r (v / 65536) lsl16 s0 v0 (put_same s.regs r v0) (omega only) in
+    let b : Runs (movk_nonzero r (v / 4294967296) lsl32) a.to r v2 =
+        movk_ok r (v / 4294967296) lsl32 a.to v1 a.sets.at (omega only) in
+    let c : Runs (movk_nonzero r (v / 281474976710656) lsl48) b.to r v3 =
+        movk_ok r (v / 281474976710656) lsl48 b.to v2 b.sets.at (omega only) in
+    let first : Runs [ movz r v0 (omega (chunk v)) ] s r v0 =
+        record { to = s0; run = refl; sets = writes s r v0 v0 refl } in
+    runs_as v3 v (mov_u64_exact v lt) (runs_then first (runs_then a (runs_then b c)))
+
+-- ---- Loads and stores of locals. `base` is the frame's address.
+
+-- `add64` below the top of the address space.
+pub add_small : (a b : ℕ) → a + b < 2 ^ 64 → add64 a b ≡ a + b
+add_small a b lt = grind_qf lt
+
+slot_ok : (base i : ℕ) → base % 16 ≡ 0 → (base + slot i) % 8 ≡ 0
+slot_ok base i al = grind_qf al
+
+pub run_step : (i : A64Inst) (rest : List A64Inst) (s : A64State) → aligned i s ≡ true →
+    run_insts (i ∷ rest) s ≡ run_insts rest (step_a64 i s)
+run_step i rest s ok = rw ok refl
+
+pub is_zero : (n : ℕ) → n ≡ 0 → eqb n 0 ≡ true
+is_zero n z = (eqb-eq-true_iff n 0).1 z
+
+-- Computes a long offset's address into x11.
+record Address (i base : ℕ) (s : A64State) : Type 0 where
+  to : A64State
+  sets : Sets x11 (base + slot i) s to
+  run : (rest : List A64Inst) →
+      run_insts (mov_u64 x11 (slot i) ++ (add_fp x11 x11 ∷ rest)) s ≡ run_insts rest to
+
+address : (i base : ℕ) (s : A64State) → s.fp ≡ base → base + slot i < 2 ^ 64 → Address i base s
+address i base s at_base small =
+    let m = mov_ok x11 (slot i) s (omega small) in
+    let sum : add64 m.to.fp (m.to.regs x11) ≡ base + slot i =
+        rw (m.sets.at, m.sets.fp, at_base) (add_small base (slot i) small) in
+    let w = writes m.to x11 _ _ sum in
+    record {
+      to = step_a64 (add_fp x11 x11) m.to;
+      sets = record {
+        at = w.at;
+        others = λ q ne far. w.others q ne far ∙ m.sets.others q ne far;
+        sp = m.sets.sp; fp = m.sets.fp; mem = m.sets.mem;
+      };
+      run = λ rest. run_then (mov_u64 x11 (slot i)) (add_fp x11 x11 ∷ rest) s m.to m.run refl;
+    }
+
+pub load_ok : (r : Reg) (i base v : ℕ) (s : A64State) → s.fp ≡ base → base % 16 ≡ 0 →
+    base + slot i < 2 ^ 64 → s.mem (base + slot i) ≡ v → Runs (load_local r i) s r v
+load_ok r i base v s at_base al small held = go (dec_le (slot i) 32760)
+  where
+    go : (near : Dec (slot i ≤ 32760)) → Runs (load_slot r i near) s r v
+    go (yes near) =
+        let addr : add64 s.fp (slot i) ≡ base + slot i = rw at_base (add_small base (slot i) small) in
+        let ldr = ldr_fp r (slot i) (slot_near i near) in
+        record {
+          to = step_a64 ldr s;
+          run = run_step ldr [] s (is_zero _ (rw addr (slot_ok base i al)));
+          sets = writes s r _ _ (rw addr held);
+        }
+    go (no _) =
+        let a = address i base s at_base small in
+        let ldr = ldr_ind r x11 in
+        let w = writes a.to r (a.to.mem (a.to.regs x11)) v (rw (a.sets.at, a.sets.mem) held) in
+        record {
+          to = step_a64 ldr a.to;
+          run = a.run [ ldr ]
+              ∙ run_step ldr [] a.to (is_zero _ (rw (a.sets.at) (slot_ok base i al)));
+          sets = record {
+            at = w.at;
+            others = λ q ne far. w.others q ne far ∙ a.sets.others q far far;
+            sp = a.sets.sp; fp = a.sets.fp; mem = a.sets.mem;
+          };
+        }
+
+pub record Stores (is : List A64Inst) (s : A64State) (a v : ℕ) : Type 0 where
+  pub to : A64State
+  pub run : run_insts is s ≡ exec_ok to
+  pub regs : (q : Reg) → reg_num q ≢ 11 → to.regs q ≡ s.regs q
+  pub sp : to.sp ≡ s.sp
+  pub fp : to.fp ≡ s.fp
+  pub mem : to.mem ≡ store64 s.mem a v
+
+pub store_ok : (r : Reg) (i base v : ℕ) (s : A64State) → s.fp ≡ base → base % 16 ≡ 0 →
+    base + slot i < 2 ^ 64 → reg_num r ≢ 11 → s.regs r ≡ v →
+    Stores (store_local r i) s (base + slot i) v
+store_ok r i base v s at_base al small far held = go (dec_le (slot i) 32760)
+  where
+    go : (near : Dec (slot i ≤ 32760)) → Stores (store_slot r i near) s (base + slot i) v
+    go (yes near) =
+        let addr : add64 s.fp (slot i) ≡ base + slot i = rw at_base (add_small base (slot i) small) in
+        let str = str_fp r (slot i) (slot_near i near) in
+        record {
+          to = step_a64 str s;
+          run = run_step str [] s (is_zero _ (rw addr (slot_ok base i al)));
+          regs = λ _ _. refl; sp = refl; fp = refl;
+          mem = rw (addr, held) refl;
+        }
+    go (no _) =
+        let a = address i base s at_base small in
+        let str = str_ind r x11 in
+        record {
+          to = step_a64 str a.to;
+          run = a.run [ str ]
+              ∙ run_step str [] a.to (is_zero _ (rw (a.sets.at) (slot_ok base i al)));
+          regs = λ q ne. a.sets.others q ne ne;
+          sp = a.sets.sp; fp = a.sets.fp;
+          mem = rw (a.sets.at, a.sets.others r far far, held, a.sets.mem) refl;
+        }

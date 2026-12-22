@@ -1,0 +1,237 @@
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from RattleLanguage.Syntax use FunctionId, IntTy, i8, i16, i32, i64, u8, u16, u32, u64
+from RattleLanguage.Value use from_bits
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from X64Codegen.Inst use
+    X64Code, X64Inst, x64_and_imm1, x64_and_rcx_rax, x64_cmp_rcx_rax,
+    x64_mov_load_rbp, x64_mov_rbp_rsp, x64_mov_rsp_rbp, x64_mov_store_rbp,
+    x64_movabs, x64_not_rax, x64_or_rcx_rax, x64_pop_rbp, x64_push_rbp,
+    x64_setcc_rax, x64_sext, x64_sub_rsp, x64_xor_imm1, x64_xor_rcx_rax, x64_zext,
+    xc_block, xc_call, xc_exit, xc_if_bit0, xc_insts, xc_nop, xc_ret, xc_seq
+from X64Codegen.Ir use
+    RFlags, Reg, Width, arg_reg_of, cmp64_flags, eqb_Reg, eval_cond,
+    rax, rcx, slot_off_ok, w8, w16, w32, w64, width_bits,
+    x64_frame_size, x64_locals_aligned, x64_locals_bytes
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Concrete x86-64 architectural state: general registers (excluding r15),
+-- stack pointer rsp, frame pointer rbp, RFLAGS, and word-addressed stack memory.
+pub record X64State : Type 0 where
+  pub regs  : Reg → ℕ
+  pub rsp   : ℕ
+  pub rbp   : ℕ
+  pub flags : RFlags
+  pub mem   : ℕ → ℕ
+
+abbrev pub set_reg : X64State → Reg → ℕ → X64State
+set_reg st r v = record st {
+  regs = λ r'. cond (eqb_Reg r' r) (v % (2 ^ 64)) (st.regs r');
+}
+
+abbrev pub write_mem : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+write_mem m addr v a = cond (eqb a addr) (v % (2 ^ 64)) (m a)
+
+-- Hardware zero-extension (`movzbq` / `movzwq` / `movl %eax, %eax`).
+abbrev pub zext_val : Width → ℕ → ℕ
+zext_val w x = x % (2 ^ width_bits w)
+
+-- Hardware two's-complement sign-extension to 64 bits (`movsbq` / `movswq` / `movslq`).
+abbrev pub sext_val : Width → ℕ → ℕ
+sext_val w8  x = let low = x % 256 in cond (ltb low 128) low (2 ^ 64 - 256 + low)
+sext_val w16 x = let low = x % 65536 in cond (ltb low 32768) low (2 ^ 64 - 65536 + low)
+sext_val w32 x = let low = x % 4294967296 in cond (ltb low 2147483648) low (2 ^ 64 - 4294967296 + low)
+sext_val w64 x = x % (2 ^ 64)
+
+abbrev pub signed_int_ty : Width → IntTy
+signed_int_ty w8  = i8
+signed_int_ty w16 = i16
+signed_int_ty w32 = i32
+signed_int_ty w64 = i64
+
+abbrev pub unsigned_int_ty : Width → IntTy
+unsigned_int_ty w8  = u8
+unsigned_int_ty w16 = u16
+unsigned_int_ty w32 = u32
+unsigned_int_ty w64 = u64
+
+-- Proves `movsbq`, `movswq`, `movslq` and 64-bit identity all faithfully map
+-- signed integers into 64-bit two's complement (`i64`) so `cmpq %rcx, %rax`
+-- evaluates ALL 4 signed integer widths identically to upstream MIR!
+pub sext_preserves_signed : (w : Width) (bits : ℕ) → bits < 2 ^ width_bits w →
+    (sext_val w bits < 2 ^ 64) ×
+    (from_bits i64 (sext_val w bits) ≡ from_bits (signed_int_ty w) bits)
+sext_preserves_signed w8  bits h = (grind_qf h, grind_qf h)
+sext_preserves_signed w16 bits h = (grind_qf h, grind_qf h)
+sext_preserves_signed w32 bits h = (grind_qf h, grind_qf h)
+sext_preserves_signed w64 bits h = (grind_qf h, grind_qf h)
+
+pub zext_lt_64 : (w : Width) (bits : ℕ) → zext_val w bits < 2 ^ 64
+zext_lt_64 w8  bits = grind_qf
+zext_lt_64 w16 bits = grind_qf
+zext_lt_64 w32 bits = grind_qf
+zext_lt_64 w64 bits = grind_qf
+
+pub zext_id : (w : Width) (bits : ℕ) → bits < 2 ^ width_bits w → zext_val w bits ≡ bits
+zext_id w8  bits h = grind_qf h
+zext_id w16 bits h = grind_qf h
+zext_id w32 bits h = grind_qf h
+zext_id w64 bits h = grind_qf h
+
+-- Single-instruction x86-64 architectural step function.
+abbrev pub step_x64 : X64Inst → X64State → X64State
+step_x64 (x64_movabs dst imm _) st = set_reg st dst imm
+step_x64 (x64_mov_load_rbp dst off _) st = set_reg st dst (st.mem (st.rbp - off))
+step_x64 (x64_mov_store_rbp src off _) st =
+    record st { mem = write_mem st.mem (st.rbp - off) (st.regs src) }
+step_x64 x64_not_rax st =
+    set_reg st rax ((2 ^ 64 - 1) - (st.regs rax % (2 ^ 64)))
+step_x64 (x64_and_imm1 dst) st =
+    set_reg st dst (st.regs dst % 2)
+step_x64 (x64_xor_imm1 dst) st =
+    set_reg st dst (Nat.bit_xor (st.regs dst % (2 ^ 64)) 1)
+step_x64 x64_and_rcx_rax st =
+    set_reg st rax (Nat.bit_and (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64)))
+step_x64 x64_or_rcx_rax st =
+    set_reg st rax (Nat.bit_or (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64)))
+step_x64 x64_xor_rcx_rax st =
+    set_reg st rax (Nat.bit_xor (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64)))
+step_x64 (x64_zext dst w) st =
+    set_reg st dst (zext_val w (st.regs dst))
+step_x64 (x64_sext dst w) st =
+    set_reg st dst (sext_val w (st.regs dst))
+step_x64 x64_cmp_rcx_rax st =
+    record st { flags = cmp64_flags (st.regs rax) (st.regs rcx) }
+step_x64 (x64_setcc_rax cc) st =
+    set_reg st rax (cond (eval_cond cc st.flags) 1 0)
+step_x64 x64_push_rbp st =
+    let sp' = st.rsp - 8 in
+    record st { rsp = sp'; mem = write_mem st.mem sp' st.rbp }
+step_x64 x64_mov_rsp_rbp st =
+    record st { rbp = st.rsp }
+step_x64 (x64_sub_rsp n _) st =
+    record st { rsp = st.rsp - n }
+step_x64 x64_mov_rbp_rsp st =
+    record st { rsp = st.rbp }
+step_x64 x64_pop_rbp st =
+    record st { rbp = st.mem st.rsp; rsp = st.rsp + 8 }
+
+abbrev pub step_x64_list : List X64Inst → X64State → X64State
+step_x64_list [] st = st
+step_x64_list (i ∷ rest) st = step_x64_list rest (step_x64 i st)
+
+-- Control-flow outcome of executing structured X64Code inside a function frame.
+-- Return value stays in `%rax` and is read ONLY AFTER epilogue and `ret`.
+pub data X64Flow : Type 0 where
+  xf_norm : X64State → X64Flow
+  xf_exit : ℕ → X64State → X64Flow
+  xf_ret  : X64State → X64Flow
+
+abbrev pub after_x64_block : X64Flow → X64Flow
+after_x64_block (xf_norm st) = xf_norm st
+after_x64_block (xf_exit zero st) = xf_norm st
+after_x64_block (xf_exit (suc d) st) = xf_exit d st
+after_x64_block (xf_ret st) = xf_ret st
+
+-- Execute structured X64Code against a callee transition function.
+abbrev pub exec_x64_code :
+    (FunctionId → X64State → ExecResult X64State) →
+    X64Code → X64State → ExecResult X64Flow
+exec_x64_code _ xc_nop st = exec_ok (xf_norm st)
+exec_x64_code _ (xc_insts is) st = exec_ok (xf_norm (step_x64_list is st))
+exec_x64_code callee (xc_seq a b) st =
+    elim (exec_x64_code callee a st) [
+      | exec_ok (xf_norm st') ↦ exec_x64_code callee b st'
+      | exec_ok (xf_exit d st') ↦ exec_ok (xf_exit d st')
+      | exec_ok (xf_ret st') ↦ exec_ok (xf_ret st')
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+exec_x64_code callee (xc_if_bit0 on_true on_false) st =
+    cond (eqb (st.regs rax % 2) 1)
+      (exec_x64_code callee on_true st)
+      (exec_x64_code callee on_false st)
+exec_x64_code callee (xc_block inner) st =
+    elim (exec_x64_code callee inner st) [
+      | exec_ok fl ↦ exec_ok (after_x64_block fl)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+exec_x64_code _ (xc_exit d) st = exec_ok (xf_exit d st)
+exec_x64_code callee (xc_call id _ dest_off ok) st =
+    elim (callee id st) [
+      | exec_ok st1 ↦
+          exec_ok (xf_norm (step_x64 (x64_mov_store_rbp rax dest_off ok) st1))
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+exec_x64_code _ xc_ret st = exec_ok (xf_ret st)
+
+-- Emit parameter-spill instructions `[ movq %rdi, -8(%rbp); movq %rsi, -16(%rbp); ... ]`.
+abbrev pub store_params_insts : ℕ → ℕ → List X64Inst
+store_params_insts _ zero = []
+store_params_insts idx (suc rem) =
+    x64_mov_store_rbp (arg_reg_of idx) (8 + idx * 8) (slot_off_ok idx)
+      ∷ store_params_insts (suc idx) rem
+
+-- Full hardware `call` / prologue / body / epilogue / `ret` execution in EITHER:
+--   `guard = none`       (zero per-call runtime stack guards — what emit.rt emits!)
+--   `guard = some floor` (explicit per-call stack-overflow trap `if rsp < floor + fsz then exec_trap`)
+-- Hardware `call` stores `ret_addr` at `st.rsp - 8`; hardware `ret` verifies
+-- `st_ep.mem st_ep.rsp ≡ ret_addr % 2^64` (faulting if overwritten) before returning,
+-- and leaves the return value in `st_out.regs rax` AFTER epilogue + `ret`!
+abbrev pub exec_x64_fn :
+    Option ℕ → (ret_addr n_params n_locals : ℕ) → X64Code →
+    (FunctionId → X64State → ExecResult X64State) →
+    X64State → ExecResult X64State
+exec_x64_fn guard ret_addr n_params n_locals body callee st =
+    let fsz = x64_frame_size n_locals in
+    let lbytes = x64_locals_bytes n_locals in
+    let trapped : Bool = elim guard [
+      | none ↦ false
+      | some floor ↦ ltb st.rsp (floor + fsz)
+    ] in
+    cond trapped exec_trap (
+      let st_call = record st {
+        rsp = st.rsp - 8;
+        mem = write_mem st.mem (st.rsp - 8) ret_addr;
+      } in
+      let prologue : List X64Inst =
+          x64_push_rbp ∷ x64_mov_rsp_rbp ∷ x64_sub_rsp lbytes (x64_locals_aligned n_locals) ∷ [] in
+      let st_frame = step_x64_list (store_params_insts 0 n_params) (step_x64_list prologue st_call) in
+      elim (exec_x64_code callee body st_frame) [
+        | exec_ok (xf_ret st_after) ↦
+            let st_ep = step_x64_list (x64_mov_rbp_rsp ∷ x64_pop_rbp ∷ []) st_after in
+            cond (eqb (st_ep.mem st_ep.rsp) (ret_addr % (2 ^ 64)))
+              (exec_ok (record st_ep { rsp = st_ep.rsp + 8 }))
+              exec_fault
+        | exec_ok (xf_norm _) ↦ exec_fault
+        | exec_ok (xf_exit _ _) ↦ exec_fault
+        | exec_trap ↦ exec_trap
+        | exec_fault ↦ exec_fault
+      ]
+    )
+
+-- Frame-layout helper: `call` + prologue sets rbp = init_rsp - 16, rsp = init_rsp - x64_frame_size n_locals,
+-- stores init_rbp at mem[rbp] and ret_addr at mem[init_rsp - 8], and leaves ALL memory
+-- outside `[floor, init_rsp)` completely untouched!
+pub prologue_state : (floor ret_addr n_locals : ℕ) (st : X64State) →
+    floor + x64_frame_size n_locals ≤ st.rsp →
+    let st_call = record st { rsp = st.rsp - 8; mem = write_mem st.mem (st.rsp - 8) ret_addr } in
+    let st_p = step_x64_list (x64_push_rbp ∷ x64_mov_rsp_rbp ∷ x64_sub_rsp (x64_locals_bytes n_locals) (x64_locals_aligned n_locals) ∷ []) st_call in
+    (st_p.rbp ≡ st.rsp - 16) ×
+    (st_p.rsp ≡ st.rsp - x64_frame_size n_locals) ×
+    (st_p.mem st_p.rbp ≡ st.rbp % (2 ^ 64)) ×
+    (st_p.mem (st.rsp - 8) ≡ ret_addr % (2 ^ 64)) ×
+    ((a : ℕ) → (a < floor) ⊎ (st.rsp ≤ a) → st_p.mem a ≡ st.mem a)
+prologue_state floor ret_addr n_locals st room =
+    (grind_qf room, grind_qf room, grind_qf room, grind_qf room,
+     λ a out. elim out [
+       | std.Logic.inl lt ↦ grind_qf (lt, room)
+       | std.Logic.inr ge ↦ grind_qf (ge, room)
+     ])

@@ -1,0 +1,288 @@
+// Admission of the deterministic MIR subset, the topological order of the call
+// DAG, and each function's AArch64 frame and worst-case stack. Mirrors
+// Rules.Machine.BackendAdmitted and Arm64Codegen.Lower.arm64_cost.
+use base::ItemId;
+use codegen::Unit;
+use mir::{BinaryOp, Body, Entry, Function, FunctionRef, IntTy, Operand, Rvalue, Statement, Ty, UnaryOp};
+
+#[derive(Drop)]
+pub struct Plan {
+    pub order: Vec<ItemId>,
+    pub locs: Vec<(usize, usize)>,
+    pub locals: Vec<usize>,
+    pub frames: Vec<u64>,
+    pub peaks: Vec<u64>,
+    pub main_idx: usize,
+}
+
+fn scalar(ty: Ty) -> bool {
+    match ty {
+        Ty::Int(IntTy::U128) | Ty::Int(IntTy::I128) => false,
+        Ty::Int(_) | Ty::Bool | Ty::Unit | Ty::Usize | Ty::Isize => true,
+        _ => false,
+    }
+}
+
+fn local_ok(types: &[Ty], id: u32) -> bool {
+    matches!(types.get(id as usize), Some(ty) if scalar(*ty))
+}
+
+fn operand_ok(types: &[Ty], value: Operand) -> bool {
+    match value {
+        Operand::Copy(id) => local_ok(types, id),
+        Operand::Constant(ty, _) => scalar(ty),
+        Operand::WideConstant(ty, bits) => scalar(ty) && bits <= u64::MAX as u128,
+    }
+}
+
+fn expression_ok(types: &[Ty], value: Rvalue<'_>) -> Result<(), &'static str> {
+    let allowed = match value {
+        Rvalue::Operand(x) => operand_ok(types, x),
+        Rvalue::Unary(UnaryOp::Not, ty, x) => scalar(ty) && operand_ok(types, x),
+        Rvalue::Binary(op, ty, x, y) => {
+            let known = matches!(
+                op,
+                BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            );
+            known && scalar(ty) && operand_ok(types, x) && operand_ok(types, y)
+        }
+        Rvalue::FunctionPointer(_) => return Err("function pointer"),
+        Rvalue::Intrinsic(_, _) => return Err("intrinsic"),
+        Rvalue::ChooseBits(_, _) => return Err("ChooseBits"),
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err("unsupported expression")
+    }
+}
+
+// `depth` counts the enclosing blocks, the only targets that an exit may have.
+fn inspect_body(
+    body: Body<'_>,
+    types: &[Ty],
+    depth: u32,
+    stack: &mut Vec<(ItemId, bool)>,
+) -> Result<(), &'static str> {
+    for statement in body {
+        match statement {
+            Statement::Assign(id, value) => {
+                expression_ok(types, value)?;
+                if !local_ok(types, id) {
+                    return Err("non-scalar assignment");
+                }
+            }
+            Statement::Call(dest, target, args) => {
+                if !local_ok(types, dest) {
+                    return Err("non-scalar call result");
+                }
+                let FunctionRef::Function(id, terms) = target else {
+                    return Err("indirect or method call");
+                };
+                if terms.len() != 0 {
+                    return Err("generic call");
+                }
+                if args.len() > 8 {
+                    return Err("more than 8 call arguments");
+                }
+                for arg in args {
+                    if !operand_ok(types, arg) {
+                        return Err("non-scalar argument");
+                    }
+                }
+                stack.push((id, false));
+            }
+            Statement::Return(x) => {
+                if !operand_ok(types, x) {
+                    return Err("non-scalar operand");
+                }
+            }
+            Statement::Cond(x, on_true, on_false) => {
+                if !operand_ok(types, x) {
+                    return Err("non-scalar operand");
+                }
+                inspect_body(on_true, types, depth, stack)?;
+                inspect_body(on_false, types, depth, stack)?;
+            }
+            Statement::Block(inner) => inspect_body(inner, types, depth + 1, stack)?,
+            Statement::Exit(target) => {
+                if target >= depth {
+                    return Err("exit depth out of range");
+                }
+            }
+            Statement::Loop(_) => return Err("loop"),
+            _ => return Err("unsupported statement"),
+        }
+    }
+    Ok(())
+}
+
+fn inspect_fn(function: &Function<'_>, stack: &mut Vec<(ItemId, bool)>) -> Result<(), &'static str> {
+    if function.generics.parameter_count != 0 || !matches!(function.entry, Entry::Start) {
+        return Err("generic or resumable function");
+    }
+    if function.parameters.len() > 8 {
+        return Err("more than 8 parameters");
+    }
+    let mut locals = Vec::new();
+    for ty in function.parameters.clone() {
+        if !scalar(ty) {
+            return Err("non-scalar parameter");
+        }
+        locals.push(ty);
+    }
+    for ty in function.variables.clone() {
+        locals.push(ty);
+    }
+    inspect_body(function.body.clone(), locals.as_slice(), 0, stack)?;
+    if !scalar(function.result) {
+        return Err("non-scalar result");
+    }
+    if function.generics.terms.len() != 0 {
+        return Err("generic terms require tables");
+    }
+    Ok(())
+}
+
+fn find_fn(crates: &[Unit], id: ItemId) -> Result<(usize, usize), String> {
+    let mut found: Option<(usize, usize)> = None;
+    let mut ui = 0;
+    while ui < crates.len() {
+        let mut fi = 0;
+        let funcs = crates[ui].functions();
+        while fi < funcs.len() {
+            if funcs[fi].id() == id {
+                if found.is_some() {
+                    return Err(String::from("restriction rejected ambiguous function"));
+                }
+                found = Some((ui, fi));
+            }
+            fi += 1;
+        }
+        ui += 1;
+    }
+    match found {
+        Some(pos) => Ok(pos),
+        None => Err(String::from("restriction rejected unresolved call")),
+    }
+}
+
+pub fn index_of(ids: &[ItemId], target: ItemId) -> Option<usize> {
+    let mut i = 0;
+    while i < ids.len() {
+        if ids[i] == target {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+// Uniform 16-byte-aligned AArch64 frame size: 16 bytes for [x29, x30] + 8 bytes per local.
+fn frame_size(n_locals: usize) -> u64 {
+    let raw = (n_locals as u64) * 8;
+    let padded = ((raw + 15) / 16) * 16;
+    16 + padded
+}
+
+fn body_max_callee(body: Body<'_>, order: &[ItemId], peaks: &[u64]) -> Result<u64, String> {
+    let mut best: u64 = 0;
+    for stmt in body {
+        let cur = match stmt {
+            Statement::Call(_, FunctionRef::Function(id, _), _) => {
+                let Some(idx) = index_of(order, id) else {
+                    return Err(String::from("internal error: missing callee rank"));
+                };
+                peaks[idx]
+            }
+            Statement::Cond(_, on_true, on_false) => {
+                let a = body_max_callee(on_true, order, peaks)?;
+                let b = body_max_callee(on_false, order, peaks)?;
+                if a > b { a } else { b }
+            }
+            Statement::Block(inner) => body_max_callee(inner, order, peaks)?,
+            _ => 0,
+        };
+        if cur > best {
+            best = cur;
+        }
+    }
+    Ok(best)
+}
+
+pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
+    // DFS admission + post-order topological sort (rank = index in `order`,
+    // so every callee has strictly smaller index than every caller!).
+    let mut active: Vec<ItemId> = Vec::new();
+    let mut order: Vec<ItemId> = Vec::new();
+    let mut locs: Vec<(usize, usize)> = Vec::new();
+    let mut stack: Vec<(ItemId, bool)> = Vec::new();
+    stack.push((main, false));
+    while let Some((id, leaving)) = stack.pop() {
+        if leaving {
+            if active.pop() != Some(id) {
+                return Err(String::from("restriction traversal failed"));
+            }
+            let pos = find_fn(crates, id)?;
+            order.push(id);
+            locs.push(pos);
+            continue;
+        }
+        if index_of(order.as_slice(), id).is_some() {
+            continue;
+        }
+        let (ui, fi) = find_fn(crates, id)?;
+        let item = &crates[ui].functions()[fi];
+        let name = item.name().as_str();
+        if index_of(active.as_slice(), id).is_some() {
+            return Err(format!("restriction rejected {name}: recursive call"));
+        }
+        active.push(id);
+        stack.push((id, true));
+        let function = item.item().get();
+        if id == main && (function.parameters.len() != 0 || function.result != Ty::Int(IntTy::U8)) {
+            return Err(String::from("restriction requires main() -> u8"));
+        }
+        if let Err(reason) = inspect_fn(&function, &mut stack) {
+            return Err(format!("restriction rejected {name}: {reason}"));
+        }
+    }
+
+    // Compute exact compile-time AArch64 frame cost & call-DAG peak in topological order.
+    let mut locals: Vec<usize> = Vec::new();
+    let mut frames: Vec<u64> = Vec::new();
+    let mut peaks: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < order.len() {
+        let (ui, fi) = locs[i];
+        let function = crates[ui].functions()[fi].item().get();
+        let n_locals = function.parameters.len() + function.variables.len();
+        let fsz = frame_size(n_locals);
+        let child = body_max_callee(function.body.clone(), order.as_slice(), peaks.as_slice())?;
+        locals.push(n_locals);
+        frames.push(fsz);
+        peaks.push(fsz + child);
+        i += 1;
+    }
+
+    let Some(main_idx) = index_of(order.as_slice(), main) else {
+        return Err(String::from("internal error: missing main rank"));
+    };
+    Ok(Plan {
+        order,
+        locs,
+        locals,
+        frames,
+        peaks,
+        main_idx,
+    })
+}

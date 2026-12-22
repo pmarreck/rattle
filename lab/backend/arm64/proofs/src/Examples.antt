@@ -1,0 +1,195 @@
+from Arm64Codegen.Ir use frame_size, x0, x9
+from Arm64Codegen.Lower use
+    a64_start, arm64_cost, lower_a64_program, lower_a64_rvalue, pop_frame, push_frame
+from Arm64Codegen.Machine use A64State, exec_a64_guarded, exec_a64_unguarded, run_insts
+from Arm64Codegen.Sound use A64Outcome, A64Ready, a64_compiler_sound
+from Deterministic.Admission use FunctionOK
+from Deterministic.Closure use Admitted, Child, Graph, Units, matches
+from Deterministic.Witness use byte, graph, units
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌
+from RattleDenotation.Context use Context
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use repeat
+from RattleLanguage.Syntax use
+    BinaryOp, FunctionId, Rvalue, Ty, UnaryOp, binary, constant, Function, block, call,
+    cond as branch, copy, exit, function, return, skip, ◌⨾◌, i16, i32, i64, i8, isize, u16, u32,
+    u64, u8, unary, usize
+from RattleLanguage.Target use bits64
+from RattleLanguage.Value use Value
+from Rules.Dag use dag_stack, eval_admitted, eval_node
+from Rules.Machine use BackendAdmitted, ExecResult, exec_fault, exec_ok, exec_trap
+from native.List use length
+from std.Bool use false, false≢true, true
+from std.List use [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+-- Concrete runs of lowered code, by computation. They show that the theorems of
+-- `Sound` are not vacuous, and pin what the machine and the lowering do.
+
+-- A machine full of rubbish.
+abbrev pub rubbish : A64State
+rubbish = record {
+  regs = λ _. 81985529216486895;
+  sp = 65536;
+  fp = 777;
+  flags = record { negative = true; zeroed = true; carry = false; overflow = true };
+  mem = λ a. a + 3;
+}
+
+abbrev x9_after : Rvalue → ℕ
+x9_after e = elim (lower_a64_rvalue e) [
+  | none ↦ 1000
+  | some is ↦ elim (run_insts is rubbish) [
+      | exec_ok s ↦ s.regs x9
+      | exec_trap ↦ 2000
+      | exec_fault ↦ 3000 ]
+]
+
+abbrev compare_bits : BinaryOp → Ty → ℕ → ℕ → ℕ
+compare_bits op ty a b = x9_after (binary op ty (constant ty a) (constant ty b))
+
+-- The same bits compare differently by sign, at every width.
+pub signs_8 : (compare_bits BinaryOp.lt (Ty.int i8) 251 0 ≡ 1) × (compare_bits BinaryOp.lt (Ty.int u8) 251 0 ≡ 0)
+unfolding std.Bool.xor
+signs_8 = (refl, refl)
+
+pub signs_16 : (compare_bits BinaryOp.gt (Ty.int i16) 32768 1 ≡ 0) × (compare_bits BinaryOp.gt (Ty.int u16) 32768 1 ≡ 1)
+unfolding std.Bool.xor
+signs_16 = (refl, refl)
+
+pub signs_32 : (compare_bits BinaryOp.le (Ty.int i32) 4294967295 0 ≡ 1) × (compare_bits BinaryOp.le (Ty.int u32) 4294967295 0 ≡ 0)
+unfolding std.Bool.xor
+signs_32 = (refl, refl)
+
+-- MIN < 1 overflows the subtraction, so the answer needs V and not only N.
+pub signs_64 : (compare_bits BinaryOp.lt (Ty.int i64) 9223372036854775808 1 ≡ 1)
+    × (compare_bits BinaryOp.ge isize 9223372036854775808 1 ≡ 0)
+    × (compare_bits BinaryOp.lt (Ty.int u64) 9223372036854775808 1 ≡ 0)
+    × (compare_bits BinaryOp.ge usize 9223372036854775808 1 ≡ 1)
+unfolding std.Bool.xor
+signs_64 = (refl, refl, refl, refl)
+
+pub equalities : (compare_bits BinaryOp.eq (Ty.int i32) 4294967295 4294967295 ≡ 1)
+    × (compare_bits BinaryOp.ne (Ty.int u64) 18446744073709551615 0 ≡ 1)
+    × (compare_bits BinaryOp.eq Ty.bool 1 0 ≡ 0) × (compare_bits BinaryOp.ge Ty.bool 1 0 ≡ 1)
+equalities = (refl, refl, refl, refl)
+
+-- `mvn` works on 64 bits, so a narrow result needs its mask.
+pub complements : (x9_after (unary UnaryOp.not (Ty.int u8) (constant (Ty.int u8) 5)) ≡ 250)
+    × (x9_after (unary UnaryOp.not (Ty.int i16) (constant (Ty.int i16) 5)) ≡ 65530)
+    × (x9_after (unary UnaryOp.not (Ty.int u32) (constant (Ty.int u32) 5)) ≡ 4294967290)
+    × (x9_after (unary UnaryOp.not (Ty.int u64) (constant (Ty.int u64) 5)) ≡ 18446744073709551610)
+    × (x9_after (unary UnaryOp.not Ty.bool (constant Ty.bool 1)) ≡ 0)
+complements = (refl, refl, refl, refl, refl)
+
+pub bitwise : (compare_bits BinaryOp.bit_xor (Ty.int u8) 90 255 ≡ 165)
+    × (compare_bits BinaryOp.bit_or (Ty.int u32) 2863311530 1431655765 ≡ 4294967295)
+    × (compare_bits BinaryOp.bit_and (Ty.int i64) 18446744073709551615 81985529216486895 ≡ 81985529216486895)
+bitwise = (refl, refl, refl)
+
+-- 60 locals still fit the immediate forms. 61 and 63 do not, and go through x11.
+pub frame_edges : (frame_size 60 ≡ 496) × (frame_size 61 ≡ 512) × (frame_size 63 ≡ 528)
+    × (length (push_frame 60) ≡ 2) × (length (push_frame 61) ≡ 4) × (length (pop_frame 63) ≡ 3)
+unfolding native.Decide.dec_le
+frame_edges = (refl, refl, refl, refl, refl, refl)
+
+-- ---- Whole programs
+
+abbrev x0_after : ExecResult A64State → ℕ
+x0_after (exec_ok s) = s.regs x0
+x0_after exec_trap = 2000
+x0_after exec_fault = 3000
+
+abbrev anywhere : FunctionId → ℕ
+anywhere id = 4096 + id * 64
+
+-- `Witness.shared`: main calls twice(42), which calls flip two times.
+pub shared_runs : x0_after (exec_a64_unguarded (lower_a64_program units) anywhere 3 (a64_start 2) rubbish) ≡ 42
+unfolding native.Decide.dec_le
+shared_runs = refl
+
+-- The static bound is exact here: one byte less, and the check on `flip` traps.
+pub shared_bound : 16 + dag_stack units graph (arm64_cost units) 3 2 ≡ 128
+shared_bound = refl
+
+pub shared_funded : x0_after (exec_a64_guarded 128 (lower_a64_program units) anywhere 3 (a64_start 2) rubbish) ≡ 42
+unfolding native.Decide.dec_le
+shared_funded = refl
+
+pub shared_underfunded :
+    exec_a64_guarded 127 (lower_a64_program units) anywhere 3 (a64_start 2) rubbish ≡ exec_trap
+unfolding native.Decide.dec_le
+shared_underfunded = refl
+
+-- Too little fuel for the call depth is a fault, never a result.
+pub shared_unfueled :
+    exec_a64_unguarded (lower_a64_program units) anywhere 2 (a64_start 2) rubbish ≡ exec_fault
+unfolding native.Decide.dec_le
+shared_unfueled = refl
+
+-- pick(true, 42) leaves its block and returns its second parameter. main has 61
+-- locals, so its frame of 512 bytes needs the long path.
+abbrev pick : Function
+pick = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [ Ty.bool, byte ];
+  result = byte;
+  variables = [];
+  body = block (branch (copy 0) (exit 0 ⨾ skip) (return (constant byte 73) ⨾ skip) ⨾ skip)
+      ⨾ return (copy 1) ⨾ skip;
+}
+
+abbrev wide_main : Function
+wide_main = record pick {
+  parameters = [];
+  variables = repeat 61 byte;
+  body = call 60 (function 0 []) [ constant Ty.bool 1, constant byte 42 ] ⨾ return (copy 60) ⨾ skip;
+}
+
+abbrev sample : Units
+sample = [ [ (1, wide_main), (0, pick) ] ]
+
+abbrev sample_graph : Graph
+sample_graph = record {
+  marked = elim [ zero ↦ true | suc zero ↦ true | suc (suc _) ↦ false ];
+  rank = λ i. i;
+}
+
+abbrev sample_closed : (i : FunctionId) → sample_graph.marked i ≡ true →
+    (f : Function) × (matches i sample ≡ [ f ]) × FunctionOK (Child sample_graph i) f
+sample_closed zero _ = (pick, refl, (refl, (refl, (refl, tt)), refl,
+    ((((Ty.bool, refl, refl), (tt, tt), (refl, tt)), tt), ((byte, refl, refl), tt)), refl))
+sample_closed (suc zero) _ = (wide_main, refl, (refl, tt, refl,
+    (((byte, refl, refl), (refl, omega), (refl, (refl, tt))), ((byte, refl, refl), tt)), refl))
+sample_closed (suc (suc _)) impossible = absurd (false≢true impossible)
+
+abbrev pub sample_admitted : Admitted sample 1
+sample_admitted = record {
+  graph = sample_graph; start = refl; main = wide_main; found = refl;
+  inputs = refl; output = refl; closed = sample_closed;
+}
+
+pub sample_backend : BackendAdmitted sample_admitted
+sample_backend zero m = let known = sample_closed zero m in
+    (pick, refl, known.2, (omega, (refl, (refl, tt)), refl,
+      ((((Ty.bool, refl, refl), (omega, tt), ((refl, omega), tt)), tt), ((byte, refl, refl), tt))))
+sample_backend (suc zero) m = let known = sample_closed (suc zero) m in
+    (wide_main, refl, known.2, (omega, tt, refl,
+      (((byte, refl, refl), omega, ((refl, omega), ((refl, omega), tt))), ((byte, refl, refl), tt))))
+sample_backend (suc (suc _)) impossible = absurd (false≢true impossible)
+
+pub sample_value : (c : Context) →
+    (eval_admitted sample_admitted c (arm64_cost sample)).value ≡ some (Value.int u8 (pos 42))
+unfolding eval_admitted eval_node
+sample_value c = refl
+
+rubbish_ready : A64Ready 65536 rubbish
+rubbish_ready = record { sp_aligned = refl; sp_in_range = omega; budget_below = omega }
+
+-- The premises of the theorem hold together.
+pub sample_sound : (c : Context) → c.declarations.target.pointer_size ≡ bits64 → (link : FunctionId → ℕ) →
+    A64Outcome sample 1 link 2 65536 rubbish 42
+sample_sound c wide link =
+    a64_compiler_sound sample_admitted sample_backend c link 2 65536 rubbish (Value.int u8 (pos 42)) 42
+      wide omega rubbish_ready omega (sample_value c) refl

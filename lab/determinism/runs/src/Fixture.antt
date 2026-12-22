@@ -77,12 +77,12 @@ admitted = record {
   graph = graph; main = start; start = refl; found = refl; inputs = refl; output = refl;
   closed = cases (λ i. (f : Function) × (matches i units ≡ [ f ]) × FunctionOK (Child graph i) f)
     (leaf, refl, (refl, (refl, tt), refl,
-     (((byte, refl, refl), (refl, refl, refl, (byte, refl, refl), refl)), ((byte, refl, refl), tt))))
+     (((byte, refl, refl), (refl, refl, refl, (byte, refl, refl), refl)), ((byte, refl, refl), tt)), refl))
     (twice, refl, (refl, (refl, tt), refl,
      (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)),
-      (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)), ((byte, refl, refl), tt)))))
+      (((byte, refl, refl), (refl, omega), ((byte, refl, refl), tt)), ((byte, refl, refl), tt))), refl))
     (start, refl, (refl, tt, refl,
-     (((byte, refl, refl), (refl, omega), (refl, tt)), ((byte, refl, refl), tt))));
+     (((byte, refl, refl), (refl, omega), (refl, tt)), ((byte, refl, refl), tt)), refl));
 }
 
 pub linked : Linked units outer_id admitted program

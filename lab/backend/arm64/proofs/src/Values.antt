@@ -1,0 +1,166 @@
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use Locals, read
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Value use fits-from_bits, to_bits-from_bits
+from RattleLanguage.Syntax use
+    IntTy, Ty, bool, constant, i128, i16, i32, i64, i8, isize, u128, u16, u32, u64, u8, unit, usize
+from RattleLanguage.Target use bits64, signed_word, unsigned_word
+from RattleLanguage.Value use Value, eqb_IntTy, fits, from_bits, to_bits, width
+from Rules.Machine use encode_val, scalar64
+from native.Bool use eqb, leb, ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `Enc v n`: register contents `n` represent the MIR value `v`. An integer is
+-- in its type's range and zero-extended from its width.
+abbrev pub Enc : Value → ℕ → Type 0
+Enc (Value.int it z) n = (width it ≤ 64) × (fits it z ≡ true) × (to_bits it z ≡ n)
+Enc (Value.bool b) n = cond b 1 0 ≡ n
+Enc Value.unit n = 0 ≡ n
+Enc _ _ = ⊥
+
+pub enc_encode : (v : Value) (n : ℕ) → Enc v n → encode_val v ≡ some n
+enc_encode (Value.int it z) n e = rw (e.2) (narrow (leb (width it) 64) (grind only (e.0)))
+  where
+    narrow : (b : Bool) → b ≡ true → cond b (some n) none ≡ some n
+    narrow true _ = refl
+    narrow false bad = absurd (false≢true bad)
+enc_encode (Value.bool _) n e = ap some e
+enc_encode Value.unit n e = ap some e
+enc_encode _ n e = absurd e
+
+abbrev pub Wide : Context → Type 0
+Wide c = c.declarations.target.pointer_size ≡ bits64
+
+-- `usize` and `isize` are `u64` and `i64` where a pointer has 64 bits.
+abbrev pub resolve : Ty → Ty
+resolve usize = Ty.int u64
+resolve isize = Ty.int i64
+resolve ty = ty
+
+pub has_type_resolve : (c : Context) (ty : Ty) (v : Value) → Wide c →
+    has_type c v ty ≡ has_type c v (resolve ty)
+has_type_resolve c usize v wide = rw wide refl
+has_type_resolve c isize v wide = rw wide refl
+has_type_resolve _ _ _ _ = refl
+
+abbrev pub Typed : Value → Ty → Type 0
+Typed v (Ty.int it) = (z : ℤ) × (v ≡ Value.int it z) × (fits it z ≡ true)
+Typed v bool = (b : Bool) × (v ≡ Value.bool b)
+Typed v unit = v ≡ Value.unit
+Typed _ _ = ⊥
+
+pub same_int : (a b : IntTy) → eqb_IntTy a b ≡ true → a ≡ b
+same_int a b h = grind_qf
+
+is_some_if : {A : Type 0} (b : Bool) (a : A) → is_some (only_if b a) ≡ true → b ≡ true
+is_some_if true _ _ = refl
+is_some_if false _ bad = absurd (false≢true bad)
+
+split_and : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+split_and true _ h = (refl, h)
+split_and false _ bad = absurd (false≢true bad)
+
+int_typed : (c : Context) (it : IntTy) (v : Value) →
+    has_type c v (Ty.int it) ≡ true → Typed v (Ty.int it)
+int_typed c it (Value.int own z) h =
+    let both = split_and (eqb_IntTy own it) (fits it z) (is_some_if _ _ h) in
+    (z, ap (λ t. Value.int t z) (same_int own it both.0), both.1)
+int_typed _ _ _ bad = absurd (false≢true bad)
+
+bool_typed : (c : Context) (v : Value) → has_type c v bool ≡ true → Typed v bool
+bool_typed _ (Value.bool b) _ = (b, refl)
+bool_typed _ _ bad = absurd (false≢true bad)
+
+unit_typed : (c : Context) (v : Value) → has_type c v unit ≡ true → Typed v unit
+unit_typed _ Value.unit _ = refl
+unit_typed _ _ bad = absurd (false≢true bad)
+
+-- A value of an admitted type has the form that its type says.
+pub typed : (c : Context) (ty : Ty) (v : Value) → Wide c → scalar64 ty ≡ true →
+    has_type c v ty ≡ true → Typed v (resolve ty)
+typed c (Ty.int it) v _ _ h = int_typed c it v h
+typed c bool v _ _ h = bool_typed c v h
+typed c unit v _ _ h = unit_typed c v h
+typed c usize v wide _ h = int_typed c u64 v (sym (has_type_resolve c usize v wide) ∙ h)
+typed c isize v wide _ h = int_typed c i64 v (sym (has_type_resolve c isize v wide) ∙ h)
+typed _ _ _ _ bad _ = absurd (false≢true bad)
+
+pub narrow : (it : IntTy) → scalar64 (Ty.int it) ≡ true → width it ≤ 64
+narrow u8 _ = omega
+narrow u16 _ = omega
+narrow u32 _ = omega
+narrow u64 _ = omega
+narrow i8 _ = omega
+narrow i16 _ = omega
+narrow i32 _ = omega
+narrow i64 _ = omega
+narrow u128 bad = absurd (false≢true bad)
+narrow i128 bad = absurd (false≢true bad)
+
+-- So it has an encoding.
+typed_enc : (ty : Ty) (v : Value) → scalar64 ty ≡ true → Typed v (resolve ty) → (n : ℕ) × Enc v n
+typed_enc (Ty.int it) v ok (z, is, fit) =
+    (to_bits it z, subst (λ w. Enc w (to_bits it z)) (sym is) (narrow it ok, fit, refl))
+typed_enc bool v _ (b, is) = (cond b 1 0, subst (λ w. Enc w (cond b 1 0)) (sym is) refl)
+typed_enc unit v _ is = (0, subst (λ w. Enc w 0) (sym is) refl)
+typed_enc usize v _ (z, is, fit) =
+    (to_bits u64 z, subst (λ w. Enc w (to_bits u64 z)) (sym is) (omega, fit, refl))
+typed_enc isize v _ (z, is, fit) =
+    (to_bits i64 z, subst (λ w. Enc w (to_bits i64 z)) (sym is) (omega, fit, refl))
+typed_enc _ _ bad _ = absurd (false≢true bad)
+
+pub enc_of : (c : Context) (ty : Ty) (v : Value) → Wide c → scalar64 ty ≡ true →
+    has_type c v ty ≡ true → (n : ℕ) × Enc v n
+enc_of c ty v wide ok h = typed_enc ty v ok (typed c ty v wide ok h)
+
+-- ---- Inversion of the source's partial operations
+
+pub only_if_inv : {A : Type 0} (b : Bool) (a r : A) → only_if b a ≡ some r → (b ≡ true) × (a ≡ r)
+only_if_inv true a r h = (refl, some_inj.0 h)
+only_if_inv false a r h = absurd (none-ne-some r h)
+
+pub bind_inv : {A B : Type 0} (x : Option A) (f : A → Option B) (r : B) →
+    bind x f ≡ some r → (a : A) × (x ≡ some a) × (f a ≡ some r)
+bind_inv (some a) f r h = (a, refl, h)
+bind_inv none f r h = absurd (none-ne-some r h)
+
+-- A constant that evaluates is its own encoding, so `movz`/`movk` can load it.
+checked_inv : (c : Context) (ty : Ty) (b : Bool) (w v : Value) →
+    bind (only_if b w) (λ u. only_if (has_type c u ty) u) ≡ some v → (b ≡ true) × (w ≡ v)
+checked_inv c ty b w v h =
+    let outer = bind_inv (only_if b w) (λ u. only_if (has_type c u ty) u) v h in
+    let inner = only_if_inv b w outer.0 outer.1 in
+    (inner.0, inner.1 ∙ (only_if_inv (has_type c outer.0 ty) outer.0 v outer.2).1)
+
+int_constant : (c : Context) (ty : Ty) (it : IntTy) (bits : ℕ) (v : Value) → width it ≤ 64 →
+    bind (only_if (ltb bits (2 ^ width it)) (Value.int it (from_bits it bits)))
+      (λ w. only_if (has_type c w ty) w) ≡ some v → Enc v bits
+int_constant c ty it bits v small h =
+    let p = checked_inv c ty (ltb bits (2 ^ width it)) (Value.int it (from_bits it bits)) v h in
+    let lt : bits < 2 ^ width it = (ltb-eq-true_iff bits (2 ^ width it)).0 p.0 in
+    subst (λ w. Enc w bits) p.1 (small, fits-from_bits it bits lt, to_bits-from_bits it bits lt)
+
+pub constant_enc : (c : Context) (l : Locals) (ty : Ty) (bits : ℕ) (v : Value) → Wide c →
+    scalar64 ty ≡ true → read c l (constant ty bits) ≡ some v → Enc v bits
+constant_enc c l (Ty.int it) bits v _ ok h = int_constant c (Ty.int it) it bits v (narrow it ok) h
+constant_enc c l usize bits v wide _ h =     let word : unsigned_word c.declarations.target ≡ u64 = rw wide refl in
+    int_constant c usize u64 bits v omega
+      (subst (λ it. bind (only_if (ltb bits (2 ^ width it)) (Value.int it (from_bits it bits)))
+                      (λ w. only_if (has_type c w usize) w) ≡ some v) word h)
+constant_enc c l isize bits v wide _ h =     let word : signed_word c.declarations.target ≡ i64 = rw wide refl in
+    int_constant c isize i64 bits v omega
+      (subst (λ it. bind (only_if (ltb bits (2 ^ width it)) (Value.int it (from_bits it bits)))
+                      (λ w. only_if (has_type c w isize) w) ≡ some v) word h)
+constant_enc c l bool bits v _ _ h =
+    let p = checked_inv c bool (ltb bits 2) (Value.bool (eqb bits 1)) v h in
+    let bit : cond (eqb bits 1) 1 0 ≡ bits = grind only (p.0) in
+    subst (λ w. Enc w bits) p.1 bit
+constant_enc c l unit bits v _ _ h =
+    let p = checked_inv c unit (eqb bits 0) Value.unit v h in
+    let none_set : 0 ≡ bits = grind only (p.0) in
+    subst (λ w. Enc w bits) p.1 none_set
+constant_enc _ _ _ _ _ _ bad _ = absurd (false≢true bad)

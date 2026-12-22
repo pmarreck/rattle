@@ -1,0 +1,175 @@
+#![targets("x86_64-linux")]
+
+// Frames on both sides of the last encodable `ldp x29, x30, [sp], #imm`, which
+// is 496. With the slots that the frontend adds, `last` has 60 locals and a
+// frame of 496 bytes, `edge` 61 and 512, and `past` 63 and 528. The check reads
+// these numbers back from the certificate.
+fn last(seed: u8) -> u8 {
+    let v0 = seed ^ 1;
+    let v1 = v0 ^ 48;
+    let v2 = v1 ^ 85;
+    let v3 = v2 ^ 122;
+    let v4 = v3 ^ 159;
+    let v5 = v4 ^ 196;
+    let v6 = v5 ^ 233;
+    let v7 = v6 ^ 14;
+    let v8 = v7 ^ 51;
+    let v9 = v8 ^ 88;
+    let v10 = v9 ^ 125;
+    let v11 = v10 ^ 162;
+    let v12 = v11 ^ 199;
+    let v13 = v12 ^ 236;
+    let v14 = v13 ^ 17;
+    let v15 = v14 ^ 54;
+    let v16 = v15 ^ 91;
+    let v17 = v16 ^ 128;
+    let v18 = v17 ^ 165;
+    let v19 = v18 ^ 202;
+    let v20 = v19 ^ 239;
+    let v21 = v20 ^ 20;
+    let v22 = v21 ^ 57;
+    let v23 = v22 ^ 94;
+    let v24 = v23 ^ 131;
+    let v25 = v24 ^ 168;
+    let v26 = v25 ^ 205;
+    let v27 = v26 ^ 242;
+    let v28 = v27 ^ 23;
+    let v29 = v28 ^ 60;
+    let v30 = v29 ^ 97;
+    let v31 = v30 ^ 134;
+    let v32 = v31 ^ 171;
+    let v33 = v32 ^ 208;
+    let v34 = v33 ^ 245;
+    let v35 = v34 ^ 26;
+    let v36 = v35 ^ 63;
+    let v37 = v36 ^ 100;
+    let v38 = v37 ^ 137;
+    let v39 = v38 ^ 174;
+    let v40 = v39 ^ 211;
+    let v41 = v40 ^ 248;
+    let v42 = v41 ^ 29;
+    let v43 = v42 ^ 66;
+    let v44 = v43 ^ 103;
+    let v45 = v44 ^ 140;
+    let v46 = v45 ^ 177;
+    let v47 = v46 ^ 214;
+    let v48 = v47 ^ 251;
+    let v49 = v48 ^ 32;
+    v49
+}
+
+fn edge(seed: u8) -> u8 {
+    let v0 = seed ^ 1;
+    let v1 = v0 ^ 48;
+    let v2 = v1 ^ 85;
+    let v3 = v2 ^ 122;
+    let v4 = v3 ^ 159;
+    let v5 = v4 ^ 196;
+    let v6 = v5 ^ 233;
+    let v7 = v6 ^ 14;
+    let v8 = v7 ^ 51;
+    let v9 = v8 ^ 88;
+    let v10 = v9 ^ 125;
+    let v11 = v10 ^ 162;
+    let v12 = v11 ^ 199;
+    let v13 = v12 ^ 236;
+    let v14 = v13 ^ 17;
+    let v15 = v14 ^ 54;
+    let v16 = v15 ^ 91;
+    let v17 = v16 ^ 128;
+    let v18 = v17 ^ 165;
+    let v19 = v18 ^ 202;
+    let v20 = v19 ^ 239;
+    let v21 = v20 ^ 20;
+    let v22 = v21 ^ 57;
+    let v23 = v22 ^ 94;
+    let v24 = v23 ^ 131;
+    let v25 = v24 ^ 168;
+    let v26 = v25 ^ 205;
+    let v27 = v26 ^ 242;
+    let v28 = v27 ^ 23;
+    let v29 = v28 ^ 60;
+    let v30 = v29 ^ 97;
+    let v31 = v30 ^ 134;
+    let v32 = v31 ^ 171;
+    let v33 = v32 ^ 208;
+    let v34 = v33 ^ 245;
+    let v35 = v34 ^ 26;
+    let v36 = v35 ^ 63;
+    let v37 = v36 ^ 100;
+    let v38 = v37 ^ 137;
+    let v39 = v38 ^ 174;
+    let v40 = v39 ^ 211;
+    let v41 = v40 ^ 248;
+    let v42 = v41 ^ 29;
+    let v43 = v42 ^ 66;
+    let v44 = v43 ^ 103;
+    let v45 = v44 ^ 140;
+    let v46 = v45 ^ 177;
+    let v47 = v46 ^ 214;
+    let v48 = v47 ^ 251;
+    let v49 = v48 ^ 32;
+    let v50 = v49 ^ 69;
+    v50
+}
+
+fn past(seed: u8) -> u8 {
+    let v0 = seed ^ 1;
+    let v1 = v0 ^ 48;
+    let v2 = v1 ^ 85;
+    let v3 = v2 ^ 122;
+    let v4 = v3 ^ 159;
+    let v5 = v4 ^ 196;
+    let v6 = v5 ^ 233;
+    let v7 = v6 ^ 14;
+    let v8 = v7 ^ 51;
+    let v9 = v8 ^ 88;
+    let v10 = v9 ^ 125;
+    let v11 = v10 ^ 162;
+    let v12 = v11 ^ 199;
+    let v13 = v12 ^ 236;
+    let v14 = v13 ^ 17;
+    let v15 = v14 ^ 54;
+    let v16 = v15 ^ 91;
+    let v17 = v16 ^ 128;
+    let v18 = v17 ^ 165;
+    let v19 = v18 ^ 202;
+    let v20 = v19 ^ 239;
+    let v21 = v20 ^ 20;
+    let v22 = v21 ^ 57;
+    let v23 = v22 ^ 94;
+    let v24 = v23 ^ 131;
+    let v25 = v24 ^ 168;
+    let v26 = v25 ^ 205;
+    let v27 = v26 ^ 242;
+    let v28 = v27 ^ 23;
+    let v29 = v28 ^ 60;
+    let v30 = v29 ^ 97;
+    let v31 = v30 ^ 134;
+    let v32 = v31 ^ 171;
+    let v33 = v32 ^ 208;
+    let v34 = v33 ^ 245;
+    let v35 = v34 ^ 26;
+    let v36 = v35 ^ 63;
+    let v37 = v36 ^ 100;
+    let v38 = v37 ^ 137;
+    let v39 = v38 ^ 174;
+    let v40 = v39 ^ 211;
+    let v41 = v40 ^ 248;
+    let v42 = v41 ^ 29;
+    let v43 = v42 ^ 66;
+    let v44 = v43 ^ 103;
+    let v45 = v44 ^ 140;
+    let v46 = v45 ^ 177;
+    let v47 = v46 ^ 214;
+    let v48 = v47 ^ 251;
+    let v49 = v48 ^ 32;
+    let v50 = v49 ^ 69;
+    let v51 = v50 ^ 106;
+    let v52 = v51 ^ 143;
+    v52
+}
+
+fn main() -> u8 {
+    past(edge(last(9)))
+}

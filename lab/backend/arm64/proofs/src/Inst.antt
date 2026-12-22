@@ -1,0 +1,65 @@
+from Arm64Codegen.Ir use LdpImmOk, LdrOffOk, MaskOk, MovImmOk, Reg
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use FunctionId
+from std.List use List, [], ◌∷◌
+
+-- Condition codes that `cset` can name.
+pub data A64Cond : Type 0 where
+  cc_eq cc_ne cc_lo cc_ls cc_hi cc_hs cc_lt cc_le cc_gt cc_ge : A64Cond
+
+-- Halfword position of a `movk`: lsl #16, #32 or #48.
+pub data Half : Type 0 where
+  lsl16 lsl32 lsl48 : Half
+
+-- Exactly the straight-line instructions that lab/backend/arm64/inst.rt prints.
+-- An immediate that the hardware cannot encode is ill-typed.
+pub data A64Inst : Type 0 where
+  stp_pre : (imm : ℕ) → LdpImmOk imm → A64Inst         -- stp x29, x30, [sp, #-imm]!
+  ldp_post : (imm : ℕ) → LdpImmOk imm → A64Inst        -- ldp x29, x30, [sp], #imm
+  sub_sp_reg : Reg → A64Inst                           -- sub sp, sp, r
+  add_sp_reg : Reg → A64Inst                           -- add sp, sp, r
+  stp_base : A64Inst                                   -- stp x29, x30, [sp]
+  ldp_base : A64Inst                                   -- ldp x29, x30, [sp]
+  mov_fp_sp : A64Inst                                  -- mov x29, sp
+  movz : Reg → (imm : ℕ) → MovImmOk imm → A64Inst      -- movz r, #imm
+  movk : Reg → (imm : ℕ) → MovImmOk imm → Half → A64Inst  -- movk r, #imm, lsl #half
+  ldr_fp : Reg → (off : ℕ) → LdrOffOk off → A64Inst    -- ldr r, [x29, #off]
+  str_fp : Reg → (off : ℕ) → LdrOffOk off → A64Inst    -- str r, [x29, #off]
+  add_fp : (dest offset : Reg) → A64Inst               -- add dest, x29, offset
+  ldr_ind : (dest base : Reg) → A64Inst                -- ldr dest, [base]
+  str_ind : (source base : Reg) → A64Inst              -- str source, [base]
+  mvn_reg : (dest source : Reg) → A64Inst              -- mvn dest, source
+  and_imm : (dest source : Reg) (mask : ℕ) → MaskOk mask → A64Inst  -- and dest, source, #mask
+  and_reg : (dest a b : Reg) → A64Inst                 -- and dest, a, b
+  orr_reg : (dest a b : Reg) → A64Inst                 -- orr dest, a, b
+  eor_reg : (dest a b : Reg) → A64Inst                 -- eor dest, a, b
+  eor_imm1 : (dest source : Reg) → A64Inst             -- eor dest, source, #1
+  sxtb : (dest source : Reg) → A64Inst                 -- sxtb xd, wn
+  sxth : (dest source : Reg) → A64Inst                 -- sxth xd, wn
+  uxtw : (dest source : Reg) → A64Inst                 -- mov wd, wn
+  sxtw : (dest source : Reg) → A64Inst                 -- sxtw xd, wn
+  cmp_reg : (a b : Reg) → A64Inst                      -- cmp a, b
+  cset : (dest : Reg) → A64Cond → A64Inst              -- cset dest, cc
+  mov_reg : (dest source : Reg) → A64Inst              -- mov dest, source
+
+-- Structured control flow. The printer gives each block a forward label.
+pub data A64Code : Type 0 where
+  a64_nop : A64Code
+  a64_inst : A64Inst → A64Code
+  a64_seq : A64Code → A64Code → A64Code
+  a64_if_nz : Reg → (nonzero zero : A64Code) → A64Code  -- cbnz + b, never a bare ±1 MiB cbz
+  a64_block : A64Code → A64Code
+  a64_exit : (depth : ℕ) → A64Code                      -- b to the end of an enclosing block
+  a64_call : FunctionId → A64Code                       -- bl
+  a64_ret : A64Code                                     -- b to this function's epilogue
+  a64_udf : A64Code                                     -- the compiler refuses; the machine faults
+
+abbrev pub insts : List A64Inst → A64Code
+insts [] = a64_nop
+insts (i ∷ rest) = a64_seq (a64_inst i) (insts rest)
+
+pub record A64Fn : Type 0 where
+  pub frame : ℕ
+  pub prologue : List A64Inst
+  pub body : A64Code
+  pub epilogue : List A64Inst

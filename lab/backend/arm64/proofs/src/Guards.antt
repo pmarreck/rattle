@@ -1,0 +1,99 @@
+from Arm64Codegen.Calls use in_frame
+from Arm64Codegen.Inst use
+    A64Code, A64Fn, a64_block, a64_call, a64_exit, a64_if_nz, a64_inst, a64_nop, a64_ret, a64_seq,
+    a64_udf
+from Arm64Codegen.Ir use x30
+from Arm64Codegen.Machine use
+    A64Flow, A64State, Guard, and_run, end_block, exec_call, exec_code, exec_fn, go_on, goes_on,
+    leaves, returns, run_insts, set_reg, unguarded
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleLanguage.Syntax use FunctionId
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+-- ---- A guard only turns results into traps
+
+ok_inj : {A : Type 0} {a b : A} → exec_ok a ≡ exec_ok b → a ≡ b
+ok_inj {A} {a} {b} h = ap (elim [ exec_ok x ↦ x | exec_trap ↦ a | exec_fault ↦ a ]) h
+
+is_ok : {A : Type 0} → ExecResult A → Type 0
+is_ok (exec_ok _) = Unit
+is_ok _ = ⊥
+
+and_run_inv : {A B : Type 0} (r : ExecResult A) (k : A → ExecResult B) (b : B) →
+    and_run r k ≡ exec_ok b → (a : A) × (r ≡ exec_ok a) × (k a ≡ exec_ok b)
+and_run_inv (exec_ok a) k b h = (a, refl, h)
+and_run_inv exec_trap k b h = grind_qf
+and_run_inv exec_fault k b h = grind_qf
+
+abbrev pub Machine : Type 0
+Machine = FunctionId → A64State → ExecResult A64State
+
+-- Every result of the first machine's calls is one of the second's.
+abbrev pub Refines : Machine → Machine → Type 0
+Refines m n = (id : FunctionId) (s t : A64State) → m id s ≡ exec_ok t → n id s ≡ exec_ok t
+
+code_refines : (m n : Machine) (link : FunctionId → ℕ) → Refines m n → (code : A64Code) (s : A64State)
+    (flow : A64Flow) → exec_code m link code s ≡ exec_ok flow → exec_code n link code s ≡ exec_ok flow
+code_refines m n link up a64_nop s flow h = h
+code_refines m n link up (a64_inst i) s flow h = h
+code_refines m n link up (a64_seq p q) s flow h =
+    let first = and_run_inv (exec_code m link p s) (go_on (exec_code m link q)) flow h in
+    rw (code_refines m n link up p s first.0 first.1) (next (code_refines m n link up q) first.0 first.2)
+  where
+    next : ((t : A64State) (f : A64Flow) → exec_code m link q t ≡ exec_ok f → exec_code n link q t ≡ exec_ok f) →
+        (f : A64Flow) → go_on (exec_code m link q) f ≡ exec_ok flow →
+        go_on (exec_code n link q) f ≡ exec_ok flow
+    next rec (goes_on t) e = rec t flow e
+    next _ (leaves _ _) e = e
+    next _ (returns _) e = e
+code_refines m n link up (a64_if_nz r p q) s flow h =
+    go (eqb (s.regs r) 0) (code_refines m n link up p s flow) (code_refines m n link up q s flow) h
+  where
+    go : (b : Bool) → (exec_code m link p s ≡ exec_ok flow → exec_code n link p s ≡ exec_ok flow) →
+        (exec_code m link q s ≡ exec_ok flow → exec_code n link q s ≡ exec_ok flow) →
+        cond b (exec_code m link q s) (exec_code m link p s) ≡ exec_ok flow →
+        cond b (exec_code n link q s) (exec_code n link p s) ≡ exec_ok flow
+    go true _ on_zero e = on_zero e
+    go false on_nonzero _ e = on_nonzero e
+code_refines m n link up (a64_block p) s flow h =
+    let first = and_run_inv (exec_code m link p s) (λ f. exec_ok (end_block f)) flow h in
+    rw (code_refines m n link up p s first.0 first.1) first.2
+code_refines m n link up (a64_exit d) s flow h = h
+code_refines m n link up (a64_call id) s flow h =
+    let first = and_run_inv (m id (set_reg s x30 (link id))) (λ t. exec_ok (goes_on t)) flow h in
+    rw (up id (set_reg s x30 (link id)) first.0 first.1) first.2
+code_refines m n link up a64_ret s flow h = h
+code_refines m n link up a64_udf s flow h = h
+
+pub fn_refines : (guard : Guard) (m n : Machine) (link : FunctionId → ℕ) → Refines m n → (f : A64Fn)
+    (s t : A64State) → exec_fn guard m link f s ≡ exec_ok t → exec_fn unguarded n link f s ≡ exec_ok t
+fn_refines guard m n link up f s t h = go (guard s.sp f.frame) h
+  where
+    go : (b : Bool) → cond b (in_frame m link f s) exec_trap ≡ exec_ok t → in_frame n link f s ≡ exec_ok t
+    go false bad = grind_qf
+    go true e =
+        let pro = and_run_inv (run_insts f.prologue s) _ t e in
+        let body = and_run_inv (exec_code m link f.body pro.0) _ t pro.2 in
+        rw (pro.1, code_refines m n link up f.body pro.0 body.0 body.1) body.2
+
+pub guard_only_traps : (guard : Guard) (program : FunctionId → Option A64Fn) (link : FunctionId → ℕ)
+    (fuel : ℕ) → Refines (exec_call guard program link fuel) (exec_call unguarded program link fuel)
+guard_only_traps guard program link zero id s t h = h
+guard_only_traps guard program link (suc fuel) id s t h =
+    go (program id) (guard_only_traps guard program link fuel) h
+  where
+    go : (f : Option A64Fn) →
+        Refines (exec_call guard program link fuel) (exec_call unguarded program link fuel) →
+        elim f as (λ _. ExecResult A64State) [
+          | some f' ↦ exec_fn guard (exec_call guard program link fuel) link f' s
+          | none ↦ exec_fault ] ≡ exec_ok t →
+        elim f as (λ _. ExecResult A64State) [
+          | some f' ↦ exec_fn unguarded (exec_call unguarded program link fuel) link f' s
+          | none ↦ exec_fault ] ≡ exec_ok t
+    go none _ e = e
+    go (some f') up e = fn_refines guard (exec_call guard program link fuel)
+        (exec_call unguarded program link fuel) link up f' s t e

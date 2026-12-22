@@ -1,0 +1,31 @@
+#![targets("x86_64-linux")]
+
+// Order-sensitive 8-argument call exercising all 8 argument registers on both
+// backends (x0..x7 on AArch64, rdi/rsi/rdx/rcx/r8/r9/r10/r11 on x86-64).
+// Swapping any two argument registers changes the weighted XOR/shift result.
+fn mix8(a0: u8, a1: u8, a2: u8, a3: u8, a4: u8, a5: u8, a6: u8, a7: u8) -> u8 {
+    let p0 = if a0 < a1 { 1 } else { 0 };
+    let p1 = if a1 < a2 { 2 } else { 0 };
+    let p2 = if a2 < a3 { 4 } else { 0 };
+    let p3 = if a3 < a4 { 8 } else { 0 };
+    let p4 = if a4 < a5 { 16 } else { 0 };
+    let p5 = if a5 < a6 { 32 } else { 0 };
+    let p6 = if a6 < a7 { 64 } else { 0 };
+    let p7 = if a0 != a7 { 128 } else { 0 };
+    let order = p0 | p1 | p2 | p3 | p4 | p5 | p6 | p7;
+    if order == 255 {
+        (a0 ^ a2 ^ a4 ^ a6) | (a7 & 1)
+    } else {
+        order ^ 0xff
+    }
+}
+
+fn main() -> u8 {
+    // Strictly increasing: 3 < 7 < 12 < 19 < 29 < 41 < 58 < 77
+    // order == 255; (3 ^ 12 ^ 29 ^ 58) | (77 & 1) = (15 ^ 29 ^ 58) | 1 = (18 ^ 58) | 1 = 40 | 1 = 41
+    let r1 = mix8(3, 7, 12, 19, 29, 41, 58, 77);
+    // Out-of-order check on upper registers (a4 > a5): bit 4 cleared -> order = 239 -> 239 ^ 255 = 16
+    let r2 = mix8(1, 2, 3, 4, 90, 50, 60, 70);
+    // 41 ^ 16 = 57
+    r1 ^ r2
+}

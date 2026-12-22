@@ -1,0 +1,24 @@
+#![targets("x86_64-linux")]
+
+// Exits from the inner and the outer of two nested blocks.
+fn sort_of(x: u8) -> u8 {
+    'outer: {
+        let inner = 'inner: {
+            if x < 10 {
+                break 'inner 3;
+            }
+            if x < 100 {
+                break 'outer 50;
+            }
+            7
+        };
+        inner ^ x
+    }
+}
+
+fn main() -> u8 {
+    let near = sort_of(9);
+    let middle = sort_of(42);
+    let far = sort_of(200);
+    if near == 10 && middle == 50 && far == 207 { 113 } else { 1 }
+}
