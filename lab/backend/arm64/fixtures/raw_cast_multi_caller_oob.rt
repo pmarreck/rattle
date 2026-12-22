@@ -1,0 +1,19 @@
+#![targets("x86_64-linux")]
+
+// Adversarial multi-caller OOB regression (Opus L5): calls the same helper first
+// with a safe 64-byte buffer and then with a 4-byte buffer widened to `*mut [u8; 64]`.
+// Tests that `narrower(prev, cur)` takes the minimum allocation size across callers.
+fn touch(p: *mut [u8; 64]) -> u8 {
+    unsafe {
+        (*p)[40] = 7;
+        (*p)[40]
+    }
+}
+
+fn main() -> u8 {
+    let mut big: [u8; 64] = [0; 64];
+    let mut small: [u8; 4] = [0; 4];
+    let a = touch(&raw mut big);
+    let b = touch(&raw mut small as *mut [u8; 64]);
+    a ^ b
+}

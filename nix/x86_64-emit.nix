@@ -10,6 +10,7 @@ let
     ../lab/backend/x86_64/bounds.rt
     ../lab/backend/x86_64/cost.rt
     ../lab/backend/x86_64/dag.rt
+    ../lab/backend/x86_64/simd.rt
     ../lab/backend/x86_64/inst.rt
     ../lab/backend/x86_64/emit.rt
     ../rattle/compiler/cli/verified/src/streams.rt

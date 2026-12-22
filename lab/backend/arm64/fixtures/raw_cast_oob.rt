@@ -1,0 +1,11 @@
+#![targets("x86_64-linux")]
+
+// Raw-pointer widening cast must NOT bypass compile-time bounds-check elimination.
+fn main() -> u8 {
+    let mut small: [u8; 4] = [0; 4];
+    let p = &raw mut small as *mut [u8; 64];
+    unsafe {
+        (*p)[40] = 7;
+        (*p)[40]
+    }
+}

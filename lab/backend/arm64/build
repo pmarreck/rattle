@@ -7,7 +7,7 @@ base=$MIR_BASE
 mkdir -p "$target/src"
 here=$PWD/lab/backend/arm64
 ln -s "$PWD/rattle/compiler/cli/verified/src/streams.rt" "$target/src/"
-for part in main types bounds cost dag inst mem emit; do
+for part in main types bounds cost dag simd inst mem emit; do
   ln -s "$here/$part.rt" "$target/src/"
 done
 args=()

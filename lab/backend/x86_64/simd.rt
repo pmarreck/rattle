@@ -1,0 +1,435 @@
+// Symbolic recognizer for vectorizable bounded byte-buffer loops
+// (`buf[i] = val` or `buf[i] = buf[i] <op> val`, where `<op>` is `^`, `&`, `|`,
+// or `wrapping_add` / `!buf[i]`, with `i = i + 1` and `limit >= 32`).
+// Enforces single-store, invariant operands, no aliasing mutations, exact loop
+// exit, unique loop-position exclusion (C2), and sound dead-outside checks (C1):
+// scalar temporaries written in the loop must never be read anywhere outside
+// this exact loop; reused compiler pointer temporaries may be read only after
+// an unconditional straight-line overwrite in the same basic block.
+// Semantic equivalence is modeled in `Rules.Simd`; this recognizer is validated
+// by adversarial fixtures (live temps, shared headers, nonzero starts, zero-trip)
+// and emitter-mutation controls rather than a mechanized MIR-to-x64 refinement proof.
+use base::ItemId;
+use crate::bounds::Header;
+use crate::dag;
+use crate::types::{Kind, Types};
+use mir::{BinaryOp, Body, FunctionRef, IntTy, Mode, Operand, Place, Projection, Rvalue, Statement, Ty, UnaryOp};
+
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum SimdOp {
+    Fill,
+    Xor,
+    And,
+    Or,
+    Add,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub enum SimdMode {
+    Auto,
+    Scalar,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct SimdLoop {
+    pub op: SimdOp,
+    pub buf: u32,
+    pub val: Operand,
+    pub counter: u32,
+    pub test: u32,
+    pub limit: u64,
+    pub exit_depth: u32,
+}
+
+#[derive(Clone, Copy, Drop)]
+enum Sym {
+    Unknown,
+    Orig(u32),
+    Const(u64),
+    ElemPtr(u32),
+    Loaded(u32),
+    ByteOp(SimdOp, u32, Operand),
+    CounterPlus1,
+}
+
+fn eval_op(sym: &[Sym], op: Operand) -> Sym {
+    match op {
+        Operand::Copy(id) => sym[id as usize],
+        Operand::Constant(_, bits) => Sym::Const(bits),
+        Operand::WideConstant(_, bits) => {
+            if bits <= u64::MAX as u128 { Sym::Const(bits as u64) } else { Sym::Unknown }
+        }
+    }
+}
+
+fn inv_operand(s: Sym, counter: u32, test: u32) -> Option<Operand> {
+    match s {
+        Sym::Const(bits) => Some(Operand::Constant(Ty::Int(IntTy::U8), bits & 0xff)),
+        Sym::Orig(v) if v != counter && v != test => Some(Operand::Copy(v)),
+        _ => None,
+    }
+}
+
+fn match_byte_bin(
+    op: SimdOp,
+    l: Sym,
+    r: Sym,
+    counter: u32,
+    test: u32,
+) -> Sym {
+    if let Sym::Loaded(b) = l {
+        if let Some(inv) = inv_operand(r, counter, test) {
+            return Sym::ByteOp(op, b, inv);
+        }
+    }
+    if let Sym::Loaded(b) = r {
+        if let Some(inv) = inv_operand(l, counter, test) {
+            return Sym::ByteOp(op, b, inv);
+        }
+    }
+    Sym::Unknown
+}
+
+fn place_elem_buf(sym: &[Sym], types: &Types, place: &Place<'_>, counter: u32) -> Option<u32> {
+    let mut projs = place.projections.clone();
+    match projs.next() {
+        None => {
+            if types.kind(place.ty) != Kind::Scalar(Ty::Int(IntTy::U8)) {
+                return None;
+            }
+            match eval_op(sym, place.pointer) {
+                Sym::ElemPtr(b) => Some(b),
+                _ => None,
+            }
+        }
+        Some(Projection::Element(idx)) => {
+            if projs.next().is_some() {
+                return None;
+            }
+            if !matches!(types.kind(place.ty), Kind::Bytes(_)) {
+                return None;
+            }
+            match (eval_op(sym, place.pointer), eval_op(sym, idx)) {
+                (Sym::Orig(b), Sym::Orig(c)) if c == counter => Some(b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn mark_op(op: Operand, killed: &[bool], live: &mut [bool]) {
+    if let Operand::Copy(id) = op {
+        if !killed[id as usize] {
+            live[id as usize] = true;
+        }
+    }
+}
+
+fn mark_place(place: Place<'_>, killed: &[bool], live: &mut [bool]) {
+    mark_op(place.pointer, killed, live);
+    for proj in place.projections {
+        if let Projection::Element(idx) = proj {
+            mark_op(idx, killed, live);
+        }
+    }
+}
+
+fn mark_rvalue(rval: Rvalue<'_>, killed: &[bool], live: &mut [bool]) {
+    match rval {
+        Rvalue::Operand(op)
+        | Rvalue::Unary(_, _, op)
+        | Rvalue::Cast(_, _, op)
+        | Rvalue::TruncatingCast(_, _, op) => mark_op(op, killed, live),
+        Rvalue::Binary(_, _, l, r) => {
+            mark_op(l, killed, live);
+            mark_op(r, killed, live);
+        }
+        Rvalue::AddressOf(place) | Rvalue::Load(place) => mark_place(place, killed, live),
+        Rvalue::Intrinsic(_, args) => {
+            for a in args {
+                mark_op(a, killed, live);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn clear_all(flags: &mut [bool]) {
+    let mut i: usize = 0;
+    while i < flags.len() {
+        flags[i] = false;
+        i += 1;
+    }
+}
+
+// Walks every statement in `body` EXCEPT the single `Statement::Loop` at exact
+// pre-order index `target_loop_idx` (closing C2). Marks `live[id] = true` for:
+//   * ANY read of a non-pointer local anywhere outside `target_loop_idx` (closing C1),
+//   * ANY read of a `Kind::Pointer` local not preceded by an unconditional
+//     `Statement::Assign` in the same straight-line block with no intervening control flow.
+fn scan_live_excluding_loop(
+    body: Body<'_>,
+    types: &Types,
+    target_loop_idx: usize,
+    cur_loop_idx: &mut usize,
+    live: &mut [bool],
+) {
+    let mut fresh_ptr: Vec<bool> = Vec::new();
+    let mut i: usize = 0;
+    while i < live.len() {
+        fresh_ptr.push(false);
+        i += 1;
+    }
+    for stmt in body {
+        match stmt {
+            Statement::Loop(inner) => {
+                let this_idx = *cur_loop_idx;
+                *cur_loop_idx += 1;
+                clear_all(fresh_ptr.as_mut_slice());
+                if this_idx == target_loop_idx {
+                    // Still advance `cur_loop_idx` for any nested loops (none in SIMD loops,
+                    // kept consistent with pre-order numbering).
+                    continue;
+                }
+                scan_live_excluding_loop(inner, types, target_loop_idx, cur_loop_idx, live);
+            }
+            Statement::Block(inner) => {
+                clear_all(fresh_ptr.as_mut_slice());
+                scan_live_excluding_loop(inner, types, target_loop_idx, cur_loop_idx, live);
+                clear_all(fresh_ptr.as_mut_slice());
+            }
+            Statement::Cond(op, on_true, on_false) => {
+                mark_op(op, fresh_ptr.as_slice(), live);
+                clear_all(fresh_ptr.as_mut_slice());
+                scan_live_excluding_loop(on_true, types, target_loop_idx, cur_loop_idx, live);
+                scan_live_excluding_loop(on_false, types, target_loop_idx, cur_loop_idx, live);
+                clear_all(fresh_ptr.as_mut_slice());
+            }
+            Statement::WithStorage(ptr, _, inner) => {
+                clear_all(fresh_ptr.as_mut_slice());
+                if types.local(ptr) == Kind::Pointer {
+                    // Storage pointer is fresh only inside `inner`.
+                }
+                scan_live_excluding_loop(inner, types, target_loop_idx, cur_loop_idx, live);
+                clear_all(fresh_ptr.as_mut_slice());
+            }
+            Statement::Assign(dest, rval) => {
+                mark_rvalue(rval, fresh_ptr.as_slice(), live);
+                if types.local(dest) == Kind::Pointer {
+                    fresh_ptr[dest as usize] = true;
+                }
+            }
+            Statement::Store(place, val) => {
+                mark_place(place, fresh_ptr.as_slice(), live);
+                mark_op(val, fresh_ptr.as_slice(), live);
+            }
+            Statement::Call(_, _, args) => {
+                for a in args {
+                    mark_op(a, fresh_ptr.as_slice(), live);
+                }
+            }
+            Statement::Return(op) => {
+                mark_op(op, fresh_ptr.as_slice(), live);
+                clear_all(fresh_ptr.as_mut_slice());
+            }
+            Statement::Exit(_) => {
+                clear_all(fresh_ptr.as_mut_slice());
+            }
+            _ => {
+                clear_all(fresh_ptr.as_mut_slice());
+            }
+        }
+    }
+}
+
+pub fn recognize(
+    header: &Header<'_>,
+    types: &Types,
+    n_locals: usize,
+    adders: &[ItemId],
+    byte_adders: &[ItemId],
+    fn_body: Body<'_>,
+    target_loop_idx: usize,
+) -> Option<SimdLoop> {
+    if header.limit < 32 {
+        return None;
+    }
+    let mut on_false = header.on_false.clone();
+    let Some(Statement::Exit(exit_depth)) = on_false.next() else {
+        return None;
+    };
+    if on_false.next().is_some() {
+        return None;
+    }
+
+    let mut sym: Vec<Sym> = Vec::new();
+    let mut written: Vec<bool> = Vec::new();
+    let mut i: usize = 0;
+    while i < n_locals {
+        sym.push(Sym::Orig(i as u32));
+        written.push(false);
+        i += 1;
+    }
+
+    let mut found: Option<(SimdOp, u32, Operand)> = None;
+    for stmt in header.on_true.clone() {
+        match stmt {
+            Statement::Assign(dest, rval) => {
+                let res = match rval {
+                    Rvalue::Operand(op) => eval_op(sym.as_slice(), op),
+                    Rvalue::AddressOf(place) => match place_elem_buf(sym.as_slice(), types, &place, header.counter) {
+                        Some(b) => Sym::ElemPtr(b),
+                        None => Sym::Unknown,
+                    },
+                    Rvalue::Load(place) => match place_elem_buf(sym.as_slice(), types, &place, header.counter) {
+                        Some(b) => Sym::Loaded(b),
+                        None => Sym::Unknown,
+                    },
+                    Rvalue::Unary(UnaryOp::Not, ty, op) => {
+                        if types.kind(ty) == Kind::Scalar(Ty::Int(IntTy::U8)) {
+                            if let Sym::Loaded(b) = eval_op(sym.as_slice(), op) {
+                                Sym::ByteOp(SimdOp::Xor, b, Operand::Constant(Ty::Int(IntTy::U8), 255))
+                            } else {
+                                Sym::Unknown
+                            }
+                        } else {
+                            Sym::Unknown
+                        }
+                    }
+                    Rvalue::Cast(from, to, op) | Rvalue::TruncatingCast(from, to, op) => {
+                        if types.kind(from) == Kind::Scalar(Ty::Int(IntTy::U8))
+                            && types.kind(to) == Kind::Scalar(Ty::Int(IntTy::U8))
+                        {
+                            eval_op(sym.as_slice(), op)
+                        } else {
+                            Sym::Unknown
+                        }
+                    }
+                    Rvalue::Binary(op, ty, l, r) => {
+                        let ls = eval_op(sym.as_slice(), l);
+                        let rs = eval_op(sym.as_slice(), r);
+                        if ty == Ty::Usize && matches!(op, BinaryOp::Add(Mode::Wrapping | Mode::Strict)) {
+                            match (ls, rs) {
+                                (Sym::Orig(c), Sym::Const(1)) | (Sym::Const(1), Sym::Orig(c))
+                                    if c == header.counter => Sym::CounterPlus1,
+                                _ => Sym::Unknown,
+                            }
+                        } else if types.kind(ty) == Kind::Scalar(Ty::Int(IntTy::U8)) {
+                            match op {
+                                BinaryOp::BitXor => match_byte_bin(SimdOp::Xor, ls, rs, header.counter, header.test),
+                                BinaryOp::BitAnd => match_byte_bin(SimdOp::And, ls, rs, header.counter, header.test),
+                                BinaryOp::BitOr => match_byte_bin(SimdOp::Or, ls, rs, header.counter, header.test),
+                                BinaryOp::Add(Mode::Wrapping | Mode::Strict) => {
+                                    match_byte_bin(SimdOp::Add, ls, rs, header.counter, header.test)
+                                }
+                                _ => Sym::Unknown,
+                            }
+                        } else {
+                            Sym::Unknown
+                        }
+                    }
+                    _ => Sym::Unknown,
+                };
+                sym[dest as usize] = res;
+                written[dest as usize] = true;
+            }
+            Statement::Call(dest, FunctionRef::Function(id, _), mut args) => {
+                let (Some(a0), Some(a1), None) = (args.next(), args.next(), args.next()) else {
+                    return None;
+                };
+                let ls = eval_op(sym.as_slice(), a0);
+                let rs = eval_op(sym.as_slice(), a1);
+                let res = if dag::index_of(adders, id).is_some() {
+                    match (ls, rs) {
+                        (Sym::Orig(c), Sym::Const(1)) | (Sym::Const(1), Sym::Orig(c))
+                            if c == header.counter => Sym::CounterPlus1,
+                        _ => return None,
+                    }
+                } else if dag::index_of(byte_adders, id).is_some() {
+                    match_byte_bin(SimdOp::Add, ls, rs, header.counter, header.test)
+                } else {
+                    return None;
+                };
+                sym[dest as usize] = res;
+                written[dest as usize] = true;
+            }
+            Statement::Store(place, val_op) => {
+                if found.is_some() {
+                    return None;
+                }
+                let Some(buf) = place_elem_buf(sym.as_slice(), types, &place, header.counter) else {
+                    return None;
+                };
+                let vs = eval_op(sym.as_slice(), val_op);
+                found = match vs {
+                    Sym::ByteOp(op, b, inv) if b == buf => Some((op, buf, inv)),
+                    Sym::Const(bits) => {
+                        Some((SimdOp::Fill, buf, Operand::Constant(Ty::Int(IntTy::U8), bits & 0xff)))
+                    }
+                    Sym::Orig(v)
+                        if v != header.counter
+                            && v != header.test
+                            && types.local(v) == Kind::Scalar(Ty::Int(IntTy::U8)) =>
+                    {
+                        Some((SimdOp::Fill, buf, Operand::Copy(v)))
+                    }
+                    _ => return None,
+                };
+            }
+            _ => return None,
+        }
+    }
+
+    let Some((op, buf, val)) = found else {
+        return None;
+    };
+    if !matches!(sym[header.counter as usize], Sym::CounterPlus1) {
+        return None;
+    }
+    if written[buf as usize] {
+        return None;
+    }
+    if let Operand::Copy(v) = val {
+        if written[v as usize] || v == header.counter || v == header.test {
+            return None;
+        }
+    }
+
+    // Sound dead-outside check (closes Opus C1 and C2):
+    // no scalar local written in this loop may be read anywhere outside it, and no
+    // pointer temp may be read without a fresh straight-line overwrite first.
+    let mut live: Vec<bool> = Vec::new();
+    let mut k: usize = 0;
+    while k < n_locals {
+        live.push(false);
+        k += 1;
+    }
+    let mut cur_loop_idx: usize = 0;
+    scan_live_excluding_loop(
+        fn_body,
+        types,
+        target_loop_idx,
+        &mut cur_loop_idx,
+        live.as_mut_slice(),
+    );
+    let mut t: usize = 0;
+    while t < n_locals {
+        if written[t] && (t as u32) != header.counter && (t as u32) != header.test {
+            if live[t] {
+                return None;
+            }
+        }
+        t += 1;
+    }
+
+    Some(SimdLoop {
+        op,
+        buf,
+        val,
+        counter: header.counter,
+        test: header.test,
+        limit: header.limit,
+        exit_depth,
+    })
+}

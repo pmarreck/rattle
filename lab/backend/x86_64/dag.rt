@@ -19,6 +19,8 @@ pub struct Plan {
     pub peaks: Vec<u64>,
     pub storage: Vec<u64>,
     pub types: Vec<Types>,
+    pub adders: Vec<ItemId>,
+    pub byte_adders: Vec<ItemId>,
     pub proved: u64,
     pub main_idx: usize,
 }
@@ -220,6 +222,25 @@ fn is_adder(function: &Function<'_>) -> bool {
     given == sum && body.next().is_none()
 }
 
+fn is_byte_adder(function: &Function<'_>) -> bool {
+    let u8_ty = Ty::Int(IntTy::U8);
+    let mut params = function.parameters.clone();
+    if params.next() != Some(u8_ty) || params.next() != Some(u8_ty) || params.next().is_some() {
+        return false;
+    }
+    if function.result != u8_ty {
+        return false;
+    }
+    let mut body = function.body.clone();
+    let Some(Statement::Assign(sum, Rvalue::Binary(BinaryOp::Add(Mode::Wrapping | Mode::Strict), Ty::Int(IntTy::U8), Operand::Copy(0), Operand::Copy(1)))) = body.next() else {
+        return false;
+    };
+    let Some(Statement::Return(Operand::Copy(given))) = body.next() else {
+        return false;
+    };
+    given == sum && body.next().is_none()
+}
+
 fn inspect_calls(body: Body<'_>, types: &Types, order: &[ItemId], known: &[Types], arity: &[usize]) -> Result<(), &'static str> {
     for statement in body {
         match statement {
@@ -380,23 +401,8 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
             return Err(format!("restriction rejected {name}: generic or resumable function"));
         }
         let types = types::of_function(&function);
-        let first = stack.len();
         if let Err(reason) = inspect_fn(&function, &types, &mut stack) {
             return Err(format!("restriction rejected {name}: {reason}"));
-        }
-        let mut adders: Vec<ItemId> = Vec::new();
-        let mut at = first;
-        while at < stack.len() {
-            let callee = stack[at].0;
-            let (unit, index) = find_fn(crates, callee)?;
-            if is_adder(&crates[unit].functions()[index].item().get()) {
-                adders.push(callee);
-            }
-            at += 1;
-        }
-        match bounds::check(function.body.clone(), &types, adders.as_slice()) {
-            Ok(count) => proved += count,
-            Err(reason) => return Err(format!("restriction rejected {name}: {reason}")),
         }
     }
 
@@ -406,12 +412,21 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
     let mut storage: Vec<u64> = Vec::new();
     let mut known: Vec<Types> = Vec::new();
     let mut arity: Vec<usize> = Vec::new();
+    let mut adders: Vec<ItemId> = Vec::new();
+    let mut byte_adders: Vec<ItemId> = Vec::new();
+    let mut param_allocs: Vec<Vec<Option<Option<u64>>>> = Vec::new();
     let mut i: usize = 0;
     while i < order.len() {
         let (ui, fi) = locs[i];
         let item = &crates[ui].functions()[fi];
         let function = item.item().get();
         let types = types::of_function(&function);
+        if is_adder(&function) {
+            adders.push(order[i]);
+        }
+        if is_byte_adder(&function) {
+            byte_adders.push(order[i]);
+        }
         if let Err(reason) = inspect_calls(function.body.clone(), &types, order.as_slice(), known.as_slice(), arity.as_slice()) {
             let name = item.name().as_str();
             return Err(format!("restriction rejected {name}: {reason}"));
@@ -420,13 +435,45 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
         let sbytes = body_storage(function.body.clone(), &types);
         let fsz = frame_size(n_locals) + sbytes;
         let child = body_max_callee(function.body.clone(), order.as_slice(), peaks.as_slice())?;
+        let mut palloc: Vec<Option<Option<u64>>> = Vec::new();
+        let mut k: usize = 0;
+        while k < function.parameters.len() {
+            palloc.push(None);
+            k += 1;
+        }
         locals.push(n_locals);
         frames.push(fsz);
         peaks.push(fsz + child);
         storage.push(sbytes);
         known.push(types);
         arity.push(function.parameters.len());
+        param_allocs.push(palloc);
         i += 1;
+    }
+
+    // Reverse topological pass (callers before callees, starting from main):
+    // propagates proved pointer allocation byte sizes across every call site.
+    let mut r = order.len();
+    while r > 0 {
+        r -= 1;
+        let (ui, fi) = locs[r];
+        let item = &crates[ui].functions()[fi];
+        let function = item.item().get();
+        let mine = param_allocs[r].clone();
+        match bounds::check(
+            function.body.clone(),
+            &known[r],
+            adders.as_slice(),
+            order.as_slice(),
+            mine.as_slice(),
+            param_allocs.as_mut_slice(),
+        ) {
+            Ok(count) => proved += count,
+            Err(reason) => {
+                let name = item.name().as_str();
+                return Err(format!("restriction rejected {name}: {reason}"));
+            }
+        }
     }
 
     let Some(main_idx) = index_of(order.as_slice(), main) else {
@@ -440,6 +487,8 @@ pub fn analyze(crates: &[Unit], main: ItemId) -> Result<Plan, String> {
         peaks,
         storage,
         types: known,
+        adders,
+        byte_adders,
         proved,
         main_idx,
     })

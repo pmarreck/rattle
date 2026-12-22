@@ -1,0 +1,11 @@
+#![targets("x86_64-linux")]
+
+// Whole-array fill through a widened raw pointer must be refused.
+fn main() -> u8 {
+    let mut small: [u8; 4] = [0; 4];
+    let p = &raw mut small as *mut [u8; 64];
+    unsafe {
+        *p = [7u8; 64];
+        small[0]
+    }
+}

@@ -1,0 +1,17 @@
+#![targets("x86_64-linux")]
+
+// Zero-trip SIMD loop (`i = 64; while i < 64`): must leave buffer untouched and
+// preserve `i == 64` on both AVX2, NEON, Apple SME2, and scalar paths.
+fn run(buf: &mut [u8; 64], key: u8) -> u8 {
+    let mut i: usize = 64;
+    while i < 64 {
+        buf[i] = buf[i] ^ key;
+        i = i.wrapping_add(1);
+    }
+    buf[0].wrapping_add(i as u8)
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 64] = [13; 64];
+    run(&mut buf, 0xff)
+}

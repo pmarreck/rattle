@@ -138,6 +138,18 @@ pub fn is_integer(kind: Kind) -> bool {
     matches!(kind, Kind::Scalar(Ty::Int(_)) | Kind::Scalar(Ty::Usize) | Kind::Scalar(Ty::Isize))
 }
 
+pub fn byte_size(kind: Kind) -> Option<u64> {
+    match kind {
+        Kind::Bytes(n) => Some(n),
+        Kind::Scalar(Ty::Unit) => Some(0),
+        Kind::Scalar(Ty::Bool | Ty::Int(IntTy::U8 | IntTy::I8)) => Some(1),
+        Kind::Scalar(Ty::Int(IntTy::U16 | IntTy::I16)) => Some(2),
+        Kind::Scalar(Ty::Int(IntTy::U32 | IntTy::I32)) => Some(4),
+        Kind::Scalar(Ty::Int(IntTy::U64 | IntTy::I64) | Ty::Usize | Ty::Isize) => Some(8),
+        _ => None,
+    }
+}
+
 // Whether a value of one kind may go where the other is expected. The frontend
 // has checked the scalar types. This keeps an address out of every scalar, so no
 // result can depend on where the stack is.

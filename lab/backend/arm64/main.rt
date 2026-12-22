@@ -6,12 +6,14 @@ mod dag;
 mod emit;
 mod inst;
 mod mem;
+mod simd;
 mod streams;
 mod types;
 
+use crate::simd::SimdMode;
 use std::env;
 
-const USAGE: &str = "usage: arm64-emit <darwin|linux|cert> [--max-stack <bytes>]\n";
+const USAGE: &str = "usage: arm64-emit <darwin|linux|cert> [--max-stack <bytes>] [--simd <auto|neon|scalar>]\n";
 
 fn usage() -> u8 {
     streams::report(USAGE.as_bytes());
@@ -45,26 +47,36 @@ fn main() -> u8 {
         return usage();
     }
     let mut max_stack = emit::DEFAULT_MAX_STACK;
-    if let Some(flag) = args.next() {
-        if flag.as_str() != "--max-stack" {
+    let mut simd_mode = SimdMode::Auto;
+    while let Some(flag) = args.next() {
+        let f = flag.as_str();
+        if f == "--max-stack" {
+            let Some(value) = args.next() else {
+                return usage();
+            };
+            let Some(value) = bytes(value.as_str()) else {
+                return usage();
+            };
+            max_stack = value;
+        } else if f == "--simd" {
+            let Some(value) = args.next() else {
+                return usage();
+            };
+            simd_mode = match value.as_str() {
+                "auto" => SimdMode::Auto,
+                "neon" => SimdMode::Neon,
+                "scalar" => SimdMode::Scalar,
+                _ => return usage(),
+            };
+        } else {
             return usage();
         }
-        let Some(value) = args.next() else {
-            return usage();
-        };
-        let Some(value) = bytes(value.as_str()) else {
-            return usage();
-        };
-        max_stack = value;
-    }
-    if args.next().is_some() {
-        return usage();
     }
     let Some(input) = streams::read_input() else {
         return 1;
     };
     let input = input.as_slice();
-    match emit::run(mode, max_stack, input) {
+    match emit::run(mode, max_stack, simd_mode, input) {
         Ok(output) => streams::write_output(input, output.as_slice()),
         Err(mut message) => {
             message.push('\n');

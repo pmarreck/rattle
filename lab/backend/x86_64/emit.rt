@@ -9,6 +9,7 @@ use crate::bounds;
 use crate::cost::{self, Cost, branch, repeat, seq, straight};
 use crate::dag::{self, Plan};
 use crate::inst::{self, Cond, Reg, Width, X64Inst};
+use crate::simd::{self, SimdLoop, SimdMode, SimdOp};
 use crate::types::{self, Kind, Types};
 use mir::{
     BinaryOp, Body, Function, FunctionRef, IntTy, Intrinsic, Operand, Place, Projection, Rvalue,
@@ -28,12 +29,45 @@ fn slot_offset(id: u32) -> u64 {
 struct Scope<'t> {
     rank: usize,
     types: &'t Types,
+    n_locals: usize,
     order: &'t [ItemId],
+    adders: &'t [ItemId],
+    byte_adders: &'t [ItemId],
     callees: &'t [Cost],
+    fast_callees: &'t [Cost],
+    fn_body: Body<'t>,
+    simd_mode: SimdMode,
+    simd_loops: u64,
+    simd_fills: u64,
+    loop_idx: usize,
     targets: Vec<String>,
     next_lbl: u32,
     storage: u64,
     end: u64,
+}
+
+#[derive(Clone, Copy, Drop)]
+struct DualCost {
+    worst: Cost,
+    fast: Cost,
+}
+
+const DUAL_ZERO: DualCost = DualCost { worst: cost::ZERO, fast: cost::ZERO };
+
+fn dual_same(c: Cost) -> DualCost {
+    DualCost { worst: c, fast: c }
+}
+
+fn dual_seq(a: DualCost, b: DualCost) -> Result<DualCost, String> {
+    Ok(DualCost { worst: seq(a.worst, b.worst)?, fast: seq(a.fast, b.fast)? })
+}
+
+fn dual_branch(a: DualCost, b: DualCost) -> DualCost {
+    DualCost { worst: branch(a.worst, b.worst), fast: branch(a.fast, b.fast) }
+}
+
+fn dual_repeat(times: u64, body: DualCost) -> Result<DualCost, String> {
+    Ok(DualCost { worst: repeat(times, body.worst)?, fast: repeat(times, body.fast)? })
 }
 
 fn fresh(scope: &mut Scope<'_>) -> u32 {
@@ -233,7 +267,7 @@ fn emit_rvalue(insts: &mut Vec<X64Inst>, rval: Rvalue<'_>, types: &Types) -> Res
 }
 
 #[derive(Clone, Copy, Drop)]
-struct Split { test: Cost, yes: Cost, no: Cost }
+struct Split { test: DualCost, yes: DualCost, no: DualCost }
 
 fn emit_cond(
     insts: &mut Vec<X64Inst>,
@@ -248,19 +282,165 @@ fn emit_cond(
     emit_load_op(insts, Reg::Rax, op)?;
     insts.push(X64Inst::TestBit0Rax);
     insts.push(X64Inst::Je(format!(".Lelse_{rank}_{lbl}")));
-    let test = straight(insts.as_slice().split_at(from).1);
+    let test = dual_same(straight(insts.as_slice().split_at(from).1));
     let yes = emit_body(insts, on_true, scope)?;
     insts.push(X64Inst::Jmp(format!(".Lend_{rank}_{lbl}")));
     insts.push(X64Inst::Label(format!(".Lelse_{rank}_{lbl}")));
     let no = emit_body(insts, on_false, scope)?;
     insts.push(X64Inst::Label(format!(".Lend_{rank}_{lbl}")));
-    Ok(Split { test, yes: seq(yes, cost::insts(1))?, no })
+    Ok(Split { test, yes: dual_seq(yes, dual_same(cost::insts(1)))?, no })
 }
 
-fn emit_loop(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
+// Emits a verified 32-byte AVX2 vector loop with runtime capability dispatch
+// (`_rattle_avx2_cap`) and a proved scalar tail/fallback over `[%rsi, %r8)`.
+// Expects `%rdi` = base ptr, `%rsi` = start idx, `%r8` = limit, `%r9` = byte value.
+fn emit_simd_kernel(
+    insts: &mut Vec<X64Inst>,
+    op: SimdOp,
+    limit: u64,
+    known_zero_start: bool,
+    rank: usize,
+    lbl: u32,
+    simd_mode: SimdMode,
+) -> Result<DualCost, String> {
+    let tail_lbl = format!(".Lsimd_tail_{rank}_{lbl}");
+    let vec_lbl = format!(".Lsimd_vec_{rank}_{lbl}");
+    let sc_lbl = format!(".Lsimd_sc_{rank}_{lbl}");
+    let done_lbl = format!(".Lsimd_done_{rank}_{lbl}");
+
+    let entry_from = insts.len();
+    insts.push(X64Inst::CmpReg(Reg::R8, Reg::Rsi));
+    insts.push(X64Inst::Jae(done_lbl.clone()));
+    insts.push(X64Inst::LoadAvx2Cap(Reg::Rax));
+    insts.push(X64Inst::TestReg32(Reg::Rax));
+    insts.push(X64Inst::Je(tail_lbl.clone()));
+    insts.push(X64Inst::LeaDisp(Reg::Rsi, Reg::R10, 32));
+    insts.push(X64Inst::CmpReg(Reg::R8, Reg::R10));
+    insts.push(X64Inst::Ja(tail_lbl.clone()));
+    insts.push(X64Inst::VmovdXmm1(Reg::R9));
+    insts.push(X64Inst::VpbroadcastbYmm1);
+    let avx_setup = straight(insts.as_slice().split_at(entry_from).1);
+
+    let vec_from = insts.len();
+    insts.push(X64Inst::Label(vec_lbl.clone()));
+    match op {
+        SimdOp::Fill => insts.push(X64Inst::VmovdquStoreYmm1(Reg::Rdi, Reg::Rsi)),
+        _ => {
+            insts.push(X64Inst::VmovdquLoadYmm0(Reg::Rdi, Reg::Rsi));
+            insts.push(X64Inst::VsimdYmm0Ymm1(op));
+            insts.push(X64Inst::VmovdquStoreYmm0(Reg::Rdi, Reg::Rsi));
+        }
+    }
+    insts.push(X64Inst::AddImm(Reg::Rsi, 32));
+    insts.push(X64Inst::LeaDisp(Reg::Rsi, Reg::R10, 32));
+    insts.push(X64Inst::CmpReg(Reg::R8, Reg::R10));
+    insts.push(X64Inst::Jbe(vec_lbl));
+    let vec_trip = straight(insts.as_slice().split_at(vec_from).1);
+
+    insts.push(X64Inst::Vzeroupper);
+    insts.push(X64Inst::Label(tail_lbl));
+    insts.push(X64Inst::CmpReg(Reg::R8, Reg::Rsi));
+    insts.push(X64Inst::Jae(done_lbl.clone()));
+
+    let sc_from = insts.len();
+    insts.push(X64Inst::Label(sc_lbl.clone()));
+    match op {
+        SimdOp::Fill => insts.push(X64Inst::MovStoreByteIdx(Reg::R9, Reg::Rdi, Reg::Rsi)),
+        _ => {
+            insts.push(X64Inst::MovLoadByteIdx(Reg::Rdi, Reg::Rsi, Reg::Rax));
+            insts.push(X64Inst::AluReg(op, Reg::R9, Reg::Rax));
+            insts.push(X64Inst::MovStoreByteIdx(Reg::Rax, Reg::Rdi, Reg::Rsi));
+        }
+    }
+    insts.push(X64Inst::AddImm(Reg::Rsi, 1));
+    insts.push(X64Inst::CmpReg(Reg::R8, Reg::Rsi));
+    insts.push(X64Inst::Jb(sc_lbl));
+    let sc_trip = straight(insts.as_slice().split_at(sc_from).1);
+    insts.push(X64Inst::Label(done_lbl));
+
+    // Worst-case cost (scalar fallback branch): 5 entry + 2 tail guard + limit * sc_trip.
+    let fallback_cost = seq(cost::insts(7), repeat(limit, sc_trip)?)?;
+    // Fast-path cost (AVX2 branch): for known start=0 (array fill), exact chunks=limit/32
+    // and rem=limit%32; for arbitrary start s in [0, limit] (loops), take the true maximum
+    // over s=0 and worst tail rem=min(limit, 31) with chunks=(limit - rem)/32 (Opus M1).
+    let avx_at = |chunks: u64, rem: u64| -> Result<Cost, String> {
+        seq(
+            seq(avx_setup, repeat(chunks, vec_trip)?)?,
+            seq(cost::insts(3), repeat(rem, sc_trip)?)?,
+        )
+    };
+    let avx_s0 = avx_at(limit / 32, limit % 32)?;
+    let avx_cost = if known_zero_start {
+        avx_s0
+    } else {
+        let max_rem = if limit < 31 { limit } else { 31 };
+        let avx_tail = avx_at((limit - max_rem) / 32, max_rem)?;
+        branch(avx_s0, avx_tail)
+    };
+    let worst = branch(fallback_cost, avx_cost);
+    let fast = match simd_mode {
+        SimdMode::Auto => avx_cost,
+        SimdMode::Scalar => fallback_cost,
+    };
+    Ok(DualCost { worst, fast })
+}
+
+fn emit_simd_loop(
+    insts: &mut Vec<X64Inst>,
+    sl: SimdLoop,
+    scope: &mut Scope<'_>,
+) -> Result<DualCost, String> {
+    let rank = scope.rank;
+    let lbl = fresh(scope);
+    let d = sl.exit_depth as usize;
+    // Exit depth inside `Loop` counts the `Loop` itself at depth 0, so `exit_depth - 1`
+    // indexes `scope.targets` outside the loop. If `exit_depth == 0`, jump to loop end.
+    let from = insts.len();
+    insts.push(X64Inst::MovLoadRbp(Reg::Rdi, slot_offset(sl.buf)));
+    insts.push(X64Inst::MovLoadRbp(Reg::Rsi, slot_offset(sl.counter)));
+    insts.push(X64Inst::MovAbs(Reg::R8, sl.limit));
+    emit_load_op(insts, Reg::R9, sl.val)?;
+    insts.push(X64Inst::Zext(Reg::R9, Width::W8));
+    let setup = dual_same(straight(insts.as_slice().split_at(from).1));
+
+    let kernel = emit_simd_kernel(insts, sl.op, sl.limit, false, rank, lbl, scope.simd_mode)?;
+
+    let fin_from = insts.len();
+    insts.push(X64Inst::MovStoreRbp(Reg::Rsi, slot_offset(sl.counter)));
+    insts.push(X64Inst::MovAbs(Reg::Rax, 0));
+    insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(sl.test)));
+    if d > 0 {
+        let outer = d - 1;
+        if outer >= scope.targets.len() {
+            return Err(String::from("exit depth out of range"));
+        }
+        let target = scope.targets[scope.targets.len() - 1 - outer].as_str();
+        insts.push(X64Inst::Jmp(String::from(target)));
+    }
+    let finish = dual_same(straight(insts.as_slice().split_at(fin_from).1));
+    scope.simd_loops += 1;
+    dual_seq(setup, dual_seq(kernel, finish)?)
+}
+
+fn emit_loop(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<DualCost, String> {
+    let this_loop_idx = scope.loop_idx;
+    scope.loop_idx += 1;
     let Some(shape) = bounds::header(body) else {
         return Err(String::from("internal error: loop without a bound"));
     };
+    if shape.limit >= 32 {
+        if let Some(sl) = simd::recognize(
+            &shape,
+            scope.types,
+            scope.n_locals,
+            scope.adders,
+            scope.byte_adders,
+            scope.fn_body.clone(),
+            this_loop_idx,
+        ) {
+            return emit_simd_loop(insts, sl, scope);
+        }
+    }
     let rank = scope.rank;
     let lbl = fresh(scope);
     let top = format!(".Lloop_{rank}_{lbl}");
@@ -275,44 +455,65 @@ fn emit_loop(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) ->
     );
     emit_rvalue(insts, below, scope.types)?;
     insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(shape.test)));
-    let compare = straight(insts.as_slice().split_at(from).1);
+    let compare = dual_same(straight(insts.as_slice().split_at(from).1));
     let split = emit_cond(insts, Operand::Copy(shape.test), shape.on_true, shape.on_false, scope)?;
     insts.push(X64Inst::Jmp(format!(".Lloop_{rank}_{lbl}")));
     let _ = scope.targets.pop();
-    let head = seq(compare, split.test)?;
-    let trip = seq(seq(head, split.yes)?, cost::insts(1))?;
-    seq(repeat(shape.limit, trip)?, seq(head, split.no)?)
+    let head = dual_seq(compare, split.test)?;
+    let trip = dual_seq(dual_seq(head, split.yes)?, dual_same(cost::insts(1)))?;
+    dual_seq(dual_repeat(shape.limit, trip)?, dual_seq(head, split.no)?)
 }
 
-fn emit_body(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
-    let mut total = cost::ZERO;
+fn emit_body(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<DualCost, String> {
+    let mut total = DUAL_ZERO;
     for stmt in body {
         let from = insts.len();
         let next = match stmt {
             Statement::Assign(dest, rval) => {
                 emit_rvalue(insts, rval, scope.types)?;
                 insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(dest)));
-                straight(insts.as_slice().split_at(from).1)
+                dual_same(straight(insts.as_slice().split_at(from).1))
             }
             Statement::Store(place, val_op) => {
                 let kind = scope.types.kind(place.ty);
                 emit_place_addr(insts, &place)?;
                 emit_load_op(insts, Reg::Rcx, val_op)?;
                 if let Kind::Bytes(len) = kind {
-                    insts.push(X64Inst::MovAbs(Reg::Rdx, len));
-                    let lbl = fresh(scope);
-                    let rank = scope.rank;
-                    insts.push(X64Inst::Label(format!(".Lfill_{rank}_{lbl}")));
-                    insts.push(X64Inst::MovStoreByte(Reg::Rcx, Reg::Rax));
-                    insts.push(X64Inst::AddImm(Reg::Rax, 1));
-                    insts.push(X64Inst::SubImm(Reg::Rdx, 1));
-                    insts.push(X64Inst::Jne(format!(".Lfill_{rank}_{lbl}")));
-                    let first = straight(insts.as_slice().split_at(from).1);
-                    let more = Cost { insts: 4, mem_bytes: 1 };
-                    seq(first, repeat(len - 1, more)?)?
+                    if len >= 32 {
+                        insts.push(X64Inst::LeaDisp(Reg::Rax, Reg::Rdi, 0));
+                        insts.push(X64Inst::LeaDisp(Reg::Rcx, Reg::R9, 0));
+                        insts.push(X64Inst::Zext(Reg::R9, Width::W8));
+                        insts.push(X64Inst::MovAbs(Reg::Rsi, 0));
+                        insts.push(X64Inst::MovAbs(Reg::R8, len));
+                        let setup = dual_same(straight(insts.as_slice().split_at(from).1));
+                        let lbl = fresh(scope);
+                        let kernel = emit_simd_kernel(
+                            insts,
+                            SimdOp::Fill,
+                            len,
+                            true,
+                            scope.rank,
+                            lbl,
+                            scope.simd_mode,
+                        )?;
+                        scope.simd_fills += 1;
+                        dual_seq(setup, kernel)?
+                    } else {
+                        insts.push(X64Inst::MovAbs(Reg::Rdx, len));
+                        let lbl = fresh(scope);
+                        let rank = scope.rank;
+                        insts.push(X64Inst::Label(format!(".Lfill_{rank}_{lbl}")));
+                        insts.push(X64Inst::MovStoreByte(Reg::Rcx, Reg::Rax));
+                        insts.push(X64Inst::AddImm(Reg::Rax, 1));
+                        insts.push(X64Inst::SubImm(Reg::Rdx, 1));
+                        insts.push(X64Inst::Jne(format!(".Lfill_{rank}_{lbl}")));
+                        let first = straight(insts.as_slice().split_at(from).1);
+                        let more = Cost { insts: 4, mem_bytes: 1 };
+                        dual_same(seq(first, repeat(len - 1, more)?)?)
+                    }
                 } else {
                     insts.push(X64Inst::MovStoreByte(Reg::Rcx, Reg::Rax));
-                    straight(insts.as_slice().split_at(from).1)
+                    dual_same(straight(insts.as_slice().split_at(from).1))
                 }
             }
             Statement::WithStorage(ptr, ty, inner) => {
@@ -323,8 +524,8 @@ fn emit_body(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) ->
                 let base_off = scope.storage;
                 insts.push(X64Inst::LeaRbp(Reg::Rax, base_off));
                 insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(ptr)));
-                let setup = straight(insts.as_slice().split_at(from).1);
-                seq(setup, emit_body(insts, inner, scope)?)?
+                let setup = dual_same(straight(insts.as_slice().split_at(from).1));
+                dual_seq(setup, emit_body(insts, inner, scope)?)?
             }
             Statement::Call(dest, FunctionRef::Function(id, _), args) => {
                 let Some(callee_idx) = dag::index_of(scope.order, id) else {
@@ -332,6 +533,9 @@ fn emit_body(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) ->
                 };
                 let Some(&callee_cost) = scope.callees.get(callee_idx) else {
                     return Err(String::from("callee not lowered yet"));
+                };
+                let Some(&fast_callee_cost) = scope.fast_callees.get(callee_idx) else {
+                    return Err(String::from("callee fast cost missing"));
                 };
                 let mut ai: usize = 0;
                 for arg in args {
@@ -341,11 +545,12 @@ fn emit_body(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) ->
                 }
                 insts.push(X64Inst::CallFn(callee_idx));
                 insts.push(X64Inst::MovStoreRbp(Reg::Rax, slot_offset(dest)));
-                seq(straight(insts.as_slice().split_at(from).1), callee_cost)?
+                let call_wrap = dual_same(straight(insts.as_slice().split_at(from).1));
+                dual_seq(call_wrap, DualCost { worst: callee_cost, fast: fast_callee_cost })?
             }
             Statement::Cond(op, on_true, on_false) => {
                 let split = emit_cond(insts, op, on_true, on_false, scope)?;
-                seq(split.test, branch(split.yes, split.no))?
+                dual_seq(split.test, dual_branch(split.yes, split.no))?
             }
             Statement::Block(inner) => {
                 let rank = scope.rank;
@@ -364,24 +569,37 @@ fn emit_body(insts: &mut Vec<X64Inst>, body: Body<'_>, scope: &mut Scope<'_>) ->
                 }
                 let target = scope.targets[scope.targets.len() - 1 - d].as_str();
                 insts.push(X64Inst::Jmp(String::from(target)));
-                straight(insts.as_slice().split_at(from).1)
+                dual_same(straight(insts.as_slice().split_at(from).1))
             }
             Statement::Return(op) => {
                 emit_load_op(insts, Reg::Rax, op)?;
                 insts.push(X64Inst::Jmp(format!(".Lret_{}", scope.rank)));
-                straight(insts.as_slice().split_at(from).1)
+                dual_same(straight(insts.as_slice().split_at(from).1))
             }
             _ => return Err(String::from("unsupported statement")),
         };
-        total = seq(total, next)?;
+        total = dual_seq(total, next)?;
     }
     Ok(total)
 }
 
 #[derive(Drop)]
-struct Lowered { insts: Vec<X64Inst>, cost: Cost }
+struct Lowered {
+    insts: Vec<X64Inst>,
+    cost: Cost,
+    fast_cost: Cost,
+    simd_loops: u64,
+    simd_fills: u64,
+}
 
-fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost]) -> Result<Lowered, String> {
+fn lower_fn(
+    function: &Function<'_>,
+    plan: &Plan,
+    rank: usize,
+    callees: &[Cost],
+    fast_callees: &[Cost],
+    simd_mode: SimdMode,
+) -> Result<Lowered, String> {
     let loc_bytes = dag::locals_bytes(plan.locals[rank]);
     let sub_bytes = loc_bytes + plan.storage[rank];
     let mut insts: Vec<X64Inst> = Vec::new();
@@ -395,12 +613,21 @@ fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost])
         insts.push(X64Inst::MovStoreRbp(r, slot_offset(pi as u32)));
         pi += 1;
     }
-    let entry = straight(insts.as_slice());
+    let entry = dual_same(straight(insts.as_slice()));
     let mut scope = Scope {
         rank,
         types: &plan.types[rank],
+        n_locals: plan.locals[rank],
         order: plan.order.as_slice(),
+        adders: plan.adders.as_slice(),
+        byte_adders: plan.byte_adders.as_slice(),
         callees,
+        fast_callees,
+        fn_body: function.body.clone(),
+        simd_mode,
+        simd_loops: 0,
+        simd_fills: 0,
+        loop_idx: 0,
         targets: Vec::new(),
         next_lbl: 0,
         storage: loc_bytes,
@@ -415,20 +642,49 @@ fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost])
     insts.push(X64Inst::MovRbpRsp);
     insts.push(X64Inst::PopRbp);
     insts.push(X64Inst::Ret);
-    let exit = straight(insts.as_slice().split_at(from).1);
-    Ok(Lowered { insts, cost: seq(entry, seq(body, exit)?)? })
+    let exit = dual_same(straight(insts.as_slice().split_at(from).1));
+    let total = dual_seq(entry, dual_seq(body, exit)?)?;
+    Ok(Lowered {
+        insts,
+        cost: total.worst,
+        fast_cost: total.fast,
+        simd_loops: scope.simd_loops,
+        simd_fills: scope.simd_fills,
+    })
 }
 
-fn lower_all(crates: &[Unit], plan: &Plan) -> Result<(Vec<Vec<X64Inst>>, Vec<Cost>), String> {
+#[derive(Drop)]
+struct AllLowered {
+    codes: Vec<Vec<X64Inst>>,
+    costs: Vec<Cost>,
+    fast_costs: Vec<Cost>,
+    simd_loops: u64,
+    simd_fills: u64,
+}
+
+fn lower_all(crates: &[Unit], plan: &Plan, simd_mode: SimdMode) -> Result<AllLowered, String> {
     let mut codes: Vec<Vec<X64Inst>> = Vec::new();
     let mut costs: Vec<Cost> = Vec::new();
+    let mut fast_costs: Vec<Cost> = Vec::new();
+    let mut simd_loops: u64 = 0;
+    let mut simd_fills: u64 = 0;
     let mut rank: usize = 0;
     while rank < plan.order.len() {
         let (ui, fi) = plan.locs[rank];
         let item = &crates[ui].functions()[fi];
-        match lower_fn(&item.item().get(), plan, rank, costs.as_slice()) {
+        match lower_fn(
+            &item.item().get(),
+            plan,
+            rank,
+            costs.as_slice(),
+            fast_costs.as_slice(),
+            simd_mode,
+        ) {
             Ok(lowered) => {
                 costs.push(lowered.cost);
+                fast_costs.push(lowered.fast_cost);
+                simd_loops += lowered.simd_loops;
+                simd_fills += lowered.simd_fills;
                 codes.push(lowered.insts);
             }
             Err(reason) => {
@@ -441,12 +697,52 @@ fn lower_all(crates: &[Unit], plan: &Plan) -> Result<(Vec<Vec<X64Inst>>, Vec<Cos
         }
         rank += 1;
     }
-    Ok((codes, costs))
+    Ok(AllLowered { codes, costs, fast_costs, simd_loops, simd_fills })
 }
 
-pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> {
+fn emit_avx2_probe(out: &mut String, simd_mode: SimdMode) {
+    push_line(out, "# Runtime CPUID + OSXSAVE + XGETBV AVX2 capability probe (X64Codegen.Simd.x64_avx2_usable)");
+    push_line(out, "_rattle_probe_avx2:");
+    if simd_mode == SimdMode::Scalar {
+        push_line(out, "    movb $0, _rattle_avx2_cap(%rip)");
+        push_line(out, "    retq");
+        return;
+    }
+    push_line(out, "    pushq %rbx");
+    push_line(out, "    xorl %eax, %eax");
+    push_line(out, "    cpuid");
+    push_line(out, "    cmpl $7, %eax");
+    push_line(out, "    jb .Lprobe_no_avx2");
+    push_line(out, "    movl $1, %eax");
+    push_line(out, "    xorl %ecx, %ecx");
+    push_line(out, "    cpuid");
+    push_line(out, "    andl $0x18000000, %ecx");
+    push_line(out, "    cmpl $0x18000000, %ecx");
+    push_line(out, "    jne .Lprobe_no_avx2");
+    push_line(out, "    xorl %ecx, %ecx");
+    push_line(out, "    xgetbv");
+    push_line(out, "    andl $6, %eax");
+    push_line(out, "    cmpl $6, %eax");
+    push_line(out, "    jne .Lprobe_no_avx2");
+    push_line(out, "    movl $7, %eax");
+    push_line(out, "    xorl %ecx, %ecx");
+    push_line(out, "    cpuid");
+    push_line(out, "    testl $0x20, %ebx");
+    push_line(out, "    je .Lprobe_no_avx2");
+    push_line(out, "    movb $1, _rattle_avx2_cap(%rip)");
+    push_line(out, "    popq %rbx");
+    push_line(out, "    retq");
+    push_line(out, ".Lprobe_no_avx2:");
+    push_line(out, "    movb $0, _rattle_avx2_cap(%rip)");
+    push_line(out, "    popq %rbx");
+    push_line(out, "    retq");
+}
+
+pub fn run(mode: &str, max_stack: u64, simd_mode: SimdMode, input: &[u8]) -> Result<Vec<u8>, String> {
     if mode != "linux" && mode != "cert" {
-        return Err(String::from("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]"));
+        return Err(String::from(
+            "usage: x86_64-emit <linux|cert> [--max-stack <bytes>] [--simd <auto|scalar>]",
+        ));
     }
     let Ok(file) = encoding::from_bytes::<MirFile>(input) else {
         return Err(String::from("error: the input isn't a file of MIR"));
@@ -462,9 +758,22 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
             "stack budget exceeded: entry_max_stack={entry_max} > max_stack={max_stack}"
         ));
     }
-    let (codes, costs) = lower_all(crates, &plan)?;
-    let Ok(total) = seq(cost::insts(5), costs[plan.main_idx]) else {
+    let lowered = lower_all(crates, &plan, simd_mode)?;
+    let any_simd = lowered.simd_loops > 0 || lowered.simd_fills > 0;
+    let start_insts: u64 = if any_simd {
+        if simd_mode == SimdMode::Auto { 5 + 26 } else { 5 + 3 }
+    } else {
+        5
+    };
+    let Ok(total) = seq(cost::insts(start_insts), lowered.costs[plan.main_idx]) else {
         return Err(format!("restriction rejected _start: {}", cost::TOO_LARGE));
+    };
+    let Ok(fast_total) = seq(cost::insts(start_insts), lowered.fast_costs[plan.main_idx]) else {
+        return Err(format!("restriction rejected _start: {}", cost::TOO_LARGE));
+    };
+    let simd_mode_str = match simd_mode {
+        SimdMode::Auto => "auto",
+        SimdMode::Scalar => "scalar",
     };
     let mut out = String::new();
 
@@ -477,7 +786,11 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
         push_line(&mut out, format!("max_stack_budget={max_stack}").as_str());
         push_line(&mut out, format!("x64_peak_mem={entry_max}").as_str());
         push_line(&mut out, format!("x64_max_insts={}", total.insts).as_str());
+        push_line(&mut out, format!("x64_avx2_max_insts={}", fast_total.insts).as_str());
         push_line(&mut out, format!("x64_max_mem_bytes={}", total.mem_bytes).as_str());
+        push_line(&mut out, format!("x64_simd_mode={simd_mode_str}").as_str());
+        push_line(&mut out, format!("x64_simd_loops={}", lowered.simd_loops).as_str());
+        push_line(&mut out, format!("x64_simd_fills={}", lowered.simd_fills).as_str());
         push_line(&mut out, format!("bounds_checks_eliminated={}", plan.proved).as_str());
         let mut ci: usize = 0;
         while ci < plan.order.len() {
@@ -490,8 +803,8 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
                     plan.order[ci].to_bits(),
                     plan.frames[ci],
                     plan.peaks[ci],
-                    costs[ci].insts,
-                    costs[ci].mem_bytes
+                    lowered.costs[ci].insts,
+                    lowered.costs[ci].mem_bytes
                 )
                 .as_str(),
             );
@@ -504,8 +817,8 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
     push_line(
         &mut out,
         format!(
-            "# target={mode} functions={} body_max_stack={body_max} entry_max_stack={entry_max} budget={max_stack} max_insts={} max_mem_bytes={} bce={}",
-            plan.order.len(), total.insts, total.mem_bytes, plan.proved
+            "# target={mode} simd={simd_mode_str} functions={} body_max_stack={body_max} entry_max_stack={entry_max} budget={max_stack} max_insts={} avx2_max_insts={} max_mem_bytes={} bce={} simd_loops={} simd_fills={}",
+            plan.order.len(), total.insts, fast_total.insts, total.mem_bytes, plan.proved, lowered.simd_loops, lowered.simd_fills
         )
         .as_str(),
     );
@@ -515,10 +828,16 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
     push_line(&mut out, ".globl _start");
     push_line(&mut out, "_start:");
     push_line(&mut out, "    andq $-16, %rsp");
+    if any_simd {
+        push_line(&mut out, "    call _rattle_probe_avx2");
+    }
     push_line(&mut out, format!("    call _rattle_fn_{}", plan.main_idx).as_str());
     push_line(&mut out, "    movzbl %al, %edi");
     push_line(&mut out, "    movl $231, %eax");
     push_line(&mut out, "    syscall");
+    if any_simd {
+        emit_avx2_probe(&mut out, simd_mode);
+    }
 
     let mut fi_idx: usize = 0;
     while fi_idx < plan.order.len() {
@@ -531,15 +850,21 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
                 item.name().as_str(),
                 plan.frames[fi_idx],
                 plan.peaks[fi_idx],
-                costs[fi_idx].insts,
-                costs[fi_idx].mem_bytes
+                lowered.costs[fi_idx].insts,
+                lowered.costs[fi_idx].mem_bytes
             )
             .as_str(),
         );
-        inst::print_insts(&mut out, codes[fi_idx].as_slice())?;
+        inst::print_insts(&mut out, lowered.codes[fi_idx].as_slice())?;
         fi_idx += 1;
     }
 
+    if any_simd {
+        push_line(&mut out, ".bss");
+        push_line(&mut out, ".p2align 2");
+        push_line(&mut out, "_rattle_avx2_cap:");
+        push_line(&mut out, "    .zero 4");
+    }
     push_line(&mut out, ".section .note.GNU-stack,\"\",@progbits");
     Ok(out.into_bytes())
 }

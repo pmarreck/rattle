@@ -1,0 +1,21 @@
+#![targets("x86_64-linux")]
+
+// Adversarial regression for Opus C1: scalar temporary `last` written inside a
+// vectorizable-looking loop and read AFTER the loop exits. Must NOT miscompile
+// by dropping writes to `last` (must return 2, never stale 7).
+fn run(buf: &mut [u8; 64], key: u8) -> u8 {
+    let mut last: u8 = 7;
+    let mut i: usize = 0;
+    while i < 64 {
+        last = buf[i] ^ key;
+        buf[i] = last;
+        i = i.wrapping_add(1);
+    }
+    last
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 64] = [0; 64];
+    buf[63] = 5;
+    run(&mut buf, 7)
+}

@@ -10,6 +10,7 @@ let
     ../lab/backend/arm64/bounds.rt
     ../lab/backend/arm64/cost.rt
     ../lab/backend/arm64/dag.rt
+    ../lab/backend/arm64/simd.rt
     ../lab/backend/arm64/inst.rt
     ../lab/backend/arm64/mem.rt
     ../lab/backend/arm64/emit.rt

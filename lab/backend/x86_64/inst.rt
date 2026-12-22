@@ -1,5 +1,9 @@
-// Structured x86-64 machine instruction IR mirroring X64Codegen.{Inst,MemLoop} 1-for-1.
+// Structured x86-64 machine instruction IR for scalar DAGs, byte storage, and bounded loops.
+// Scalar DAG lowering corresponds to X64Codegen.Inst; byte/loop lowering and costs are
+// checked against X64Codegen.Mem* via native execution, exact cert counts, and mutants.
 // Enforces slot-offset and 16-byte stack-alignment invariants before printing.
+
+use crate::simd::SimdOp;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reg {
@@ -159,7 +163,25 @@ pub enum X64Inst {
     TestBit0Rax,
     Je(String),
     Jne(String),
+    Jae(String),
+    Ja(String),
+    Jb(String),
+    Jbe(String),
     Jmp(String),
+    CmpReg(Reg, Reg),
+    LeaDisp(Reg, Reg, i64),
+    LoadAvx2Cap(Reg),
+    TestReg32(Reg),
+    VmovdXmm1(Reg),
+    VpbroadcastbYmm1,
+    VmovdquLoadYmm0(Reg, Reg),
+    VmovdquStoreYmm0(Reg, Reg),
+    VmovdquStoreYmm1(Reg, Reg),
+    VsimdYmm0Ymm1(SimdOp),
+    Vzeroupper,
+    MovLoadByteIdx(Reg, Reg, Reg),
+    MovStoreByteIdx(Reg, Reg, Reg),
+    AluReg(SimdOp, Reg, Reg),
     CallFn(usize),
     Label(String),
     Ret,
@@ -290,7 +312,99 @@ pub fn print_insts(out: &mut String, insts: &[X64Inst]) -> Result<(), String> {
             X64Inst::TestBit0Rax => push_line(out, "    testb $1, %al"),
             X64Inst::Je(lbl) => push_line(out, format!("    je {}", lbl.as_str()).as_str()),
             X64Inst::Jne(lbl) => push_line(out, format!("    jne {}", lbl.as_str()).as_str()),
+            X64Inst::Jae(lbl) => push_line(out, format!("    jae {}", lbl.as_str()).as_str()),
+            X64Inst::Ja(lbl) => push_line(out, format!("    ja {}", lbl.as_str()).as_str()),
+            X64Inst::Jb(lbl) => push_line(out, format!("    jb {}", lbl.as_str()).as_str()),
+            X64Inst::Jbe(lbl) => push_line(out, format!("    jbe {}", lbl.as_str()).as_str()),
             X64Inst::Jmp(lbl) => push_line(out, format!("    jmp {}", lbl.as_str()).as_str()),
+            X64Inst::CmpReg(src, dst) => {
+                push_line(out, format!("    cmpq {}, {}", src.name64(), dst.name64()).as_str());
+            }
+            X64Inst::LeaDisp(base, dst, disp) => {
+                push_line(
+                    out,
+                    format!("    leaq {disp}({}), {}", base.name64(), dst.name64()).as_str(),
+                );
+            }
+            X64Inst::LoadAvx2Cap(dst) => {
+                push_line(
+                    out,
+                    format!("    movzbl _rattle_avx2_cap(%rip), {}", dst.name32()).as_str(),
+                );
+            }
+            X64Inst::TestReg32(r) => {
+                push_line(out, format!("    testl {}, {}", r.name32(), r.name32()).as_str());
+            }
+            X64Inst::VmovdXmm1(src) => {
+                push_line(out, format!("    vmovd {}, %xmm1", src.name32()).as_str());
+            }
+            X64Inst::VpbroadcastbYmm1 => push_line(out, "    vpbroadcastb %xmm1, %ymm1"),
+            X64Inst::VmovdquLoadYmm0(base, idx) => {
+                push_line(
+                    out,
+                    format!("    vmovdqu ({}, {}, 1), %ymm0", base.name64(), idx.name64()).as_str(),
+                );
+            }
+            X64Inst::VmovdquStoreYmm0(base, idx) => {
+                push_line(
+                    out,
+                    format!("    vmovdqu %ymm0, ({}, {}, 1)", base.name64(), idx.name64()).as_str(),
+                );
+            }
+            X64Inst::VmovdquStoreYmm1(base, idx) => {
+                push_line(
+                    out,
+                    format!("    vmovdqu %ymm1, ({}, {}, 1)", base.name64(), idx.name64()).as_str(),
+                );
+            }
+            X64Inst::VsimdYmm0Ymm1(op) => {
+                let mnem = match op {
+                    SimdOp::Xor => "vpxor",
+                    SimdOp::And => "vpand",
+                    SimdOp::Or => "vpor",
+                    SimdOp::Add => "vpaddb",
+                    SimdOp::Fill => return Err(String::from("internal error: invalid vector fill alu")),
+                };
+                push_line(out, format!("    {mnem} %ymm1, %ymm0, %ymm0").as_str());
+            }
+            X64Inst::Vzeroupper => push_line(out, "    vzeroupper"),
+            X64Inst::MovLoadByteIdx(base, idx, dst) => {
+                push_line(
+                    out,
+                    format!(
+                        "    movzbq ({}, {}, 1), {}",
+                        base.name64(),
+                        idx.name64(),
+                        dst.name64()
+                    )
+                    .as_str(),
+                );
+            }
+            X64Inst::MovStoreByteIdx(src, base, idx) => {
+                push_line(
+                    out,
+                    format!(
+                        "    movb {}, ({}, {}, 1)",
+                        src.name8(),
+                        base.name64(),
+                        idx.name64()
+                    )
+                    .as_str(),
+                );
+            }
+            X64Inst::AluReg(op, src, dst) => {
+                let mnem = match op {
+                    SimdOp::Xor => "xorq",
+                    SimdOp::And => "andq",
+                    SimdOp::Or => "orq",
+                    SimdOp::Add => "addq",
+                    SimdOp::Fill => return Err(String::from("internal error: invalid scalar fill alu")),
+                };
+                push_line(
+                    out,
+                    format!("    {mnem} {}, {}", src.name64(), dst.name64()).as_str(),
+                );
+            }
             X64Inst::CallFn(idx) => push_line(out, format!("    call _rattle_fn_{idx}").as_str()),
             X64Inst::Label(lbl) => push_line(out, format!("{}:", lbl.as_str()).as_str()),
             X64Inst::Ret => push_line(out, "    retq"),

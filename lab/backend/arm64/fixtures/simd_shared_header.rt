@@ -1,0 +1,36 @@
+#![targets("x86_64-linux")]
+
+// Adversarial regression for Opus C2: two sequential loops sharing the same
+// `(counter, test)` locals where the first writes `x` and the second reads `x`.
+// Loop exclusion must use unique loop position, not `(counter, test)` (must return 0, never 9).
+fn run(a: &mut [u8; 64], b: &mut [u8; 64], key: u8, mut x: u8) -> u8 {
+    let mut i: usize = 0;
+    let mut t: bool = false;
+    loop {
+        t = i < 64;
+        if t {
+            x = a[i] ^ key;
+            a[i] = x;
+            i = i.wrapping_add(1);
+        } else {
+            break;
+        }
+    }
+    i = 0;
+    loop {
+        t = i < 64;
+        if t {
+            b[i] = x;
+            i = i.wrapping_add(1);
+        } else {
+            break;
+        }
+    }
+    b[63]
+}
+
+fn main() -> u8 {
+    let mut a: [u8; 64] = [5; 64];
+    let mut b: [u8; 64] = [1; 64];
+    run(&mut a, &mut b, 5, 9)
+}

@@ -27,6 +27,7 @@
         nativeByteFiles = units.files.native-byte;
       };
       locks = import ./nix/locks.nix { inherit pkgs sources; };
+      hardening = import ./nix/hardening.nix { inherit pkgs; antt = bootstrap.antt; };
       restriction = import ./nix/restriction.nix { inherit pkgs sources bootstrap; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];
       snapshot = pkgs.lib.fileset.toSource {
@@ -37,14 +38,14 @@
             ./lab/determinism/native-byte/probe ./lab/backend/arm64/build
             ./lab/backend/arm64/check ./lab/backend/arm64/types.rt
             ./lab/backend/arm64/bounds.rt ./lab/backend/arm64/cost.rt
-            ./lab/backend/arm64/dag.rt ./lab/backend/arm64/inst.rt
+            ./lab/backend/arm64/dag.rt ./lab/backend/arm64/simd.rt ./lab/backend/arm64/inst.rt
             ./lab/backend/arm64/mem.rt ./lab/backend/arm64/emit.rt
             ./lab/backend/arm64/main.rt ./lab/backend/arm64/count.c
             ./lab/backend/arm64/run-native ./lab/backend/arm64/fixtures
             ./lab/backend/x86_64/build ./lab/backend/x86_64/check
             ./lab/backend/x86_64/types.rt ./lab/backend/x86_64/cost.rt
             ./lab/backend/x86_64/bounds.rt ./lab/backend/x86_64/dag.rt
-            ./lab/backend/x86_64/inst.rt ./lab/backend/x86_64/emit.rt
+            ./lab/backend/x86_64/simd.rt ./lab/backend/x86_64/inst.rt ./lab/backend/x86_64/emit.rt
             ./lab/backend/x86_64/main.rt
             ./lab/simd/arm ./lab/arm64
           ]))
@@ -89,7 +90,7 @@
         default = bootstrap.rattle;
       };
       checks.${system} = units.checks // {
-        inherit boundaries locks arm64;
+        inherit boundaries locks hardening arm64;
         mir = restriction.check;
         native-byte-probe = nativeByte.probe;
         arm64-emit = arm64Emit.check;
@@ -97,6 +98,7 @@
         test = pkgs.runCommand "rattle-check" {} ''
           test -s ${boundaries}
           test -e ${locks}
+          test -e ${hardening}
           test -e ${arm64}
           test -e ${restriction.check}
           test -e ${nativeByte.probe}

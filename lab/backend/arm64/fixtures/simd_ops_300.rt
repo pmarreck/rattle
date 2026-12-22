@@ -1,0 +1,38 @@
+#![targets("x86_64-linux")]
+
+// Exercises all 5 verified bytewise SIMD operations (`fill`, `xor`, `or`, `and`, `add`)
+// on a non-multiple 300-byte buffer (9*32+12 AVX2, 18*16+12 NEON, 5*64 predicated SME2).
+fn apply_all(buf: &mut [u8; 300], k1: u8, k2: u8) -> u8 {
+    let mut i: usize = 0;
+    while i < 300 {
+        buf[i] = 0xa5;
+        i = i.wrapping_add(1);
+    }
+    let mut i2: usize = 0;
+    while i2 < 300 {
+        buf[i2] = buf[i2] ^ k1;
+        i2 = i2.wrapping_add(1);
+    }
+    let mut i3: usize = 0;
+    while i3 < 300 {
+        buf[i3] = buf[i3] | 0x0f;
+        i3 = i3.wrapping_add(1);
+    }
+    let mut i4: usize = 0;
+    while i4 < 300 {
+        buf[i4] = buf[i4] & 0x77;
+        i4 = i4.wrapping_add(1);
+    }
+    let mut i5: usize = 0;
+    while i5 < 300 {
+        buf[i5] = buf[i5].wrapping_add(k2);
+        i5 = i5.wrapping_add(1);
+    }
+    let tail_check = buf[0] ^ buf[15] ^ buf[31] ^ buf[63] ^ buf[64] ^ buf[287] ^ buf[288];
+    tail_check.wrapping_add(buf[299])
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 300] = [0; 300];
+    apply_all(&mut buf, 0x5a, 0x13)
+}

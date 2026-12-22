@@ -1,9 +1,10 @@
 // Two facts that the emitted code relies on instead of checking them as it runs:
-// every loop ends after a number of trips known here, and every index into a
-// `[u8; N]` is below N. A forward pass tracks what each local is known to be.
-// Whatever it can't show is refused. Mirrors Rules.MemLoop.StmtSafe.
+// every loop ends after a number of trips known here, and every pointer access /
+// `[u8; N]` index fits within the proved allocation byte size propagated from
+// `WithStorage` and callers in reverse topological order (blocking raw-pointer
+// widening casts). Verified beyond `Rules.MemLoop.StmtSafe` by fixtures & mutants.
 use base::ItemId;
-use crate::types::{Kind, Types};
+use crate::types::{Kind, Types, byte_size};
 use mir::{BinaryOp, Body, FunctionRef, Mode, Operand, Projection, Rvalue, Statement, Ty};
 
 pub const NO_BOUND: &str = "loop";
@@ -18,9 +19,11 @@ struct Fact {
     guard: Option<(u32, u64)>,
     // The local is this other one plus 1.
     next: Option<u32>,
+    // For a pointer local: proved minimum allocation size in bytes.
+    alloc: Option<u64>,
 }
 
-const NOTHING: Fact = Fact { below: None, guard: None, next: None };
+const NOTHING: Fact = Fact { below: None, guard: None, next: None, alloc: None };
 
 // What a trip has done to its loop's counter so far.
 #[derive(Clone, Copy, PartialEq, Eq, Drop)]
@@ -45,6 +48,8 @@ struct Walk<'t> {
     types: &'t Types,
     // The callees that return their first argument plus their second.
     adders: &'t [ItemId],
+    order: &'t [ItemId],
+    callee_allocs: &'t mut [Vec<Option<Option<u64>>>],
     frames: Vec<Frame>,
     // Counter and limit of each enclosing loop.
     loops: Vec<(u32, u64)>,
@@ -81,6 +86,13 @@ fn wider(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+fn narrower(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if a < b { a } else { b }),
+        _ => None,
+    }
+}
+
 // What holds on both of two ways to the same point.
 fn meet(a: State, b: &State) -> State {
     let mut facts: Vec<Fact> = Vec::new();
@@ -91,6 +103,7 @@ fn meet(a: State, b: &State) -> State {
             below: wider(x.below, y.below),
             guard: if x.guard == y.guard { x.guard } else { None },
             next: if x.next == y.next { x.next } else { None },
+            alloc: narrower(x.alloc, y.alloc),
         });
         i += 1;
     }
@@ -168,7 +181,7 @@ fn has_loop(statement: Statement<'_>) -> bool {
 fn known(state: &State, value: Operand) -> Fact {
     match value {
         Operand::Copy(id) => state.facts[id as usize],
-        Operand::Constant(_, bits) if bits < u64::MAX => Fact { below: Some(bits + 1), guard: None, next: None },
+        Operand::Constant(_, bits) if bits < u64::MAX => Fact { below: Some(bits + 1), guard: None, next: None, alloc: None },
         _ => NOTHING,
     }
 }
@@ -182,7 +195,7 @@ fn sum(state: &State, x: Operand, y: Operand) -> Fact {
         Some(limit) if limit < u64::MAX => Some(limit + 1),
         _ => None,
     };
-    Fact { below, guard: None, next: Some(id) }
+    Fact { below, guard: None, next: Some(id), alloc: None }
 }
 
 fn assign(walk: &Walk<'_>, state: &mut State, dest: u32, fact: Fact) {
@@ -199,18 +212,38 @@ fn assign(walk: &Walk<'_>, state: &mut State, dest: u32, fact: Fact) {
     forget(state, dest);
     let guard = if matches!(fact.guard, Some((other, _)) if other == dest) { None } else { fact.guard };
     let next = if fact.next == Some(dest) { None } else { fact.next };
-    state.facts[dest as usize] = Fact { below: fact.below, guard, next };
+    state.facts[dest as usize] = Fact { below: fact.below, guard, next, alloc: fact.alloc };
+}
+
+fn alloc_fits(types: &Types, state: &State, pointer: Operand, ty: Ty) -> Result<u64, &'static str> {
+    let Some(avail) = known(state, pointer).alloc else {
+        return Err(NO_INDEX);
+    };
+    let Some(need) = byte_size(types.kind(ty)) else {
+        return Err(NO_INDEX);
+    };
+    if need <= avail { Ok(need) } else { Err(NO_INDEX) }
 }
 
 fn value(walk: &mut Walk<'_>, state: &State, value: Rvalue<'_>) -> Result<Fact, &'static str> {
     Ok(match value {
         Rvalue::Operand(x) => known(state, x),
         Rvalue::Binary(BinaryOp::Lt, Ty::Usize, Operand::Copy(id), Operand::Constant(Ty::Usize, limit)) => {
-            Fact { below: None, guard: Some((id, limit)), next: None }
+            Fact { below: None, guard: Some((id, limit)), next: None, alloc: None }
         }
         Rvalue::Binary(BinaryOp::Add(Mode::Wrapping | Mode::Strict), Ty::Usize, x, y) => sum(state, x, y),
+        Rvalue::Load(place) => {
+            let _ = alloc_fits(walk.types, state, place.pointer, place.ty)?;
+            NOTHING
+        }
         Rvalue::AddressOf(place) => {
+            let need = alloc_fits(walk.types, state, place.pointer, place.ty)?;
+            let mut projs: usize = 0;
             for projection in place.projections {
+                projs += 1;
+                if projs > 1 {
+                    return Err(NO_INDEX);
+                }
                 let (Projection::Element(index), Kind::Bytes(count)) = (projection, walk.types.kind(place.ty)) else {
                     return Err(NO_INDEX);
                 };
@@ -219,7 +252,8 @@ fn value(walk: &mut Walk<'_>, state: &State, value: Rvalue<'_>) -> Result<Fact, 
                     _ => return Err(NO_INDEX),
                 }
             }
-            NOTHING
+            let out_alloc = if projs == 0 { need } else { 1 };
+            Fact { below: None, guard: None, next: None, alloc: Some(out_alloc) }
         }
         _ => NOTHING,
     })
@@ -266,7 +300,7 @@ fn walk_loop(walk: &mut Walk<'_>, mut state: State, body: Body<'_>) -> Result<()
     walk.loops.push((shape.counter, shape.limit));
     walk.frames.push(Frame::Loop(index));
     state.steps.push(Step::Not);
-    assign(walk, &mut state, shape.test, Fact { below: None, guard: Some((shape.counter, shape.limit)), next: None });
+    assign(walk, &mut state, shape.test, Fact { below: None, guard: Some((shape.counter, shape.limit)), next: None, alloc: None });
     if let Some(end) = walk_cond(walk, state, Operand::Copy(shape.test), shape.on_true, shape.on_false)? {
         next_trip(&end, index)?;
     }
@@ -311,17 +345,41 @@ fn walk_body(walk: &mut Walk<'_>, state: State, body: Body<'_>) -> Result<Option
                 assign(walk, &mut state, dest, fact);
                 Some(state)
             }
-            Statement::Call(dest, FunctionRef::Function(id, _), mut args) => {
+            Statement::Store(place, _) => {
+                let _ = alloc_fits(walk.types, &state, place.pointer, place.ty)?;
+                Some(state)
+            }
+            Statement::Call(dest, FunctionRef::Function(id, _), args) => {
+                if let Some(callee_idx) = crate::dag::index_of(walk.order, id) {
+                    let mut k: usize = 0;
+                    for arg in args.clone() {
+                        if walk.types.operand(arg) == Kind::Pointer {
+                            let cur = known(&state, arg).alloc;
+                            let slot = walk.callee_allocs[callee_idx][k];
+                            walk.callee_allocs[callee_idx][k] = Some(match slot {
+                                None => cur,
+                                Some(prev) => narrower(prev, cur),
+                            });
+                        }
+                        k += 1;
+                    }
+                }
                 let adds = crate::dag::index_of(walk.adders, id).is_some();
-                let fact = match (args.next(), args.next()) {
+                let mut it = args;
+                let fact = match (it.next(), it.next()) {
                     (Some(x), Some(y)) if adds => sum(&state, x, y),
                     _ => NOTHING,
                 };
                 assign(walk, &mut state, dest, fact);
                 Some(state)
             }
-            Statement::WithStorage(pointer, _, inner) => {
-                assign(walk, &mut state, pointer, NOTHING);
+            Statement::WithStorage(pointer, ty, inner) => {
+                assign(walk, &mut state, pointer, Fact {
+                    below: None,
+                    guard: None,
+                    next: None,
+                    alloc: byte_size(walk.types.kind(ty)),
+                });
                 walk_body(walk, state, inner)?
             }
             Statement::Cond(test, on_true, on_false) => walk_cond(walk, state, test, on_true, on_false)?,
@@ -349,15 +407,30 @@ fn walk_body(walk: &mut Walk<'_>, state: State, body: Body<'_>) -> Result<Option
 }
 
 // The number of index checks that the code can do without, or why it can't.
-pub fn check(body: Body<'_>, types: &Types, adders: &[ItemId]) -> Result<u64, &'static str> {
+pub fn check(
+    body: Body<'_>,
+    types: &Types,
+    adders: &[ItemId],
+    order: &[ItemId],
+    param_allocs: &[Option<Option<u64>>],
+    callee_allocs: &mut [Vec<Option<Option<u64>>>],
+) -> Result<u64, &'static str> {
     let mut facts: Vec<Fact> = Vec::new();
     let mut i = 0;
     while i < types.count() {
-        facts.push(NOTHING);
+        let alloc = if i < param_allocs.len() {
+            match param_allocs[i] {
+                Some(a) => a,
+                None => None,
+            }
+        } else {
+            None
+        };
+        facts.push(Fact { below: None, guard: None, next: None, alloc });
         i += 1;
     }
     let state = State { facts, steps: Vec::new() };
-    let mut walk = Walk { types, adders, frames: Vec::new(), loops: Vec::new(), proved: 0 };
+    let mut walk = Walk { types, adders, order, callee_allocs, frames: Vec::new(), loops: Vec::new(), proved: 0 };
     let _ = walk_body(&mut walk, state, body)?;
     Ok(walk.proved)
 }

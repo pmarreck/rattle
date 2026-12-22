@@ -70,13 +70,17 @@ check_prog() {
 
   # 2. Emit certificate & verify static DAG stack bound alignment
   "$emit_bin" cert <"$work/$name.mir" >"$work/$name.cert"
-  local fns body_stack entry_stack
+  local fns body_stack entry_stack simd_loops simd_fills extra
   fns=$(sed -n 's/^functions=//p' "$work/$name.cert")
   body_stack=$(sed -n 's/^arm64_body_max_stack=//p' "$work/$name.cert")
   entry_stack=$(sed -n 's/^arm64_entry_max_stack=//p' "$work/$name.cert")
+  simd_loops=$(field arm64_simd_loops "$work/$name.cert")
+  simd_fills=$(field arm64_simd_fills "$work/$name.cert")
+  extra=0
+  if (( simd_loops + simd_fills > 0 )); then extra=80; fi
   (( fns >= min_fns ))
   (( body_stack > 0 && body_stack % 16 == 0 ))
-  (( entry_stack == body_stack + 16 && entry_stack % 16 == 0 ))
+  (( entry_stack == body_stack + 16 + extra && entry_stack % 16 == 0 ))
   [[ $(field arm64_peak_mem "$work/$name.cert") == "$entry_stack" ]]
   (( $(field arm64_max_insts "$work/$name.cert") > 0 ))
 
@@ -87,11 +91,16 @@ check_prog() {
 
   for target in darwin linux; do
     "$emit_bin" "$target" <"$work/$name.mir" >"$work/$name.$target.s"
-    # 4. Zero per-call runtime stack guards, and no short-range conditional
-    # branch but the `cbnz` that skips one instruction
+    # 4. Zero per-call runtime stack guards on every program, and no short-range
+    # conditional branches outside verified local SIMD kernels.
     if grep -Ev '^//' "$work/$name.$target.s" |
-      grep -E '_overflow|cmp[[:space:]]+sp|cmp[[:space:]]+x[0-9]+,[[:space:]]*sp|cbz|tbn?z|b\.[a-z]'; then
-      echo "Unexpected stack guard or short branch in $name" >&2
+      grep -E '_overflow|cmp[[:space:]]+sp|cmp[[:space:]]+x[0-9]+,[[:space:]]*sp'; then
+      echo "Unexpected stack guard in $name" >&2
+      exit 1
+    fi
+    if (( simd_loops + simd_fills == 0 )) && grep -Ev '^//' "$work/$name.$target.s" |
+      grep -E 'cbz|tbn?z|b\.[a-z]'; then
+      echo "Unexpected short branch in non-SIMD $name" >&2
       exit 1
     fi
     # 5. Assemble and verify zero x18 in disassembly
@@ -100,7 +109,7 @@ check_prog() {
       echo "Forbidden x18 in assembled $target object for $name" >&2
       exit 1
     fi
-    if other_width "$work/$name.$target.o"; then
+    if (( simd_loops + simd_fills == 0 )) && other_width "$work/$name.$target.o"; then
       echo "Unexpected access width in $target object for $name" >&2
       exit 1
     fi
@@ -127,15 +136,48 @@ buffer_costs() {
 }
 while read -r name proved compares bytes; do
   buffer_costs "$emit_bin" "$name" "$proved" "$compares" "$bytes" ||
-    { echo "Unexpected cost of $name" >&2; cat "$work/cost.cert" >&2; exit 1; }
+    { echo "Unexpected cost of $name" >&2; cat "$work/cost.cert" >&2; echo "cmp count: $(grep -c '^    cmp ' "$work/cost.s")" >&2; exit 1; }
   echo "Proved $proved index checks away in $name: $compares comparisons, at most $bytes bytes and $(field arm64_max_insts "$work/$name.cert") instructions"
 done <<'COSTS'
 buf_xor 3 2 49
-buf_sum 3 2 194
-buf_inplace 6 4 515
-arith 7 2 5148
-search 6 7 4163
+buf_sum 3 9 194
+buf_inplace 6 11 515
+arith 7 9 5148
+search 6 14 4163
 COSTS
+
+# Dedicated NEON + Apple SME2 SIMD programs + Opus adversarial regressions (Mach-O + ELF, x18-free)
+check_prog "$here/fixtures/simd_xor_4109.rt" 109 2 build
+check_prog "$here/fixtures/simd_ops_300.rt" 20 2 build
+check_prog "$here/fixtures/simd_live_temp.rt" 2 2 build
+check_prog "$here/fixtures/simd_shared_header.rt" 0 2 build
+check_prog "$here/fixtures/simd_nonzero_start.rt" 73 2 build
+check_prog "$here/fixtures/simd_zero_trip.rt" 77 2 build
+[[ $(field arm64_simd_loops "$work/simd_xor_4109.cert") == 2 &&
+   $(field arm64_simd_fills "$work/simd_xor_4109.cert") == 1 &&
+   $(field arm64_sme2_max_insts "$work/simd_xor_4109.cert") == 1493 &&
+   $(field arm64_neon_max_insts "$work/simd_xor_4109.cert") == 5359 &&
+   $(field arm64_max_mem_bytes "$work/simd_xor_4109.cert") == 20555 ]] ||
+  { echo 'Unexpected SME2/NEON cert for simd_xor_4109' >&2; cat "$work/simd_xor_4109.cert" >&2; exit 1; }
+[[ $(field arm64_simd_loops "$work/simd_ops_300.cert") == 5 &&
+   $(field arm64_simd_fills "$work/simd_ops_300.cert") == 1 &&
+   $(field arm64_sme2_max_insts "$work/simd_ops_300.cert") == 546 &&
+   $(field arm64_neon_max_insts "$work/simd_ops_300.cert") == 1514 &&
+   $(field arm64_max_mem_bytes "$work/simd_ops_300.cert") == 3008 ]] ||
+  { echo 'Unexpected SME2/NEON cert for simd_ops_300' >&2; cat "$work/simd_ops_300.cert" >&2; exit 1; }
+[[ $(field arm64_simd_loops "$work/simd_live_temp.cert") == 0 &&
+   $(field arm64_simd_loops "$work/simd_shared_header.cert") == 1 &&
+   $(field arm64_simd_loops "$work/simd_nonzero_start.cert") == 1 &&
+   $(field arm64_simd_loops "$work/simd_zero_trip.cert") == 1 ]] ||
+  { echo 'Unexpected SIMD loop count on Opus adversarial regression fixtures' >&2; exit 1; }
+llvm-objdump -dr --mattr=+sme2 "$work/simd_ops_300.darwin.o" >"$work/simd_ops_300.darwin.dis"
+for op in smstart rdsvl whilelo ld1b st1b smstop _sysctlbyname dup eor orr and add; do
+  grep -Fq "$op" "$work/simd_ops_300.darwin.dis" || {
+    echo "Expected ARM64 SME2/NEON instruction $op in disassembled simd_ops_300 Mach-O" >&2
+    exit 1
+  }
+done
+echo 'Verified real Apple SME2 + ARM64 NEON + _sysctlbyname instructions in Mach-O disassembly'
 
 # The frames on each side of the largest immediate are the ones intended
 frame_is() {
@@ -201,6 +243,10 @@ cp "$work/bad.mir" "$work/oob_static.mir"
 deny "$here/fixtures/oob_step.rt" 'app::main: index out of bounds'
 deny "$here/fixtures/oob_guess.rt" 'app::peek: index out of bounds'
 deny "$here/fixtures/and_oob.rt" 'app::poke: index out of bounds'
+deny "$here/fixtures/raw_cast_oob.rt" 'app::main: index out of bounds'
+deny "$here/fixtures/raw_cast_call_oob.rt" 'app::smash: index out of bounds'
+deny "$here/fixtures/raw_cast_fill_oob.rt" 'app::main: index out of bounds'
+deny "$here/fixtures/raw_cast_multi_caller_oob.rt" 'app::touch: index out of bounds'
 deny "$here/fixtures/and_stuck.rt" 'app::spin: loop'
 deny "$here/fixtures/labeled_continue.rt" 'app::spin: loop'
 deny "$here/fixtures/header_reset.rt" 'app::main: loop'
@@ -222,7 +268,7 @@ mutant() {
   local name=$1 file=$2 change=$3 tree=$work/$1 part
   mkdir -p "$tree/$here" "$tree/rattle/compiler/cli/verified/src"
   cp "$PWD/rattle/compiler/cli/verified/src/streams.rt" "$tree/rattle/compiler/cli/verified/src/"
-  for part in main types bounds cost dag inst mem emit; do cat "$here/$part.rt" >"$tree/$here/$part.rt"; done
+  for part in main types bounds cost dag simd inst mem emit; do cat "$here/$part.rt" >"$tree/$here/$part.rt"; done
   sed "$change" "$here/$file" >"$tree/$here/$file"
   if cmp -s "$here/$file" "$tree/$here/$file"; then echo "Missing mutation $name" >&2; exit 1; fi
   (cd "$tree" && bash "$OLDPWD/$here/build" "$tree/out") || { echo "Mutation $name does not build" >&2; exit 1; }
@@ -296,6 +342,15 @@ rc=0
   { cat "$work/broken.err" >&2; exit 1; }
 echo 'Caught an emitter that leaves storage out of the frame'
 
-mutant one-trip emit.rt 's/repeat(shape.limit, trip)/repeat(1, trip)/'
+mutant one-trip emit.rt 's/triple_repeat(shape.limit, trip)/triple_repeat(1, trip)/'
 if buffer_costs "$broken" buf_xor 3 2 49; then echo 'Expected another cost' >&2; exit 1; fi
 echo 'Caught an emitter that counts one trip of each loop'
+
+mutant sme2-op inst.rt 's/0x04a13000/0x04613000/'
+"$broken" darwin <"$work/simd_xor_4109.mir" >"$work/broken.s"
+assemble darwin "$work/broken.s" "$work/broken.o"
+if llvm-objdump -d --mattr=+sme2 "$work/broken.o" | grep -Eq 'eor[[:space:]]+z0'; then
+  echo 'Expected mutated SME2 XOR emitter to stop emitting eor z0' >&2
+  exit 1
+fi
+echo 'Caught an emitter that mutates Apple SME2 eor into orr'

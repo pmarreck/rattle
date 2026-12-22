@@ -32,6 +32,16 @@ pub fn straight(code: &[A64Inst]) -> Cost {
                 total.insts += 1;
                 total.mem_bytes += 1;
             }
+            A64Inst::LdrQ0 | A64Inst::StrQ0 | A64Inst::StrQ1 => {
+                total.insts += 1;
+                total.mem_bytes += 16;
+            }
+            A64Inst::LoadSme2Cap(_) => {
+                total.insts += 2;
+            }
+            A64Inst::SaveD8D15 | A64Inst::RestoreD8D15 => {
+                total.insts += 4;
+            }
             _ => total.insts += 1,
         }
     }

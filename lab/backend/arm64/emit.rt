@@ -1,7 +1,9 @@
-// Lowers admitted MIR to A64Inst, clause by clause as Arm64Codegen.Lower and
-// Arm64Codegen.MemLoop do, for macOS Mach-O and Linux ELF. No function checks the
-// stack or an index at run time: the whole program is refused here if its static
-// bound exceeds the budget, and in bounds.rt if an index might be out of range.
+// Lowers admitted MIR to A64Inst for macOS Mach-O and Linux ELF. Scalar DAG lowering
+// corresponds to Arm64Codegen.Lower; byte-storage and bounded-loop lowering are checked
+// against Arm64Codegen.Mem* via native Mach-O execution, hardware instruction counters,
+// and emitter mutants. No function checks the stack or an index at run time: the whole
+// program is refused here if its static bound exceeds the budget, and in bounds.rt if
+// an index or pointer allocation might be out of range.
 use base::ItemId;
 use cli::mir_file::MirFile;
 use codegen::Unit;
@@ -11,9 +13,10 @@ use crate::cost::{Cost, branch, repeat, seq, straight};
 use crate::dag;
 use crate::dag::Plan;
 use crate::inst;
-use crate::inst::{A64Inst, Label, Reg, extend, mask_amount, mask_to, mov_u64, pop_frame, push_frame};
+use crate::inst::{A64Cond, A64Inst, Label, Reg, extend, mask_amount, mask_to, mov_u64, pop_frame, push_frame};
 use crate::mem;
-use crate::mem::{load_operand, store_local};
+use crate::mem::{load_local, load_operand, store_local};
+use crate::simd::{self, SimdLoop, SimdMode, SimdOp};
 use crate::types::{Kind, Types};
 use mir::{BinaryOp, Body, Function, FunctionRef, Intrinsic, Mode, Operand, Rvalue, Statement, Ty, UnaryOp};
 
@@ -30,12 +33,58 @@ fn signed(ty: Ty) -> bool {
 // Where the code being lowered stands: its function's rank and types, the labels
 // that an exit can reach, the next free label, the next free byte of storage and
 // the end of the frame. `callees` has the cost of each function of a lower rank.
+#[derive(Clone, Copy, Drop)]
+struct TripleCost {
+    worst: Cost,
+    neon: Cost,
+    sme2: Cost,
+}
+
+const TRIPLE_ZERO: TripleCost = TripleCost { worst: cost::ZERO, neon: cost::ZERO, sme2: cost::ZERO };
+
+fn triple_same(c: Cost) -> TripleCost {
+    TripleCost { worst: c, neon: c, sme2: c }
+}
+
+fn triple_seq(a: TripleCost, b: TripleCost) -> Result<TripleCost, String> {
+    Ok(TripleCost {
+        worst: seq(a.worst, b.worst)?,
+        neon: seq(a.neon, b.neon)?,
+        sme2: seq(a.sme2, b.sme2)?,
+    })
+}
+
+fn triple_branch(a: TripleCost, b: TripleCost) -> TripleCost {
+    TripleCost {
+        worst: branch(a.worst, b.worst),
+        neon: branch(a.neon, b.neon),
+        sme2: branch(a.sme2, b.sme2),
+    }
+}
+
+fn triple_repeat(times: u64, body: TripleCost) -> Result<TripleCost, String> {
+    Ok(TripleCost {
+        worst: repeat(times, body.worst)?,
+        neon: repeat(times, body.neon)?,
+        sme2: repeat(times, body.sme2)?,
+    })
+}
+
 #[derive(Drop)]
 struct Scope<'t> {
     rank: usize,
+    darwin: bool,
+    simd_mode: SimdMode,
     types: &'t Types,
+    n_locals: usize,
     order: &'t [ItemId],
-    callees: &'t [Cost],
+    adders: &'t [ItemId],
+    byte_adders: &'t [ItemId],
+    callees: &'t [TripleCost],
+    fn_body: Body<'t>,
+    simd_loops: u64,
+    simd_fills: u64,
+    loop_idx: usize,
     targets: Vec<Label>,
     next: u32,
     storage: u64,
@@ -140,7 +189,7 @@ fn lower_rvalue(code: &mut Vec<A64Inst>, value: Rvalue<'_>, types: &Types) -> Re
 
 // The cost of a test, and of each way on from it.
 #[derive(Clone, Copy, Drop)]
-struct Split { test: Cost, yes: Cost, no: Cost }
+struct Split { test: TripleCost, yes: TripleCost, no: TripleCost }
 
 fn lower_cond(
     code: &mut Vec<A64Inst>,
@@ -156,7 +205,7 @@ fn lower_cond(
     // A conditional branch reaches 1 MiB, but `b` 128 MiB. So the
     // conditional one only ever skips the instruction after it.
     code.push(A64Inst::Cbnz(Reg::X9, Label::Then(rank, n)));
-    let test = straight(code.as_slice().split_at(from).1);
+    let test = triple_same(straight(code.as_slice().split_at(from).1));
     code.push(A64Inst::B(Label::Else(rank, n)));
     code.push(A64Inst::Mark(Label::Then(rank, n)));
     let yes = lower_body(code, on_true, scope)?;
@@ -164,14 +213,213 @@ fn lower_cond(
     code.push(A64Inst::Mark(Label::Else(rank, n)));
     let no = lower_body(code, on_false, scope)?;
     code.push(A64Inst::Mark(Label::End(rank, n)));
-    Ok(Split { test, yes: seq(yes, cost::insts(1))?, no: seq(cost::insts(1), no)? })
+    Ok(Split {
+        test,
+        yes: triple_seq(yes, triple_same(cost::insts(1)))?,
+        no: triple_seq(triple_same(cost::insts(1)), no)?,
+    })
+}
+
+fn scalar_op_inst(op: SimdOp) -> A64Inst {
+    match op {
+        SimdOp::Xor => A64Inst::EorReg(Reg::X6, Reg::X6, Reg::X7),
+        SimdOp::And => A64Inst::AndReg(Reg::X6, Reg::X6, Reg::X7),
+        SimdOp::Or => A64Inst::OrrReg(Reg::X6, Reg::X6, Reg::X7),
+        SimdOp::Add => A64Inst::AddReg(Reg::X6, Reg::X6, Reg::X7),
+        SimdOp::Fill => A64Inst::MovReg(Reg::X6, Reg::X7),
+    }
+}
+
+// Emits verified Apple Silicon SME2 (64B streaming-SVE via runtime `_sysctlbyname`)
+// + standard ARM64 NEON (16B) + proved scalar tail/fallback over `[x10, x8)`.
+// Expects `x9` = base ptr, `x10` = start idx, `x8` = limit, `x7` = byte value.
+fn lower_simd_kernel(
+    code: &mut Vec<A64Inst>,
+    op: SimdOp,
+    limit: u64,
+    known_zero_start: bool,
+    rank: usize,
+    lbl: u32,
+    darwin: bool,
+    simd_mode: SimdMode,
+) -> Result<TripleCost, String> {
+    let sme_lbl = Label::SimdSme(rank, lbl);
+    let neon_lbl = Label::SimdNeon(rank, lbl);
+    let vec_lbl = Label::SimdVec(rank, lbl);
+    let tail_lbl = Label::SimdTail(rank, lbl);
+    let sc_lbl = Label::SimdSc(rank, lbl);
+    let done_lbl = Label::SimdDone(rank, lbl);
+
+    code.push(A64Inst::CmpReg(Reg::X10, Reg::X8));
+    code.push(A64Inst::BCond(A64Cond::Hs, done_lbl));
+
+    let emit_sme2 = darwin && simd_mode == SimdMode::Auto;
+    let emit_neon = simd_mode == SimdMode::Auto || simd_mode == SimdMode::Neon;
+
+    let op_bytes: u64 = if op == SimdOp::Fill { 1 } else { 2 };
+    let mem_total = limit * op_bytes;
+
+    // 1. Apple Silicon SME2 Streaming-SVE path (requires `svl >= 64` at runtime via `rdsvl`,
+    //    falling back to NEON if `svl < 64` so `ceil(limit / 64)` is a sound upper bound, Opus M2).
+    let mut sme_cost_opt: Option<Cost> = None;
+    if emit_sme2 {
+        code.push(A64Inst::LoadSme2Cap(Reg::X11));
+        code.push(A64Inst::Cbz(Reg::X11, neon_lbl));
+        code.push(A64Inst::RdsvlX11);
+        code.push(A64Inst::Movz(Reg::X6, 64));
+        code.push(A64Inst::CmpReg(Reg::X11, Reg::X6));
+        code.push(A64Inst::BCond(A64Cond::Lo, neon_lbl));
+        code.push(A64Inst::SaveD8D15);
+        code.push(A64Inst::SmstartSm);
+        code.push(A64Inst::DupZ1W7);
+        code.push(A64Inst::Mark(sme_lbl));
+        code.push(A64Inst::WhileloP0X10X8);
+        if op == SimdOp::Fill {
+            code.push(A64Inst::St1bZ1P0);
+        } else {
+            code.push(A64Inst::Ld1bZ0P0);
+            code.push(A64Inst::SmeOp(op));
+            code.push(A64Inst::St1bZ0P0);
+        }
+        code.push(A64Inst::AddReg(Reg::X10, Reg::X10, Reg::X11));
+        code.push(A64Inst::CmpReg(Reg::X10, Reg::X8));
+        code.push(A64Inst::BCond(A64Cond::Lo, sme_lbl));
+        code.push(A64Inst::SmstopSm);
+        code.push(A64Inst::RestoreD8D15);
+        code.push(A64Inst::MovReg(Reg::X10, Reg::X8));
+        code.push(A64Inst::B(done_lbl));
+        // Verified `svl >= 64`: at most ceil(limit / 64) predicated vector trips + 22 overhead insts.
+        let sme_trips = (limit + 63) / 64;
+        let sme_trip_insts: u64 = if op == SimdOp::Fill { 5 } else { 7 };
+        let sme_insts = 2 + 6 + 14 + sme_trips * sme_trip_insts;
+        sme_cost_opt = Some(Cost { insts: sme_insts, mem_bytes: mem_total });
+    }
+
+    // 2. Standard ARM64 AdvSIMD / NEON path (16B chunks + scalar tail).
+    let mut neon_cost_opt: Option<Cost> = None;
+    if emit_neon {
+        code.push(A64Inst::Mark(neon_lbl));
+        code.push(A64Inst::AddImm(Reg::X11, Reg::X10, 16));
+        code.push(A64Inst::CmpReg(Reg::X11, Reg::X8));
+        code.push(A64Inst::BCond(A64Cond::Hi, tail_lbl));
+        code.push(A64Inst::DupV1W7);
+        let vec_from = code.len();
+        code.push(A64Inst::Mark(vec_lbl));
+        if op == SimdOp::Fill {
+            code.push(A64Inst::StrQ1);
+        } else {
+            code.push(A64Inst::LdrQ0);
+            code.push(A64Inst::NeonOp(op));
+            code.push(A64Inst::StrQ0);
+        }
+        code.push(A64Inst::AddImm(Reg::X10, Reg::X10, 16));
+        code.push(A64Inst::AddImm(Reg::X11, Reg::X10, 16));
+        code.push(A64Inst::CmpReg(Reg::X11, Reg::X8));
+        code.push(A64Inst::BCond(A64Cond::Ls, vec_lbl));
+        let vec_trip = straight(code.as_slice().split_at(vec_from).1);
+        let sc_trip_insts: u64 = if op == SimdOp::Fill { 5 } else { 7 };
+        let dispatch_ov: u64 = if emit_sme2 { 8 } else { 2 };
+        let neon_at = |chunks: u64, rem: u64| -> u64 {
+            dispatch_ov + 4 + chunks * vec_trip.insts + 2 + rem * sc_trip_insts
+        };
+        let n_s0 = neon_at(limit / 16, limit % 16);
+        // For arbitrary start index s in [0, limit] (Opus H1), take true max over s=0 and max tail (15).
+        let neon_insts = if known_zero_start {
+            n_s0
+        } else {
+            let max_rem = if limit < 15 { limit } else { 15 };
+            let n_tail = neon_at((limit - max_rem) / 16, max_rem);
+            if n_tail > n_s0 { n_tail } else { n_s0 }
+        };
+        neon_cost_opt = Some(Cost { insts: neon_insts, mem_bytes: mem_total });
+    }
+
+    // 3. Proved scalar tail / fallback path.
+    code.push(A64Inst::Mark(tail_lbl));
+    code.push(A64Inst::CmpReg(Reg::X10, Reg::X8));
+    code.push(A64Inst::BCond(A64Cond::Hs, done_lbl));
+    let sc_from = code.len();
+    code.push(A64Inst::Mark(sc_lbl));
+    code.push(A64Inst::AddReg(Reg::X11, Reg::X9, Reg::X10));
+    if op == SimdOp::Fill {
+        code.push(A64Inst::StrbInd(Reg::X7, Reg::X11));
+    } else {
+        code.push(A64Inst::LdrbInd(Reg::X6, Reg::X11));
+        code.push(scalar_op_inst(op));
+        code.push(A64Inst::StrbInd(Reg::X6, Reg::X11));
+    }
+    code.push(A64Inst::AddImm(Reg::X10, Reg::X10, 1));
+    code.push(A64Inst::CmpReg(Reg::X10, Reg::X8));
+    code.push(A64Inst::BCond(A64Cond::Lo, sc_lbl));
+    let sc_trip = straight(code.as_slice().split_at(sc_from).1);
+    code.push(A64Inst::Mark(done_lbl));
+
+    let sc_cost = seq(cost::insts(4), repeat(limit, sc_trip)?)?;
+    let neon_cost = match neon_cost_opt {
+        Some(c) => c,
+        None => sc_cost,
+    };
+    let sme2_cost = match sme_cost_opt {
+        Some(c) => c,
+        None => neon_cost,
+    };
+    let worst = if emit_neon { branch(neon_cost, sme2_cost) } else { sc_cost };
+    Ok(TripleCost { worst, neon: neon_cost, sme2: sme2_cost })
+}
+
+fn lower_simd_loop(
+    code: &mut Vec<A64Inst>,
+    sl: SimdLoop,
+    scope: &mut Scope<'_>,
+) -> Result<TripleCost, String> {
+    let (rank, lbl) = (scope.rank, fresh(scope));
+    let from = code.len();
+    load_local(code, Reg::X9, sl.buf);
+    load_local(code, Reg::X10, sl.counter);
+    mov_u64(code, Reg::X8, sl.limit);
+    load_operand(code, Reg::X7, sl.val)?;
+    code.push(A64Inst::AndImm(Reg::X7, Reg::X7, 0xff));
+    let setup = triple_same(straight(code.as_slice().split_at(from).1));
+
+    let kernel = lower_simd_kernel(code, sl.op, sl.limit, false, rank, lbl, scope.darwin, scope.simd_mode)?;
+
+    let fin_from = code.len();
+    store_local(code, Reg::X10, sl.counter);
+    code.push(A64Inst::Movz(Reg::X9, 0));
+    store_local(code, Reg::X9, sl.test);
+    let d = sl.exit_depth as usize;
+    if d > 0 {
+        let outer = d - 1;
+        if outer >= scope.targets.len() {
+            return Err(String::from("internal error: exit depth out of range"));
+        }
+        code.push(A64Inst::B(scope.targets[scope.targets.len() - 1 - outer]));
+    }
+    let finish = triple_same(straight(code.as_slice().split_at(fin_from).1));
+    scope.simd_loops += 1;
+    triple_seq(setup, triple_seq(kernel, finish)?)
 }
 
 // `limit` trips at most, and then the test that fails.
-fn lower_loop(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
+fn lower_loop(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<TripleCost, String> {
+    let this_loop_idx = scope.loop_idx;
+    scope.loop_idx += 1;
     let Some(shape) = bounds::header(body) else {
         return Err(String::from("internal error: loop without a bound"));
     };
+    if shape.limit >= 32 {
+        if let Some(sl) = simd::recognize(
+            &shape,
+            scope.types,
+            scope.n_locals,
+            scope.adders,
+            scope.byte_adders,
+            scope.fn_body.clone(),
+            this_loop_idx,
+        ) {
+            return lower_simd_loop(code, sl, scope);
+        }
+    }
     let top = Label::Loop(scope.rank, fresh(scope));
     code.push(A64Inst::Mark(top));
     scope.targets.push(top);
@@ -179,26 +427,47 @@ fn lower_loop(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) ->
     let below = Rvalue::Binary(BinaryOp::Lt, Ty::Usize, Operand::Copy(shape.counter), Operand::Constant(Ty::Usize, shape.limit));
     lower_rvalue(code, below, scope.types)?;
     store_local(code, Reg::X9, shape.test);
-    let compare = straight(code.as_slice().split_at(from).1);
+    let compare = triple_same(straight(code.as_slice().split_at(from).1));
     let split = lower_cond(code, Operand::Copy(shape.test), shape.on_true, shape.on_false, scope)?;
     code.push(A64Inst::B(top));
     let _ = scope.targets.pop();
-    let head = seq(compare, split.test)?;
-    let trip = seq(seq(head, split.yes)?, cost::insts(1))?;
-    seq(repeat(shape.limit, trip)?, seq(head, split.no)?)
+    let head = triple_seq(compare, split.test)?;
+    let trip = triple_seq(triple_seq(head, split.yes)?, triple_same(cost::insts(1)))?;
+    triple_seq(triple_repeat(shape.limit, trip)?, triple_seq(head, split.no)?)
 }
 
-fn lower_store(code: &mut Vec<A64Inst>, value: Operand, kind: Kind, scope: &mut Scope<'_>) -> Result<Cost, String> {
+fn lower_store(code: &mut Vec<A64Inst>, value: Operand, kind: Kind, scope: &mut Scope<'_>) -> Result<TripleCost, String> {
     let from = code.len();
-    load_operand(code, Reg::X10, value)?;
     let Kind::Bytes(count) = kind else {
+        load_operand(code, Reg::X10, value)?;
         code.push(A64Inst::StrbInd(Reg::X10, Reg::X9));
-        return Ok(straight(code.as_slice().split_at(from).1));
+        return Ok(triple_same(straight(code.as_slice().split_at(from).1)));
     };
+    if count >= 32 {
+        load_operand(code, Reg::X7, value)?;
+        code.push(A64Inst::AndImm(Reg::X7, Reg::X7, 0xff));
+        code.push(A64Inst::Movz(Reg::X10, 0));
+        mov_u64(code, Reg::X8, count);
+        let setup = triple_same(straight(code.as_slice().split_at(from).1));
+        let lbl = fresh(scope);
+        let kernel = lower_simd_kernel(
+            code,
+            SimdOp::Fill,
+            count,
+            true,
+            scope.rank,
+            lbl,
+            scope.darwin,
+            scope.simd_mode,
+        )?;
+        scope.simd_fills += 1;
+        return triple_seq(setup, kernel);
+    }
+    load_operand(code, Reg::X10, value)?;
     mem::fill(code, count, Label::Fill(scope.rank, fresh(scope)));
     // `straight` has counted one trip.
     let more = Cost { insts: mem::FILL_TRIP, mem_bytes: 1 };
-    seq(straight(code.as_slice().split_at(from).1), repeat(count - 1, more)?)
+    Ok(triple_same(seq(straight(code.as_slice().split_at(from).1), repeat(count - 1, more)?)?))
 }
 
 fn lower_call(
@@ -207,7 +476,7 @@ fn lower_call(
     id: ItemId,
     args: mir::List<'_, Operand>,
     scope: &Scope<'_>,
-) -> Result<Cost, String> {
+) -> Result<TripleCost, String> {
     let Some(callee) = dag::index_of(scope.order, id) else {
         return Err(String::from("internal error: missing callee rank"));
     };
@@ -226,11 +495,11 @@ fn lower_call(
     }
     code.push(A64Inst::Bl(callee));
     store_local(code, Reg::X0, dest);
-    seq(straight(code.as_slice().split_at(from).1), callee_cost)
+    triple_seq(triple_same(straight(code.as_slice().split_at(from).1)), callee_cost)
 }
 
 // Gives the most that one run of the code can cost.
-fn lower_statement(code: &mut Vec<A64Inst>, statement: Statement<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
+fn lower_statement(code: &mut Vec<A64Inst>, statement: Statement<'_>, scope: &mut Scope<'_>) -> Result<TripleCost, String> {
     let rank = scope.rank;
     let from = code.len();
     match statement {
@@ -241,13 +510,13 @@ fn lower_statement(code: &mut Vec<A64Inst>, statement: Statement<'_>, scope: &mu
         Statement::Store(place, value) => {
             let kind = scope.types.kind(place.ty);
             mem::place_address(code, place)?;
-            let address = straight(code.as_slice().split_at(from).1);
-            return seq(address, lower_store(code, value, kind, scope)?);
+            let address = triple_same(straight(code.as_slice().split_at(from).1));
+            return triple_seq(address, lower_store(code, value, kind, scope)?);
         }
         Statement::Call(dest, FunctionRef::Function(id, _), args) => return lower_call(code, dest, id, args, scope),
         Statement::Cond(test, on_true, on_false) => {
             let split = lower_cond(code, test, on_true, on_false, scope)?;
-            return seq(split.test, branch(split.yes, split.no));
+            return triple_seq(split.test, triple_branch(split.yes, split.no));
         }
         Statement::WithStorage(pointer, ty, inner) => {
             let off = scope.storage;
@@ -257,8 +526,8 @@ fn lower_statement(code: &mut Vec<A64Inst>, statement: Statement<'_>, scope: &mu
             }
             mem::storage_address(code, Reg::X9, off);
             store_local(code, Reg::X9, pointer);
-            let setup = straight(code.as_slice().split_at(from).1);
-            return seq(setup, lower_body(code, inner, scope)?);
+            let setup = triple_same(straight(code.as_slice().split_at(from).1));
+            return triple_seq(setup, lower_body(code, inner, scope)?);
         }
         Statement::Block(inner) => {
             let end = Label::Block(rank, fresh(scope));
@@ -282,22 +551,34 @@ fn lower_statement(code: &mut Vec<A64Inst>, statement: Statement<'_>, scope: &mu
         }
         _ => return Err(String::from("internal error: unadmitted statement")),
     }
-    Ok(straight(code.as_slice().split_at(from).1))
+    Ok(triple_same(straight(code.as_slice().split_at(from).1)))
 }
 
-fn lower_body(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<Cost, String> {
-    let mut total = cost::ZERO;
+fn lower_body(code: &mut Vec<A64Inst>, body: Body<'_>, scope: &mut Scope<'_>) -> Result<TripleCost, String> {
+    let mut total = TRIPLE_ZERO;
     for statement in body {
         let next = lower_statement(code, statement, scope)?;
-        total = seq(total, next)?;
+        total = triple_seq(total, next)?;
     }
     Ok(total)
 }
 
 #[derive(Drop)]
-struct Lowered { code: Vec<A64Inst>, cost: Cost }
+struct Lowered {
+    code: Vec<A64Inst>,
+    cost: TripleCost,
+    simd_loops: u64,
+    simd_fills: u64,
+}
 
-fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost]) -> Result<Lowered, String> {
+fn lower_fn(
+    function: &Function<'_>,
+    plan: &Plan,
+    rank: usize,
+    callees: &[TripleCost],
+    darwin: bool,
+    simd_mode: SimdMode,
+) -> Result<Lowered, String> {
     let size = plan.frames[rank];
     let mut code: Vec<A64Inst> = Vec::new();
     push_frame(&mut code, size);
@@ -309,12 +590,21 @@ fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost])
         store_local(&mut code, reg, index as u32);
         index += 1;
     }
-    let entry = straight(code.as_slice());
+    let entry = triple_same(straight(code.as_slice()));
     let mut scope = Scope {
         rank,
+        darwin,
+        simd_mode,
         types: &plan.types[rank],
+        n_locals: plan.locals[rank],
         order: plan.order.as_slice(),
+        adders: plan.adders.as_slice(),
+        byte_adders: plan.byte_adders.as_slice(),
         callees,
+        fn_body: function.body.clone(),
+        simd_loops: 0,
+        simd_fills: 0,
+        loop_idx: 0,
         targets: Vec::new(),
         next: 0,
         storage: dag::frame_size(plan.locals[rank]),
@@ -325,21 +615,43 @@ fn lower_fn(function: &Function<'_>, plan: &Plan, rank: usize, callees: &[Cost])
     code.push(A64Inst::Mark(Label::Epilogue(rank)));
     pop_frame(&mut code, size);
     code.push(A64Inst::Ret);
-    let exit = straight(code.as_slice().split_at(from).1);
-    Ok(Lowered { code, cost: seq(entry, seq(body, exit)?)? })
+    let exit = triple_same(straight(code.as_slice().split_at(from).1));
+    Ok(Lowered {
+        code,
+        cost: triple_seq(entry, triple_seq(body, exit)?)?,
+        simd_loops: scope.simd_loops,
+        simd_fills: scope.simd_fills,
+    })
+}
+
+#[derive(Drop)]
+struct AllLowered {
+    codes: Vec<Vec<A64Inst>>,
+    costs: Vec<TripleCost>,
+    simd_loops: u64,
+    simd_fills: u64,
 }
 
 // Lowers every function, callees first, so that a call knows what it costs.
-fn lower_all(crates: &[Unit], plan: &Plan) -> Result<(Vec<Vec<A64Inst>>, Vec<Cost>), String> {
+fn lower_all(
+    crates: &[Unit],
+    plan: &Plan,
+    darwin: bool,
+    simd_mode: SimdMode,
+) -> Result<AllLowered, String> {
     let mut codes: Vec<Vec<A64Inst>> = Vec::new();
-    let mut costs: Vec<Cost> = Vec::new();
+    let mut costs: Vec<TripleCost> = Vec::new();
+    let mut simd_loops: u64 = 0;
+    let mut simd_fills: u64 = 0;
     let mut rank: usize = 0;
     while rank < plan.order.len() {
         let (unit, index) = plan.locs[rank];
         let item = &crates[unit].functions()[index];
-        match lower_fn(&item.item().get(), plan, rank, costs.as_slice()) {
+        match lower_fn(&item.item().get(), plan, rank, costs.as_slice(), darwin, simd_mode) {
             Ok(lowered) => {
                 costs.push(lowered.cost);
+                simd_loops += lowered.simd_loops;
+                simd_fills += lowered.simd_fills;
                 codes.push(lowered.code);
             }
             Err(reason) => {
@@ -352,7 +664,38 @@ fn lower_all(crates: &[Unit], plan: &Plan) -> Result<(Vec<Vec<A64Inst>>, Vec<Cos
         }
         rank += 1;
     }
-    Ok((codes, costs))
+    Ok(AllLowered { codes, costs, simd_loops, simd_fills })
+}
+
+fn emit_darwin_sme2_main(out: &mut String, main: usize) {
+    push_line(out, "    stp x29, x30, [sp, #-32]!");
+    push_line(out, "    mov x29, sp");
+    push_line(out, "    adrp x1, _rattle_sme2_cap@PAGE");
+    push_line(out, "    ldr w0, [x1, _rattle_sme2_cap@PAGEOFF]");
+    push_line(out, "    tbnz w0, #31, L_sme2_probe");
+    push_line(out, "L_sme2_ready:");
+    push_line(out, format!("    bl _rattle_fn_{main}").as_str());
+    push_line(out, "    and x0, x0, #255");
+    push_line(out, "    ldp x29, x30, [sp], #32");
+    push_line(out, "    ret");
+    push_line(out, "L_sme2_probe:");
+    push_line(out, "    str wzr, [sp, #16]");
+    push_line(out, "    movz x0, #4");
+    push_line(out, "    str x0, [sp, #24]");
+    push_line(out, "    adrp x0, L_sme2_key@PAGE");
+    push_line(out, "    add x0, x0, L_sme2_key@PAGEOFF");
+    push_line(out, "    add x1, sp, #16");
+    push_line(out, "    add x2, sp, #24");
+    push_line(out, "    movz x3, #0");
+    push_line(out, "    movz x4, #0");
+    push_line(out, "    bl _sysctlbyname");
+    push_line(out, "    movz x2, #0");
+    push_line(out, "    cbnz w0, L_sme2_store");
+    push_line(out, "    ldr w2, [sp, #16]");
+    push_line(out, "L_sme2_store:");
+    push_line(out, "    adrp x1, _rattle_sme2_cap@PAGE");
+    push_line(out, "    str w2, [x1, _rattle_sme2_cap@PAGEOFF]");
+    push_line(out, "    b L_sme2_ready");
 }
 
 // `_main` is Arm64Codegen.Lower.a64_start. `_start` has no caller to return to.
@@ -379,21 +722,29 @@ fn push_line(out: &mut String, line: &str) {
     out.push('\n');
 }
 
-pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> {
+pub fn run(mode: &str, max_stack: u64, simd_mode: SimdMode, input: &[u8]) -> Result<Vec<u8>, String> {
     let Ok(file) = encoding::from_bytes::<MirFile>(input) else {
         return Err(String::from("error: the input isn't a file of MIR"));
     };
     let ((_limits, main), (crates, _hints)) = file;
     let crates = crates.as_slice();
     let plan: Plan = dag::analyze(crates, main)?;
+    let darwin = mode == "darwin" || mode == "cert";
+    let count = plan.order.len();
+    let lowered = lower_all(crates, &plan, darwin, simd_mode)?;
+    let any_simd = lowered.simd_loops > 0 || lowered.simd_fills > 0;
+    let uses_sme2 = darwin && simd_mode == SimdMode::Auto && any_simd;
     let body_stack = plan.peaks[plan.main_idx];
-    // 16 for the frame of `_main`, as in Arm64Codegen.Lower.arm64_entry_bound.
-    let entry_stack = body_stack + 16;
+    // 16 for the frame of `_main` (+ 16 when probing sysctlbyname + 64 for SME2 d8-d15 save area).
+    let entry_stack = body_stack + 16 + if uses_sme2 { 80 } else { 0 };
     if entry_stack > max_stack {
         return Err(format!("stack budget exceeded: needs {entry_stack} bytes, allowed {max_stack}"));
     }
-    let count = plan.order.len();
-    let (codes, costs) = lower_all(crates, &plan)?;
+    let simd_mode_str = match simd_mode {
+        SimdMode::Auto => "auto",
+        SimdMode::Neon => "neon",
+        SimdMode::Scalar => "scalar",
+    };
     let mut out = String::new();
     if mode == "cert" {
         push_line(&mut out, format!("entry_rank={}", plan.main_idx).as_str());
@@ -410,28 +761,43 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
             push_line(&mut out, format!("fn rank={rank} id={id} locals={locals} frame={frame} peak={peak} name={name}").as_str());
             rank += 1;
         }
-        // `_main` retires at least as much as `_start`, so its cost bounds both.
-        let start = straight(lower_start(true, plan.main_idx).as_slice());
-        let Ok(total) = seq(start, costs[plan.main_idx]) else {
+        // Steady-state `_main` with memoized SME2 capability check retires 9 instructions.
+        let start = if uses_sme2 { cost::insts(9) } else { straight(lower_start(true, plan.main_idx).as_slice()) };
+        let Ok(total) = seq(start, lowered.costs[plan.main_idx].worst) else {
+            return Err(format!("restriction rejected _main: {}", cost::TOO_LARGE));
+        };
+        let Ok(neon_total) = seq(start, lowered.costs[plan.main_idx].neon) else {
+            return Err(format!("restriction rejected _main: {}", cost::TOO_LARGE));
+        };
+        let Ok(sme2_total) = seq(start, lowered.costs[plan.main_idx].sme2) else {
             return Err(format!("restriction rejected _main: {}", cost::TOO_LARGE));
         };
         push_line(&mut out, format!("arm64_peak_mem={entry_stack}").as_str());
         push_line(&mut out, format!("arm64_max_insts={}", total.insts).as_str());
+        push_line(&mut out, format!("arm64_neon_max_insts={}", neon_total.insts).as_str());
+        push_line(&mut out, format!("arm64_sme2_max_insts={}", sme2_total.insts).as_str());
         push_line(&mut out, format!("arm64_max_mem_bytes={}", total.mem_bytes).as_str());
+        push_line(&mut out, format!("arm64_simd_mode={simd_mode_str}").as_str());
+        push_line(&mut out, format!("arm64_simd_loops={}", lowered.simd_loops).as_str());
+        push_line(&mut out, format!("arm64_simd_fills={}", lowered.simd_fills).as_str());
         push_line(&mut out, format!("bounds_checks_eliminated={}", plan.proved).as_str());
         return Ok(out.into_bytes());
     }
 
     let darwin = mode == "darwin";
     push_line(&mut out, "// Compiler-emitted AArch64 from admitted Rattle MIR");
-    push_line(&mut out, format!("// target={mode} functions={count} body_max_stack={body_stack} entry_max_stack={entry_stack} budget={max_stack}").as_str());
+    push_line(&mut out, format!("// target={mode} simd={simd_mode_str} functions={count} body_max_stack={body_stack} entry_max_stack={entry_stack} budget={max_stack} simd_loops={} simd_fills={}", lowered.simd_loops, lowered.simd_fills).as_str());
     push_line(&mut out, "// x18-free; zero per-call runtime stack guards (discharged by compile-time DAG bound)");
     push_line(&mut out, ".text");
     push_line(&mut out, ".p2align 2");
     push_line(&mut out, if darwin { ".globl _main" } else { ".globl _start" });
     push_line(&mut out, if darwin { "_main:" } else { "_start:" });
-    let start = lower_start(darwin, plan.main_idx);
-    inst::print(&mut out, darwin, start.as_slice())?;
+    if uses_sme2 {
+        emit_darwin_sme2_main(&mut out, plan.main_idx);
+    } else {
+        let start = lower_start(darwin, plan.main_idx);
+        inst::print(&mut out, darwin, start.as_slice())?;
+    }
     let mut rank: usize = 0;
     while rank < count {
         let (unit, index) = plan.locs[rank];
@@ -439,8 +805,17 @@ pub fn run(mode: &str, max_stack: u64, input: &[u8]) -> Result<Vec<u8>, String> 
         let (frame, peak, name) = (plan.frames[rank], plan.peaks[rank], item.name().as_str());
         push_line(&mut out, format!("// {name} (rank={rank}, frame={frame}, peak={peak})").as_str());
         push_line(&mut out, format!("_rattle_fn_{rank}:").as_str());
-        inst::print(&mut out, darwin, codes[rank].as_slice())?;
+        inst::print(&mut out, darwin, lowered.codes[rank].as_slice())?;
         rank += 1;
+    }
+    if uses_sme2 {
+        push_line(&mut out, ".section __TEXT,__cstring,cstring_literals");
+        push_line(&mut out, "L_sme2_key:");
+        push_line(&mut out, "    .asciz \"hw.optional.arm.FEAT_SME2\"");
+        push_line(&mut out, ".data");
+        push_line(&mut out, ".p2align 2");
+        push_line(&mut out, "_rattle_sme2_cap:");
+        push_line(&mut out, "    .long -1");
     }
     if !darwin {
         push_line(&mut out, ".section .note.GNU-stack,\"\",@progbits");

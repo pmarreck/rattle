@@ -151,30 +151,70 @@ narrow_cert=$(field x64_max_insts "$work/narrow_cmp.x64.cert")
 }
 echo "Verified exact straight-line instruction counts (answer, storage) and narrow_cmp ($narrow_cert >= $narrow_emitted)"
 
-# Exact linear memory traffic, static BCE count, and ZERO extra cmpq (proving zero runtime bounds checks!)
+# Exact linear memory traffic, static BCE count, exact loop instruction bounds, and verified AVX2 SIMD!
 buffer_costs() {
-  local bin=$1 name=$2 want_bce=$3 want_cmps=$4 want_bytes=$5
+  local bin=$1 name=$2 want_bce=$3 want_cmps=$4 want_bytes=$5 want_insts=$6 want_avx2=$7
   "$bin" cert <"$work/$name.mir" >"$work/cost.cert"
   "$bin" linux <"$work/$name.mir" >"$work/cost.s"
   [[ $(field bounds_checks_eliminated "$work/cost.cert") == "$want_bce" &&
      $(field x64_max_mem_bytes "$work/cost.cert") == "$want_bytes" &&
+     $(field x64_max_insts "$work/cost.cert") == "$want_insts" &&
+     $(field x64_avx2_max_insts "$work/cost.cert") == "$want_avx2" &&
      $(grep -c '^    cmpq ' "$work/cost.s") == "$want_cmps" ]]
 }
-while read -r name want_bce want_cmps want_bytes; do
-  buffer_costs "$x64_bin" "$name" "$want_bce" "$want_cmps" "$want_bytes" || {
-    echo "Unexpected Cost/cmpq cert for $name" >&2
+while read -r name want_bce want_cmps want_bytes want_insts want_avx2; do
+  buffer_costs "$x64_bin" "$name" "$want_bce" "$want_cmps" "$want_bytes" "$want_insts" "$want_avx2" || {
+    echo "Unexpected Cost/cmpq cert for $name (want bce=$want_bce cmpq=$want_cmps mem_bytes=$want_bytes insts=$want_insts avx2=$want_avx2)" >&2
     cat "$work/cost.cert" >&2
     echo "cmpq count: $(grep -c '^    cmpq ' "$work/cost.s")" >&2
     exit 1
   }
-  echo "Verified Cost & zero-bounds-check cmpq for $name: bce=$want_bce cmpq=$want_cmps mem_bytes=$want_bytes insts=$(field x64_max_insts "$work/$name.x64.cert")"
+  echo "Verified Cost & zero-bounds-check cmpq for $name: bce=$want_bce cmpq=$want_cmps mem_bytes=$want_bytes insts=$want_insts avx2=$want_avx2"
 done <<'COSTS'
-buf_xor 3 2 49
-buf_sum 3 2 194
-buf_inplace 6 4 515
-arith 7 2 5148
-search 6 7 4163
+buf_xor 3 2 49 2191 2191
+buf_sum 3 7 194 7784 7544
+buf_inplace 6 9 515 24094 23608
+arith 7 7 5148 26529 7347
+search 6 12 4163 181983 181866
 COSTS
+
+# Dedicated AVX2 + CPUID/OSXSAVE/XGETBV capability dispatch vs proved scalar fallback
+check_simd_prog() {
+  local src=$1 want=$2 want_loops=$3 want_fills=$4 want_bytes=$5 want_bce=$6 want_avx2=$7 name
+  name=$(basename "$src" .rt)
+  check_prog "$src" "$want" 2 build
+  [[ $(field x64_simd_loops "$work/$name.x64.cert") == "$want_loops" &&
+     $(field x64_simd_fills "$work/$name.x64.cert") == "$want_fills" &&
+     $(field x64_max_mem_bytes "$work/$name.x64.cert") == "$want_bytes" &&
+     $(field bounds_checks_eliminated "$work/$name.x64.cert") == "$want_bce" &&
+     $(field x64_avx2_max_insts "$work/$name.x64.cert") == "$want_avx2" ]] || {
+    echo "Unexpected AVX2 SIMD cert for $name" >&2
+    cat "$work/$name.x64.cert" >&2
+    exit 1
+  }
+  "$x64_bin" linux --simd scalar <"$work/$name.mir" >"$work/$name.sc.s"
+  llvm-mc -triple=x86_64-unknown-linux-musl -filetype=obj "$work/$name.sc.s" -o "$work/$name.sc.o"
+  ld -static -nostdlib -e _start "$work/$name.sc.o" -o "$work/$name.sc"
+  chmod +x "$work/$name.sc"
+  local sc_got=0
+  "$work/$name.sc" || sc_got=$?
+  [[ $sc_got == "$want" ]] || { echo "$name scalar fallback returned $sc_got, expected $want" >&2; exit 1; }
+  echo "Verified AVX2 + CPUID/XGETBV dispatch == scalar fallback on $name: exit=$want loops=$want_loops fills=$want_fills avx2_insts=$want_avx2"
+}
+
+check_simd_prog "$fixtures/simd_xor_4109.rt" 109 2 1 20555 14 3095
+check_simd_prog "$fixtures/simd_ops_300.rt" 20 5 1 3008 17 1548
+check_simd_prog "$fixtures/simd_live_temp.rt" 2 0 1 193 3 3699
+check_simd_prog "$fixtures/simd_shared_header.rt" 0 1 2 321 4 3891
+check_simd_prog "$fixtures/simd_nonzero_start.rt" 73 1 1 196 6 381
+check_simd_prog "$fixtures/simd_zero_trip.rt" 77 1 1 193 3 338
+for op in cpuid xgetbv vpbroadcastb vmovdqu vpxor vpor vpand vpaddb vzeroupper; do
+  grep -Fq "$op" "$work/simd_ops_300.x64.dis" || {
+    echo "Expected AVX2 instruction $op in disassembled simd_ops_300 ELF" >&2
+    exit 1
+  }
+done
+echo "Verified real AVX2 + CPUID/XGETBV instructions in disassembled simd_ops_300 ELF"
 
 # 4. Bad CLI arguments must exit 2 with usage message and empty stdout
 for bad in '' 'darwin' 'linux --max-stack' 'linux --max-stack 1x' 'linux --max-stack -1' 'linux --stack 5' 'cert --max-stack 5 6'; do
@@ -206,6 +246,10 @@ deny "$fixtures/oob_static.rt" 'app::main: index out of bounds' oob_static
 deny "$fixtures/oob_step.rt" 'app::main: index out of bounds'
 deny "$fixtures/oob_guess.rt" 'app::peek: index out of bounds'
 deny "$fixtures/and_oob.rt" 'app::poke: index out of bounds'
+deny "$fixtures/raw_cast_oob.rt" 'app::main: index out of bounds'
+deny "$fixtures/raw_cast_call_oob.rt" 'app::smash: index out of bounds'
+deny "$fixtures/raw_cast_fill_oob.rt" 'app::main: index out of bounds'
+deny "$fixtures/raw_cast_multi_caller_oob.rt" 'app::touch: index out of bounds'
 deny "$fixtures/and_stuck.rt" 'app::spin: loop'
 deny "$fixtures/labeled_continue.rt" 'app::spin: loop'
 deny "$fixtures/header_reset.rt" 'app::main: loop'
@@ -232,6 +276,7 @@ build_mutant() {
      lab/backend/x86_64/bounds.rt \
      lab/backend/x86_64/cost.rt \
      lab/backend/x86_64/dag.rt \
+     lab/backend/x86_64/simd.rt \
      lab/backend/x86_64/inst.rt \
      lab/backend/x86_64/emit.rt \
      "$mdir/src/"
@@ -323,9 +368,12 @@ build_mutant loop_reset bounds.rt 's/if outer == id { return Err(NO_BOUND); }/if
 [[ -s $work/mreset.s ]] || { echo "Expected weakened nested-loop mutant to accept loop_reset_after.rt" >&2; exit 1; }
 echo "Caught emitter mutation loop_reset (weakened outer-counter check admitted loop_reset_after.rt)"
 
-build_mutant one_trip emit.rt 's/repeat(shape.limit, trip)/repeat(1, trip)/'
-if buffer_costs "$mutant_bin" buf_xor 3 2 49; then
+build_mutant one_trip emit.rt 's/dual_repeat(shape.limit, trip)/dual_repeat(1, trip)/'
+if buffer_costs "$mutant_bin" buf_xor 3 2 49 2191 2191; then
   echo "Expected one-trip mutant to change buf_xor cost" >&2
   exit 1
 fi
-echo "Caught emitter mutation one_trip (undercounted buf_xor mem_bytes)"
+echo "Caught emitter mutation one_trip (undercounted buf_xor insts/mem_bytes)"
+
+build_mutant avx2_xor inst.rt 's/SimdOp::Xor => "vpxor"/SimdOp::Xor => "vpor"/'
+run_mutant_prog avx2_xor simd_xor_4109 109 117

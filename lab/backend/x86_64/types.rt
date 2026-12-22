@@ -142,6 +142,18 @@ pub fn is_signed(ty: Ty) -> bool {
     }
 }
 
+pub fn byte_size(kind: Kind) -> Option<u64> {
+    match kind {
+        Kind::Bytes(n) => Some(n),
+        Kind::Scalar(Ty::Unit) => Some(0),
+        Kind::Scalar(Ty::Bool | Ty::Int(IntTy::U8 | IntTy::I8)) => Some(1),
+        Kind::Scalar(Ty::Int(IntTy::U16 | IntTy::I16)) => Some(2),
+        Kind::Scalar(Ty::Int(IntTy::U32 | IntTy::I32)) => Some(4),
+        Kind::Scalar(Ty::Int(IntTy::U64 | IntTy::I64) | Ty::Usize | Ty::Isize) => Some(8),
+        _ => None,
+    }
+}
+
 // Keeps addresses out of scalars so no program result depends on stack addresses.
 pub fn fits(value: Kind, place: Kind) -> bool {
     match (value, place) {

@@ -1,0 +1,25 @@
+#![targets("x86_64-linux")]
+
+// Non-multiple 4109-byte SIMD kernel (128*32 + 13 AVX2, 256*16 + 13 NEON, 65*64 SME2):
+// exercises compiler-emitted SIMD array fill, bytewise XOR, and wrapping ADD with
+// non-multiple tail preservation across x86-64 AVX2, ARM64 NEON, Apple SME2, and scalar.
+fn transform(buf: &mut [u8; 4109], key: u8) -> u8 {
+    let mut i: usize = 0;
+    while i < 4109 {
+        buf[i] = buf[i] ^ key;
+        i = i.wrapping_add(1);
+    }
+    let mut j: usize = 0;
+    while j < 4109 {
+        buf[j] = buf[j].wrapping_add(3);
+        j = j.wrapping_add(1);
+    }
+    buf[0] ^ buf[31] ^ buf[32] ^ buf[63] ^ buf[64] ^ buf[4095] ^ buf[4096] ^ buf[4108]
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 4109] = [0x11; 4109];
+    buf[4108] = 0x42;
+    buf[0] = 0x29;
+    transform(&mut buf, 0x5a)
+}

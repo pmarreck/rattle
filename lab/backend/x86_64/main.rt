@@ -5,8 +5,11 @@ mod cost;
 mod dag;
 mod emit;
 mod inst;
+mod simd;
 mod streams;
 mod types;
+
+use crate::simd::SimdMode;
 
 fn parse_u64(s: &str) -> Option<u64> {
     let bytes = s.as_bytes();
@@ -30,43 +33,53 @@ fn parse_u64(s: &str) -> Option<u64> {
     Some(acc)
 }
 
+fn usage() -> u8 {
+    streams::report(
+        "usage: x86_64-emit <linux|cert> [--max-stack <bytes>] [--simd <auto|scalar>]\n".as_bytes(),
+    );
+    2
+}
+
 fn main() -> u8 {
     let mut args = std::env::args();
     let _ = args.next();
     let Some(mode) = args.next() else {
-        streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
-        return 2;
+        return usage();
     };
     let mode_str = mode.as_str();
     if mode_str != "linux" && mode_str != "cert" {
-        streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
-        return 2;
+        return usage();
     }
     let mut max_stack: u64 = 65536;
-    if let Some(flag) = args.next() {
-        if flag.as_str() != "--max-stack" {
-            streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
-            return 2;
+    let mut simd_mode = SimdMode::Auto;
+    while let Some(flag) = args.next() {
+        let f = flag.as_str();
+        if f == "--max-stack" {
+            let Some(val_str) = args.next() else {
+                return usage();
+            };
+            let Some(parsed) = parse_u64(val_str.as_str()) else {
+                return usage();
+            };
+            max_stack = parsed;
+        } else if f == "--simd" {
+            let Some(val_str) = args.next() else {
+                return usage();
+            };
+            simd_mode = match val_str.as_str() {
+                "auto" => SimdMode::Auto,
+                "scalar" => SimdMode::Scalar,
+                _ => return usage(),
+            };
+        } else {
+            return usage();
         }
-        let Some(val_str) = args.next() else {
-            streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
-            return 2;
-        };
-        let Some(parsed) = parse_u64(val_str.as_str()) else {
-            streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
-            return 2;
-        };
-        max_stack = parsed;
-    }
-    if args.next().is_some() {
-        streams::report("usage: x86_64-emit <linux|cert> [--max-stack <bytes>]\n".as_bytes());
-        return 2;
     }
     let Some(input) = streams::read_input() else {
         return 1;
     };
     let input = input.as_slice();
-    match emit::run(mode.as_str(), max_stack, input) {
+    match emit::run(mode.as_str(), max_stack, simd_mode, input) {
         Ok(output) => streams::write_output(input, output.as_slice()),
         Err(mut message) => {
             message.push('\n');

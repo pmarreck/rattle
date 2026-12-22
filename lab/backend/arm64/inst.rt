@@ -1,6 +1,7 @@
 // The instructions that the backend may emit, one variant for each that
 // Arm64Codegen.Inst or Arm64Codegen.MemInst gives a machine step, and their assembly text. x18 has no
 // name here, so no code can mention it.
+use crate::simd::SimdOp;
 use mir::{BinaryOp, IntTy, Ty};
 
 // `stp`/`ldp` with writeback scale a signed 7-bit immediate by 8. 496 is the
@@ -27,6 +28,12 @@ pub enum Label {
     // The top of a loop, or of the loop that fills an array.
     Loop(usize, u32),
     Fill(usize, u32),
+    SimdSme(usize, u32),
+    SimdNeon(usize, u32),
+    SimdVec(usize, u32),
+    SimdTail(usize, u32),
+    SimdSc(usize, u32),
+    SimdDone(usize, u32),
     Epilogue(usize),
 }
 
@@ -77,6 +84,25 @@ pub enum A64Inst {
     Mark(Label),
     B(Label),
     Cbnz(Reg, Label),
+    Cbz(Reg, Label),
+    BCond(A64Cond, Label),
+    LoadSme2Cap(Reg),
+    SaveD8D15,
+    RestoreD8D15,
+    SmstartSm,
+    SmstopSm,
+    RdsvlX11,
+    DupZ1W7,
+    WhileloP0X10X8,
+    Ld1bZ0P0,
+    SmeOp(SimdOp),
+    St1bZ0P0,
+    St1bZ1P0,
+    DupV1W7,
+    LdrQ0,
+    NeonOp(SimdOp),
+    StrQ0,
+    StrQ1,
     Bl(usize),
     Ret,
     Svc,
@@ -230,6 +256,12 @@ fn name(darwin: bool, label: Label) -> String {
         Label::Block(f, n) => format!("{p}blk_{f}_{n}"),
         Label::Loop(f, n) => format!("{p}loop_{f}_{n}"),
         Label::Fill(f, n) => format!("{p}fill_{f}_{n}"),
+        Label::SimdSme(f, n) => format!("{p}simd_sme_{f}_{n}"),
+        Label::SimdNeon(f, n) => format!("{p}simd_neon_{f}_{n}"),
+        Label::SimdVec(f, n) => format!("{p}simd_vec_{f}_{n}"),
+        Label::SimdTail(f, n) => format!("{p}simd_tail_{f}_{n}"),
+        Label::SimdSc(f, n) => format!("{p}simd_sc_{f}_{n}"),
+        Label::SimdDone(f, n) => format!("{p}simd_done_{f}_{n}"),
         Label::Epilogue(f) => format!("{p}ret_{f}"),
     }
 }
@@ -283,6 +315,46 @@ fn text(darwin: bool, inst: A64Inst) -> String {
         A64Inst::Mark(label) => format!("{}:", name(darwin, label)),
         A64Inst::B(label) => format!("b {}", name(darwin, label)),
         A64Inst::Cbnz(r, label) => format!("cbnz x{}, {}", number(r), name(darwin, label)),
+        A64Inst::Cbz(r, label) => format!("cbz x{}, {}", number(r), name(darwin, label)),
+        A64Inst::BCond(cc, label) => format!("b.{} {}", suffix(cc), name(darwin, label)),
+        A64Inst::LoadSme2Cap(r) => {
+            let n = number(r);
+            format!(
+                "adrp x{n}, _rattle_sme2_cap@PAGE\n    ldr w{n}, [x{n}, _rattle_sme2_cap@PAGEOFF]"
+            )
+        }
+        A64Inst::SaveD8D15 => String::from(
+            ".inst 0x6dbc27e8 // stp d8, d9, [sp, #-64]!\n    .inst 0x6d012fea // stp d10, d11, [sp, #16]\n    .inst 0x6d0237ec // stp d12, d13, [sp, #32]\n    .inst 0x6d033fee // stp d14, d15, [sp, #48]",
+        ),
+        A64Inst::RestoreD8D15 => String::from(
+            ".inst 0x6d433fee // ldp d14, d15, [sp, #48]\n    .inst 0x6d4237ec // ldp d12, d13, [sp, #32]\n    .inst 0x6d412fea // ldp d10, d11, [sp, #16]\n    .inst 0x6cc427e8 // ldp d8, d9, [sp], #64",
+        ),
+        A64Inst::SmstartSm => String::from(".inst 0xd503437f // smstart sm"),
+        A64Inst::SmstopSm => String::from(".inst 0xd503427f // smstop sm"),
+        A64Inst::RdsvlX11 => String::from(".inst 0x04bf582b // rdsvl x11, #1"),
+        A64Inst::DupZ1W7 => String::from(".inst 0x052038e1 // dup z1.b, w7"),
+        A64Inst::WhileloP0X10X8 => String::from(".inst 0x25281d40 // whilelo p0.b, x10, x8"),
+        A64Inst::Ld1bZ0P0 => String::from(".inst 0xa40a4120 // ld1b {z0.b}, p0/z, [x9, x10]"),
+        A64Inst::SmeOp(op) => match op {
+            SimdOp::Xor => String::from(".inst 0x04a13000 // eor z0.d, z0.d, z1.d"),
+            SimdOp::And => String::from(".inst 0x04213000 // and z0.d, z0.d, z1.d"),
+            SimdOp::Or => String::from(".inst 0x04613000 // orr z0.d, z0.d, z1.d"),
+            SimdOp::Add => String::from(".inst 0x04210000 // add z0.b, z0.b, z1.b"),
+            SimdOp::Fill => String::from("nop"),
+        },
+        A64Inst::St1bZ0P0 => String::from(".inst 0xe40a4120 // st1b {z0.b}, p0, [x9, x10]"),
+        A64Inst::St1bZ1P0 => String::from(".inst 0xe40a4121 // st1b {z1.b}, p0, [x9, x10]"),
+        A64Inst::DupV1W7 => String::from(".inst 0x4e010ce1 // dup v1.16b, w7"),
+        A64Inst::LdrQ0 => String::from(".inst 0x3cea6920 // ldr q0, [x9, x10]"),
+        A64Inst::NeonOp(op) => match op {
+            SimdOp::Xor => String::from(".inst 0x6e211c00 // eor v0.16b, v0.16b, v1.16b"),
+            SimdOp::And => String::from(".inst 0x4e211c00 // and v0.16b, v0.16b, v1.16b"),
+            SimdOp::Or => String::from(".inst 0x4ea11c00 // orr v0.16b, v0.16b, v1.16b"),
+            SimdOp::Add => String::from(".inst 0x4e218400 // add v0.16b, v0.16b, v1.16b"),
+            SimdOp::Fill => String::from("nop"),
+        },
+        A64Inst::StrQ0 => String::from(".inst 0x3caa6920 // str q0, [x9, x10]"),
+        A64Inst::StrQ1 => String::from(".inst 0x3caa6921 // str q1, [x9, x10]"),
         A64Inst::Bl(rank) => format!("bl _rattle_fn_{rank}"),
         A64Inst::Ret => String::from("ret"),
         A64Inst::Svc => String::from("svc #0"),

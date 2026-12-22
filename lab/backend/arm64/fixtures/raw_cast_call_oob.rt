@@ -1,0 +1,15 @@
+#![targets("x86_64-linux")]
+
+// Interprocedural raw-pointer widening cast must also be refused.
+unsafe fn smash(p: *mut [u8; 64]) -> u8 {
+    unsafe {
+        (*p)[40] = 7;
+        (*p)[40]
+    }
+}
+
+fn main() -> u8 {
+    let mut small: [u8; 4] = [0; 4];
+    let p = &raw mut small as *mut [u8; 64];
+    unsafe { smash(p) }
+}

@@ -37,9 +37,18 @@ pub fn straight(code: &[X64Inst]) -> Cost {
                 // Prints `setcc %al` followed by `movzbq %al, %rax`.
                 total.insts += 2;
             }
-            X64Inst::MovLoadByte(_, _) | X64Inst::MovStoreByte(_, _) => {
+            X64Inst::MovLoadByte(_, _)
+            | X64Inst::MovStoreByte(_, _)
+            | X64Inst::MovLoadByteIdx(_, _, _)
+            | X64Inst::MovStoreByteIdx(_, _, _) => {
                 total.insts += 1;
                 total.mem_bytes += 1;
+            }
+            X64Inst::VmovdquLoadYmm0(_, _)
+            | X64Inst::VmovdquStoreYmm0(_, _)
+            | X64Inst::VmovdquStoreYmm1(_, _) => {
+                total.insts += 1;
+                total.mem_bytes += 32;
             }
             _ => total.insts += 1,
         }
