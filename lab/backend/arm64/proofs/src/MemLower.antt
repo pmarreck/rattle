@@ -1,0 +1,184 @@
+from Arm64Codegen.Inst use A64Cond, cc_eq, cc_hi, cc_hs, cc_lo, cc_ls, cc_ne
+from Arm64Codegen.Ir use x10, x11, x9
+from Arm64Codegen.MemInst use
+    A64MemCode, A64MemInst, ctr, loc, mc_do_nz, mc_if_nz, mc_insts, mc_seq, mc_while_nz, mem_mov,
+    mi_add, mi_add_imm, mi_and, mi_and_imm, mi_cmp, mi_cset, mi_eor, mi_ldr, mi_ldrb, mi_lsl,
+    mi_lsr, mi_mov, mi_movz, mi_mul, mi_mvn, mi_orr, mi_str, mi_strb, mi_sub, mi_sub_imm, mov_insts,
+    ptr, tmp
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌
+from Rules.Cost use Cost, MachineCostMap
+from Rules.MemLoop use
+    MemBinOp, MemExpr, MemStmt, mb_add, mb_and, mb_eq, mb_ge, mb_gt, mb_le, mb_lt, mb_mul, mb_ne,
+    mb_or, mb_shl, mb_shr, mb_sub, mb_xor, me_bin, me_cast_u8, me_const, me_idx, me_load_byte,
+    me_local, me_not_u8, ms_assign, ms_fill_buf, ms_for, ms_if, ms_nop, ms_seq, ms_store_byte,
+    static_stmt_cost
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+-- Lowers Rules.MemLoop's kernels to AArch64. No instruction here tests an index
+-- against the buffer's length: StmtSafe has settled that before.
+
+-- ---- Expressions, which leave their value in x9. `d` is the depth of the
+-- innermost loop, whose index is in `ctr d`, and temporaries from `tmp t` on are free.
+
+abbrev pub compare_code : A64Cond → List A64MemInst
+compare_code cc = [ mi_cmp x9 x10, mi_cset x9 cc ]
+
+abbrev pub alu_code : MemBinOp → List A64MemInst
+alu_code mb_add = [ mi_add x9 x9 x10 ]
+alu_code mb_sub = [ mi_sub x9 x9 x10 ]
+alu_code mb_mul = [ mi_mul x9 x9 x10 ]
+alu_code mb_and = [ mi_and x9 x9 x10 ]
+alu_code mb_or = [ mi_orr x9 x9 x10 ]
+alu_code mb_xor = [ mi_eor x9 x9 x10 ]
+alu_code mb_shl = [ mi_lsl x9 x9 x10 ]
+alu_code mb_shr = [ mi_lsr x9 x9 x10 ]
+alu_code mb_eq = compare_code cc_eq
+alu_code mb_ne = compare_code cc_ne
+alu_code mb_lt = compare_code cc_lo
+alu_code mb_le = compare_code cc_ls
+alu_code mb_gt = compare_code cc_hi
+alu_code mb_ge = compare_code cc_hs
+
+-- Evaluates two expressions, the first to x9 and the second to x10.
+abbrev pub both_code : ℕ → (first second : A64MemCode) → A64MemCode
+both_code t p q = mc_seq p (
+    mc_seq (mc_insts [ mi_str x9 (tmp t) ])
+      (mc_seq q (mc_insts [ mi_mov x10 x9, mi_ldr x9 (tmp t) ])))
+
+abbrev pub lower_a64_mem_expr : (d t : ℕ) → MemExpr → A64MemCode
+lower_a64_mem_expr _ _ (me_const k) = mem_mov x9 (k % 2 ^ 64)
+lower_a64_mem_expr _ _ (me_local i) = mc_insts [ mi_ldr x9 (loc i) ]
+lower_a64_mem_expr d _ me_idx = mc_insts [ mi_ldr x9 (ctr d) ]
+lower_a64_mem_expr d t (me_cast_u8 e) =
+    mc_seq (lower_a64_mem_expr d t e) (mc_insts [ mi_and_imm x9 x9 255 refl ])
+lower_a64_mem_expr d t (me_not_u8 e) =
+    mc_seq (lower_a64_mem_expr d t e) (mc_insts [ mi_mvn x9 x9, mi_and_imm x9 x9 255 refl ])
+lower_a64_mem_expr d t (me_bin op x y) =
+    mc_seq (both_code t (lower_a64_mem_expr d t x) (lower_a64_mem_expr d (suc t) y))
+      (mc_insts (alu_code op))
+lower_a64_mem_expr d t (me_load_byte idx) =
+    mc_seq (lower_a64_mem_expr d t idx)
+      (mc_insts [ mi_ldr x10 ptr, mi_add x9 x10 x9, mi_ldrb x9 x9 ])
+
+-- ---- Statements
+
+-- The loop runs at least once, so an empty buffer takes no code.
+abbrev pub fill_code : ℕ → A64MemCode
+fill_code zero = mc_insts []
+fill_code (suc n) = mc_seq (mem_mov x11 (suc n)) (
+    mc_do_nz x11
+      (mc_insts [ mi_strb x10 x9, mi_add_imm x9 x9 1 omega, mi_sub_imm x11 x11 1 omega ]))
+
+-- Leaves in x9 whether the counter is below the limit.
+abbrev pub test_code : (d limit : ℕ) → A64MemCode
+test_code d limit =
+    mc_seq (mc_insts [ mi_ldr x9 (ctr d) ])
+      (mc_seq (mem_mov x10 limit) (mc_insts (compare_code cc_lo)))
+
+abbrev pub next_code : ℕ → A64MemCode
+next_code d = mc_insts [ mi_ldr x9 (ctr d), mi_add_imm x9 x9 1 omega, mi_str x9 (ctr d) ]
+
+abbrev pub lower_a64_mem_stmt : (len d : ℕ) → MemStmt → A64MemCode
+lower_a64_mem_stmt _ _ ms_nop = mc_insts []
+lower_a64_mem_stmt _ d (ms_assign dst e) =
+    mc_seq (lower_a64_mem_expr d 0 e) (mc_insts [ mi_str x9 (loc dst) ])
+lower_a64_mem_stmt _ d (ms_store_byte idx v) =
+    mc_seq (both_code 0 (lower_a64_mem_expr d 0 idx) (lower_a64_mem_expr d 1 v))
+      (mc_insts [ mi_ldr x11 ptr, mi_add x9 x11 x9, mi_strb x10 x9 ])
+lower_a64_mem_stmt len d (ms_fill_buf v) =
+    mc_seq (lower_a64_mem_expr d 0 v)
+      (mc_seq (mc_insts [ mi_mov x10 x9, mi_ldr x9 ptr ]) (fill_code len))
+lower_a64_mem_stmt len d (ms_if c p q) =
+    mc_seq (mc_seq (lower_a64_mem_expr d 0 c) (mc_insts [ mi_and_imm x9 x9 1 refl ]))
+      (mc_if_nz x9 (lower_a64_mem_stmt len d p) (lower_a64_mem_stmt len d q))
+lower_a64_mem_stmt len d (ms_seq p q) =
+    mc_seq (lower_a64_mem_stmt len d p) (lower_a64_mem_stmt len d q)
+lower_a64_mem_stmt len d (ms_for limit body) =
+    mc_seq (mc_insts [ mi_movz x9 0 omega, mi_str x9 (ctr (suc d)) ]) (
+      mc_while_nz x9 (test_code (suc d) limit)
+        (mc_seq (lower_a64_mem_stmt len (suc d) body) (next_code (suc d))))
+
+-- ---- What the code costs
+
+abbrev pub alu_insts : MemBinOp → ℕ
+alu_insts mb_eq = 2
+alu_insts mb_ne = 2
+alu_insts mb_lt = 2
+alu_insts mb_le = 2
+alu_insts mb_gt = 2
+alu_insts mb_ge = 2
+alu_insts _ = 1
+
+-- The exact number of instructions that an expression retires.
+abbrev pub a64_expr_insts : MemExpr → ℕ
+a64_expr_insts (me_const k) = mov_insts (k % 2 ^ 64)
+a64_expr_insts (me_local _) = 1
+a64_expr_insts me_idx = 1
+a64_expr_insts (me_cast_u8 e) = a64_expr_insts e + 1
+a64_expr_insts (me_not_u8 e) = a64_expr_insts e + 2
+a64_expr_insts (me_bin op x y) = a64_expr_insts x + a64_expr_insts y + 3 + alu_insts op
+a64_expr_insts (me_load_byte idx) = a64_expr_insts idx + 3
+
+abbrev pub fill_insts : ℕ → ℕ
+fill_insts zero = 0
+fill_insts (suc n) = mov_insts (suc n) + suc n * 4
+
+-- One trip through a loop, apart from its body.
+abbrev pub trip_insts : ℕ → ℕ
+trip_insts limit = mov_insts limit + 8
+
+-- The most instructions that a statement retires.
+abbrev pub a64_stmt_insts : (len : ℕ) → MemStmt → ℕ
+a64_stmt_insts _ ms_nop = 0
+a64_stmt_insts _ (ms_assign _ e) = a64_expr_insts e + 1
+a64_stmt_insts _ (ms_store_byte idx v) = a64_expr_insts idx + a64_expr_insts v + 6
+a64_stmt_insts len (ms_fill_buf v) = a64_expr_insts v + 2 + fill_insts len
+a64_stmt_insts len (ms_if c p q) =
+    a64_expr_insts c + 3 + max (a64_stmt_insts len p) (a64_stmt_insts len q)
+a64_stmt_insts len (ms_seq p q) = a64_stmt_insts len p + a64_stmt_insts len q
+a64_stmt_insts len (ms_for limit body) =
+    limit * (trip_insts limit + a64_stmt_insts len body) + (mov_insts limit + 7)
+
+-- The temporaries and loop counters that the code needs in its frame.
+abbrev pub expr_temps : MemExpr → ℕ
+expr_temps (me_cast_u8 e) = expr_temps e
+expr_temps (me_not_u8 e) = expr_temps e
+expr_temps (me_bin _ x y) = max (expr_temps x) (suc (expr_temps y))
+expr_temps (me_load_byte idx) = expr_temps idx
+expr_temps _ = 0
+
+abbrev pub stmt_temps : MemStmt → ℕ
+stmt_temps ms_nop = 0
+stmt_temps (ms_assign _ e) = expr_temps e
+stmt_temps (ms_store_byte idx v) = max (expr_temps idx) (suc (expr_temps v))
+stmt_temps (ms_fill_buf v) = expr_temps v
+stmt_temps (ms_if c p q) = max (expr_temps c) (max (stmt_temps p) (stmt_temps q))
+stmt_temps (ms_seq p q) = max (stmt_temps p) (stmt_temps q)
+stmt_temps (ms_for _ body) = stmt_temps body
+
+abbrev pub stmt_loops : MemStmt → ℕ
+stmt_loops (ms_if _ p q) = max (stmt_loops p) (stmt_loops q)
+stmt_loops (ms_seq p q) = max (stmt_loops p) (stmt_loops q)
+stmt_loops (ms_for _ body) = suc (stmt_loops body)
+stmt_loops _ = 0
+
+-- Frame bytes that the code writes besides the kernel's own locals.
+abbrev pub a64_scratch_bytes : MemStmt → ℕ
+a64_scratch_bytes s = 8 * (stmt_temps s + stmt_loops s)
+
+abbrev pub a64_static_cost : (len : ℕ) → MemStmt → Cost
+a64_static_cost len s = record {
+  steps = a64_stmt_insts len s;
+  mem_bytes = (static_stmt_cost len s).mem_bytes;
+  peak_mem = a64_scratch_bytes s;
+}
+
+-- The same bound from the kernel's own cost: 12 instructions for each step, 4 for
+-- each byte that the buffer moves, and the scratch slots.
+abbrev pub a64_cost_map : (len : ℕ) → MemStmt → MachineCostMap
+a64_cost_map len s = record {
+  inst_per_step = 12;
+  overhead_insts = 4 * (static_stmt_cost len s).mem_bytes;
+  frame_overhead = a64_scratch_bytes s;
+}

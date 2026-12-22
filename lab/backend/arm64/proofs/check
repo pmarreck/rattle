@@ -84,3 +84,35 @@ refuse Lower 's/(insts \[ and_imm x0 x0 255 refl \])/(insts [ and_imm x0 x0 1 re
 refuse Sound '/^    arm64_entry_bound adm ≤ budget → A64Ready/s/arm64_entry_bound adm/0/' a64_compiler_sound
 refuse Sound '/^  pub fp_kept :/s/s.fp/s.sp/' a64_compiler_sound
 refuse Examples '/^pub sample_value :/,/^    (eval/s/pos 42/pos 73/' sample_value
+
+# Byte buffers: the machine and what it counts
+refuse MemInst '/^step_a64_mem (mi_ldrb/,/^}/s/% 256/% 128/' expr_ok
+refuse MemInst '/^step_a64_mem (mi_ldrb/,/^}/s/s.mem_bytes + 1/s.mem_bytes/' expr_ok
+refuse MemInst '/^step_a64_mem (mi_strb/,/^}/s/s.mem_bytes + 1/s.mem_bytes/' fill_trip_ok
+refuse MemInst '/^step_a64_mem (mi_strb/,/^}/s/s.insts_retired + 1/s.insts_retired/' fill_trip_ok
+refuse MemInst '/^mapped base len (mi_strb/s/(base + len)/(base + len - 1)/' fill_trip_ok
+refuse MemInst '/^run_while test body r (suc n) s =/,/^$/s/retire 2 tested/retire 3 tested/' for_ok
+refuse MemInst '/^mem_mov r v =/s/65536/32768/' mem_mov_ok
+
+# Lowering operators, indices, loops and branches
+refuse MemLower '/^alu_code mb_shr =/s/mi_lsr/mi_lsl/' alu_ok
+refuse MemLower '/^alu_code mb_le =/s/cc_ls/cc_lo/' alu_ok
+refuse MemLower '/^lower_a64_mem_expr d t (me_cast_u8/,/^$/s/255 refl/65535 refl/' expr_ok
+refuse MemLower '/^lower_a64_mem_expr d t (me_load_byte/,/^$/s/mi_ldr x10 ptr/mi_ldr x10 (tmp t)/' expr_ok
+refuse MemLower '/^both_code t p q =/,/^$/s/mi_ldr x9 (tmp t)/mi_ldr x9 (tmp (suc t))/' both_ok
+refuse MemLower '/^lower_a64_mem_expr d t (me_bin/,/^$/s/(lower_a64_mem_expr d (suc t) y)/(lower_a64_mem_expr d t y)/' expr_ok
+refuse MemLower '/^test_code d limit =/,/^$/s/cc_lo/cc_ls/' test_ok
+refuse MemLower '/^next_code d =/,/^$/s/x9 x9 1 omega/x9 x9 2 omega/' for_ok
+refuse MemLower '/^lower_a64_mem_stmt len d (ms_if/,/^lower_a64_mem_stmt len d (ms_seq/s/stmt len d p) (lower_a64_mem_stmt len d q)/stmt len d q) (lower_a64_mem_stmt len d p)/' if_ok
+
+# The bounds and the theorem
+refuse MemLower '/^trip_insts limit =/s/+ 8/+ 7/' for_ok
+refuse MemLower '/^fill_insts (suc n) =/s/\* 4/* 3/' fill_code_ok
+refuse MemLower '/^stmt_loops (ms_for/s/suc (stmt_loops body)/stmt_loops body/' stmt_ok
+refuse MemLower '/inst_per_step = 12/s/12/11/' a64_cost_scaled
+refuse MemLower '/overhead_insts = 4/s/= 4/= 3/' a64_cost_scaled
+refuse MemLoop '/^pub a64_mem_loop_sound :/,/^a64_mem_loop_sound/s/len < fuel/len ≤ fuel/' a64_mem_loop_sound
+refuse MemLoop '/^pub a64_mem_loop_sound :/,/^a64_mem_loop_sound/s/StmtSafe len b stmt/StmtSafe (len + 1) b stmt/' a64_mem_loop_sound
+refuse MemLoop '/^  pub outside :/s/base len/(base + 1) (len - 1)/' a64_mem_loop_sound
+refuse MemExamples '/^    ≡ \[ 7, 10/s/52 \]/53 ]/' filled
+refuse MemExamples '/^pub counted :/,/^counted =/s/s.insts_retired) ≡ 838/s.insts_retired) ≡ 837/' counted

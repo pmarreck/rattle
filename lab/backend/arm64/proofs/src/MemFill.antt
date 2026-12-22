@@ -1,0 +1,131 @@
+from Arm64Codegen.Ir use x10, x11, x9
+from Arm64Codegen.Machine use add64, put, sub64
+from Arm64Codegen.MemAlu use mem_mov_ok
+from Arm64Codegen.MemExprs use address_ok
+from Arm64Codegen.MemInst use
+    A64MemInst, A64MemState, exec_a64_mem, mi_add_imm, mi_strb, mi_sub_imm, retire, run_do,
+    run_mem_insts
+from Arm64Codegen.MemLower use fill_code, fill_insts
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Machine use exec_ok
+from Rules.MemLoop use fill_bytes, write_byte
+from native.Bool use eqb, leb, ltb
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- Filling the buffer
+
+abbrev fill_trip : List A64MemInst
+fill_trip = [ mi_strb x10 x9, mi_add_imm x9 x9 1 omega, mi_sub_imm x11 x11 1 omega ]
+
+record FillRun (base len fuel : ℕ) (s : A64MemState) (at count v : ℕ) : Type 0 where
+  to : A64MemState
+  run : run_do (run_mem_insts base len fill_trip) x11 fuel s ≡ exec_ok to
+  mem : (a : ℕ) → to.mem a ≡ fill_bytes s.mem at count v a
+  frame : to.frame ≡ s.frame
+  insts : to.insts_retired ≡ s.insts_retired + count * 4
+  bytes : to.mem_bytes ≡ s.mem_bytes + count
+
+fill_grows : (m : ℕ → ℕ) (at n v a : ℕ)
+    → fill_bytes (write_byte m at v) (at + 1) n v a ≡ fill_bytes m at (suc n) v a
+fill_grows m at n v a = grind_qf
+
+fill_once : (m : ℕ → ℕ) (at v a : ℕ) → write_byte m at v a ≡ fill_bytes m at 1 v a
+fill_once m at v a = grind_qf
+
+abbrev filled_one : A64MemState → A64MemState
+filled_one s = record s {
+  regs = put (put s.regs x9 (add64 (s.regs x9) 1)) x11 (sub64 (s.regs x11) 1);
+  mem = write_byte s.mem (s.regs x9) (s.regs x10);
+  insts_retired = s.insts_retired + 1 + 1 + 1;
+  mem_bytes = s.mem_bytes + 1;
+}
+
+fill_trip_ok : (base len k : ℕ) (s : A64MemState)
+    → base + len < 2 ^ 64
+    → k < len
+    → s.regs x9 ≡ base + k
+    → run_mem_insts base len fill_trip s ≡ exec_ok (filled_one s)
+fill_trip_ok base len k s room inside at =
+    let ok : (leb base (s.regs x9) && ltb (s.regs x9) (base + len)) ≡ true =
+      rw at (address_ok base len k room inside).1 in
+    rw ok refl
+
+fill_ok : (base len fuel k n v : ℕ) (s : A64MemState)
+    → base + len < 2 ^ 64
+    → k + suc n ≤ len
+    → n < fuel
+    → s.regs x9 ≡ base + k
+    → s.regs x10 ≡ v
+    → s.regs x11 ≡ suc n
+    → FillRun base len fuel s (base + k) (suc n) v
+fill_ok _ _ zero _ _ _ _ _ _ few _ _ _ = absurd omega
+fill_ok base len (suc fuel) k zero v s room fits _ at byte left =
+    let trip = fill_trip_ok base len k s room (omega fits) at in
+    let done : eqb (sub64 (s.regs x11) 1) 0 ≡ true = rw left refl in
+    record {
+      to = retire 1 (filled_one s);
+      run = rw trip (rw done refl);
+      mem = λ a. rw (at, byte) (fill_once s.mem (base + k) v a);
+      frame = refl;
+      insts = omega;
+      bytes = refl;
+    }
+fill_ok base len (suc fuel) k (suc n) v s room fits few at byte left =
+    let trip = fill_trip_ok base len k s room (omega fits) at in
+    let less : sub64 (s.regs x11) 1 ≡ suc n = rw left (omega (room, fits)) in
+    let more : eqb (sub64 (s.regs x11) 1) 0 ≡ false = rw less grind_qf in
+    let next = retire 1 (filled_one s) in
+    let rest =
+      fill_ok base len fuel (k + 1) n v next room (omega fits) (omega few)
+        (rw at (omega (room, fits))) byte less in
+    record {
+      to = rest.to;
+      run = rw trip (rw more rest.run);
+      mem = λ a.
+          rest.mem a
+          ∙ rw (at, byte)
+              (ap (λ p. fill_bytes (write_byte s.mem (base + k) v) p (suc n) v a) omega
+                ∙ fill_grows s.mem (base + k) (suc n) v a);
+      frame = rest.frame;
+      insts = omega rest.insts;
+      bytes = omega rest.bytes;
+    }
+
+-- The whole of `fill_code`, for a buffer of any length.
+pub record FillCodeRun (base len fuel v : ℕ) (s : A64MemState) : Type 0 where
+  pub to : A64MemState
+  pub run : exec_a64_mem base len fuel (fill_code len) s ≡ exec_ok to
+  pub mem : (a : ℕ) → to.mem a ≡ fill_bytes s.mem base len v a
+  pub frame : to.frame ≡ s.frame
+  pub insts : to.insts_retired ≡ s.insts_retired + fill_insts len
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + len
+
+pub fill_code_ok : (base len fuel v : ℕ) (s : A64MemState)
+    → base + len < 2 ^ 64
+    → len < fuel
+    → s.regs x9 ≡ base
+    → s.regs x10 ≡ v
+    → FillCodeRun base len fuel v s
+fill_code_ok base zero fuel v s _ _ _ _ = record {
+  to = s;
+  run = refl;
+  mem = λ a. grind_qf;
+  frame = refl;
+  insts = omega;
+  bytes = omega;
+}
+fill_code_ok base (suc n) fuel v s room few at byte =
+    let m = mem_mov_ok base (suc n) fuel x11 (suc n) s (omega room) in
+    let f =
+      fill_ok base (suc n) fuel 0 n v m.to room omega (omega few)
+        (m.others x9 (λ e. omega e) ∙ at ∙ omega) (m.others x10 (λ e. omega e) ∙ byte) m.at in
+    record {
+      to = f.to;
+      run = rw m.run f.run;
+      mem = λ a. f.mem a ∙ rw m.mem (ap (λ p. fill_bytes s.mem p (suc n) v a) omega);
+      frame = f.frame ∙ m.frame;
+      insts = omega (f.insts, m.insts);
+      bytes = omega (f.bytes, m.bytes);
+    }

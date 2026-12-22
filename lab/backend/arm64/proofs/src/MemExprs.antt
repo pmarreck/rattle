@@ -1,0 +1,321 @@
+from Arm64Codegen.Ir use x10, x9
+from Arm64Codegen.Machine use add64, put
+from Arm64Codegen.MemAlu use alu_ok, mem_mov_ok, value_small
+from Arm64Codegen.MemInst use
+    A64MemState, Slot, ctr, exec_a64_mem, loc, ptr, set_mem_reg, set_slot, tmp
+from Arm64Codegen.MemLower use a64_expr_insts, both_code, expr_temps, lower_a64_mem_expr
+from Prim.Native.Nat use bit_and, max, suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Cost use Cost, cost_mem, cost_seq, cost_step
+from Rules.Machine use exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    ExprSafe, IdxInBounds, LoopIdxOk, MemExpr, MemState, SameBuf, eval_binop, eval_expr, me_bin,
+    me_cast_u8, me_const, me_idx, me_load_byte, me_local, me_not_u8
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from std.Bool use false, true, ◌&&◌
+from std.Logic use inl, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- Expressions
+
+-- Outside every loop there is no index, and nothing to say of its slot.
+abbrev pub IndexAt : Option ℕ → (d iv : ℕ) → A64MemState → Type 0
+IndexAt none _ _ _ = Unit
+IndexAt (some _) d iv s = s.frame (ctr d) ≡ iv % 2 ^ 64
+
+-- What the kernel's state and the machine's have in common, wherever each has the
+-- buffer: the locals, as 64-bit words, the loop index and the buffer's bytes.
+pub record Rep (base rbase len d iv : ℕ) (b : Option ℕ) (st : MemState) (s : A64MemState)
+    : Type 0 where
+  pub locals : (i : ℕ) → s.frame (loc i) ≡ st.locals i % 2 ^ 64
+  pub index : IndexAt b d iv s
+  pub pointer : s.frame ptr ≡ base
+  pub buffer : SameBuf s.mem base st.mem rbase len
+
+-- A slot that an expression leaves alone: any but `n` temporaries from `t` on.
+abbrev pub Spared : (t n : ℕ) → Slot → Type 0
+Spared t n (tmp j) = (j < t) ⊎ (t + n ≤ j)
+Spared _ _ _ = Unit
+
+pub record ExprRun (base rbase len fuel d t iv : ℕ) (st : MemState) (s : A64MemState) (e : MemExpr)
+    : Type 0 where
+  pub value : ℕ
+  pub cost : Cost
+  pub to : A64MemState
+  pub eval : eval_expr false rbase len iv st e ≡ exec_ok (value, cost)
+  pub run : exec_a64_mem base len fuel (lower_a64_mem_expr d t e) s ≡ exec_ok to
+  pub at : to.regs x9 ≡ value
+  pub small : value < 2 ^ 64
+  pub mem : to.mem ≡ s.mem
+  pub kept : (q : Slot) → Spared t (expr_temps e) q → to.frame q ≡ s.frame q
+  pub insts : to.insts_retired ≡ s.insts_retired + a64_expr_insts e
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + cost.mem_bytes
+
+-- An index that StmtSafe admits is below the length.
+pub index_below :
+    (len iv : ℕ) (b : Option ℕ) (e : MemExpr) (v : ℕ) (c : Cost) (base : ℕ) (st : MemState)
+    → len < 2 ^ 64
+    → LoopIdxOk b iv
+    → IdxInBounds len b e
+    → eval_expr false base len iv st e ≡ exec_ok (v, c)
+    → v < len
+index_below len _ _ (me_const k) v _ _ _ small _ inside is =
+    let eq : k % 2 ^ 64 ≡ v = ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ v | exec_fault ↦ v ]) is in
+    grind_qf (small, inside, eq)
+index_below len iv (some limit) me_idx v _ _ _ small below inside is =
+    let eq : iv % 2 ^ 64 ≡ v = ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ v | exec_fault ↦ v ]) is in
+    grind_qf (small, below, inside, eq)
+index_below _ _ none me_idx _ _ _ _ _ _ bad _ = absurd bad
+index_below _ _ _ (me_local _) _ _ _ _ _ _ bad _ = absurd bad
+index_below _ _ _ (me_cast_u8 _) _ _ _ _ _ _ bad _ = absurd bad
+index_below _ _ _ (me_not_u8 _) _ _ _ _ _ _ bad _ = absurd bad
+index_below _ _ _ (me_bin _ _ _) _ _ _ _ _ _ bad _ = absurd bad
+index_below _ _ _ (me_load_byte _) _ _ _ _ _ _ bad _ = absurd bad
+
+-- The kernel's state and the machine's still agree after code that spares what
+-- an expression spares.
+pub rep_spared :
+    {base rbase len d iv : ℕ} {b : Option ℕ} {st : MemState} {s t : A64MemState} (from n : ℕ)
+    → Rep base rbase len d iv b st s
+    → t.mem ≡ s.mem
+    → ((q : Slot) → Spared from n q → t.frame q ≡ s.frame q)
+    → Rep base rbase len d iv b st t
+rep_spared {d = d} {iv = iv} {b = b} {s = s} {t = t} _ _ rep mem kept = record {
+  locals = λ i. kept (loc i) tt ∙ rep.locals i;
+  index = index b rep.index;
+  pointer = kept ptr tt ∙ rep.pointer;
+  buffer = λ i inside. ap (λ m. m _) mem ∙ rep.buffer i inside;
+}
+  where
+    index : (b : Option ℕ) → IndexAt b d iv s → IndexAt b d iv t
+    index none _ = tt
+    index (some _) at = kept (ctr d) tt ∙ at
+
+spared_first : (t n m : ℕ) (q : Slot) → Spared t (max n (suc m)) q → Spared t n q
+spared_first t n m (tmp j) h = grind_qf h
+spared_first _ _ _ (loc _) _ = tt
+spared_first _ _ _ (ctr _) _ = tt
+spared_first _ _ _ ptr _ = tt
+
+spared_second : (t n m : ℕ) (q : Slot) → Spared t (max n (suc m)) q → Spared (suc t) m q
+spared_second t n m (tmp j) h = grind_qf h
+spared_second _ _ _ (loc _) _ = tt
+spared_second _ _ _ (ctr _) _ = tt
+spared_second _ _ _ ptr _ = tt
+
+-- Saving the first operand touches a temporary that the whole doesn't spare.
+saved_other : (frame : Slot → ℕ) (t n m v : ℕ) (q : Slot)
+    → Spared t (max n (suc m)) q
+    → set_slot frame (tmp t) v q ≡ frame q
+saved_other frame t n m v (tmp j) h = let ne : eqb j t ≡ false = grind_qf h in rw ne refl
+saved_other _ _ _ _ _ (loc _) _ = refl
+saved_other _ _ _ _ _ (ctr _) _ = refl
+saved_other _ _ _ _ _ ptr _ = refl
+
+-- Two expressions in turn, with the first value in x9 and the second in x10.
+pub record BothRun (base rbase len fuel d t iv : ℕ) (st : MemState) (s : A64MemState)
+    (x y : MemExpr) : Type 0 where
+  pub first : ℕ
+  pub second : ℕ
+  pub cost_first : Cost
+  pub cost_second : Cost
+  pub to : A64MemState
+  pub eval_first : eval_expr false rbase len iv st x ≡ exec_ok (first, cost_first)
+  pub eval_second : eval_expr false rbase len iv st y ≡ exec_ok (second, cost_second)
+  pub run :
+      exec_a64_mem base len fuel
+        (both_code t (lower_a64_mem_expr d t x) (lower_a64_mem_expr d (suc t) y))
+        s
+      ≡ exec_ok to
+  pub at_first : to.regs x9 ≡ first
+  pub at_second : to.regs x10 ≡ second
+  pub small_first : first < 2 ^ 64
+  pub small_second : second < 2 ^ 64
+  pub mem : to.mem ≡ s.mem
+  pub kept :
+      (q : Slot) → Spared t (max (expr_temps x) (suc (expr_temps y))) q → to.frame q ≡ s.frame q
+  pub insts : to.insts_retired ≡ s.insts_retired + (a64_expr_insts x + a64_expr_insts y + 3)
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + (cost_first.mem_bytes + cost_second.mem_bytes)
+
+abbrev saved : ℕ → A64MemState → A64MemState
+saved t s = record s {
+  frame = set_slot s.frame (tmp t) (s.regs x9);
+  insts_retired = s.insts_retired + 1;
+}
+
+pub both_ok :
+    (base rbase len fuel d t iv : ℕ) (b : Option ℕ) (st : MemState) (s : A64MemState)
+    (x y : MemExpr)
+    → Rep base rbase len d iv b st s
+    → ExprRun base rbase len fuel d t iv st s x
+    → ((s' : A64MemState)
+        → Rep base rbase len d iv b st s'
+        → ExprRun base rbase len fuel d (suc t) iv st s' y)
+    → BothRun base rbase len fuel d t iv st s x y
+both_ok base rbase len fuel d t iv b st s x y rep a second_ok =
+    let n = expr_temps x in
+    let m = expr_temps y in
+    let one_saved : (q : Slot) → Spared t (max n (suc m)) q → (saved t a.to).frame q ≡ s.frame q =
+      λ q h. saved_other a.to.frame t n m (a.to.regs x9) q h ∙ a.kept q (spared_first t n m q h) in
+    let c = second_ok (saved t a.to) (rep_spared t (max n (suc m)) rep a.mem one_saved) in
+    let back : c.to.frame (tmp t) ≡ a.value =
+      c.kept (tmp t) (inl omega) ∙ (rw ((eqb-eq-true_iff t t).1 refl) refl) ∙ a.at in
+    let moved = set_mem_reg c.to x10 (c.to.regs x9) in
+    record {
+      first = a.value;
+      second = c.value;
+      cost_first = a.cost;
+      cost_second = c.cost;
+      to = set_mem_reg moved x9 (c.to.frame (tmp t));
+      eval_first = a.eval;
+      eval_second = c.eval;
+      run = rw (a.run, c.run) refl;
+      at_first = back;
+      at_second = c.at;
+      small_first = a.small;
+      small_second = c.small;
+      mem = c.mem ∙ a.mem;
+      kept = λ q h. c.kept q (spared_second t n m q h) ∙ one_saved q h;
+      insts = omega (a.insts, c.insts);
+      bytes = omega (a.bytes, c.bytes);
+    }
+
+-- One of the buffer's bytes, addressed from the base that `reg` holds.
+pub address_ok : (base len v : ℕ)
+    → base + len < 2 ^ 64
+    → v < len
+    → (add64 base v ≡ base + v) × ((leb base (base + v) && ltb (base + v) (base + len)) ≡ true)
+address_ok base len v room below = (omega, grind_qf (room, below))
+
+-- The code of an expression computes its value and retires exactly what
+-- `a64_expr_insts` says, and it finds every byte that it loads in the buffer.
+pub expr_ok :
+    (base rbase len fuel d t iv : ℕ) (b : Option ℕ) (st : MemState) (s : A64MemState) (e : MemExpr)
+    → base + len < 2 ^ 64
+    → LoopIdxOk b iv
+    → ExprSafe len b e
+    → Rep base rbase len d iv b st s
+    → ExprRun base rbase len fuel d t iv st s e
+expr_ok base _ len fuel _ _ _ _ _ s (me_const k) _ _ _ _ =
+    let m = mem_mov_ok base len fuel x9 (k % 2 ^ 64) s omega in
+    record {
+      value = k % 2 ^ 64;
+      cost = cost_step;
+      to = m.to;
+      eval = refl;
+      run = m.run;
+      at = m.at;
+      small = omega;
+      mem = m.mem;
+      kept = λ q _. ap (λ f. f q) m.frame;
+      insts = m.insts;
+      bytes = omega m.bytes;
+    }
+expr_ok _ _ _ _ _ _ _ _ st s (me_local i) _ _ _ rep = record {
+  value = st.locals i % 2 ^ 64;
+  cost = cost_step;
+  to = set_mem_reg s x9 (s.frame (loc i));
+  eval = refl;
+  run = refl;
+  at = rep.locals i;
+  small = omega;
+  mem = refl;
+  kept = λ _ _. refl;
+  insts = refl;
+  bytes = omega;
+}
+expr_ok _ _ _ _ d _ iv (some _) _ s me_idx _ _ _ rep = record {
+  value = iv % 2 ^ 64;
+  cost = cost_step;
+  to = set_mem_reg s x9 (s.frame (ctr d));
+  eval = refl;
+  run = refl;
+  at = rep.index;
+  small = omega;
+  mem = refl;
+  kept = λ _ _. refl;
+  insts = refl;
+  bytes = omega;
+}
+expr_ok _ _ _ _ _ _ _ none _ _ me_idx _ _ bad _ = absurd bad
+expr_ok base rbase len fuel d t iv b st s (me_cast_u8 e) room below safe rep =
+    let a = expr_ok base rbase len fuel d t iv b st s e room below safe rep in
+    record {
+      value = a.value % 256;
+      cost = cost_seq a.cost cost_step;
+      to = set_mem_reg a.to x9 (bit_and (a.to.regs x9) 255);
+      eval = rw a.eval refl;
+      run = rw a.run refl;
+      at = rw a.at (bit_and-two-pow-sub-one 8 a.value);
+      small = omega;
+      mem = a.mem;
+      kept = a.kept;
+      insts = omega a.insts;
+      bytes = omega a.bytes;
+    }
+expr_ok base rbase len fuel d t iv b st s (me_not_u8 e) room below safe rep =
+    let a = expr_ok base rbase len fuel d t iv b st s e room below safe rep in
+    let flipped = set_mem_reg a.to x9 (2 ^ 64 - 1 - a.to.regs x9) in
+    record {
+      value = 255 - a.value % 256;
+      cost = cost_seq a.cost cost_step;
+      to = set_mem_reg flipped x9 (bit_and (2 ^ 64 - 1 - a.to.regs x9) 255);
+      eval = rw a.eval refl;
+      run = rw a.run refl;
+      at = rw a.at (bit_and-two-pow-sub-one 8 (2 ^ 64 - 1 - a.value) ∙ omega a.small);
+      small = omega;
+      mem = a.mem;
+      kept = a.kept;
+      insts = omega a.insts;
+      bytes = omega a.bytes;
+    }
+expr_ok base rbase len fuel d t iv b st s (me_bin op x y) room below safe rep =
+    let a =
+      both_ok base rbase len fuel d t iv b st s x y rep
+        (expr_ok base rbase len fuel d t iv b st s x room below safe.0 rep)
+        λ s' rep'. expr_ok base rbase len fuel d (suc t) iv b st s' y room below safe.1 rep' in
+    let m =
+      alu_ok base len fuel op a.to (rw a.at_first a.small_first) (rw a.at_second a.small_second) in
+    record {
+      value = eval_binop op a.first a.second;
+      cost = cost_seq (cost_seq a.cost_first a.cost_second) cost_step;
+      to = m.to;
+      eval = rw (a.eval_first, a.eval_second) refl;
+      run = rw (a.run, m.run) refl;
+      at = m.at ∙ rw (a.at_first, a.at_second) refl;
+      small = value_small op a.first a.second;
+      mem = m.mem ∙ a.mem;
+      kept = λ q h. ap (λ f. f q) m.frame ∙ a.kept q h;
+      insts = omega (a.insts, m.insts);
+      bytes = omega (a.bytes, m.bytes);
+    }
+expr_ok base rbase len fuel d t iv b st s (me_load_byte idx) room below safe rep =
+    let a = expr_ok base rbase len fuel d t iv b st s idx room below safe.0 rep in
+    let inside = index_below len iv b idx a.value a.cost rbase st omega below safe.1 a.eval in
+    let address = address_ok base len a.value room inside in
+    let based = set_mem_reg a.to x10 (a.to.frame ptr) in
+    let at_base : a.to.frame ptr ≡ base = a.kept ptr tt ∙ rep.pointer in
+    let found : add64 (a.to.frame ptr) (a.to.regs x9) ≡ base + a.value =
+      rw (at_base, a.at) address.0 in
+    let pointed = set_mem_reg based x9 (add64 (a.to.frame ptr) (a.to.regs x9)) in
+    let byte = pointed.mem (add64 (a.to.frame ptr) (a.to.regs x9)) % 256 in
+    record {
+      value = st.mem (rbase + a.value) % 256;
+      cost = cost_seq a.cost (cost_mem 1);
+      to = record pointed {
+        regs = put pointed.regs x9 byte;
+        insts_retired = pointed.insts_retired + 1;
+        mem_bytes = pointed.mem_bytes + 1;
+      };
+      eval = rw a.eval refl;
+      run = rw a.run (rw found (rw address.1 refl));
+      at =
+          ap (λ m. m (add64 (a.to.frame ptr) (a.to.regs x9)) % 256) a.mem
+          ∙ (rw found (ap (λ v. v % 256) (rep.buffer a.value inside)));
+      small = omega;
+      mem = a.mem;
+      kept = a.kept;
+      insts = omega a.insts;
+      bytes = omega a.bytes;
+    }

@@ -1,0 +1,138 @@
+from Arm64Codegen.MemInst use A64MemState, loc
+from Arm64Codegen.MemLoop use
+    A64MemOutcome, a64_mem_loop_sound, a64_mem_start, a64_mem_start_rep, exec_a64_mem_stmt
+from Arm64Codegen.MemLower use a64_cost_map, a64_static_cost
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from Rules.Cost use scale_cost
+from Rules.Machine use exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    MemBinOp, MemState, MemStmt, fill_and_xor_safe, fill_and_xor_stmt, mb_eq, mb_ge, mb_gt, mb_le,
+    mb_lt, mb_mul, mb_ne, mb_shl, mb_shr, mb_sub, me_bin, me_const, me_idx, ms_assign, ms_fill_buf,
+    ms_for, ms_if, ms_seq, ms_store_byte, static_stmt_cost
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+-- Concrete runs of lowered buffer code, by computation. They show that the theorem
+-- of `MemLoop` is not vacuous, and pin what the machine, the lowering and the
+-- counters do.
+
+-- Memory and locals full of rubbish, and registers and flags too.
+abbrev kernel : MemState
+kernel = record { locals = λ i. 777 + i; mem = λ a. a * 5 + 3 }
+
+abbrev start : ℕ → A64MemState
+start base =
+    a64_mem_start base (λ _. 81985529216486895)
+      (record { negative = true; zeroed = true; carry = false; overflow = true }) kernel
+
+abbrev after : (base len fuel : ℕ) → MemStmt → (A64MemState → ℕ) → ℕ
+after base len fuel stmt f = elim (exec_a64_mem_stmt base len fuel stmt (start base)) [
+  | exec_ok s ↦ f s
+  | exec_trap ↦ 1000000
+  | exec_fault ↦ 2000000
+]
+
+abbrev bytes_from : (A64MemState → ℕ → ℕ) → (base len at count : ℕ) → List ℕ
+bytes_from _ _ _ _ zero = []
+bytes_from f base len at (suc n) =
+    after base len (suc len) fill_and_xor_stmt (λ s. f s at) ∷ bytes_from f base len (suc at) n
+
+-- buf[i] = 3 * i + 7, wherever the buffer is, even at an odd address.
+pub filled :
+    bytes_from (λ s. s.mem) 4096 16 4096 16
+    ≡ [ 7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52 ]
+filled = refl
+
+pub filled_elsewhere :
+    bytes_from (λ s. s.mem) 1048579 16 1048579 16
+    ≡ [ 7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52 ]
+filled_elsewhere = refl
+
+pub folded :
+    (after 4096 16 17 fill_and_xor_stmt (λ s. s.frame (loc 0)) ≡ 32)
+    × (after 1048579 16 17 fill_and_xor_stmt (λ s. s.frame (loc 0)) ≡ 32)
+folded = (refl, refl)
+
+-- The bytes on each side still have their rubbish.
+pub neighbors :
+    (after 4096 16 17 fill_and_xor_stmt (λ s. s.mem 4095) ≡ 20478)
+    × (after 4096 16 17 fill_and_xor_stmt (λ s. s.mem 4112) ≡ 20563)
+neighbors = (refl, refl)
+
+-- No branch here depends on data, so the run retires just what the bound allows.
+pub counted :
+    (after 4096 16 17 fill_and_xor_stmt (λ s. s.insts_retired) ≡ 838)
+    × ((a64_static_cost 16 fill_and_xor_stmt).steps ≡ 838)
+    × (after 4096 16 17 fill_and_xor_stmt (λ s. s.mem_bytes) ≡ 48)
+    × ((a64_static_cost 16 fill_and_xor_stmt).mem_bytes ≡ 48)
+    × ((a64_static_cost 16 fill_and_xor_stmt).peak_mem ≡ 24)
+    × ((scale_cost
+          (a64_cost_map 16 fill_and_xor_stmt)
+          (static_stmt_cost 16 fill_and_xor_stmt)).steps
+        ≡ 3144)
+counted = (refl, refl, refl, refl, refl, refl)
+
+-- The theorem's assumptions hold of this run.
+pub fill_and_xor_outcome : A64MemOutcome 4096 4096 16 17 0 kernel (start 4096) fill_and_xor_stmt
+fill_and_xor_outcome =
+    a64_mem_loop_sound 4096 4096 16 17 0 none kernel (start 4096) fill_and_xor_stmt omega omega tt
+      fill_and_xor_safe (a64_mem_start_rep 4096 16 _ _ kernel)
+
+-- An arm that is not taken leaves the run under its bound: 12 instructions, not 30.
+abbrev branching : MemStmt
+branching =
+    ms_if (me_bin mb_lt (me_const 3) (me_const 2)) (ms_fill_buf (me_const 1))
+      (ms_assign 0 (me_const 5))
+
+pub branch_cost :
+    (after 64 4 5 branching (λ s. s.frame (loc 0)) ≡ 5)
+    × (after 64 4 5 branching (λ s. s.insts_retired) ≡ 12)
+    × ((a64_static_cost 4 branching).steps ≡ 30)
+branch_cost = (refl, refl, refl)
+
+-- The inner loop's index doesn't disturb the outer one's.
+abbrev nested : MemStmt
+nested = ms_for 3 (ms_seq (ms_for 2 (ms_assign 1 me_idx)) (ms_assign 2 me_idx))
+
+pub nested_indices :
+    (after 64 4 5 nested (λ s. s.frame (loc 1)) ≡ 1)
+    × (after 64 4 5 nested (λ s. s.frame (loc 2)) ≡ 2)
+nested_indices = (refl, refl)
+
+-- An access past the end faults, and so does a loop with too little fuel. So a run
+-- that ends has done neither.
+pub past_the_end :
+    exec_a64_mem_stmt 4096 16 17 (ms_store_byte (me_const 16) (me_const 9)) (start 4096)
+    ≡ exec_fault
+past_the_end = refl
+
+pub loop_past_the_end :
+    exec_a64_mem_stmt 4096 16 18 (ms_for 17 (ms_store_byte me_idx (me_const 9))) (start 4096)
+    ≡ exec_fault
+loop_past_the_end = refl
+
+pub too_little_fuel : exec_a64_mem_stmt 4096 16 16 fill_and_xor_stmt (start 4096) ≡ exec_fault
+too_little_fuel = refl
+
+abbrev operated : MemBinOp → ℕ → ℕ → ℕ
+operated op a b =
+    after 64 4 5 (ms_assign 0 (me_bin op (me_const a) (me_const b))) λ s. s.frame (loc 0)
+
+pub operators :
+    (operated mb_sub 3 5 ≡ 18446744073709551614)
+    × (operated mb_mul 6148914691236517206 3 ≡ 2)
+    × (operated mb_shl 9223372036854775809 65 ≡ 2)
+    × (operated mb_shr 9223372036854775809 63 ≡ 1)
+operators = (refl, refl, refl, refl)
+
+-- Unsigned, also where the top bit is set.
+pub comparisons :
+    (operated mb_lt 1 9223372036854775808 ≡ 1)
+    × (operated mb_gt 1 9223372036854775808 ≡ 0)
+    × (operated mb_le 7 7 ≡ 1)
+    × (operated mb_ge 6 7 ≡ 0)
+    × (operated mb_eq 7 7 ≡ 1)
+    × (operated mb_ne 7 7 ≡ 0)
+comparisons = (refl, refl, refl, refl, refl, refl)

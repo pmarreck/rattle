@@ -1,0 +1,172 @@
+from Arm64Codegen.Inst use A64Cond, Half, lsl16, lsl32, lsl48
+from Arm64Codegen.Ir use MaskOk, MovImmOk, Reg
+from Arm64Codegen.Lower use chunk
+from Arm64Codegen.Machine use NZCV, add64, and_run, cmp_flags, holds, insert_half, put, sub64
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Rules.Machine use ExecResult, exec_fault, exec_ok
+from Rules.MemLoop use ByteMem, write_byte
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+-- The machine for code that works on a byte buffer in bounded loops, as
+-- lab/backend/arm64/mem.rt and emit.rt print it. It counts what it retires.
+
+-- The doublewords of the function's own frame. Each has an offset from x29 of its
+-- own, so none overlaps another or the buffer. `ptr` holds the buffer's address,
+-- as the pointer parameter's slot does.
+pub data Slot : Type 0 where
+  loc tmp ctr : ℕ → Slot
+  ptr : Slot
+
+abbrev pub same_slot : Slot → Slot → Bool
+same_slot (loc i) (loc j) = eqb i j
+same_slot (tmp i) (tmp j) = eqb i j
+same_slot (ctr i) (ctr j) = eqb i j
+same_slot ptr ptr = true
+same_slot _ _ = false
+
+abbrev pub set_slot : (Slot → ℕ) → Slot → ℕ → Slot → ℕ
+set_slot frame p v q = cond (same_slot q p) v (frame q)
+
+pub data A64MemInst : Type 0 where
+  mi_ldrb : (dest base : Reg) → A64MemInst  -- ldrb wd, [xb]
+  mi_strb : (source base : Reg) → A64MemInst  -- strb ws, [xb]
+  mi_ldr : Reg → Slot → A64MemInst  -- ldr r, [x29, #slot]
+  mi_str : Reg → Slot → A64MemInst  -- str r, [x29, #slot]
+  mi_movz : Reg → (imm : ℕ) → MovImmOk imm → A64MemInst  -- movz r, #imm
+  mi_movk : Reg → (imm : ℕ) → MovImmOk imm → Half → A64MemInst  -- movk r, #imm, lsl #half
+  mi_mov : (dest source : Reg) → A64MemInst  -- mov dest, source
+  mi_mvn : (dest source : Reg) → A64MemInst  -- mvn dest, source
+  mi_and_imm : (dest source : Reg) (mask : ℕ) → MaskOk mask → A64MemInst  -- and dest, source, #mask
+  mi_add_imm mi_sub_imm : (dest source : Reg) (imm : ℕ) → imm ≤ 4095 → A64MemInst  -- add/sub dest, source, #imm
+  mi_add mi_sub mi_mul : (dest a b : Reg) → A64MemInst  -- add/sub/mul dest, a, b
+  mi_and mi_orr mi_eor : (dest a b : Reg) → A64MemInst  -- and/orr/eor dest, a, b
+  mi_lsl mi_lsr : (dest a b : Reg) → A64MemInst  -- lsl/lsr dest, a, b
+  mi_cmp : (a b : Reg) → A64MemInst  -- cmp a, b
+  mi_cset : (dest : Reg) → A64Cond → A64MemInst  -- cset dest, cc
+
+-- Structured control flow, with the branches that emit.rt prints for it.
+pub data A64MemCode : Type 0 where
+  mc_insts : List A64MemInst → A64MemCode
+  mc_seq : A64MemCode → A64MemCode → A64MemCode
+  -- cbnz r, then; b else; then: ..; b end; else: ..; end:
+  mc_if_nz : Reg → (nonzero zero : A64MemCode) → A64MemCode
+  -- top: test; cbnz r, in; b out; in: body; b top; out:
+  mc_while_nz : Reg → (test body : A64MemCode) → A64MemCode
+  -- top: body; cbnz r, top
+  mc_do_nz : Reg → A64MemCode → A64MemCode
+
+pub record A64MemState : Type 0 where
+  pub regs : Reg → ℕ
+  pub flags : NZCV
+  pub frame : Slot → ℕ
+  pub mem : ByteMem
+  -- One for each executed instruction, branches included.
+  pub insts_retired : ℕ
+  -- One for each `ldrb` and `strb`. The frame's slots don't count.
+  pub mem_bytes : ℕ
+
+abbrev pub retire : ℕ → A64MemState → A64MemState
+retire n s = record s { insts_retired = s.insts_retired + n }
+
+abbrev pub set_mem_reg : A64MemState → Reg → ℕ → A64MemState
+set_mem_reg s r v = record s { regs = put s.regs r v; insts_retired = s.insts_retired + 1 }
+
+-- What an instruction does, apart from the test of its address.
+abbrev pub step_a64_mem : A64MemInst → A64MemState → A64MemState
+step_a64_mem (mi_ldrb d b) s = record s {
+  regs = put s.regs d (s.mem (s.regs b) % 256);
+  insts_retired = s.insts_retired + 1;
+  mem_bytes = s.mem_bytes + 1;
+}
+step_a64_mem (mi_strb r b) s = record s {
+  mem = write_byte s.mem (s.regs b) (s.regs r);
+  insts_retired = s.insts_retired + 1;
+  mem_bytes = s.mem_bytes + 1;
+}
+step_a64_mem (mi_ldr r p) s = set_mem_reg s r (s.frame p)
+step_a64_mem (mi_str r p) s = record s {
+  frame = set_slot s.frame p (s.regs r);
+  insts_retired = s.insts_retired + 1;
+}
+step_a64_mem (mi_movz r imm _) s = set_mem_reg s r imm
+step_a64_mem (mi_movk r imm _ h) s = set_mem_reg s r (insert_half (s.regs r) imm h)
+step_a64_mem (mi_mov d r) s = set_mem_reg s d (s.regs r)
+step_a64_mem (mi_mvn d r) s = set_mem_reg s d (2 ^ 64 - 1 - s.regs r)
+step_a64_mem (mi_and_imm d r mask _) s = set_mem_reg s d (bit_and (s.regs r) mask)
+step_a64_mem (mi_add_imm d r imm _) s = set_mem_reg s d (add64 (s.regs r) imm)
+step_a64_mem (mi_sub_imm d r imm _) s = set_mem_reg s d (sub64 (s.regs r) imm)
+step_a64_mem (mi_add d a b) s = set_mem_reg s d (add64 (s.regs a) (s.regs b))
+step_a64_mem (mi_sub d a b) s = set_mem_reg s d (sub64 (s.regs a) (s.regs b))
+step_a64_mem (mi_mul d a b) s = set_mem_reg s d (s.regs a * s.regs b % 2 ^ 64)
+step_a64_mem (mi_and d a b) s = set_mem_reg s d (bit_and (s.regs a) (s.regs b))
+step_a64_mem (mi_orr d a b) s = set_mem_reg s d (bit_or (s.regs a) (s.regs b))
+step_a64_mem (mi_eor d a b) s = set_mem_reg s d (bit_xor (s.regs a) (s.regs b))
+step_a64_mem (mi_lsl d a b) s = set_mem_reg s d (s.regs a * 2 ^ (s.regs b % 64) % 2 ^ 64)
+step_a64_mem (mi_lsr d a b) s = set_mem_reg s d (s.regs a / 2 ^ (s.regs b % 64))
+step_a64_mem (mi_cmp a b) s = record s {
+  flags = cmp_flags (s.regs a) (s.regs b);
+  insts_retired = s.insts_retired + 1;
+}
+step_a64_mem (mi_cset d cc) s = set_mem_reg s d (cond (holds cc s.flags) 1 0)
+
+-- Only the buffer's own bytes are mapped, so an access anywhere else faults. No
+-- instruction tests an address, and the theorems show that none has to.
+abbrev pub mapped : (base len : ℕ) → A64MemInst → A64MemState → Bool
+mapped base len (mi_ldrb _ b) s = leb base (s.regs b) && ltb (s.regs b) (base + len)
+mapped base len (mi_strb _ b) s = leb base (s.regs b) && ltb (s.regs b) (base + len)
+mapped _ _ _ _ = true
+
+abbrev pub run_mem_insts : (base len : ℕ) → List A64MemInst → A64MemState → ExecResult A64MemState
+run_mem_insts _ _ [] s = exec_ok s
+run_mem_insts base len (i ∷ rest) s =
+    cond (mapped base len i s) (run_mem_insts base len rest (step_a64_mem i s)) exec_fault
+
+-- `n` bounds the trips. Running out of them is a fault, never a result.
+abbrev pub run_while : (test body : A64MemState → ExecResult A64MemState)
+    → Reg
+    → (n : ℕ) → A64MemState
+    → ExecResult A64MemState
+run_while _ _ _ zero _ = exec_fault
+run_while test body r (suc n) s = and_run (test s) λ tested.
+    cond (eqb (tested.regs r) 0) (exec_ok (retire 2 tested))
+      (and_run (body (retire 1 tested)) λ after. run_while test body r n (retire 1 after))
+
+abbrev pub run_do : (body : A64MemState → ExecResult A64MemState)
+    → Reg
+    → (n : ℕ) → A64MemState
+    → ExecResult A64MemState
+run_do _ _ zero _ = exec_fault
+run_do body r (suc n) s = and_run (body s) λ after.
+    cond (eqb (after.regs r) 0) (exec_ok (retire 1 after)) (run_do body r n (retire 1 after))
+
+-- Each loop may take `fuel` trips each time that control comes to it.
+abbrev pub exec_a64_mem : (base len fuel : ℕ) → A64MemCode → A64MemState → ExecResult A64MemState
+exec_a64_mem base len _ (mc_insts is) s = run_mem_insts base len is s
+exec_a64_mem base len fuel (mc_seq p q) s =
+    and_run (exec_a64_mem base len fuel p s) (exec_a64_mem base len fuel q)
+exec_a64_mem base len fuel (mc_if_nz r p q) s =
+    cond (eqb (s.regs r) 0) (exec_a64_mem base len fuel q (retire 2 s))
+      (and_run (exec_a64_mem base len fuel p (retire 1 s)) λ t. exec_ok (retire 1 t))
+exec_a64_mem base len fuel (mc_while_nz r test body) s =
+    run_while (exec_a64_mem base len fuel test) (exec_a64_mem base len fuel body) r fuel s
+exec_a64_mem base len fuel (mc_do_nz r body) s = run_do (exec_a64_mem base len fuel body) r fuel s
+
+-- ---- Constants, as `mov_u64` in inst.rt builds them
+
+abbrev pub movk_part : Reg → ℕ → Half → A64MemCode
+movk_part r w h =
+    mc_insts (cond (eqb (w % 65536) 0) [] [ mi_movk r (w % 65536) (omega (chunk w)) h ])
+
+abbrev pub mem_mov : Reg → ℕ → A64MemCode
+mem_mov r v = mc_seq (mc_insts [ mi_movz r (v % 65536) (omega (chunk v)) ]) (
+    mc_seq (movk_part r (v / 65536) lsl16)
+      (mc_seq (movk_part r (v / 4294967296) lsl32) (movk_part r (v / 281474976710656) lsl48)))
+
+abbrev pub part_insts : ℕ → ℕ
+part_insts w = cond (eqb (w % 65536) 0) 0 1
+
+abbrev pub mov_insts : ℕ → ℕ
+mov_insts v =
+    1 + (part_insts (v / 65536) + (part_insts (v / 4294967296) + part_insts (v / 281474976710656)))

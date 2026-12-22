@@ -12,3 +12,12 @@ pub mod Calls
 pub mod Guards
 pub mod Sound
 pub mod Examples
+pub mod MemInst
+pub mod MemLower
+pub mod MemAlu
+pub mod MemExprs
+pub mod MemFill
+pub mod MemFor
+pub mod MemStmts
+pub mod MemLoop
+pub mod MemExamples

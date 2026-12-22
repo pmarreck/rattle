@@ -1,0 +1,260 @@
+from Arm64Codegen.Inst use A64Cond, Half, cc_eq, cc_hi, cc_hs, cc_lo, cc_ls, lsl16, lsl32, lsl48
+from Arm64Codegen.Ir use Reg, mov_u64_exact, reg_num, x10, x9
+from Arm64Codegen.Lower use chunk
+from Arm64Codegen.Machine use cmp_flags, holds, insert_half, scale, sub64
+from Arm64Codegen.MemInst use
+    A64MemCode, A64MemInst, A64MemState, exec_a64_mem, mc_insts, mc_seq, mem_mov, mi_movk, mi_movz,
+    mov_insts, movk_part, part_insts, set_mem_reg
+from Arm64Codegen.MemLower use alu_code, alu_insts, compare_code
+from Arm64Codegen.Straight use put_other, put_same
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rules.Machine use exec_ok
+from Rules.MemLoop use
+    MemBinOp, eval_binop, mb_add, mb_and, mb_eq, mb_ge, mb_gt, mb_le, mb_lt, mb_mul, mb_ne, mb_or,
+    mb_shl, mb_shr, mb_sub, mb_xor
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.Nat use div-le_self, mod-eq_of_lt
+from std.Bool use Bool, cond, false, not, true
+from std.List use [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- ---- Constants
+
+-- From `s`, the code ends with `v` in `r`. It keeps the other registers, the frame
+-- and the buffer, and retires exactly `n` instructions.
+pub record Moves (base len fuel : ℕ) (code : A64MemCode) (s : A64MemState) (r : Reg) (v n : ℕ)
+    : Type 0 where
+  pub to : A64MemState
+  pub run : exec_a64_mem base len fuel code s ≡ exec_ok to
+  pub at : to.regs r ≡ v
+  pub others : (q : Reg) → reg_num q ≢ reg_num r → to.regs q ≡ s.regs q
+  pub frame : to.frame ≡ s.frame
+  pub mem : to.mem ≡ s.mem
+  pub insts : to.insts_retired ≡ s.insts_retired + n
+  pub bytes : to.mem_bytes ≡ s.mem_bytes
+
+moves_then :
+    {base len fuel : ℕ} {p q : A64MemCode} {s : A64MemState} {r : Reg} {v w n m : ℕ}
+    (first : Moves base len fuel p s r v n)
+    → Moves base len fuel q first.to r w m
+    → Moves base len fuel (mc_seq p q) s r w (n + m)
+moves_then a b = record {
+  to = b.to;
+  run = rw (a.run, b.run) refl;
+  at = b.at;
+  others = λ q ne. b.others q ne ∙ a.others q ne;
+  frame = b.frame ∙ a.frame;
+  mem = b.mem ∙ a.mem;
+  insts = omega (a.insts, b.insts);
+  bytes = b.bytes ∙ a.bytes;
+}
+
+insert_fresh :
+    (h : Half) (old imm : ℕ) → old < scale h → insert_half old imm h ≡ old + imm * scale h
+insert_fresh lsl16 old imm lt = grind_qf lt
+insert_fresh lsl32 old imm lt = grind_qf lt
+insert_fresh lsl48 old imm lt = grind_qf lt
+
+part_ok : (base len fuel : ℕ) (r : Reg) (w : ℕ) (h : Half) (s : A64MemState) (old : ℕ)
+    → s.regs r ≡ old
+    → old < scale h
+    → Moves base len fuel (movk_part r w h) s r (old + w % 65536 * scale h) (part_insts w)
+part_ok base len fuel r w h s old is lt = go (eqb (w % 65536) 0) refl
+  where
+    go : (b : Bool)
+        → eqb (w % 65536) 0 ≡ b
+        → Moves base len fuel
+            (mc_insts (cond b [] [ mi_movk r (w % 65536) (omega (chunk w)) h ]))
+            s r
+            (old + w % 65536 * scale h)
+            (cond b 0 1)
+    go true zero_chunk =
+        let z : w % 65536 ≡ 0 = (eqb-eq-true_iff (w % 65536) 0).0 zero_chunk in
+        record {
+          to = s;
+          run = refl;
+          at = is ∙ rw z omega;
+          others = λ _ _. refl;
+          frame = refl;
+          mem = refl;
+          insts = omega;
+          bytes = refl;
+        }
+    go false _ = record {
+      to = set_mem_reg s r (insert_half (s.regs r) (w % 65536) h);
+      run = refl;
+      at = put_same s.regs r _ ∙ rw is (insert_fresh h old (w % 65536) lt);
+      others = λ q ne. put_other s.regs r q _ ne;
+      frame = refl;
+      mem = refl;
+      insts = refl;
+      bytes = refl;
+    }
+
+moves_as : {base len fuel : ℕ} {code : A64MemCode} {s : A64MemState} {r : Reg} {v w n : ℕ}
+    → v ≡ w
+    → Moves base len fuel code s r v n
+    → Moves base len fuel code s r w n
+moves_as e m = record {
+  to = m.to;
+  run = m.run;
+  at = m.at ∙ e;
+  others = m.others;
+  frame = m.frame;
+  mem = m.mem;
+  insts = m.insts;
+  bytes = m.bytes;
+}
+
+pub mem_mov_ok : (base len fuel : ℕ) (r : Reg) (v : ℕ) (s : A64MemState)
+    → v < 2 ^ 64
+    → Moves base len fuel (mem_mov r v) s r v (mov_insts v)
+mem_mov_ok base len fuel r v s lt =
+    let v0 = v % 65536 in
+    let v1 = v0 + v / 65536 % 65536 * 65536 in
+    let v2 = v1 + v / 4294967296 % 65536 * 4294967296 in
+    let first : Moves base len fuel (mc_insts [ mi_movz r v0 (omega (chunk v)) ]) s r v0 1 =
+      record {
+        to = set_mem_reg s r v0;
+        run = refl;
+        at = put_same s.regs r v0;
+        others = λ q ne. put_other s.regs r q v0 ne;
+        frame = refl;
+        mem = refl;
+        insts = refl;
+        bytes = refl;
+      } in
+    let a = part_ok base len fuel r (v / 65536) lsl16 first.to v0 first.at (omega only) in
+    let b = part_ok base len fuel r (v / 4294967296) lsl32 a.to v1 a.at (omega only) in
+    let c = part_ok base len fuel r (v / 281474976710656) lsl48 b.to v2 b.at (omega only) in
+    moves_as (mov_u64_exact v lt) (moves_then first (moves_then a (moves_then b c)))
+
+-- ---- Operators
+
+flags_ok : (a b : ℕ)
+    → a < 2 ^ 64
+    → b < 2 ^ 64
+    → (holds cc_eq (cmp_flags a b) ≡ eqb a b)
+      × (holds cc_lo (cmp_flags a b) ≡ ltb a b)
+      × (holds cc_ls (cmp_flags a b) ≡ leb a b)
+      × (holds cc_hi (cmp_flags a b) ≡ ltb b a)
+      × (holds cc_hs (cmp_flags a b) ≡ leb b a)
+flags_ok a b ha hb = (grind_qf, grind_qf, grind_qf, grind_qf, grind_qf)
+
+pub flag_below : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → holds cc_lo (cmp_flags a b) ≡ ltb a b
+flag_below a b ha hb = (flags_ok a b ha hb).1
+
+sub_ok :
+    (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → sub64 a b ≡ (a % 2 ^ 64 + 2 ^ 64 - b % 2 ^ 64) % 2 ^ 64
+sub_ok a b ha hb = grind_qf
+
+one : (base len fuel : ℕ) (s : A64MemState) (i : A64MemInst) (v w : ℕ)
+    → exec_a64_mem base len fuel (mc_insts [ i ]) s ≡ exec_ok (set_mem_reg s x9 v)
+    → v ≡ w
+    → Moves base len fuel (mc_insts [ i ]) s x9 w 1
+one _ _ _ s _ v _ run e = record {
+  to = set_mem_reg s x9 v;
+  run = run;
+  at = e;
+  others = λ q ne. put_other s.regs x9 q v ne;
+  frame = refl;
+  mem = refl;
+  insts = refl;
+  bytes = refl;
+}
+
+pub compares : (base len fuel : ℕ) (s : A64MemState) (cc : A64Cond) (w : ℕ)
+    → cond (holds cc (cmp_flags (s.regs x9) (s.regs x10))) 1 0 ≡ w
+    → Moves base len fuel (mc_insts (compare_code cc)) s x9 w 2
+compares _ _ _ s cc _ e =
+    let compared : A64MemState = record s {
+      flags = cmp_flags (s.regs x9) (s.regs x10);
+      insts_retired = s.insts_retired + 1;
+    } in
+    let v = cond (holds cc (cmp_flags (s.regs x9) (s.regs x10))) 1 0 in
+    record {
+      to = set_mem_reg compared x9 v;
+      run = refl;
+      at = e;
+      others = λ q ne. put_other s.regs x9 q v ne;
+      frame = refl;
+      mem = refl;
+      insts = omega;
+      bytes = refl;
+    }
+
+cond_not : (b : Bool) → cond {A = ℕ} (not b) 1 0 ≡ cond b 0 1
+cond_not true = refl
+cond_not false = refl
+
+pub alu_ok : (base len fuel : ℕ) (op : MemBinOp) (s : A64MemState)
+    → s.regs x9 < 2 ^ 64
+    → s.regs x10 < 2 ^ 64
+    → Moves base len fuel
+        (mc_insts (alu_code op))
+        s x9
+        (eval_binop op (s.regs x9) (s.regs x10))
+        (alu_insts op)
+alu_ok base len fuel mb_add s ha hb = one base len fuel s _ _ _ refl refl
+alu_ok base len fuel mb_sub s ha hb =
+    one base len fuel s _ _ _ refl (sub_ok (s.regs x9) (s.regs x10) ha hb)
+alu_ok base len fuel mb_mul s ha hb = one base len fuel s _ _ _ refl refl
+alu_ok base len fuel mb_and s ha hb =
+    one base len fuel s _ _ _ refl (rw (mod-eq_of_lt ha, mod-eq_of_lt hb) refl)
+alu_ok base len fuel mb_or s ha hb =
+    one base len fuel s _ _ _ refl (rw (mod-eq_of_lt ha, mod-eq_of_lt hb) refl)
+alu_ok base len fuel mb_xor s ha hb =
+    one base len fuel s _ _ _ refl (rw (mod-eq_of_lt ha, mod-eq_of_lt hb) refl)
+alu_ok base len fuel mb_shl s ha hb = one base len fuel s _ _ _ refl (rw (mod-eq_of_lt ha) refl)
+alu_ok base len fuel mb_shr s ha hb = one base len fuel s _ _ _ refl (rw (mod-eq_of_lt ha) refl)
+alu_ok base len fuel mb_eq s ha hb =
+    let is = flags_ok (s.regs x9) (s.regs x10) ha hb in
+    let at = mod-eq_of_lt ha in
+    let bt = mod-eq_of_lt hb in compares base len fuel s _ _ (rw (is.0, at, bt) refl)
+alu_ok base len fuel mb_ne s ha hb =
+    let is = flags_ok (s.regs x9) (s.regs x10) ha hb in
+    let at = mod-eq_of_lt ha in
+    let bt = mod-eq_of_lt hb in
+    compares base len fuel s _ _ (rw (is.0, at, bt) (cond_not (eqb (s.regs x9) (s.regs x10))))
+alu_ok base len fuel mb_lt s ha hb =
+    let is = flags_ok (s.regs x9) (s.regs x10) ha hb in
+    let at = mod-eq_of_lt ha in
+    let bt = mod-eq_of_lt hb in compares base len fuel s _ _ (rw (is.1, at, bt) refl)
+alu_ok base len fuel mb_le s ha hb =
+    let is = flags_ok (s.regs x9) (s.regs x10) ha hb in
+    let at = mod-eq_of_lt ha in
+    let bt = mod-eq_of_lt hb in compares base len fuel s _ _ (rw (is.2, at, bt) refl)
+alu_ok base len fuel mb_gt s ha hb =
+    let is = flags_ok (s.regs x9) (s.regs x10) ha hb in
+    let at = mod-eq_of_lt ha in
+    let bt = mod-eq_of_lt hb in compares base len fuel s _ _ (rw (is.3, at, bt) refl)
+alu_ok base len fuel mb_ge s ha hb =
+    let is = flags_ok (s.regs x9) (s.regs x10) ha hb in
+    let at = mod-eq_of_lt ha in
+    let bt = mod-eq_of_lt hb in compares base len fuel s _ _ (rw (is.4, at, bt) refl)
+
+bit_small : (b : Bool) → cond {A = ℕ} b 1 0 < 2 ^ 64
+bit_small true = omega
+bit_small false = omega
+
+tib_small : (b : Bool) → cond {A = ℕ} b 0 1 < 2 ^ 64
+tib_small true = omega
+tib_small false = omega
+
+pub value_small : (op : MemBinOp) (a b : ℕ) → eval_binop op a b < 2 ^ 64
+value_small mb_add a b = omega
+value_small mb_sub a b = omega
+value_small mb_mul a b = omega
+value_small mb_and a b = omega (bit_and-le_left (a % 2 ^ 64) (b % 2 ^ 64))
+value_small mb_or a b = bit_or-lt-two-pow 64 (a % 2 ^ 64) (b % 2 ^ 64) omega omega
+value_small mb_xor a b = bit_xor-lt-two-pow 64 (a % 2 ^ 64) (b % 2 ^ 64) omega omega
+value_small mb_shl a b = omega
+value_small mb_shr a b = omega (div-le_self (a % 2 ^ 64) (2 ^ (b % 64)))
+value_small mb_eq a b = bit_small (eqb (a % 2 ^ 64) (b % 2 ^ 64))
+value_small mb_ne a b = tib_small (eqb (a % 2 ^ 64) (b % 2 ^ 64))
+value_small mb_lt a b = bit_small (ltb (a % 2 ^ 64) (b % 2 ^ 64))
+value_small mb_le a b = bit_small (leb (a % 2 ^ 64) (b % 2 ^ 64))
+value_small mb_gt a b = bit_small (ltb (b % 2 ^ 64) (a % 2 ^ 64))
+value_small mb_ge a b = bit_small (leb (b % 2 ^ 64) (a % 2 ^ 64))

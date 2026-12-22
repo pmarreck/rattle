@@ -1,0 +1,276 @@
+from Arm64Codegen.Ir use x10, x11, x9
+from Arm64Codegen.Machine use add64
+from Arm64Codegen.MemExprs use ExprRun, Rep, address_ok, both_ok, expr_ok, index_below, rep_spared
+from Arm64Codegen.MemFill use fill_code_ok
+from Arm64Codegen.MemFor use
+    StmtRun, Unused, for_ok, outside_same, outside_then, rep_after, step_spares, unused_less,
+    unused_spared
+from Arm64Codegen.MemInst use A64MemState, Slot, ctr, loc, ptr, retire, set_mem_reg, set_slot, tmp
+from Arm64Codegen.MemLower use a64_stmt_insts, expr_temps, stmt_loops, stmt_temps
+from Prim.Native.Nat use bit_and, max, suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Cost use cost_mem, cost_seq, cost_step, cost_zero
+from Rules.MemLoop use
+    LoopIdxOk, MemExpr, MemState, MemStmt, StmtSafe, fill_bytes, fill_bytes_outside,
+    fill_bytes_same_buf, ms_assign, ms_fill_buf, ms_for, ms_if, ms_nop, ms_seq, ms_store_byte,
+    set_local, write_byte, write_byte_outside, write_byte_same_buf
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use le_trans
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- Every statement
+
+max_first : (a b : ℕ) → a ≤ max a b
+max_first a b = grind_qf
+
+max_second : (a b : ℕ) → b ≤ max a b
+max_second a b = grind_qf
+
+abbrev tested : A64MemState → A64MemState
+tested s = set_mem_reg s x9 (bit_and (s.regs x9) 1)
+
+parity : (v : ℕ) → eqb (v % 2) 1 ≡ false → v % 2 ≡ 0
+parity v h = grind_qf h
+
+if_ok :
+    (base rbase len fuel d iv : ℕ) (b : Option ℕ) (st : MemState) (s : A64MemState) (c : MemExpr)
+    (p q : MemStmt)
+    → Rep base rbase len d iv b st s
+    → (a : ExprRun base rbase len fuel d 0 iv st s c)
+    → ((s' : A64MemState)
+        → Rep base rbase len d iv b st s'
+        → StmtRun base rbase len fuel d iv st s' p)
+    → ((s' : A64MemState)
+        → Rep base rbase len d iv b st s'
+        → StmtRun base rbase len fuel d iv st s' q)
+    → (taken : Bool) → eqb (a.value % 2) 1 ≡ taken
+    → StmtRun base rbase len fuel d iv st s (ms_if c p q)
+if_ok base _ len _ d _ _ _ s c p q rep a p_ok _ true is =
+    let bit : bit_and (a.to.regs x9) 1 ≡ 1 =
+      rw a.at (bit_and-two-pow-sub-one 1 a.value ∙ (eqb-eq-true_iff (a.value % 2) 1).0 is) in
+    let test : eqb (bit_and (a.to.regs x9) 1) 0 ≡ false = rw bit refl in
+    let r = p_ok (retire 1 (tested a.to)) (rep_spared 0 (expr_temps c) rep a.mem a.kept) in
+    let temps = max (stmt_temps p) (stmt_temps q) in
+    record {
+      st_to = r.st_to;
+      cost = cost_seq (cost_seq a.cost cost_step) r.cost;
+      to = retire 1 r.to;
+      eval = rw (a.eval, is, r.eval) refl;
+      run = rw (a.run, test, r.run) refl;
+      locals = r.locals;
+      buffer = r.buffer;
+      outside = outside_then base len (outside_same base len a.mem) r.outside;
+      kept = λ x h.
+          r.kept x (
+            unused_less d x
+              (le_trans (max_first (stmt_temps p) (stmt_temps q)) (max_second (expr_temps c) temps))
+              (max_first (stmt_loops p) (stmt_loops q)) h)
+          ∙ a.kept x (unused_spared d x (max_first (expr_temps c) temps) h);
+      insts = omega (a.insts, r.insts, max_first (a64_stmt_insts len p) (a64_stmt_insts len q));
+      bytes = omega (a.bytes, r.bytes);
+    }
+if_ok base _ len _ d _ _ _ s c p q rep a _ q_ok false is =
+    let bit : bit_and (a.to.regs x9) 1 ≡ 0 =
+      rw a.at (bit_and-two-pow-sub-one 1 a.value ∙ parity a.value is) in
+    let test : eqb (bit_and (a.to.regs x9) 1) 0 ≡ true = rw bit refl in
+    let r = q_ok (retire 2 (tested a.to)) (rep_spared 0 (expr_temps c) rep a.mem a.kept) in
+    let temps = max (stmt_temps p) (stmt_temps q) in
+    record {
+      st_to = r.st_to;
+      cost = cost_seq (cost_seq a.cost cost_step) r.cost;
+      to = r.to;
+      eval = rw (a.eval, is, r.eval) refl;
+      run = rw (a.run, test, r.run) refl;
+      locals = r.locals;
+      buffer = r.buffer;
+      outside = outside_then base len (outside_same base len a.mem) r.outside;
+      kept = λ x h.
+          r.kept x (
+            unused_less d x
+              (le_trans (max_second (stmt_temps p) (stmt_temps q))
+                (max_second (expr_temps c) temps))
+              (max_second (stmt_loops p) (stmt_loops q)) h)
+          ∙ a.kept x (unused_spared d x (max_first (expr_temps c) temps) h);
+      insts = omega (a.insts, r.insts, max_second (a64_stmt_insts len p) (a64_stmt_insts len q));
+      bytes = omega (a.bytes, r.bytes);
+    }
+
+not_local : {d temps loops : ℕ} (frame : Slot → ℕ) (i v : ℕ) (q : Slot)
+    → Unused d temps loops q
+    → set_slot frame (loc i) v q ≡ frame q
+not_local _ _ _ (loc _) bad = absurd bad
+not_local _ _ _ (tmp _) _ = refl
+not_local _ _ _ (ctr _) _ = refl
+not_local _ _ _ ptr _ = refl
+
+-- A slot and a local that get the same value still agree, and so do any others.
+one_local : {now value old : ℕ} (kernel : ℕ) (same : Bool)
+    → now ≡ value
+    → value < 2 ^ 64
+    → old ≡ kernel % 2 ^ 64
+    → cond same now old ≡ cond same (value % 2 ^ 64) kernel % 2 ^ 64
+one_local _ true e small _ = omega (e, small)
+one_local _ false _ _ e = e
+
+abbrev counting : ℕ → A64MemState → A64MemState
+counting d s =
+    let zeroed = set_mem_reg s x9 0 in
+    record zeroed { frame = set_slot s.frame (ctr d) 0; insts_retired = zeroed.insts_retired + 1 }
+
+-- Where StmtSafe holds, the code runs to its end from any state that represents
+-- the kernel's, without a fault, and to a state that represents the kernel's result.
+pub stmt_ok :
+    (base rbase len fuel d iv : ℕ) (b : Option ℕ) (st : MemState) (s : A64MemState) (stmt : MemStmt)
+    → base + len < 2 ^ 64
+    → len < fuel
+    → LoopIdxOk b iv
+    → StmtSafe len b stmt
+    → Rep base rbase len d iv b st s
+    → StmtRun base rbase len fuel d iv st s stmt
+stmt_ok _ _ _ _ _ _ _ st s ms_nop _ _ _ _ rep = record {
+  st_to = st;
+  cost = cost_zero;
+  to = s;
+  eval = refl;
+  run = refl;
+  locals = rep.locals;
+  buffer = rep.buffer;
+  outside = λ _ _. refl;
+  kept = λ _ _. refl;
+  insts = omega;
+  bytes = omega;
+}
+stmt_ok base rbase len fuel d iv b st s (ms_assign dst e) room _ below safe rep =
+    let a = expr_ok base rbase len fuel d 0 iv b st s e room below safe rep in
+    record {
+      st_to = record st { locals = set_local st.locals dst a.value };
+      cost = cost_seq a.cost cost_step;
+      to = record a.to {
+        frame = set_slot a.to.frame (loc dst) (a.to.regs x9);
+        insts_retired = a.to.insts_retired + 1;
+      };
+      eval = rw a.eval refl;
+      run = rw a.run refl;
+      locals =
+          λ i. one_local (st.locals i) (eqb i dst) a.at a.small (a.kept (loc i) tt ∙ rep.locals i);
+      buffer = λ i inside. ap (λ m. m (base + i)) a.mem ∙ rep.buffer i inside;
+      outside = outside_same base len a.mem;
+      kept =
+          λ q h. not_local a.to.frame dst (a.to.regs x9) q h ∙ a.kept q (unused_spared d q omega h);
+      insts = omega a.insts;
+      bytes = omega a.bytes;
+    }
+stmt_ok base rbase len fuel d iv b st s (ms_store_byte idx v) room _ below safe rep =
+    let a =
+      both_ok base rbase len fuel d 0 iv b st s idx v rep
+        (expr_ok base rbase len fuel d 0 iv b st s idx room below safe.0 rep)
+        λ s' rep'. expr_ok base rbase len fuel d 1 iv b st s' v room below safe.2 rep' in
+    let inside =
+      index_below len iv b idx a.first a.cost_first rbase st omega below safe.1 a.eval_first in
+    let address = address_ok base len a.first room inside in
+    let found : add64 (a.to.frame ptr) (a.to.regs x9) ≡ base + a.first =
+      rw (a.kept ptr tt ∙ rep.pointer, a.at_first) address.0 in
+    let based = set_mem_reg a.to x11 (a.to.frame ptr) in
+    let pointed = set_mem_reg based x9 (add64 (a.to.frame ptr) (a.to.regs x9)) in
+    let written : write_byte a.to.mem (add64 (a.to.frame ptr) (a.to.regs x9)) (a.to.regs x10)
+        ≡ write_byte s.mem (base + a.first) a.second =
+      rw (found, a.at_second, a.mem) refl in
+    record {
+      st_to = record st { mem = write_byte st.mem (rbase + a.first) a.second };
+      cost = cost_seq (cost_seq a.cost_first a.cost_second) (cost_mem 1);
+      to = record pointed {
+        mem = write_byte a.to.mem (add64 (a.to.frame ptr) (a.to.regs x9)) (a.to.regs x10);
+        insts_retired = pointed.insts_retired + 1;
+        mem_bytes = pointed.mem_bytes + 1;
+      };
+      eval = rw (a.eval_first, a.eval_second) refl;
+      run = rw a.run (rw found (rw address.1 refl));
+      locals = λ i. a.kept (loc i) tt ∙ rep.locals i;
+      buffer = λ i h.
+          ap (λ m. m (base + i)) written
+          ∙ write_byte_same_buf s.mem st.mem base rbase len a.first a.second rep.buffer inside i h;
+      outside = λ p out.
+          ap (λ m. m p) written ∙ write_byte_outside s.mem base len a.first a.second inside p out;
+      kept = λ q h. a.kept q (unused_spared d q omega h);
+      insts = omega a.insts;
+      bytes = omega a.bytes;
+    }
+stmt_ok base rbase len fuel d iv b st s (ms_fill_buf v) room few below safe rep =
+    let a = expr_ok base rbase len fuel d 0 iv b st s v room below safe rep in
+    let moved = set_mem_reg a.to x10 (a.to.regs x9) in
+    let based = set_mem_reg moved x9 (a.to.frame ptr) in
+    let f = fill_code_ok base len fuel a.value based room few (a.kept ptr tt ∙ rep.pointer) a.at in
+    let same : (p : ℕ) → f.to.mem p ≡ fill_bytes s.mem base len a.value p =
+      λ p. f.mem p ∙ ap (λ m. fill_bytes m base len a.value p) a.mem in
+    record {
+      st_to = record st { mem = fill_bytes st.mem rbase len a.value };
+      cost = cost_seq a.cost (cost_mem len);
+      to = f.to;
+      eval = rw a.eval refl;
+      run = rw (a.run, f.run) refl;
+      locals = λ i. ap (λ g. g (loc i)) f.frame ∙ a.kept (loc i) tt ∙ rep.locals i;
+      buffer = λ i h. same (base + i) ∙ fill_bytes_same_buf s.mem st.mem base rbase len a.value i h;
+      outside = λ p out. same p ∙ fill_bytes_outside s.mem base len a.value p out;
+      kept = λ q h. ap (λ g. g q) f.frame ∙ a.kept q (unused_spared d q omega h);
+      insts = omega (a.insts, f.insts);
+      bytes = omega (a.bytes, f.bytes);
+    }
+stmt_ok base rbase len fuel d iv b st s (ms_seq p q) room few below safe rep =
+    let a = stmt_ok base rbase len fuel d iv b st s p room few below safe.0 rep in
+    let c =
+      stmt_ok base rbase len fuel d iv b a.st_to a.to q room few below safe.1 (rep_after rep a) in
+    record {
+      st_to = c.st_to;
+      cost = cost_seq a.cost c.cost;
+      to = c.to;
+      eval = rw (a.eval, c.eval) refl;
+      run = rw (a.run, c.run) refl;
+      locals = c.locals;
+      buffer = c.buffer;
+      outside = outside_then base len a.outside c.outside;
+      kept = λ r h.
+          c.kept r (
+            unused_less d r (max_second (stmt_temps p) (stmt_temps q))
+              (max_second (stmt_loops p) (stmt_loops q)) h)
+          ∙ a.kept r (
+              unused_less d r (max_first (stmt_temps p) (stmt_temps q))
+                (max_first (stmt_loops p) (stmt_loops q)) h);
+      insts = omega (a.insts, c.insts);
+      bytes = omega (a.bytes, c.bytes);
+    }
+stmt_ok base rbase len fuel d iv b st s (ms_if c p q) room few below safe rep =
+    let a = expr_ok base rbase len fuel d 0 iv b st s c room below safe.0 rep in
+    if_ok base rbase len fuel d iv b st s c p q rep a
+      (λ s' rep'. stmt_ok base rbase len fuel d iv b st s' p room few below safe.1 rep')
+      (λ s' rep'. stmt_ok base rbase len fuel d iv b st s' q room few below safe.2 rep')
+      (eqb (a.value % 2) 1) refl
+stmt_ok base rbase len fuel d iv b st s (ms_for limit body) room few _ safe rep =
+    let start = counting (suc d) s in
+    let first : Rep base rbase len (suc d) 0 (some limit) st start = record {
+      locals = rep.locals;
+      index = rw ((eqb-eq-true_iff (suc d) (suc d)).1 refl) refl;
+      pointer = rep.pointer;
+      buffer = rep.buffer;
+    } in
+    let r =
+      for_ok base rbase len fuel fuel d limit 0 limit st start body (omega (room, safe.0)) omega
+        (omega (few, safe.0))
+        (λ iv' st' s' below' rep'.
+          stmt_ok base rbase len fuel (suc d) iv' (some limit) st' s' body room few below' safe.1
+            rep')
+        first in
+    record {
+      st_to = r.st_to;
+      cost = r.cost;
+      to = r.to;
+      eval = r.eval;
+      run = r.run;
+      locals = r.locals;
+      buffer = r.buffer;
+      outside = r.outside;
+      kept = λ q h. r.kept q h ∙ step_spares s.frame d (stmt_temps body) (stmt_loops body) 0 q h;
+      insts = omega r.insts;
+      bytes = r.bytes;
+    }

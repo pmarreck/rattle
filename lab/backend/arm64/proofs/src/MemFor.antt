@@ -1,0 +1,248 @@
+from Arm64Codegen.Inst use cc_lo
+from Arm64Codegen.Ir use x10, x9
+from Arm64Codegen.Machine use add64, put
+from Arm64Codegen.MemAlu use compares, flag_below, mem_mov_ok
+from Arm64Codegen.MemExprs use IndexAt, Rep, Spared, rep_spared
+from Arm64Codegen.MemInst use
+    A64MemState, Slot, ctr, exec_a64_mem, loc, mc_seq, mov_insts, ptr, retire, run_while,
+    set_mem_reg, set_slot, tmp
+from Arm64Codegen.MemLower use
+    a64_stmt_insts, lower_a64_mem_stmt, next_code, stmt_loops, stmt_temps, test_code, trip_insts
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Cost use Cost, cost_seq, cost_step
+from Rules.Machine use exec_ok
+from Rules.MemLoop use MemState, MemStmt, OutsidePreserved, SameBuf, eval_for, eval_stmt
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- ---- Statements
+
+-- A slot that a statement leaves alone. It writes locals, `temps` temporaries
+-- and the counters of `loops` loops inside loop `d`.
+abbrev pub Unused : (d temps loops : ℕ) → Slot → Type 0
+Unused _ _ _ (loc _) = ⊥
+Unused _ temps _ (tmp j) = temps ≤ j
+Unused d _ loops (ctr j) = (j ≤ d) ⊎ (d + loops < j)
+Unused _ _ _ ptr = Unit
+
+pub unused_less : (d : ℕ) {temps temps' loops loops' : ℕ} (q : Slot)
+    → temps ≤ temps'
+    → loops ≤ loops'
+    → Unused d temps' loops' q
+    → Unused d temps loops q
+unused_less _ (loc _) _ _ h = h
+unused_less _ (tmp _) t _ h = omega (t, h)
+unused_less _ (ctr _) _ l h = elim h [ inl low ↦ inl low | inr high ↦ inr (omega (l, high)) ]
+unused_less _ ptr _ _ _ = tt
+
+pub unused_spared : (d : ℕ) {temps temps' loops : ℕ} (q : Slot)
+    → temps ≤ temps'
+    → Unused d temps' loops q
+    → Spared 0 temps q
+unused_spared _ (loc _) _ _ = tt
+unused_spared _ (tmp _) t h = inr (omega (t, h))
+unused_spared _ (ctr _) _ _ = tt
+unused_spared _ ptr _ _ = tt
+
+pub record StmtRun (base rbase len fuel d iv : ℕ) (st : MemState) (s : A64MemState) (stmt : MemStmt)
+    : Type 0 where
+  pub st_to : MemState
+  pub cost : Cost
+  pub to : A64MemState
+  pub eval : eval_stmt false rbase len iv stmt st ≡ exec_ok (st_to, cost)
+  pub run : exec_a64_mem base len fuel (lower_a64_mem_stmt len d stmt) s ≡ exec_ok to
+  pub locals : (i : ℕ) → to.frame (loc i) ≡ st_to.locals i % 2 ^ 64
+  pub buffer : SameBuf to.mem base st_to.mem rbase len
+  pub outside : OutsidePreserved s.mem to.mem base len
+  pub kept : (q : Slot) → Unused d (stmt_temps stmt) (stmt_loops stmt) q → to.frame q ≡ s.frame q
+  pub insts : to.insts_retired ≤ s.insts_retired + a64_stmt_insts len stmt
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + cost.mem_bytes
+
+pub rep_after :
+    {base rbase len fuel d iv : ℕ} {b : Option ℕ} {st : MemState} {s : A64MemState} {stmt : MemStmt}
+    → Rep base rbase len d iv b st s
+    → (r : StmtRun base rbase len fuel d iv st s stmt) → Rep base rbase len d iv b r.st_to r.to
+rep_after {d = d} {iv = iv} {b = b} {s = s} rep r = record {
+  locals = r.locals;
+  index = index b rep.index;
+  pointer = r.kept ptr tt ∙ rep.pointer;
+  buffer = r.buffer;
+}
+  where
+    index : (b : Option ℕ) → IndexAt b d iv s → IndexAt b d iv r.to
+    index none _ = tt
+    index (some _) at = r.kept (ctr d) (inl omega) ∙ at
+
+-- The same frame and buffer represent the same state.
+rep_same : {base rbase len d iv : ℕ} {b : Option ℕ} {st : MemState} {s t : A64MemState}
+    → Rep base rbase len d iv b st s
+    → t.mem ≡ s.mem
+    → t.frame ≡ s.frame
+    → Rep base rbase len d iv b st t
+rep_same rep mem frame = rep_spared 0 0 rep mem λ q _. ap (λ f. f q) frame
+
+pub outside_same : {m n : ℕ → ℕ} (base len : ℕ) → n ≡ m → OutsidePreserved m n base len
+outside_same _ _ e a _ = ap (λ f. f a) e
+
+pub outside_then : {m0 m1 m2 : ℕ → ℕ} (base len : ℕ)
+    → OutsidePreserved m0 m1 base len
+    → OutsidePreserved m1 m2 base len
+    → OutsidePreserved m0 m2 base len
+outside_then _ _ first second a out = second a out ∙ first a out
+
+-- ---- Loops
+
+record TestRun (base len fuel d limit iv : ℕ) (s : A64MemState) : Type 0 where
+  to : A64MemState
+  run : exec_a64_mem base len fuel (test_code d limit) s ≡ exec_ok to
+  at : to.regs x9 ≡ cond (ltb iv limit) 1 0
+  frame : to.frame ≡ s.frame
+  mem : to.mem ≡ s.mem
+  insts : to.insts_retired ≡ s.insts_retired + (mov_insts limit + 3)
+  bytes : to.mem_bytes ≡ s.mem_bytes
+
+test_ok : (base len fuel d limit iv : ℕ) (s : A64MemState)
+    → limit < 2 ^ 64
+    → iv < 2 ^ 64
+    → s.frame (ctr d) ≡ iv
+    → TestRun base len fuel d limit iv s
+test_ok base len fuel d limit iv s small small_iv at =
+    let loaded = set_mem_reg s x9 (s.frame (ctr d)) in
+    let m = mem_mov_ok base len fuel x10 limit loaded small in
+    let left : m.to.regs x9 ≡ iv = m.others x9 (λ e. omega e) ∙ at in
+    let c =
+      compares base len fuel m.to cc_lo (cond (ltb iv limit) 1 0)
+        (rw (left, m.at) (ap (λ x. cond {A = ℕ} x 1 0) (flag_below iv limit small_iv small))) in
+    record {
+      to = c.to;
+      run = rw (m.run, c.run) refl;
+      at = c.at;
+      frame = c.frame ∙ m.frame;
+      mem = c.mem ∙ m.mem;
+      insts = omega (c.insts, m.insts);
+      bytes = c.bytes ∙ m.bytes;
+    }
+
+pub record ForRun (base rbase len fuel n d limit cur rem : ℕ) (st : MemState) (s : A64MemState)
+    (body : MemStmt) : Type 0 where
+  pub st_to : MemState
+  pub cost : Cost
+  pub to : A64MemState
+  pub eval :
+      eval_for (λ iv' st'. eval_stmt false rbase len iv' body st') cur rem st
+      ≡ exec_ok (st_to, cost)
+  pub run :
+      run_while
+        (exec_a64_mem base len fuel (test_code (suc d) limit))
+        (exec_a64_mem base len fuel
+          (mc_seq (lower_a64_mem_stmt len (suc d) body) (next_code (suc d))))
+        x9 n s
+      ≡ exec_ok to
+  pub locals : (i : ℕ) → to.frame (loc i) ≡ st_to.locals i % 2 ^ 64
+  pub buffer : SameBuf to.mem base st_to.mem rbase len
+  pub outside : OutsidePreserved s.mem to.mem base len
+  pub kept :
+      (q : Slot) → Unused d (stmt_temps body) (suc (stmt_loops body)) q → to.frame q ≡ s.frame q
+  pub insts :
+      to.insts_retired ≤ s.insts_retired
+        + (rem * (trip_insts limit + a64_stmt_insts len body) + (mov_insts limit + 5))
+  pub bytes : to.mem_bytes ≡ s.mem_bytes + cost.mem_bytes
+
+abbrev stepped : ℕ → A64MemState → A64MemState
+stepped d s = record s {
+  regs = put (put s.regs x9 (s.frame (ctr d))) x9 (add64 (s.frame (ctr d)) 1);
+  frame = set_slot s.frame (ctr d) (add64 (s.frame (ctr d)) 1);
+  insts_retired = s.insts_retired + 1 + 1 + 1;
+}
+
+-- The counter of this loop is none that the loop as a whole leaves alone.
+pub step_spares : (frame : Slot → ℕ) (d temps loops v : ℕ) (q : Slot)
+    → Unused d temps (suc loops) q
+    → set_slot frame (ctr (suc d)) v q ≡ frame q
+step_spares _ _ _ _ _ (loc _) bad = absurd bad
+step_spares _ _ _ _ _ (tmp _) _ = refl
+step_spares _ d _ _ _ (ctr j) h = let ne : eqb j (suc d) ≡ false = grind_qf h in rw ne refl
+step_spares _ _ _ _ _ ptr _ = refl
+
+inner_unused :
+    (d temps loops : ℕ) (q : Slot) → Unused d temps (suc loops) q → Unused (suc d) temps loops q
+inner_unused _ _ _ (loc _) bad = bad
+inner_unused _ _ _ (tmp _) h = h
+inner_unused _ _ _ (ctr _) h = elim h [ inl low ↦ inl (omega low) | inr high ↦ inr (omega high) ]
+inner_unused _ _ _ ptr _ = tt
+
+pub for_ok :
+    (base rbase len fuel n d limit cur rem : ℕ) (st : MemState) (s : A64MemState) (body : MemStmt)
+    → limit < 2 ^ 64
+    → cur + rem ≡ limit
+    → rem < n
+    → ((iv : ℕ) (st' : MemState) (s' : A64MemState)
+        → iv < limit
+        → Rep base rbase len (suc d) iv (some limit) st' s'
+        → StmtRun base rbase len fuel (suc d) iv st' s' body)
+    → Rep base rbase len (suc d) cur (some limit) st s
+    → ForRun base rbase len fuel n d limit cur rem st s body
+for_ok _ _ _ _ zero _ _ _ _ _ _ _ _ _ few _ _ = absurd omega
+for_ok base rbase len fuel (suc n) d limit cur zero st s body small total few body_ok rep =
+    let t =
+      test_ok base len fuel (suc d) limit cur s small (omega (small, total))
+        (rep.index ∙ omega (small, total)) in
+    let over : ltb cur limit ≡ false = grind_qf total in
+    let stop : t.to.regs x9 ≡ 0 = t.at ∙ rw over refl in
+    record {
+      st_to = st;
+      cost = cost_step;
+      to = retire 2 t.to;
+      eval = refl;
+      run = rw (t.run, stop) refl;
+      locals = λ i. ap (λ f. f (loc i)) t.frame ∙ rep.locals i;
+      buffer = λ i inside. ap (λ m. m (base + i)) t.mem ∙ rep.buffer i inside;
+      outside = outside_same base len t.mem;
+      kept = λ q _. ap (λ f. f q) t.frame;
+      insts = omega t.insts;
+      bytes = omega t.bytes;
+    }
+for_ok base rbase len fuel (suc n) d limit cur (suc rem) st s body small total few body_ok rep =
+    let t =
+      test_ok base len fuel (suc d) limit cur s small (omega (small, total))
+        (rep.index ∙ omega (small, total)) in
+    let under : ltb cur limit ≡ true = grind_qf total in
+    let go : t.to.regs x9 ≡ 1 = t.at ∙ rw under refl in
+    let entered = retire 1 t.to in
+    let r = body_ok cur st entered (omega total) (rep_same rep t.mem t.frame) in
+    let after = retire 1 (stepped (suc d) r.to) in
+    let counted : r.to.frame (ctr (suc d)) ≡ cur % 2 ^ 64 =
+      r.kept (ctr (suc d)) (inl omega) ∙ ap (λ f. f (ctr (suc d))) t.frame ∙ rep.index in
+    let again : Rep base rbase len (suc d) (suc cur) (some limit) r.st_to after = record {
+      locals = r.locals;
+      index = rw ((eqb-eq-true_iff (suc d) (suc d)).1 refl) (rw counted omega);
+      pointer = r.kept ptr tt ∙ ap (λ f. f ptr) t.frame ∙ rep.pointer;
+      buffer = r.buffer;
+    } in
+    let rest =
+      for_ok base rbase len fuel n d limit (suc cur) rem r.st_to after body small (omega total)
+        (omega few) body_ok again in
+    let temps = stmt_temps body in
+    let loops = stmt_loops body in
+    record {
+      st_to = rest.st_to;
+      cost = cost_seq (cost_seq cost_step r.cost) rest.cost;
+      to = rest.to;
+      eval = rw (r.eval, rest.eval) refl;
+      run = rw (t.run, go, r.run, rest.run) refl;
+      locals = rest.locals;
+      buffer = rest.buffer;
+      outside =
+          outside_then base len (outside_then base len (outside_same base len t.mem) r.outside)
+            rest.outside;
+      kept = λ q h.
+          rest.kept q h
+          ∙ step_spares r.to.frame d temps loops _ q h
+          ∙ r.kept q (inner_unused d temps loops q h)
+          ∙ ap (λ f. f q) t.frame;
+      insts = omega (rest.insts, r.insts, t.insts);
+      bytes = omega (rest.bytes, r.bytes, t.bytes);
+    }

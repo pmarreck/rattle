@@ -1,0 +1,217 @@
+from Arm64Codegen.Ir use Reg
+from Arm64Codegen.Machine use NZCV
+from Arm64Codegen.MemExprs use Rep
+from Arm64Codegen.MemFor use Unused
+from Arm64Codegen.MemInst use A64MemState, Slot, ctr, exec_a64_mem, loc, mov_insts, ptr, tmp
+from Arm64Codegen.MemLower use
+    a64_cost_map, a64_expr_insts, a64_scratch_bytes, a64_static_cost, a64_stmt_insts, alu_insts,
+    fill_insts, lower_a64_mem_stmt, stmt_loops, stmt_temps, trip_insts
+from Arm64Codegen.MemStmts use stmt_ok
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rules.Cost use Cost, CostLe, cost_le_trans, scale_cost
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    LoopIdxOk, MemBinOp, MemExpr, MemState, MemStmt, OutsidePreserved, SameBuf, StmtSafe, eval_stmt,
+    eval_stmt_sound, mb_add, mb_and, mb_eq, mb_ge, mb_gt, mb_le, mb_lt, mb_mul, mb_ne, mb_or,
+    mb_shl, mb_shr, mb_sub, mb_xor, me_bin, me_cast_u8, me_const, me_idx, me_load_byte, me_local,
+    me_not_u8, ms_assign, ms_fill_buf, ms_for, ms_if, ms_nop, ms_seq, ms_store_byte,
+    static_expr_cost, static_stmt_cost
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The bound in terms of the kernel's own cost
+
+part_small : (v : ℕ) → cond {A = ℕ} (eqb (v % 65536) 0) 0 1 ≤ 1
+part_small v = go (eqb (v % 65536) 0)
+  where
+    go : (b : Bool) → cond {A = ℕ} b 0 1 ≤ 1
+    go true = omega
+    go false = omega
+
+mov_small : (v : ℕ) → mov_insts v ≤ 4
+mov_small v =
+    omega (part_small (v / 65536), part_small (v / 4294967296), part_small (v / 281474976710656))
+
+alu_small : (op : MemBinOp) → alu_insts op ≤ 2
+alu_small mb_add = omega
+alu_small mb_sub = omega
+alu_small mb_mul = omega
+alu_small mb_and = omega
+alu_small mb_or = omega
+alu_small mb_xor = omega
+alu_small mb_shl = omega
+alu_small mb_shr = omega
+alu_small mb_eq = omega
+alu_small mb_ne = omega
+alu_small mb_lt = omega
+alu_small mb_le = omega
+alu_small mb_gt = omega
+alu_small mb_ge = omega
+
+expr_scaled : (e : MemExpr) → a64_expr_insts e ≤ 12 * (static_expr_cost e).steps
+expr_scaled (me_const k) = omega (mov_small (k % 2 ^ 64))
+expr_scaled (me_local _) = omega
+expr_scaled me_idx = omega
+expr_scaled (me_cast_u8 e) = omega (expr_scaled e)
+expr_scaled (me_not_u8 e) = omega (expr_scaled e)
+expr_scaled (me_bin op x y) = omega (expr_scaled x, expr_scaled y, alu_small op)
+expr_scaled (me_load_byte idx) = omega (expr_scaled idx)
+
+fill_scaled : (len : ℕ) → fill_insts len ≤ 4 + 4 * len
+fill_scaled zero = omega
+fill_scaled (suc n) = omega (mov_small (suc n))
+
+-- Trips scale what they repeat.
+trips_scaled : (n trip body steps bytes : ℕ)
+    → trip ≤ 12
+    → body ≤ 12 * steps + 4 * bytes
+    → n * (trip + body) ≤ 12 * (n * (1 + steps)) + 4 * (n * bytes)
+trips_scaled zero _ _ _ _ _ _ = omega
+trips_scaled (suc n) trip body steps bytes t b =
+    omega (trips_scaled n trip body steps bytes t b, t, b)
+
+repeat_steps : (n : ℕ) (c : Cost)
+    → ((Rules.Cost.cost_repeat n c).steps ≡ n * c.steps)
+      × ((Rules.Cost.cost_repeat n c).mem_bytes ≡ n * c.mem_bytes)
+repeat_steps zero _ = (omega, omega)
+repeat_steps (suc _) _ = (refl, refl)
+
+stmt_scaled : (len : ℕ) (s : MemStmt)
+    → a64_stmt_insts len s
+      ≤ 12 * (static_stmt_cost len s).steps + 4 * (static_stmt_cost len s).mem_bytes
+stmt_scaled _ ms_nop = omega
+stmt_scaled _ (ms_assign _ e) = omega (expr_scaled e)
+stmt_scaled _ (ms_store_byte idx v) = omega (expr_scaled idx, expr_scaled v)
+stmt_scaled len (ms_fill_buf v) = omega (expr_scaled v, fill_scaled len)
+stmt_scaled len (ms_if c p q) = grind_qf (expr_scaled c, stmt_scaled len p, stmt_scaled len q)
+stmt_scaled len (ms_seq p q) = omega (stmt_scaled len p, stmt_scaled len q)
+stmt_scaled len (ms_for limit body) =
+    let inner = static_stmt_cost len body in
+    let r = repeat_steps limit (Rules.Cost.cost_seq Rules.Cost.cost_step inner) in
+    omega (r.0, r.1, mov_small limit,
+      trips_scaled limit (trip_insts limit) (a64_stmt_insts len body) inner.steps inner.mem_bytes
+        (omega (mov_small limit)) (stmt_scaled len body))
+
+pub a64_cost_scaled : (len : ℕ) (s : MemStmt)
+    → CostLe (a64_static_cost len s) (scale_cost (a64_cost_map len s) (static_stmt_cost len s))
+a64_cost_scaled len s = (stmt_scaled len s, omega, omega)
+
+-- ---- Running a statement
+
+-- What a run retired and moved, and the scratch slots that it had for itself.
+abbrev pub a64_run_cost : MemStmt → (before after : A64MemState) → Cost
+a64_run_cost stmt s t = record {
+  steps = t.insts_retired - s.insts_retired;
+  mem_bytes = t.mem_bytes - s.mem_bytes;
+  peak_mem = a64_scratch_bytes stmt;
+}
+
+-- The lowered statement, outside every loop, on the buffer `[base, base + len)`.
+-- Any access outside the buffer faults, and so does a loop of more than `fuel` trips.
+abbrev pub exec_a64_mem_stmt : (base len fuel : ℕ) → MemStmt → A64MemState → ExecResult A64MemState
+exec_a64_mem_stmt base len fuel stmt = exec_a64_mem base len fuel (lower_a64_mem_stmt len 0 stmt)
+
+-- The kernel runs with its buffer at `rbase` and the machine with its at `base`.
+pub record A64MemOutcome (base rbase len fuel iv : ℕ) (st : MemState) (s : A64MemState)
+    (stmt : MemStmt) : Type 0 where
+  pub st_out : MemState
+  pub cost : Cost
+  pub out : A64MemState
+  -- The kernel gives the same result with every index checked as with none.
+  pub unchecked : eval_stmt false rbase len iv stmt st ≡ exec_ok (st_out, cost)
+  pub checked : eval_stmt true rbase len iv stmt st ≡ exec_ok (st_out, cost)
+  pub run : exec_a64_mem_stmt base len fuel stmt s ≡ exec_ok out
+  -- Every local and every byte of the buffer agree.
+  pub locals : (i : ℕ) → out.frame (loc i) ≡ st_out.locals i % 2 ^ 64
+  pub buffer : SameBuf out.mem base st_out.mem rbase len
+  pub outside : OutsidePreserved s.mem out.mem base len
+  -- Of the frame, the run writes only locals and the slots that `peak_mem` counts.
+  pub scratch :
+      (q : Slot) → Unused 0 (stmt_temps stmt) (stmt_loops stmt) q → out.frame q ≡ s.frame q
+  -- `ldrb` and `strb` move exactly the bytes that the kernel does.
+  pub bytes_exact : out.mem_bytes ≡ s.mem_bytes + cost.mem_bytes
+  pub insts_le : out.insts_retired ≤ s.insts_retired + a64_stmt_insts len stmt
+  pub cost_le : CostLe (a64_run_cost stmt s out) (a64_static_cost len stmt)
+  pub scaled_le :
+      CostLe
+        (a64_run_cost stmt s out)
+        (scale_cost (a64_cost_map len stmt) (static_stmt_cost len stmt))
+
+same_result : {A : Type 0} {a b : A} → exec_ok a ≡ exec_ok b → a ≡ b
+same_result {a = a} e = ap (elim [ exec_ok x ↦ x | exec_trap ↦ a | exec_fault ↦ a ]) e
+
+-- For every statement that StmtSafe admits and every place of the buffer, the
+-- lowered code ends without a fault, and with the kernel's own locals and bytes.
+-- It leaves all other memory as it was, within a bound that is known beforehand.
+pub a64_mem_loop_sound :
+    (base rbase len fuel iv : ℕ) (b : Option ℕ) (st : MemState) (s : A64MemState) (stmt : MemStmt)
+    → base + len < 2 ^ 64
+    → len < fuel
+    → LoopIdxOk b iv
+    → StmtSafe len b stmt
+    → Rep base rbase len 0 iv b st s
+    → A64MemOutcome base rbase len fuel iv st s stmt
+a64_mem_loop_sound base rbase len fuel iv b st s stmt room few below safe rep =
+    let r = stmt_ok base rbase len fuel 0 iv b st s stmt room few below safe rep in
+    let k =
+      eval_stmt_sound rbase rbase len iv b st st stmt (omega room) below safe (λ _. refl)
+        λ _ _. refl in
+    let same : (k.out1, k.cost) ≡ (r.st_to, r.cost) = same_result (sym k.unchk1 ∙ r.eval) in
+    let moved : k.cost.mem_bytes ≡ r.cost.mem_bytes = ap (λ p. p.1.mem_bytes) same in
+    let bound : CostLe (a64_run_cost stmt s r.to) (a64_static_cost len stmt) =
+      (omega r.insts, omega (r.bytes, moved, k.cost_le.1), omega) in
+    record {
+      st_out = r.st_to;
+      cost = r.cost;
+      out = r.to;
+      unchecked = r.eval;
+      checked = k.chk1 ∙ ap (λ p. exec_ok p) same;
+      run = r.run;
+      locals = r.locals;
+      buffer = r.buffer;
+      outside = r.outside;
+      scratch = r.kept;
+      bytes_exact = r.bytes;
+      insts_le = r.insts;
+      cost_le = bound;
+      scaled_le = cost_le_trans bound (a64_cost_scaled len stmt);
+    }
+
+-- Two runs from one state of the kernel, with their buffers wherever they are, end
+-- with the same bytes, the same locals and the same traffic.
+pub a64_mem_base_free :
+    {base1 base2 rbase len fuel1 fuel2 iv : ℕ} {st : MemState} {s1 s2 : A64MemState}
+    {stmt : MemStmt} (o1 : A64MemOutcome base1 rbase len fuel1 iv st s1 stmt)
+    (o2 : A64MemOutcome base2 rbase len fuel2 iv st s2 stmt)
+    → SameBuf o1.out.mem base1 o2.out.mem base2 len
+      × ((i : ℕ) → o1.out.frame (loc i) ≡ o2.out.frame (loc i))
+      × (o1.out.mem_bytes - s1.mem_bytes ≡ o2.out.mem_bytes - s2.mem_bytes)
+a64_mem_base_free {rbase = rbase} o1 o2 =
+    let same : (o1.st_out, o1.cost) ≡ (o2.st_out, o2.cost) =
+      same_result (sym o1.unchecked ∙ o2.unchecked) in
+    (λ i inside. o1.buffer i inside ∙ ap (λ p. p.0.mem (rbase + i)) same ∙ sym (o2.buffer i inside),
+      λ i. o1.locals i ∙ ap (λ p. p.0.locals i % 2 ^ 64) same ∙ sym (o2.locals i),
+      omega (o1.bytes_exact, o2.bytes_exact, ap (λ p. p.1.mem_bytes) same))
+
+-- A machine state that represents a state of the kernel, with the same memory and
+-- the buffer at `base`. The registers and flags hold anything.
+abbrev pub a64_mem_start : (base : ℕ) (regs : Reg → ℕ) (flags : NZCV) → MemState → A64MemState
+a64_mem_start base regs flags st = record {
+  regs = regs;
+  flags = flags;
+  frame = elim [ loc i ↦ st.locals i % 2 ^ 64 | tmp _ ↦ 0 | ctr _ ↦ 0 | ptr ↦ base ];
+  mem = st.mem;
+  insts_retired = 0;
+  mem_bytes = 0;
+}
+
+pub a64_mem_start_rep : (base len : ℕ) (regs : Reg → ℕ) (flags : NZCV) (st : MemState)
+    → Rep base base len 0 0 none st (a64_mem_start base regs flags st)
+a64_mem_start_rep _ _ _ _ _ = record {
+  locals = λ _. refl;
+  index = tt;
+  pointer = refl;
+  buffer = λ _ _. refl;
+}
