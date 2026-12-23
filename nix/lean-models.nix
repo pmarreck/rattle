@@ -13,6 +13,8 @@ let
     inherit root;
     fileset = lib.fileset.unions [
       (root + "/arm64-model/lean")
+      (root + "/lab/backend/arm64/proofs/src/MemExamples.antt")
+      (root + "/lab/backend/arm64/proofs/src/SingleFrame.antt")
     ];
   };
 in pkgs.runCommand "rattle-lean-models" {
@@ -75,7 +77,28 @@ EOF
     exit 1
   fi
 
-  # 5. Live mutation negative control: weakening unmapped readByte to return `some 0` MUST fail A64Test!
+  # 5. Canonical 16-byte cross-check against AnTT `MemExamples.antt` + `SingleFrame.antt` (P1-5):
+  #    Verify Lean and AnTT assert the EXACT same 16 output bytes and XOR result (32).
+  grep -Fq '7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52' \
+    ${arm64Src}/lab/backend/arm64/proofs/src/MemExamples.antt
+  grep -Fq '7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52' \
+    "$TMPDIR/arm64/test/A64Test/Machine.lean"
+  grep -Fq '≡ 32' ${arm64Src}/lab/backend/arm64/proofs/src/SingleFrame.antt
+  grep -Fq 'some 32,' "$TMPDIR/arm64/test/A64Test/Machine.lean"
+  echo "Verified Lean 4.33.1 and AnTT share exact 16-byte fill_and_xor fixture (XOR=32, 16/16 bytes)"
+
+  # 6. Live mutation negative controls:
+  #    (a) Deliberate disagreement (mutating `addImm x1 x1 7` -> `8`) MUST fail `fill_and_xor_agrees_with_antt`!
+  cp "$TMPDIR/arm64/test/A64Test/Machine.lean" "$TMPDIR/Machine.lean.orig"
+  sed -i 's/\.addImm x1 x1 7/.addImm x1 x1 8/' "$TMPDIR/arm64/test/A64Test/Machine.lean"
+  if (cd "$TMPDIR/arm64" && lake build) > "$TMPDIR/mut_disagree.log" 2>&1; then
+    echo "ERROR: A64Test failed to reject 16-byte fill_and_xor disagreement mutation!" >&2
+    exit 1
+  fi
+  echo "Rejected 16-byte fill_and_xor model-disagreement mutation in A64Test"
+  mv "$TMPDIR/Machine.lean.orig" "$TMPDIR/arm64/test/A64Test/Machine.lean"
+
+  #    (b) Weakening unmapped readByte to return `some 0` MUST fail A64Test!
   sed -i 's/if !m.isMapped addr then/if false \&\& !m.isMapped addr then/' "$TMPDIR/arm64/A64/Machine.lean"
   if (cd "$TMPDIR/arm64" && lake build) > "$TMPDIR/mut.log" 2>&1; then
     echo "ERROR: A64Test failed to reject silent-zero unmapped memory mutation!" >&2

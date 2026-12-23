@@ -35,7 +35,7 @@ from Rules.Cost use Cost, CostLe, cost_le_trans, scale_cost
 from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
 from Rules.MemLoop use
     ByteMem, LoopIdxOk, MemState, MemStmt, SameBuf, StmtSafe,
-    fill_and_xor_stmt, static_stmt_cost, write_byte
+    eval_stmt, fill_and_xor_stmt, static_stmt_cost, write_byte
 from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
 from native.Bool use eqb, leb, ltb
 from native.Nat use div-le_self
@@ -945,6 +945,8 @@ pub record A64SingleFrameOutcome (lay : A64FrameLayout) (rbase fuel iv : ℕ)
     (st : MemState) (f : A64FlatState) (stmt : MemStmt) : Type 0 where
   pub st_out    : MemState
   pub cost      : Cost
+  pub unchecked : eval_stmt false rbase lay.buf_len iv stmt st ≡ exec_ok (st_out, cost)
+  pub checked   : eval_stmt true  rbase lay.buf_len iv stmt st ≡ exec_ok (st_out, cost)
   pub f_out     : A64FlatState
   pub run       : exec_a64_flat lay fuel (lower_a64_mem_stmt lay.buf_len 0 stmt) f ≡ exec_ok f_out
   pub locals    : (i : ℕ) → ltb i lay.n_locals ≡ true →
@@ -980,7 +982,9 @@ a64_single_frame_sound lay rbase fuel iv b st s f stmt hv htemps hloops hscr0 hf
          omega (fr.rel.bytes_eq, rel.bytes_eq, o.cost_le.1),
          hpeak) in
     record {
-      st_out = o.st_out; cost = o.cost; f_out = fr.f';
+      st_out = o.st_out; cost = o.cost;
+      unchecked = o.unchecked; checked = o.checked;
+      f_out = fr.f';
       run = fr.run_eq;
       locals = λ i hi. fr.rel.slots_eq (loc i) hi ∙ o.locals i;
       buffer = λ idx ilt. fr.rel.buf_eq idx ilt ∙ o.buffer idx ilt;
@@ -988,6 +992,22 @@ a64_single_frame_sound lay rbase fuel iv b st s f stmt hv htemps hloops hscr0 hf
       cost_le = c_le;
       scaled_le = cost_le_trans c_le (a64_cost_scaled lay.buf_len stmt);
     }
+
+-- Downstream client theorem (P1-1): reconstructs checked/unchecked source agreement,
+-- flat-machine buffer/local agreement, saved-frame preservation, and cost bound using
+-- ONLY the exported fields of `A64SingleFrameOutcome`!
+pub a64_single_frame_client :
+    (lay : A64FrameLayout) (rbase fuel iv : ℕ)
+    (st : MemState) (f : A64FlatState) (stmt : MemStmt)
+    (out : A64SingleFrameOutcome lay rbase fuel iv st f stmt) →
+    (eval_stmt true rbase lay.buf_len iv stmt st ≡ eval_stmt false rbase lay.buf_len iv stmt st) ×
+    (exec_a64_flat lay fuel (lower_a64_mem_stmt lay.buf_len 0 stmt) f ≡ exec_ok out.f_out) ×
+    SameBuf out.f_out.mem lay.buf_base out.st_out.mem rbase lay.buf_len ×
+    SavedPreserved lay f.mem out.f_out.mem ×
+    CostLe (a64_flat_run_cost f out.f_out)
+      (scale_cost (a64_cost_map lay.buf_len stmt) (static_stmt_cost lay.buf_len stmt))
+a64_single_frame_client _ _ _ _ _ _ _ out =
+    (out.checked ∙ sym out.unchecked, out.run, out.buffer, out.saved, out.scaled_le)
 
 -- 6. Concrete end-to-end unified single-frame witnesses & live negative controls!
 

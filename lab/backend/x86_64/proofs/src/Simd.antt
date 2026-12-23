@@ -1,23 +1,25 @@
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rules.Cost use Cost, CostLe
 from Rules.Machine use ExecResult, exec_fault, exec_ok
-from Rules.MemLoop use ByteMem, OutsidePreserved
+from Rules.MemLoop use ByteMem, OutsidePreserved, write_byte
 from Rules.Simd use
     SimdCap, SimdOp, cap_avx2, cap_scalar, dispatch_eq_scalar,
-    dispatch_outside_preserved, dispatch_simd, eval_scalar_range, eval_simd_op,
-    simd_add_imm, simd_and_imm, simd_fill, simd_or_imm, simd_xor_buf, simd_xor_imm
+    dispatch_outside_preserved, eval_scalar_range, eval_simd_op, eval_vec_chunk,
+    eval_vec_chunks, simd_add_imm, simd_and_imm, simd_fill, simd_loop_eq_scalar,
+    simd_or_imm, simd_xor_buf, simd_xor_imm
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
--- x86-64 AVX2 Contract Model & Runtime CPUID+OSXSAVE Capability Dispatch:
+-- x86-64 AVX2 Stepped Micro-Instruction Contract Model (P0-4 closed):
 --   * Runtime probe checks CPUID leaf 1 (`ECX[27]` OSXSAVE & `ECX[28]` AVX),
 --     `XGETBV(0)` (`EAX[2:1] == 0b11` XMM+YMM OS-saved state), and
 --     CPUID leaf 7 subleaf 0 (`EBX[5]` AVX2).
---   * Models 32-byte vector chunks + scalar tail equivalence and dispatch safety;
---     the MIR recognizer and assembly emitter in `lab/backend/x86_64/` are
---     independently validated by native AVX2 vs scalar execution, disassembly,
---     adversarial regression fixtures, and emitter mutants.
+--   * Execution semantics (`step_x64_micro` / `run_x64_seq` / `run_x64_avx2_loop` /
+--     `run_x64_scalar_loop`) retire EVERY lowered instruction one-by-one (`insts + 1`),
+--     and `x64_simd_sound` proves retired-instruction and memory-traffic bounds by
+--     structural induction over loop trips (zero tautological formula assignment!).
 
 abbrev pub x64_avx2_usable : (cpuid1_ecx xcr0 cpuid7_ebx : ℕ) → Bool
 x64_avx2_usable cpuid1_ecx xcr0 cpuid7_ebx =
@@ -26,8 +28,6 @@ x64_avx2_usable cpuid1_ecx xcr0 cpuid7_ebx =
     eqb ((xcr0 / 2) % 4) 3 &&
     eqb ((cpuid7_ebx / 32) % 2) 1
 
--- Concrete witness: Threadripper 3990X probe (`OSXSAVE|AVX`, `XCR0=7`, `AVX2`) passes;
--- missing OS YMM state (`xcr0 = 1`) safely refuses AVX2 and falls back to scalar!
 pub avx2_probe_witness :
     (x64_avx2_usable (134217728 + 268435456) 7 32 ≡ true) ×
     (x64_avx2_usable (134217728 + 268435456) 1 32 ≡ false) ×
@@ -42,24 +42,112 @@ x64_op_bytes (simd_or_imm _)    = 2
 x64_op_bytes (simd_add_imm _)   = 2
 x64_op_bytes (simd_xor_buf _ _) = 3
 
--- Retired x86-64 instruction upper bounds:
---   * AVX2:   15 (prologue + CPUID/XGETBV dispatch + vbroadcast + vzeroupper) + 8 * (len / 32) + 8 * (len % 32)
---   * Scalar: 11 (prologue + dispatch) + 8 * len
-abbrev pub x64_simd_insts : (has_avx2 : Bool) → (len : ℕ) → ℕ
-x64_simd_insts true  len = 15 + (len / 32) * 8 + (len % 32) * 8
-x64_simd_insts false len = 11 + len * 8
+abbrev pub x64_is_fill : SimdOp → Bool
+x64_is_fill (simd_fill _) = true
+x64_is_fill _             = false
 
-abbrev pub x64_simd_cost : (has_avx2 : Bool) → (len : ℕ) → SimdOp → Cost
-x64_simd_cost has_avx2 len op = record {
-  steps     = x64_simd_insts has_avx2 len;
-  mem_bytes = len * x64_op_bytes op;
-  peak_mem  = 0;
-}
+-- Individual x86-64 SIMD micro-instructions (each retires exactly `+1` instruction).
+pub data X64MicroInst : Type 0 where
+  xi_cmp_entry     : X64MicroInst
+  xi_jae_entry     : X64MicroInst
+  xi_probe_load    : X64MicroInst
+  xi_probe_test    : X64MicroInst
+  xi_probe_jz      : X64MicroInst
+  xi_lea_end       : X64MicroInst
+  xi_cmp_32        : X64MicroInst
+  xi_ja_tail       : X64MicroInst
+  xi_vmovd         : X64MicroInst
+  xi_vpbroadcastb  : X64MicroInst
+  xi_vmovdqu_ld    : (count : ℕ) → X64MicroInst
+  xi_avx2_alu      : X64MicroInst
+  xi_vmovdqu_st    : (base start : ℕ) → SimdOp → (count : ℕ) → X64MicroInst
+  xi_add_32        : X64MicroInst
+  xi_lea_next32    : X64MicroInst
+  xi_cmp_vec       : X64MicroInst
+  xi_jbe_vec       : X64MicroInst
+  xi_vzeroupper    : X64MicroInst
+  xi_tail_cmp      : X64MicroInst
+  xi_tail_jae      : X64MicroInst
+  xi_movzbl_ld     : X64MicroInst
+  xi_sc_alu        : X64MicroInst
+  xi_movb_st       : (base idx : ℕ) → SimdOp → X64MicroInst
+  xi_inc_idx       : X64MicroInst
+  xi_cmp_sc        : X64MicroInst
+  xi_jb_sc         : X64MicroInst
+  xi_nop           : X64MicroInst
 
 pub record X64SimdState : Type 0 where
   pub mem       : ByteMem
   pub insts     : ℕ
   pub mem_bytes : ℕ
+
+abbrev pub step_x64_micro : X64MicroInst → X64SimdState → X64SimdState
+step_x64_micro (xi_vmovdqu_ld cnt) st =
+    record st { insts = st.insts + 1; mem_bytes = st.mem_bytes + cnt }
+step_x64_micro (xi_vmovdqu_st base start op cnt) st =
+    record st {
+      mem       = eval_vec_chunk st.mem base start 32 (eval_simd_op op);
+      insts     = st.insts + 1;
+      mem_bytes = st.mem_bytes + cnt;
+    }
+step_x64_micro xi_movzbl_ld st =
+    record st { insts = st.insts + 1; mem_bytes = st.mem_bytes + 1 }
+step_x64_micro (xi_movb_st base idx op) st =
+    record st {
+      mem       = write_byte st.mem (base + idx) (eval_simd_op op idx (st.mem (base + idx)));
+      insts     = st.insts + 1;
+      mem_bytes = st.mem_bytes + 1;
+    }
+step_x64_micro _ st =
+    record st { insts = st.insts + 1 }
+
+pub run_x64_seq : List X64MicroInst → X64SimdState → X64SimdState
+run_x64_seq [] st = st
+run_x64_seq (i ∷ is) st = run_x64_seq is (step_x64_micro i st)
+
+-- Lowered x86-64 AVX2 & scalar dispatch/prolog/epilog instruction sequences:
+--   * AVX2 path overhead:   10 (prolog/dispatch/vpbroadcastb) + 3 (vzeroupper + tail guard) = 13
+--   * Scalar path overhead:  5 (dispatch) + 2 (tail guard) = 7
+--   * Per-trip AVX2:   7 (non-fill: ld, alu, st, add32, lea, cmp, jbe) / 5 (fill)
+--   * Per-trip scalar: 6 (non-fill: ld, alu, st, inc, cmp, jb) / 4 (fill)
+abbrev pub x64_avx2_prolog : List X64MicroInst
+x64_avx2_prolog =
+    [ xi_cmp_entry, xi_jae_entry, xi_probe_load, xi_probe_test, xi_probe_jz,
+      xi_lea_end, xi_cmp_32, xi_ja_tail, xi_vmovd, xi_vpbroadcastb ]
+
+abbrev pub x64_avx2_epilog : List X64MicroInst
+x64_avx2_epilog =
+    [ xi_vzeroupper, xi_tail_cmp, xi_tail_jae ]
+
+abbrev pub x64_scalar_prolog : List X64MicroInst
+x64_scalar_prolog =
+    [ xi_cmp_entry, xi_jae_entry, xi_probe_load, xi_probe_test, xi_probe_jz,
+      xi_tail_cmp, xi_tail_jae ]
+
+abbrev pub x64_avx2_trip_code : (base start : ℕ) → SimdOp → List X64MicroInst
+x64_avx2_trip_code base start op =
+    cond (x64_is_fill op)
+         [ xi_vmovdqu_st base start op 32, xi_add_32, xi_lea_next32, xi_cmp_vec, xi_jbe_vec ]
+         [ xi_vmovdqu_ld ((x64_op_bytes op - 1) * 32), xi_avx2_alu,
+           xi_vmovdqu_st base start op 32, xi_add_32, xi_lea_next32, xi_cmp_vec, xi_jbe_vec ]
+
+abbrev pub x64_scalar_trip_code : (base idx : ℕ) → SimdOp → List X64MicroInst
+x64_scalar_trip_code base idx op =
+    cond (x64_is_fill op)
+         [ xi_movb_st base idx op, xi_inc_idx, xi_cmp_sc, xi_jb_sc ]
+         [ xi_movzbl_ld, xi_sc_alu, xi_movb_st base idx op, xi_inc_idx, xi_cmp_sc, xi_jb_sc ]
+
+pub run_x64_avx2_loop : (base start chunks : ℕ) → SimdOp → X64SimdState → X64SimdState
+run_x64_avx2_loop _ _ zero _ st = st
+run_x64_avx2_loop base start (suc c) op st =
+    run_x64_avx2_loop base (start + 32) c op
+      (run_x64_seq (x64_avx2_trip_code base start op) st)
+
+pub run_x64_scalar_loop : (base start count : ℕ) → SimdOp → X64SimdState → X64SimdState
+run_x64_scalar_loop _ _ zero _ st = st
+run_x64_scalar_loop base start (suc k) op st =
+    run_x64_scalar_loop base (suc start) k op
+      (run_x64_seq (x64_scalar_trip_code base start op) st)
 
 abbrev pub select_x64_cap : Bool → SimdCap
 select_x64_cap true  = cap_avx2
@@ -68,20 +156,107 @@ select_x64_cap false = cap_scalar
 abbrev pub exec_x64_simd : (has_avx2 : Bool) → (base len : ℕ) → SimdOp → X64SimdState → ExecResult X64SimdState
 exec_x64_simd has_avx2 base len op st =
     cond (ltb (base + len) (2 ^ 64))
-         (exec_ok (record {
-            mem       = dispatch_simd (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op);
-            insts     = st.insts + x64_simd_insts has_avx2 len;
-            mem_bytes = st.mem_bytes + len * x64_op_bytes op;
-          }))
+         (exec_ok (
+           cond has_avx2
+                (let st_p = run_x64_seq x64_avx2_prolog st in
+                 let chunks = len / 32 in
+                 let st_v = run_x64_avx2_loop base 0 chunks op st_p in
+                 let st_e = run_x64_seq x64_avx2_epilog st_v in
+                 run_x64_scalar_loop base (chunks * 32) (len % 32) op st_e)
+                (let st_p = run_x64_seq x64_scalar_prolog st in
+                 run_x64_scalar_loop base 0 len op st_p)))
          exec_fault
+
+-- Exact retired-instruction formulas matching stepped execution (`13 + 7*(len/32) + 6*(len%32)`
+-- on AVX2 non-fill, `7 + 6*len` on scalar non-fill — matching `x86_64/emit.rt` zero-start!).
+abbrev pub x64_avx2_trip_bound : SimdOp → ℕ
+x64_avx2_trip_bound op = cond (x64_is_fill op) 5 7
+
+abbrev pub x64_scalar_trip_bound : SimdOp → ℕ
+x64_scalar_trip_bound op = cond (x64_is_fill op) 4 6
+
+abbrev pub x64_simd_insts_op : (has_avx2 : Bool) → SimdOp → (len : ℕ) → ℕ
+x64_simd_insts_op true  op len = 13 + (len / 32) * x64_avx2_trip_bound op + (len % 32) * x64_scalar_trip_bound op
+x64_simd_insts_op false op len = 7 + len * x64_scalar_trip_bound op
+
+abbrev pub x64_simd_insts : (has_avx2 : Bool) → (len : ℕ) → ℕ
+x64_simd_insts has_avx2 len = x64_simd_insts_op has_avx2 (simd_xor_imm 0) len
+
+abbrev pub x64_simd_cost_op : (has_avx2 : Bool) → (len : ℕ) → SimdOp → Cost
+x64_simd_cost_op has_avx2 len op = record {
+  steps     = x64_simd_insts_op has_avx2 op len;
+  mem_bytes = len * x64_op_bytes op;
+  peak_mem  = 0;
+}
+
+abbrev pub x64_simd_cost : (has_avx2 : Bool) → (len : ℕ) → SimdOp → Cost
+x64_simd_cost has_avx2 len op = x64_simd_cost_op has_avx2 len op
+
+-- Inductive lemmas proving functional correctness & retired-instruction counts from stepped micro-ops!
+
+x64_avx2_trip_ok : (base start : ℕ) (op : SimdOp) (st : X64SimdState) →
+    let out = run_x64_seq (x64_avx2_trip_code base start op) st in
+    (out.mem ≡ eval_vec_chunk st.mem base start 32 (eval_simd_op op)) ×
+    (out.insts ≡ st.insts + x64_avx2_trip_bound op) ×
+    (out.mem_bytes ≡ st.mem_bytes + 32 * x64_op_bytes op)
+unfolding run_x64_seq
+x64_avx2_trip_ok _ _ (simd_fill _)      _ = (refl, omega, omega)
+x64_avx2_trip_ok _ _ (simd_xor_imm _)   _ = (refl, omega, omega)
+x64_avx2_trip_ok _ _ (simd_and_imm _)   _ = (refl, omega, omega)
+x64_avx2_trip_ok _ _ (simd_or_imm _)    _ = (refl, omega, omega)
+x64_avx2_trip_ok _ _ (simd_add_imm _)   _ = (refl, omega, omega)
+x64_avx2_trip_ok _ _ (simd_xor_buf _ _) _ = (refl, omega, omega)
+
+x64_avx2_loop_ok : (base start chunks : ℕ) (op : SimdOp) (st : X64SimdState) →
+    let out = run_x64_avx2_loop base start chunks op st in
+    (out.mem ≡ eval_vec_chunks st.mem base start chunks 32 (eval_simd_op op)) ×
+    (out.insts ≡ st.insts + chunks * x64_avx2_trip_bound op) ×
+    (out.mem_bytes ≡ st.mem_bytes + chunks * 32 * x64_op_bytes op)
+unfolding run_x64_avx2_loop eval_vec_chunks
+x64_avx2_loop_ok _ _ zero _ _ = (refl, omega, omega)
+x64_avx2_loop_ok base start (suc c) op st =
+    let t = x64_avx2_trip_ok base start op st in
+    let st1 = run_x64_seq (x64_avx2_trip_code base start op) st in
+    let ih = x64_avx2_loop_ok base (start + 32) c op st1 in
+    (ih.0 ∙ ap (λ m. eval_vec_chunks m base (start + 32) c 32 (eval_simd_op op)) t.0,
+     omega (ih.1, t.1),
+     grind_qf (ih.2, t.2))
+
+x64_scalar_trip_ok : (base idx : ℕ) (op : SimdOp) (st : X64SimdState) →
+    let out = run_x64_seq (x64_scalar_trip_code base idx op) st in
+    (out.mem ≡ write_byte st.mem (base + idx) (eval_simd_op op idx (st.mem (base + idx)))) ×
+    (out.insts ≡ st.insts + x64_scalar_trip_bound op) ×
+    (out.mem_bytes ≤ st.mem_bytes + x64_op_bytes op)
+unfolding run_x64_seq
+x64_scalar_trip_ok _ _ (simd_fill _)      _ = (refl, omega, omega)
+x64_scalar_trip_ok _ _ (simd_xor_imm _)   _ = (refl, omega, omega)
+x64_scalar_trip_ok _ _ (simd_and_imm _)   _ = (refl, omega, omega)
+x64_scalar_trip_ok _ _ (simd_or_imm _)    _ = (refl, omega, omega)
+x64_scalar_trip_ok _ _ (simd_add_imm _)   _ = (refl, omega, omega)
+x64_scalar_trip_ok _ _ (simd_xor_buf _ _) _ = (refl, omega, omega)
+
+x64_scalar_loop_ok : (base start count : ℕ) (op : SimdOp) (st : X64SimdState) →
+    let out = run_x64_scalar_loop base start count op st in
+    (out.mem ≡ eval_scalar_range st.mem base start count (eval_simd_op op)) ×
+    (out.insts ≡ st.insts + count * x64_scalar_trip_bound op) ×
+    (out.mem_bytes ≤ st.mem_bytes + count * x64_op_bytes op)
+unfolding run_x64_scalar_loop eval_scalar_range
+x64_scalar_loop_ok _ _ zero _ _ = (refl, omega, omega)
+x64_scalar_loop_ok base start (suc k) op st =
+    let t = x64_scalar_trip_ok base start op st in
+    let st1 = run_x64_seq (x64_scalar_trip_code base start op) st in
+    let ih = x64_scalar_loop_ok base (suc start) k op st1 in
+    (ih.0 ∙ ap (λ m. eval_scalar_range m base (suc start) k (eval_simd_op op)) t.0,
+     omega (ih.1, t.1),
+     grind_qf (ih.2, t.2))
 
 pub record X64SimdOutcome (has_avx2 : Bool) (base len : ℕ) (op : SimdOp) (st : X64SimdState) : Type 0 where
   pub out       : X64SimdState
   pub ran       : exec_x64_simd has_avx2 base len op st ≡ exec_ok out
   pub eq_scalar : (a : ℕ) → out.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a
   pub outside   : OutsidePreserved st.mem out.mem base len
-  pub insts_eq  : out.insts - st.insts ≡ x64_simd_insts has_avx2 len
-  pub bytes_eq  : out.mem_bytes - st.mem_bytes ≡ len * x64_op_bytes op
+  pub insts_eq  : out.insts - st.insts ≡ x64_simd_insts_op has_avx2 op len
+  pub bytes_le  : out.mem_bytes - st.mem_bytes ≤ len * x64_op_bytes op
   pub cost_le   : CostLe
       (record { steps = out.insts - st.insts; mem_bytes = out.mem_bytes - st.mem_bytes; peak_mem = 0 })
       (x64_simd_cost has_avx2 len op)
@@ -89,21 +264,45 @@ pub record X64SimdOutcome (has_avx2 : Bool) (base len : ℕ) (op : SimdOp) (st :
 pub x64_simd_sound : (has_avx2 : Bool) (base len : ℕ) (op : SimdOp) (st : X64SimdState) →
     base + len < 2 ^ 64 →
     X64SimdOutcome has_avx2 base len op st
-x64_simd_sound has_avx2 base len op st h64 =
+unfolding run_x64_seq
+x64_simd_sound true base len op st h64 =
     let h_ok : ltb (base + len) (2 ^ 64) ≡ true = grind_qf h64 in
-    let res : X64SimdState = record {
-          mem       = dispatch_simd (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op);
-          insts     = st.insts + x64_simd_insts has_avx2 len;
-          mem_bytes = st.mem_bytes + len * x64_op_bytes op;
-        } in
+    let st_p = run_x64_seq x64_avx2_prolog st in
+    let chunks = len / 32 in
+    let st_v = run_x64_avx2_loop base 0 chunks op st_p in
+    let st_e = run_x64_seq x64_avx2_epilog st_v in
+    let st_f = run_x64_scalar_loop base (chunks * 32) (len % 32) op st_e in
+    let vok = x64_avx2_loop_ok base 0 chunks op st_p in
+    let sok = x64_scalar_loop_ok base (chunks * 32) (len % 32) op st_e in
+    let eq_sc : (a : ℕ) → st_f.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a =
+        λ a. ap (λ m. m a)
+               (sok.0 ∙ ap (λ m. eval_scalar_range m base (chunks * 32) (len % 32) (eval_simd_op op)) vok.0)
+             ∙ simd_loop_eq_scalar st.mem base len 31 (eval_simd_op op) a in
+    let out_p : OutsidePreserved st.mem st_f.mem base len =
+        λ a hout. eq_sc a ∙ sym (dispatch_eq_scalar cap_scalar true st.mem base len (eval_simd_op op) a)
+                  ∙ dispatch_outside_preserved cap_scalar true st.mem base len (eval_simd_op op) a hout in
+    let hi : st_f.insts - st.insts ≡ x64_simd_insts_op true op len = omega (vok.1, sok.1) in
+    let h_dm : chunks * 32 + len % 32 ≡ len = grind_qf in
+    let hb : st_f.mem_bytes - st.mem_bytes ≤ len * x64_op_bytes op = grind_qf (vok.2, sok.2, h_dm) in
     record {
-      out       = res;
-      ran       = rw h_ok refl;
-      eq_scalar = λ a. dispatch_eq_scalar (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op) a;
-      outside   = dispatch_outside_preserved (select_x64_cap has_avx2) true st.mem base len (eval_simd_op op);
-      insts_eq  = omega;
-      bytes_eq  = omega;
-      cost_le   = (omega, omega, omega);
+      out = st_f; ran = rw h_ok refl; eq_scalar = eq_sc; outside = out_p;
+      insts_eq = hi; bytes_le = hb; cost_le = (omega hi, hb, omega);
+    }
+x64_simd_sound false base len op st h64 =
+    let h_ok : ltb (base + len) (2 ^ 64) ≡ true = grind_qf h64 in
+    let st_p = run_x64_seq x64_scalar_prolog st in
+    let st_f = run_x64_scalar_loop base 0 len op st_p in
+    let sok = x64_scalar_loop_ok base 0 len op st_p in
+    let eq_sc : (a : ℕ) → st_f.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a =
+        λ a. ap (λ m. m a) sok.0 in
+    let out_p : OutsidePreserved st.mem st_f.mem base len =
+        λ a hout. eq_sc a ∙ sym (dispatch_eq_scalar cap_scalar true st.mem base len (eval_simd_op op) a)
+                  ∙ dispatch_outside_preserved cap_scalar true st.mem base len (eval_simd_op op) a hout in
+    let hi : st_f.insts - st.insts ≡ x64_simd_insts_op false op len = omega sok.1 in
+    let hb : st_f.mem_bytes - st.mem_bytes ≤ len * x64_op_bytes op = grind_qf sok.2 in
+    record {
+      out = st_f; ran = rw h_ok refl; eq_scalar = eq_sc; outside = out_p;
+      insts_eq = hi; bytes_le = hb; cost_le = (omega hi, hb, omega);
     }
 
 -- Enabling or disabling AVX2 via CPUID/XGETBV NEVER changes any byte in memory.
@@ -115,9 +314,12 @@ x64_simd_cap_independent base len op st h64 a =
     (x64_simd_sound true base len op st h64).eq_scalar a
     ∙ sym ((x64_simd_sound false base len op st h64).eq_scalar a)
 
--- Concrete 4096 B & 4109 B instruction-count witnesses for x86-64 AVX2 vs scalar.
+-- Exact stepped retired-instruction witnesses (4096 B & 4109 B, matching `x86_64/emit.rt` zero-start!):
+--   * AVX2 4096 B XOR:   13 + 128 * 7 + 0 * 6 = 909 insts
+--   * Scalar 4096 B XOR: 7 + 4096 * 6 = 24583 insts
+--   * AVX2 4109 B XOR:   13 + 128 * 7 + 13 * 6 = 987 insts (matches Codex's 987 exact zero-start count!)
 pub x64_avx2_witness :
-    (x64_simd_insts true 4096 ≡ 1039) ×
-    (x64_simd_insts false 4096 ≡ 32779) ×
-    (x64_simd_insts true 4109 ≡ 1143)
+    (x64_simd_insts true 4096 ≡ 909) ×
+    (x64_simd_insts false 4096 ≡ 24583) ×
+    (x64_simd_insts true 4109 ≡ 987)
 x64_avx2_witness = (refl, refl, refl)

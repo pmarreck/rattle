@@ -20,7 +20,7 @@ from Rules.Cost use Cost, CostLe, MachineCostMap, cost_le_trans, scale_cost
 from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
 from Rules.MemLoop use
     ByteMem, LoopIdxOk, MemState, MemStmt, SameBuf, StmtSafe,
-    fill_and_xor_stmt, static_stmt_cost, write_byte
+    eval_stmt, fill_and_xor_stmt, static_stmt_cost, write_byte
 from X64Codegen.Ir use RFlags, Reg, cmp64_flags, empty_flags, eqb_Reg, eval_cond, rax, rcx, rdx
 from X64Codegen.MemExprs use X64Rep
 from X64Codegen.MemLoop use
@@ -918,6 +918,8 @@ pub record X64SingleFrameOutcome (lay : X64FrameLayout) (rbase fuel iv : ℕ)
     (st : MemState) (f : X64FlatState) (stmt : MemStmt) : Type 0 where
   pub st_out    : MemState
   pub cost      : Cost
+  pub unchecked : eval_stmt false rbase lay.buf_len iv stmt st ≡ exec_ok (st_out, cost)
+  pub checked   : eval_stmt true  rbase lay.buf_len iv stmt st ≡ exec_ok (st_out, cost)
   pub f_out     : X64FlatState
   pub run       : exec_x64_flat lay fuel (lower_x64_stmt lay.buf_len 0 stmt) f ≡ exec_ok f_out
   pub locals    : (i : ℕ) → ltb i lay.n_locals ≡ true →
@@ -958,7 +960,9 @@ x64_single_frame_sound lay rbase fuel iv b st s f stmt hv htemps hloops hscr0 hf
                       (scale_cost (x64_emitted_cost_map lay.buf_len stmt) (static_stmt_cost lay.buf_len stmt)) =
         (omega sc11.0, omega sc11.1, omega sc11.2) in
     record {
-      st_out = o.st_out; cost = o.cost; f_out = fr.f';
+      st_out = o.st_out; cost = o.cost;
+      unchecked = o.unchecked; checked = o.checked;
+      f_out = fr.f';
       run = fr.run_eq;
       locals = λ i hi. fr.rel.slots_eq (loc i) hi ∙ rw (o.locals i) grind_qf;
       buffer = λ idx ilt. fr.rel.buf_eq idx ilt ∙ o.buffer idx ilt;
@@ -966,6 +970,22 @@ x64_single_frame_sound lay rbase fuel iv b st s f stmt hv htemps hloops hscr0 hf
       cost_le = c_le;
       scaled_le = cost_le_trans c_le sc15;
     }
+
+-- Downstream client theorem (P1-1): reconstructs checked/unchecked source agreement,
+-- flat-machine buffer/local agreement, saved-frame preservation, and cost bound using
+-- ONLY the exported fields of `X64SingleFrameOutcome`!
+pub x64_single_frame_client :
+    (lay : X64FrameLayout) (rbase fuel iv : ℕ)
+    (st : MemState) (f : X64FlatState) (stmt : MemStmt)
+    (out : X64SingleFrameOutcome lay rbase fuel iv st f stmt) →
+    (eval_stmt true rbase lay.buf_len iv stmt st ≡ eval_stmt false rbase lay.buf_len iv stmt st) ×
+    (exec_x64_flat lay fuel (lower_x64_stmt lay.buf_len 0 stmt) f ≡ exec_ok out.f_out) ×
+    SameBuf out.f_out.mem lay.buf_base out.st_out.mem rbase lay.buf_len ×
+    SavedPreserved lay f.mem out.f_out.mem ×
+    CostLe (x64_flat_run_cost f out.f_out)
+      (scale_cost (x64_emitted_cost_map lay.buf_len stmt) (static_stmt_cost lay.buf_len stmt))
+x64_single_frame_client _ _ _ _ _ _ _ out =
+    (out.checked ∙ sym out.unchecked, out.run, out.buffer, out.saved, out.scaled_le)
 
 -- 6. Concrete end-to-end unified single-frame witnesses & live negative controls!
 

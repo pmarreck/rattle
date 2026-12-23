@@ -38,7 +38,7 @@ eval_simd_op (simd_fill v)    _ _ = v % 256
 eval_simd_op (simd_xor_buf src sbase) i b = Nat.bit_xor (b % 256) (src (sbase + i) % 256)
 
 -- 1. Scalar reference byte loop over `[base + start, base + start + count)`.
-pub eval_scalar_range : ByteMem → (base start count : ℕ) → LaneFn → ByteMem
+unfoldable pub eval_scalar_range : ByteMem → (base start count : ℕ) → LaneFn → ByteMem
 eval_scalar_range m _ _ zero _ = m
 eval_scalar_range m base start (suc k) f =
     eval_scalar_range (write_byte m (base + start) (f start (m (base + start)))) base (suc start) k f
@@ -89,7 +89,7 @@ pub vec_chunk_eq_scalar : (m : ByteMem) (base start width : ℕ) (f : LaneFn) (a
     eval_vec_chunk m base start width f a ≡ eval_scalar_range m base start width f a
 vec_chunk_eq_scalar m base start width f a = sym (scalar_range_spec m base start width f a)
 
-pub eval_vec_chunks : ByteMem → (base start chunks width : ℕ) → LaneFn → ByteMem
+unfoldable pub eval_vec_chunks : ByteMem → (base start chunks width : ℕ) → LaneFn → ByteMem
 eval_vec_chunks m _ _ zero _ _ = m
 eval_vec_chunks m base start (suc c) width f =
     eval_vec_chunks (eval_vec_chunk m base start width f) base (start + width) c width f
@@ -192,7 +192,7 @@ eval_pred_chunk m base start width limit f a =
          (f (a - base) (m a) % 256)
          (m a)
 
-pub eval_pred_chunks : ByteMem → (base start steps width limit : ℕ) → LaneFn → ByteMem
+unfoldable pub eval_pred_chunks : ByteMem → (base start steps width limit : ℕ) → LaneFn → ByteMem
 eval_pred_chunks m _ _ zero _ _ _ = m
 eval_pred_chunks m base start (suc s) width limit f =
     eval_pred_chunks (eval_pred_chunk m base start width limit f) base (start + width) s width limit f

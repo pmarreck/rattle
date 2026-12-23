@@ -8,7 +8,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
 use Prim.Native.Nat as Nat
-from Rules.Cost use Cost, cost_mem, cost_seq, cost_step, cost_zero
+from Rules.Cost use Cost, CostLe, cost_le_refl, cost_mem, cost_seq, cost_seq_mono, cost_step, cost_zero
 from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
 from Rules.MemLoop use
     ByteMem, MemBinOp, MemExpr, MemState, MemStmt, OutsidePreserved, SameBuf,
@@ -768,11 +768,12 @@ LowerableMir _ (some _) (mrs_while_lt _ _ _) = ⊥
 
 pub record MirToMemExprRes (base len iv : ℕ) (oc : Option ℕ)
     (sm sr : MemState) (e : MirExpr) : Type 0 where
-  pub val  : ℕ
-  pub cm   : Cost
-  pub cr   : Cost
-  pub em   : eval_mir_expr false base len e sm ≡ exec_ok (val, cm)
-  pub er   : eval_expr false base len iv sr (lower_mir_expr_to_mem oc e) ≡ exec_ok (val, cr)
+  pub val     : ℕ
+  pub cm      : Cost
+  pub cr      : Cost
+  pub em      : eval_mir_expr false base len e sm ≡ exec_ok (val, cm)
+  pub er      : eval_expr false base len iv sr (lower_mir_expr_to_mem oc e) ≡ exec_ok (val, cr)
+  pub cost_eq : cm ≡ cr
 
 pub lower_mir_expr_refines : (base len iv : ℕ) (live : ℕ → Bool) (oc : Option ℕ)
     (sm sr : MemState) (e : MirExpr) →
@@ -781,11 +782,11 @@ pub lower_mir_expr_refines : (base len iv : ℕ) (live : ℕ → Bool) (oc : Opt
     LiveExpr live oc e →
     MirToMemExprRes base len iv oc sm sr e
 lower_mir_expr_refines _ _ _ _ _ _ _ (mre_const k) _ _ _ = record {
-  val = k % (2 ^ 64); cm = cost_step; cr = cost_step; em = refl; er = refl;
+  val = k % (2 ^ 64); cm = cost_step; cr = cost_step; em = refl; er = refl; cost_eq = refl;
 }
 lower_mir_expr_refines _ _ _ _ none sm sr (mre_local i) la _ lv = record {
   val = sm.locals i % (2 ^ 64); cm = cost_step; cr = cost_step;
-  em = refl; er = rw (la i lv) refl;
+  em = refl; er = rw (la i lv) refl; cost_eq = refl;
 }
 lower_mir_expr_refines base len iv live (some c) sm sr (mre_local i) la _ lv =
     go (eqb i c) refl lv
@@ -796,23 +797,23 @@ lower_mir_expr_refines base len iv live (some c) sm sr (mre_local i) la _ lv =
         let eq : i ≡ c = grind_qf he in
         record {
           val = sm.locals i % (2 ^ 64); cm = cost_step; cr = cost_step;
-          em = refl; er = rw (he, eq, la.1) refl;
+          em = refl; er = rw (he, eq, la.1) refl; cost_eq = refl;
         }
     go false hne lvi = record {
       val = sm.locals i % (2 ^ 64); cm = cost_step; cr = cost_step;
-      em = refl; er = rw (hne, la.0 i lvi hne) refl;
+      em = refl; er = rw (hne, la.0 i lvi hne) refl; cost_eq = refl;
     }
 lower_mir_expr_refines base len iv live oc sm sr (mre_cast_u8 e) la hm lv =
     let r = lower_mir_expr_refines base len iv live oc sm sr e la hm lv in
     record {
       val = r.val % 256; cm = cost_seq r.cm cost_step; cr = cost_seq r.cr cost_step;
-      em = rw r.em refl; er = rw r.er refl;
+      em = rw r.em refl; er = rw r.er refl; cost_eq = rw r.cost_eq refl;
     }
 lower_mir_expr_refines base len iv live oc sm sr (mre_not_u8 e) la hm lv =
     let r = lower_mir_expr_refines base len iv live oc sm sr e la hm lv in
     record {
       val = 255 - (r.val % 256); cm = cost_seq r.cm cost_step; cr = cost_seq r.cr cost_step;
-      em = rw r.em refl; er = rw r.er refl;
+      em = rw r.em refl; er = rw r.er refl; cost_eq = rw r.cost_eq refl;
     }
 lower_mir_expr_refines base len iv live oc sm sr (mre_bin op a b) la hm lv =
     let ra = lower_mir_expr_refines base len iv live oc sm sr a la hm lv.0 in
@@ -822,6 +823,7 @@ lower_mir_expr_refines base len iv live oc sm sr (mre_bin op a b) la hm lv =
       cm = cost_seq (cost_seq ra.cm rb.cm) cost_step;
       cr = cost_seq (cost_seq ra.cr rb.cr) cost_step;
       em = rw (ra.em, rb.em) refl; er = rw (ra.er, rb.er) refl;
+      cost_eq = rw (ra.cost_eq, rb.cost_eq) refl;
     }
 lower_mir_expr_refines base len iv live oc sm sr (mre_load_byte idx) la hm lv =
     let r = lower_mir_expr_refines base len iv live oc sm sr idx la hm lv in
@@ -829,29 +831,36 @@ lower_mir_expr_refines base len iv live oc sm sr (mre_load_byte idx) la hm lv =
       val = sm.mem (base + r.val) % 256;
       cm = cost_seq r.cm (cost_mem 1); cr = cost_seq r.cr (cost_mem 1);
       em = rw r.em refl; er = rw (r.er, hm (base + r.val)) refl;
+      cost_eq = rw r.cost_eq refl;
     }
 
 pub record MirToMemStmtRes (base len iv : ℕ) (live : ℕ → Bool) (oc : Option ℕ)
     (sm sr : MemState) (s : MirStmt) : Type 0 where
-  pub sm' : MemState
-  pub sr' : MemState
-  pub cm  : Cost
-  pub cr  : Cost
-  pub em  : eval_mir_stmt false base len s sm ≡ exec_ok (sm', cm)
-  pub er  : eval_stmt false base len iv (lower_mir_to_mem oc s) sr ≡ exec_ok (sr', cr)
-  pub la  : LocalsAgree live oc iv sm'.locals sr'.locals
-  pub mem : (a : ℕ) → sm'.mem a ≡ sr'.mem a
+  pub sm'     : MemState
+  pub sr'     : MemState
+  pub cm      : Cost
+  pub cr      : Cost
+  pub em      : eval_mir_stmt false base len s sm ≡ exec_ok (sm', cm)
+  pub er      : eval_stmt false base len iv (lower_mir_to_mem oc s) sr ≡ exec_ok (sr', cr)
+  pub la      : LocalsAgree live oc iv sm'.locals sr'.locals
+  pub mem     : (a : ℕ) → sm'.mem a ≡ sr'.mem a
+  pub cost_le : CostLe cm cr
+  pub mem_eq  : cm.mem_bytes ≡ cr.mem_bytes
+  pub peak_eq : cm.peak_mem ≡ cr.peak_mem
 
 record MirToMemForRes (base len ctr limit cur rem : ℕ) (live : ℕ → Bool)
     (sm sr : MemState) (body : MirStmt) : Type 0 where
-  sm' : MemState
-  sr' : MemState
-  cm  : Cost
-  cr  : Cost
-  em  : eval_mir_while (eval_mir_stmt false base len body) ctr limit rem sm ≡ exec_ok (sm', cm)
-  er  : eval_for (λ iv' s'. eval_stmt false base len iv' (lower_mir_to_mem (some ctr) body) s') cur rem sr ≡ exec_ok (sr', cr)
-  la  : LocalsAgree live none 0 sm'.locals sr'.locals
-  mem : (a : ℕ) → sm'.mem a ≡ sr'.mem a
+  sm'     : MemState
+  sr'     : MemState
+  cm      : Cost
+  cr      : Cost
+  em      : eval_mir_while (eval_mir_stmt false base len body) ctr limit rem sm ≡ exec_ok (sm', cm)
+  er      : eval_for (λ iv' s'. eval_stmt false base len iv' (lower_mir_to_mem (some ctr) body) s') cur rem sr ≡ exec_ok (sr', cr)
+  la      : LocalsAgree live none 0 sm'.locals sr'.locals
+  mem     : (a : ℕ) → sm'.mem a ≡ sr'.mem a
+  cost_le : CostLe cm cr
+  mem_eq  : cm.mem_bytes ≡ cr.mem_bytes
+  peak_eq : cm.peak_mem ≡ cr.peak_mem
 
 locals_agree_set_none : (live : ℕ → Bool) (lm lr : ℕ → ℕ) (dst v : ℕ) →
     LocalsAgree live none 0 lm lr →
@@ -890,6 +899,7 @@ lower_mir_for_refines _ _ ctr _ _ zero live sm sr _ _ _ hdead _ la hm = record {
   em = refl; er = refl;
   la = λ i lvi. la.0 i lvi (not_ctr i lvi);
   mem = hm;
+  cost_le = cost_le_refl cost_step; mem_eq = refl; peak_eq = refl;
 }
   where
     not_ctr : (i : ℕ) → live i ≡ true → eqb i ctr ≡ false
@@ -922,6 +932,9 @@ lower_mir_for_refines base len ctr limit cur (suc rem) live sm sr body hlim htot
       em = rw (hlt, r.em, rest.em) refl;
       er = rw (r.er, rest.er) refl;
       la = rest.la; mem = rest.mem;
+      cost_le = cost_seq_mono (cost_seq_mono (cost_le_refl cost_step) r.cost_le) rest.cost_le;
+      mem_eq = rw (r.mem_eq, rest.mem_eq) refl;
+      peak_eq = rw (r.peak_eq, rest.peak_eq) refl;
     }
 
 pub lower_mir_to_mem_refines : (base len iv : ℕ) (live : ℕ → Bool) (oc : Option ℕ)
@@ -933,6 +946,7 @@ pub lower_mir_to_mem_refines : (base len iv : ℕ) (live : ℕ → Bool) (oc : O
 lower_mir_to_mem_refines _ _ _ _ _ sm sr mrs_nop la hm _ = record {
   sm' = sm; sr' = sr; cm = cost_zero; cr = cost_zero;
   em = refl; er = refl; la = la; mem = hm;
+  cost_le = cost_le_refl cost_zero; mem_eq = refl; peak_eq = refl;
 }
 lower_mir_to_mem_refines base len iv live none sm sr (mrs_assign dst e) la hm lv =
     let r = lower_mir_expr_refines base len iv live none sm sr e la hm lv in
@@ -943,6 +957,9 @@ lower_mir_to_mem_refines base len iv live none sm sr (mrs_assign dst e) la hm lv
       em = rw r.em refl; er = rw r.er refl;
       la = locals_agree_set_none live sm.locals sr.locals dst r.val la;
       mem = hm;
+      cost_le = rw r.cost_eq (cost_le_refl _);
+      mem_eq = rw r.cost_eq refl;
+      peak_eq = rw r.cost_eq refl;
     }
 lower_mir_to_mem_refines base len iv live (some c) sm sr (mrs_assign dst e) la hm lv =
     let r = lower_mir_expr_refines base len iv live (some c) sm sr e la hm lv.1 in
@@ -953,6 +970,9 @@ lower_mir_to_mem_refines base len iv live (some c) sm sr (mrs_assign dst e) la h
       em = rw r.em refl; er = rw r.er refl;
       la = locals_agree_set_some live c iv sm.locals sr.locals dst r.val lv.0 la;
       mem = hm;
+      cost_le = rw r.cost_eq (cost_le_refl _);
+      mem_eq = rw r.cost_eq refl;
+      peak_eq = rw r.cost_eq refl;
     }
 lower_mir_to_mem_refines base len iv live oc sm sr (mrs_store_byte idx val) la hm lv =
     let ri = lower_mir_expr_refines base len iv live oc sm sr idx la hm lv.0 in
@@ -964,6 +984,9 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_store_byte idx val) la h
       cr = cost_seq (cost_seq ri.cr rv.cr) (cost_mem 1);
       em = rw (ri.em, rv.em) refl; er = rw (ri.er, rv.er) refl;
       la = la; mem = λ a. rw (hm a) refl;
+      cost_le = rw (ri.cost_eq, rv.cost_eq) (cost_le_refl _);
+      mem_eq = rw (ri.cost_eq, rv.cost_eq) refl;
+      peak_eq = rw (ri.cost_eq, rv.cost_eq) refl;
     }
 lower_mir_to_mem_refines base len iv live oc sm sr (mrs_with_buf init_val body) la hm lv =
     let sm0 : MemState = record { locals = sm.locals; mem = fill_bytes sm.mem base len init_val } in
@@ -975,6 +998,9 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_with_buf init_val body) 
       cr = cost_seq (cost_seq cost_step (cost_mem len)) r.cr;
       em = rw r.em refl; er = rw r.er refl;
       la = r.la; mem = r.mem;
+      cost_le = cost_seq_mono (omega, omega, omega) r.cost_le;
+      mem_eq = omega r.mem_eq;
+      peak_eq = rw r.peak_eq refl;
     }
   where
     go_fill : (a : ℕ) → fill_bytes sm.mem base len init_val a ≡ fill_bytes sr.mem base len (init_val % (2 ^ 64)) a
@@ -998,6 +1024,9 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if c t e) la hm lv =
           cr = cost_seq (cost_seq rc'.cr cost_step) rt.cr;
           em = rw (rc'.em, hbr, rt.em) refl; er = rw (rc'.er, hbr, rt.er) refl;
           la = rt.la; mem = rt.mem;
+          cost_le = cost_seq_mono (rw rc'.cost_eq (cost_le_refl _)) rt.cost_le;
+          mem_eq = rw (rc'.cost_eq, rt.mem_eq) refl;
+          peak_eq = rw (rc'.cost_eq, rt.peak_eq) refl;
         }
     go rc' false hbr _ re =
         record {
@@ -1006,24 +1035,30 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if c t e) la hm lv =
           cr = cost_seq (cost_seq rc'.cr cost_step) re.cr;
           em = rw (rc'.em, hbr, re.em) refl; er = rw (rc'.er, hbr, re.er) refl;
           la = re.la; mem = re.mem;
+          cost_le = cost_seq_mono (rw rc'.cost_eq (cost_le_refl _)) re.cost_le;
+          mem_eq = rw (rc'.cost_eq, re.mem_eq) refl;
+          peak_eq = rw (rc'.cost_eq, re.peak_eq) refl;
         }
 lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if_lt_const id bound t e) la hm lv =
     let rloc = lower_mir_expr_refines base len iv live oc sm sr (mre_local id) la hm lv.1 in
     let hval : rloc.val ≡ sm.locals id % (2 ^ 64) =
         sym (ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ 0 | exec_fault ↦ 0 ]) rloc.em) in
+    let hcr : rloc.cr ≡ cost_step =
+        sym rloc.cost_eq ∙ sym (ap (elim [ exec_ok p ↦ p.1 | exec_trap ↦ cost_zero | exec_fault ↦ cost_zero ]) rloc.em) in
     let hbmod : bound % (2 ^ 64) ≡ bound = grind_qf lv.0 in
-    go rloc hval hbmod (ltb (sm.locals id % (2 ^ 64)) bound) refl
+    go rloc hval hcr hbmod (ltb (sm.locals id % (2 ^ 64)) bound) refl
       (lower_mir_to_mem_refines base len iv live oc sm sr t la hm lv.2)
       (lower_mir_to_mem_refines base len iv live oc sm sr e la hm lv.3)
   where
     go : (rloc' : MirToMemExprRes base len iv oc sm sr (mre_local id)) →
         rloc'.val ≡ sm.locals id % (2 ^ 64) →
+        rloc'.cr ≡ cost_step →
         bound % (2 ^ 64) ≡ bound →
         (br : Bool) → ltb (sm.locals id % (2 ^ 64)) bound ≡ br →
         MirToMemStmtRes base len iv live oc sm sr t →
         MirToMemStmtRes base len iv live oc sm sr e →
         MirToMemStmtRes base len iv live oc sm sr (mrs_if_lt_const id bound t e)
-    go rloc' hv hbm true hbr rt _ =
+    go rloc' hv hc hbm true hbr rt _ =
         let hcond : eqb (eval_binop mb_lt rloc'.val (bound % (2 ^ 64)) % 2) 1 ≡ true =
             grind_qf (hv, hbm, hbr) in
         record {
@@ -1032,8 +1067,11 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if_lt_const id bound t e
           cr = cost_seq (cost_seq (cost_seq (cost_seq rloc'.cr cost_step) cost_step) cost_step) rt.cr;
           em = rw (hbr, rt.em) refl; er = rw (rloc'.er, hcond, rt.er) refl;
           la = rt.la; mem = rt.mem;
+          cost_le = cost_seq_mono (rw hc (omega, omega, omega)) rt.cost_le;
+          mem_eq = rw (hc, rt.mem_eq) refl;
+          peak_eq = rw (hc, rt.peak_eq) refl;
         }
-    go rloc' hv hbm false hbr _ re =
+    go rloc' hv hc hbm false hbr _ re =
         let hcond : eqb (eval_binop mb_lt rloc'.val (bound % (2 ^ 64)) % 2) 1 ≡ false =
             grind_qf (hv, hbm, hbr) in
         record {
@@ -1042,6 +1080,9 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if_lt_const id bound t e
           cr = cost_seq (cost_seq (cost_seq (cost_seq rloc'.cr cost_step) cost_step) cost_step) re.cr;
           em = rw (hbr, re.em) refl; er = rw (rloc'.er, hcond, re.er) refl;
           la = re.la; mem = re.mem;
+          cost_le = cost_seq_mono (rw hc (omega, omega, omega)) re.cost_le;
+          mem_eq = rw (hc, re.mem_eq) refl;
+          peak_eq = rw (hc, re.peak_eq) refl;
         }
 lower_mir_to_mem_refines base len iv live oc sm sr (mrs_seq a d) la hm lv =
     let ra = lower_mir_to_mem_refines base len iv live oc sm sr a la hm lv.0 in
@@ -1051,6 +1092,9 @@ lower_mir_to_mem_refines base len iv live oc sm sr (mrs_seq a d) la hm lv =
       cm = cost_seq ra.cm rd.cm; cr = cost_seq ra.cr rd.cr;
       em = rw (ra.em, rd.em) refl; er = rw (ra.er, rd.er) refl;
       la = rd.la; mem = rd.mem;
+      cost_le = cost_seq_mono ra.cost_le rd.cost_le;
+      mem_eq = rw (ra.mem_eq, rd.mem_eq) refl;
+      peak_eq = rw (ra.peak_eq, rd.peak_eq) refl;
     }
 lower_mir_to_mem_refines base len _ live none sm sr (mrs_while_lt ctr limit body) la hm lv =
     let sm0 : MemState = record { locals = set_local sm.locals ctr 0; mem = sm.mem } in
@@ -1064,6 +1108,7 @@ lower_mir_to_mem_refines base len _ live none sm sr (mrs_while_lt ctr limit body
     record {
       sm' = rf.sm'; sr' = rf.sr'; cm = rf.cm; cr = rf.cr;
       em = rf.em; er = rf.er; la = rf.la; mem = rf.mem;
+      cost_le = rf.cost_le; mem_eq = rf.mem_eq; peak_eq = rf.peak_eq;
     }
 lower_mir_to_mem_refines _ _ _ _ (some _) _ _ (mrs_while_lt _ _ _) _ _ bad = absurd bad
 
@@ -1120,6 +1165,16 @@ pub fill_and_xor_mir_lowerable : LowerableMir (λ i. eqb i 0) none fill_and_xor_
 fill_and_xor_mir_lowerable =
     ((omega, refl, tt, (tt, ((tt, tt), tt))),
      (tt, (omega, refl, refl, (refl, (refl, tt)))))
+
+-- Downstream client proving MIR cost is bounded by MemLoop cost with exact byte/peak agreement (P0-6).
+pub fill_and_xor_mir_cost_bridge : (base : ℕ) (st : MemState) →
+    let res = lower_mir_to_mem_refines base 16 0 (λ i. eqb i 0) none st st fill_and_xor_mir
+                (λ _ _. refl) (λ _. refl) fill_and_xor_mir_lowerable in
+    CostLe res.cm res.cr × (res.cm.mem_bytes ≡ res.cr.mem_bytes) × (res.cm.peak_mem ≡ res.cr.peak_mem)
+fill_and_xor_mir_cost_bridge base st =
+    let res = lower_mir_to_mem_refines base 16 0 (λ i. eqb i 0) none st st fill_and_xor_mir
+                (λ _ _. refl) (λ _. refl) fill_and_xor_mir_lowerable in
+    (res.cost_le, res.mem_eq, res.peak_eq)
 
 -- (D) Live negative controls: unguarded OOB writes trap under `checked = true`!
 pub oob_mir_const_traps :

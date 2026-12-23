@@ -117,13 +117,22 @@ refuse MemLoop '/^  pub outside :/s/base len/(base + 1) (len - 1)/' a64_mem_loop
 refuse MemExamples '/^    ≡ \[ 7, 10/s/52 \]/53 ]/' filled
 refuse MemExamples '/^pub counted :/,/^counted =/s/s.insts_retired) ≡ 838/s.insts_retired) ≡ 837/' counted
 
-# SIMD, Apple SME2, LSE, SHA256, and capability dispatch
+# SIMD, Apple SME2, LSE, SHA256, and capability dispatch (P0-1, P0-2, P0-3, P0-4)
+bash "$OLDPWD/lab/backend/arm64/proofs/verify_words.sh" \
+  "$OLDPWD/lab/backend/arm64/proofs/src/Simd.antt" \
+  "$OLDPWD/lab/backend/arm64/inst.rt"
+
 refuse Simd '/^encode_ext_word ew_smstart_sm[[:space:]]*=/s/3573760895/4294967296/' ext_words_fit_32
+refuse Simd '/^sme2_selected plat mode caps =/s/leb 64 caps\.svl/ltb 0 caps.svl/' m4_max_4096_witness
+refuse Simd '/^         (cond caps\.has_sme2 9 5)/s/9 5/8 5/' dispatch_ok
+refuse Simd '/^         \[ ami_whilelo, ami_ld1b/s/ami_whilelo,/ami_whilelo, ami_nop,/' sme_trip_ok
+refuse Simd '/^         \[ ami_ldr_q0/s/ami_ldr_q0/ami_nop, ami_ldr_q0/' neon_trip_ok
 refuse Simd '/^    (a64_simd_insts m4_max_caps 4096 ≡ 470)/s/470/469/' m4_max_4096_witness
 refuse Simd '/^exec_lse_add64 true  old delta =/s/delta % (2 \^ 64)/0/' a64_lse_dispatch_sound
 refuse Simd '/^exec_sha256su0_lane true  w0 w1 =/s/sha256_sigma0 w1/0/' a64_sha256_dispatch_sound
 
-# Unified single-frame flat ByteMem refinement & non-vacuous dynamic max_scratch (Opus H-3/M-1)
+# Unified single-frame flat ByteMem refinement, source semantics & non-vacuous max_scratch (Opus H-3/M-1, P1-1)
+refuse SingleFrame '/^  pub checked   :/s/exec_ok (st_out, cost)/exec_fault/' a64_single_frame_sound
 refuse SingleFrame '/^scratch_end_bytes lay (ctr k) =/s/8 \* (lay\.n_temps + k)/0/' a64_single_frame_exact
 refuse SingleFrame '/^    (a64_flat_after (λ _ st\. st\.mem 4096) ≡ 222)/s/222/223/' a64_single_frame_exact
 refuse SingleFrame '/^    (a64_flat_after (λ _ st\. st\.max_scratch) ≡ 24)/s/24/23/' a64_single_frame_exact

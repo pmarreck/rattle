@@ -31,16 +31,16 @@ let
       run = "bash lab/determinism/rules/check";
     };
     arm64-codegen = {
-      # General AArch64 lowering & zero-per-call-guard soundness proofs.
+      # General AArch64 lowering, zero-per-call-guard soundness & llvm-mc encoding correspondence.
       paths = lib.subtractLists [ "lab/determinism/rules" ] components.rules.paths
         ++ modules "rules" [ "Agree" "Cost" "Dag" "Expr" "Machine" "MemLoop" "MirToMem" "Simd" "Stmt" ]
-        ++ [ "lab/backend/arm64/proofs" ];
-      tools = [ bootstrap.antt ];
+        ++ [ "lab/backend/arm64/proofs" "lab/backend/arm64/inst.rt" ];
+      tools = [ bootstrap.antt pkgs.llvmPackages.llvm pkgs.gawk ];
       run = "bash lab/backend/arm64/proofs/check";
     };
     x64-codegen = {
       # General x86-64 lowering, zero-guard & cross-architecture equivalence proofs.
-      paths = lib.subtractLists [ "lab/backend/arm64/proofs" ] components.arm64-codegen.paths
+      paths = lib.subtractLists [ "lab/backend/arm64/proofs" "lab/backend/arm64/inst.rt" ] components.arm64-codegen.paths
         ++ [ "lab/backend/arm64/proofs/antt-project.json"
              "lab/backend/arm64/proofs/src"
              "lab/backend/x86_64/proofs" ];

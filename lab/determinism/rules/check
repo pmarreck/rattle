@@ -55,3 +55,4 @@ refuse MirToMem '/^MirIdxSafe len env e =/s/k ≤ len/0 ≤ len/' mir_expr_sound
 refuse MirToMem '/^guarded_write_mir =/s/mrs_if_lt_const 0 16/mrs_if_lt_const 0 17/' guarded_write_safe
 refuse MirToMem '/^    mrs_with_buf 0/s/mrs_with_buf 0/mrs_with_buf 1/' fill_and_xor_mir_lowers_exact
 refuse MirToMem '/^pub oob_mir_unguarded_local_traps :/{n;n;s/exec_trap/exec_fault/;}' oob_mir_unguarded_local_traps
+refuse MirToMem '/^  pub mem_eq  : cm.mem_bytes ≡ cr.mem_bytes/s/cr.mem_bytes/suc cr.mem_bytes/' lower_mir_to_mem_refines

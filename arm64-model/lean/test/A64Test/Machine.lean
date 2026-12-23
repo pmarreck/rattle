@@ -76,15 +76,17 @@ theorem signed_vs_unsigned_cmp :
     okReg x1 (run 20 cmpProg (State.init [] 4096)) = some 0 := by
   decide
 
--- Positive control 2: full `STP/LDP` frame + 4-byte `fill_and_xor` buffer kernel
--- (`buf[i] = (i * 3 + 7) % 256` -> `[7, 10, 13, 16]`, XOR = `7 ^ 10 ^ 13 ^ 16 = 16`,
--- `buf[3] = 16`, and caller's saved `x29` & `x30` restored identically!).
-private def fillAndXorProg : Array Inst :=
+-- Positive control 2 (P1-5): full `STP/LDP` frame + exact 16-byte canonical `fill_and_xor`
+-- kernel matching `Arm64Codegen.MemExamples.filled` and `SingleFrame.a64_single_frame_exact`:
+--   `buf[i] = (i * 3 + 7) % 256` for `i ∈ 0..16` ->
+--   `[7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52]`,
+--   `x0 = xor_{i=0..15} buf[i] = 32`, `buf[15] = 52`, and caller's saved `x29`/`x30` restored!
+private def fillAndXor16Prog : Array Inst :=
   #[ .stpPre x29 x30 32,     -- 0: allocate 32-byte frame at [4128, 4160), save x29/x30 at [4128, 4144)
      .movFpSp,               -- 1: x29 = 4128
-     .movz x9 4144,          -- 2: buf_base = 4144 ([4144, 4160))
+     .movz x9 4144,          -- 2: buf_base = 4144 ([4144, 4160), 16 bytes)
      .movz x10 0,            -- 3: i = 0
-     .movz x8 4,             -- 4: limit = 4
+     .movz x8 16,            -- 4: limit = 16 (identical to AnTT `fill_and_xor_stmt`!)
      -- fill loop (pc 5..14): buf[i] = (i * 3 + 7) & 0xff
      .cmp x10 x8,            -- 5
      .bCond .hs 15,          -- 6
@@ -96,7 +98,7 @@ private def fillAndXorProg : Array Inst :=
      .strb x1 x11,           -- 12
      .addImm x10 x10 1,      -- 13
      .b 5,                   -- 14
-     -- xor loop (pc 15..23): x0 = xor_{i=0..3} buf[i]
+     -- xor loop (pc 15..23): x0 = xor_{i=0..15} buf[i]
      .movz x0 0,             -- 15: acc = 0
      .movz x10 0,            -- 16: i = 0
      .cmp x10 x8,            -- 17
@@ -109,13 +111,29 @@ private def fillAndXorProg : Array Inst :=
      .ldpPost x29 x30 32,    -- 24: restore caller x29/x30 and sp
      .ret ]                  -- 25
 
-private def fillInit : State :=
+private def fillInit16 : State :=
   ((State.init [{ lo := 4128, hi := 4160 }] 4160).setReg x29 0x11223344).setReg x30 0x55667788
 
+private def readBuf16 (base : Nat) : RunResult → Option (List UInt8)
+  | .ok st =>
+      let rec go (i : Nat) (rem : Nat) : Option (List UInt8) :=
+        match rem with
+        | 0 => some []
+        | n + 1 => do
+            let b ← st.mem.readByte (base + i)
+            let rest ← go (i + 1) n
+            pure (b :: rest)
+      go 0 16
+  | _ => none
+
+set_option maxRecDepth 8192 in
 theorem fill_and_xor_agrees_with_antt :
-    (let r := run 100 fillAndXorProg fillInit
-     (okReg x0 r, okByte 4147 r, okReg x29 r, okReg x30 r)) =
-    (some 16, some 16, some 0x11223344, some 0x55667788) := by
+    (let r := run 350 fillAndXor16Prog fillInit16
+     (okReg x0 r, readBuf16 4144 r, okReg x29 r, okReg x30 r)) =
+    (some 32,
+     some [7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 43, 46, 49, 52],
+     some 0x11223344,
+     some 0x55667788) := by
   decide
 
 end A64Test

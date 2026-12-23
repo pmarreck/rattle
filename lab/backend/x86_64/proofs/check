@@ -91,13 +91,16 @@ refuse CrossArchMem '/^  pub same_locals_out :/s/frame (a64_loc i)/frame (a64_lo
 refuse CrossArchMem '/^    (xout\.mem (4096 + 15) ≡ 52)/s/52/53/' fill_and_xor_x64_vs_m4_exact
 refuse CrossArchMem '/^    (xout\.mem_bytes ≡ 48)/s/48/49/' fill_and_xor_x64_vs_m4_exact
 
-# x86-64 AVX2 & Cross-Architecture SIMD/SME2 equivalence
+# x86-64 AVX2 & Cross-Architecture SIMD/SME2 equivalence (P0-4 stepped micro-insts)
 refuse Simd '/^    eqb ((xcr0 \/ 2) % 4) 3 &&/s/3/1/' avx2_probe_witness
-refuse Simd '/^    (x64_simd_insts true 4096 ≡ 1039)/s/1039/1038/' x64_avx2_witness
+refuse Simd '/^         \[ xi_vmovdqu_ld/s/xi_vmovdqu_ld/xi_nop, xi_vmovdqu_ld/' x64_avx2_trip_ok
+refuse Simd '/^         \[ xi_movzbl_ld/s/xi_movzbl_ld/xi_nop, xi_movzbl_ld/' x64_scalar_trip_ok
+refuse Simd '/^    (x64_simd_insts true 4096 ≡ 909)/s/909/908/' x64_avx2_witness
 refuse CrossArchSimd '/^    (a64_simd_insts m4_max_caps 4109 ≡ 477)/s/477/476/' cross_arch_simd_4109_counts
 refuse Simd '/^x64_op_bytes (simd_xor_imm _)/s/= 2/= 3/' op_bytes_agree
 
-# Unified single-frame flat ByteMem refinement & non-vacuous dynamic max_scratch (Opus H-2/H-3/M-1)
+# Unified single-frame flat ByteMem refinement, source semantics & non-vacuous max_scratch (Opus H-2/H-3/M-1, P1-1)
+refuse SingleFrame '/^  pub checked   :/s/exec_ok (st_out, cost)/exec_fault/' x64_single_frame_sound
 refuse SingleFrame '/^scratch_end_bytes lay (ctr k) =/s/8 \* (lay\.n_temps + k)/0/' x64_single_frame_exact
 refuse SingleFrame '/^    (x64_flat_after (λ _ st\. st\.mem 8192) ≡ 222)/s/222/223/' x64_single_frame_exact
 refuse SingleFrame '/^    (x64_flat_after (λ _ st\. st\.max_scratch) ≡ 32)/s/32/31/' x64_single_frame_exact
