@@ -122,11 +122,18 @@ pub fn with_large_stack<T: Send + 'static>(f: impl FnOnce(StackBudget) -> T + Se
 pub fn try_with_large_stack<T: Send + 'static>(
     f: impl FnOnce(StackBudget) -> T + Send + 'static,
 ) -> std::io::Result<T> {
-    let thread = std::thread::Builder::new()
-        .name("antt-terms".into())
-        .stack_size(STACK_BYTES)
-        .spawn(move || f(StackBudget::at_thread_entry(STACK_BYTES)))?;
-    Ok(thread
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(f(StackBudget::at_thread_entry(4 << 20)))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let thread = std::thread::Builder::new()
+            .name("antt-terms".into())
+            .stack_size(STACK_BYTES)
+            .spawn(move || f(StackBudget::at_thread_entry(STACK_BYTES)))?;
+        Ok(thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+    }
 }

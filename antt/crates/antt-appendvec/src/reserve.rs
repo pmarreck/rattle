@@ -21,6 +21,7 @@ const CHUNK: usize = 64 << 20;
 /// reservation is mapped accessible at once and [`Region::ensure_writable`] only moves the
 /// frontier. `false` in every other build, where its two uses fold away — and harmless were it
 /// ever true of one.
+#[cfg(not(target_arch = "wasm32"))]
 const MIRI: bool = cfg!(miri);
 
 /// Why a reservation failed.
@@ -92,6 +93,7 @@ impl std::error::Error for ReserveError {}
 /// The process's address-space limit (`RLIMIT_AS`, what `ulimit -v` sets), in bytes, if it
 /// has a finite one: what every reservation here counts against. For a caller sizing its
 /// reservations to fit (antt's default arena under a limit).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn address_space_limit() -> Option<usize> {
     let mut rl = libc::rlimit {
         rlim_cur: 0,
@@ -104,6 +106,11 @@ pub fn address_space_limit() -> Option<usize> {
         return None;
     }
     usize::try_from(rl.rlim_cur).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn address_space_limit() -> Option<usize> {
+    Some(256 << 20)
 }
 
 /// One anonymous private mapping: `len` bytes (whole pages) from `start`, of which the first
@@ -142,32 +149,44 @@ impl Region {
         if len > isize::MAX as usize {
             return Err(ReserveError::TooLarge);
         }
-        let access = if MIRI {
-            libc::PROT_READ | libc::PROT_WRITE
-        } else {
-            libc::PROT_NONE
+        #[cfg(target_arch = "wasm32")]
+        let start = {
+            let layout = std::alloc::Layout::from_size_align(len, page)
+                .map_err(|_| ReserveError::Refused { bytes: len, errno: 12 })?;
+            // SAFETY: `len` is non-zero and `page` (65536) is a valid power-of-two alignment;
+            // `Drop` deallocates with the exact same layout.
+            let p = unsafe { std::alloc::alloc_zeroed(layout) };
+            NonNull::new(p).ok_or(ReserveError::Refused { bytes: len, errno: 12 })?
         };
-        // SAFETY: an anonymous private mapping at an address of the kernel's choosing, with no
-        // access rights, so touching it before ensure_writable faults (which is the point) —
-        // except under Miri, where it is accessible at once (see MIRI). It aliases nothing. The
-        // arguments are valid for mmap(2).
-        let p = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                access,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = {
+            let access = if MIRI {
+                libc::PROT_READ | libc::PROT_WRITE
+            } else {
+                libc::PROT_NONE
+            };
+            // SAFETY: an anonymous private mapping at an address of the kernel's choosing, with no
+            // access rights, so touching it before ensure_writable faults (which is the point) —
+            // except under Miri, where it is accessible at once (see MIRI). It aliases nothing. The
+            // arguments are valid for mmap(2).
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    access,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+            };
+            if p == libc::MAP_FAILED {
+                return Err(ReserveError::Refused {
+                    bytes: len,
+                    errno: errno(),
+                });
+            }
+            NonNull::new(p.cast::<u8>()).expect("mmap returned null without MAP_FAILED")
         };
-        if p == libc::MAP_FAILED {
-            return Err(ReserveError::Refused {
-                bytes: len,
-                errno: errno(),
-            });
-        }
-        let start = NonNull::new(p.cast::<u8>()).expect("mmap returned null without MAP_FAILED");
         Ok(Region {
             start,
             len,
@@ -196,6 +215,7 @@ impl Region {
         );
         // advance by whole chunks, never past the reservation
         let want = upto.div_ceil(CHUNK).saturating_mul(CHUNK).min(self.len);
+        #[cfg(not(target_arch = "wasm32"))]
         if !MIRI {
             // SAFETY: [start + have, start + want) lies inside this mapping (want <= len), is
             // page-aligned at both ends (have and want are multiples of CHUNK or equal len, all
@@ -219,20 +239,38 @@ impl Region {
 
 impl Drop for Region {
     fn drop(&mut self) {
-        // SAFETY: start/len are exactly the mapping reserve made; it is unmapped once, here,
-        // when the last owner (the AppendVec, dropped after every Reader and the Writer, which
-        // hold Arcs to it) goes.
-        let r = unsafe { libc::munmap(self.start.as_ptr().cast(), self.len) };
-        debug_assert_eq!(r, 0, "munmap failed: errno {}", errno());
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Ok(layout) = std::alloc::Layout::from_size_align(self.len, page_size()) {
+                // SAFETY: `self.start` was allocated in `reserve` with this exact size and page
+                // alignment and is released once on drop.
+                unsafe { std::alloc::dealloc(self.start.as_ptr(), layout) };
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // SAFETY: start/len are exactly the mapping reserve made; it is unmapped once, here,
+            // when the last owner (the AppendVec, dropped after every Reader and the Writer, which
+            // hold Arcs to it) goes.
+            let r = unsafe { libc::munmap(self.start.as_ptr().cast(), self.len) };
+            debug_assert_eq!(r, 0, "munmap failed: errno {}", errno());
+        }
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn page_size() -> usize {
+    65536
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn page_size() -> usize {
     // SAFETY: sysconf has no preconditions.
     let p = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     usize::try_from(p).ok().filter(|&p| p > 0).unwrap_or(4096)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }

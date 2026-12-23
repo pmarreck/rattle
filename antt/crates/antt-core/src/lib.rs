@@ -545,6 +545,9 @@ pub fn run(more: More) -> ! {
             ),
         ))
     };
+    #[cfg(target_arch = "wasm32")]
+    let bytes = asked.stack.map_or(4 << 20, |it| it as usize);
+    #[cfg(not(target_arch = "wasm32"))]
     let bytes = (asked.stack).map_or(antt_terms::STACK_BYTES, |it| it as usize);
     let thread = std::thread::Builder::new().stack_size(bytes);
     let ended = antt_meter::run(thread, most, over, move |_| {

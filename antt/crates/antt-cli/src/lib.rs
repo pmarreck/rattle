@@ -613,14 +613,28 @@ fn fmt(
 /// Puts `text` in the place of the file at `path` in one step, since another run may be reading that file for its fixities. A symlink's target is replaced, and the file's
 /// mode is kept. A file that may not be written is left alone.
 fn replace(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    #[cfg(target_arch = "wasm32")]
+    let path = path.to_path_buf();
+    #[cfg(not(target_arch = "wasm32"))]
     let path = std::fs::canonicalize(path)?;
     let old = std::fs::OpenOptions::new().append(true).open(&path)?;
     let mut beside = path.clone().into_os_string();
     let now = std::time::UNIX_EPOCH
         .elapsed()
         .map_or(0, |it| it.as_nanos());
-    beside.push(format!(".{}.{now:x}.fmt", std::process::id()));
+    #[cfg(target_arch = "wasm32")]
+    let pid = 1u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let pid = std::process::id();
+    beside.push(format!(".{pid}.{now:x}.fmt"));
     let mut new = std::fs::File::create_new(&beside)?;
+    #[cfg(target_arch = "wasm32")]
+    let written = {
+        let _ = old;
+        std::io::Write::write_all(&mut new, text.as_bytes())
+            .and_then(|()| std::fs::rename(&beside, &path))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let written = (old.metadata())
         .and_then(|old| new.set_permissions(old.permissions()))
         .and_then(|()| std::io::Write::write_all(&mut new, text.as_bytes()))
@@ -1958,7 +1972,11 @@ fn interface(dir: &str, to: &str, opts: CheckOptions, jobs: &Jobs) -> ExitCode {
     let record = antt_elab::interface::record(&root, &bytes, met);
     // (A check that has the old file open goes on reading that. And a link in either place is replaced, not written through.)
     let put = |at: &str, bytes: &[u8]| {
-        let new = format!("{at}.{}.new", std::process::id());
+        #[cfg(target_arch = "wasm32")]
+        let pid = 1u32;
+        #[cfg(not(target_arch = "wasm32"))]
+        let pid = std::process::id();
+        let new = format!("{at}.{pid}.new");
         // (a run that was killed may have left it)
         let _ = std::fs::remove_file(&new);
         let mut file = std::fs::File::create_new(&new)?;
@@ -5280,6 +5298,9 @@ fn printing_on_kernel_stack(
 fn on_kernel_stack_holding(
     f: impl FnOnce(antt_terms::StackBudget, antt_meter::Hold) -> ExitCode + Send + 'static,
 ) -> ExitCode {
+    #[cfg(target_arch = "wasm32")]
+    let stack = 4 << 20;
+    #[cfg(not(target_arch = "wasm32"))]
     let stack = antt_terms::STACK_BYTES;
     let thread = std::thread::Builder::new()
         .name("antt-terms".into())

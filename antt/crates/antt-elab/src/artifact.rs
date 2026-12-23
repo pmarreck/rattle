@@ -435,6 +435,11 @@ fn build_stamp() -> &'static (String, Option<String>) {
     static STAMP: std::sync::OnceLock<(String, Option<String>)> = std::sync::OnceLock::new();
     STAMP.get_or_init(|| {
         let sources = SOURCE_STAMP;
+        #[cfg(target_arch = "wasm32")]
+        {
+            (format!("src-{sources}.wasm32"), None)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         match linker_build_id() {
             Ok(id) => (format!("src-{sources}.bid-{id}"), None),
             Err(why) => {

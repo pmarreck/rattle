@@ -901,6 +901,9 @@ fn library_roots(
         let within = |real: std::path::PathBuf| {
             real.starts_with(folder) || real.with_extension("") == folder
         };
+        #[cfg(target_arch = "wasm32")]
+        let real = src.to_path_buf();
+        #[cfg(not(target_arch = "wasm32"))]
         let real = std::fs::canonicalize(src).map_err(|e| format!("{}: {e}", src.display()))?;
         files.retain(|file| (file.strip_prefix(src)).is_ok_and(|it| within(real.join(it))));
     }

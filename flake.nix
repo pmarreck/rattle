@@ -28,6 +28,7 @@
       };
       locks = import ./nix/locks.nix { inherit pkgs sources; };
       hardening = import ./nix/hardening.nix { inherit pkgs; antt = bootstrap.antt; };
+      anttWasm = import ./nix/wasm.nix { inherit pkgs sources; };
       restriction = import ./nix/restriction.nix { inherit pkgs sources bootstrap; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];
       snapshot = pkgs.lib.fileset.toSource {
@@ -86,11 +87,13 @@
         dev-native-probe = nativeByte.launcher;
         arm64-emit = arm64Emit.compiler;
         x86_64-emit = x64Emit.compiler;
+        antt-wasm = anttWasm.package;
         inherit (restriction) deterministic;
         default = bootstrap.rattle;
       };
       checks.${system} = units.checks // {
         inherit boundaries locks hardening arm64;
+        antt-wasm = anttWasm.check;
         mir = restriction.check;
         native-byte-probe = nativeByte.probe;
         arm64-emit = arm64Emit.check;

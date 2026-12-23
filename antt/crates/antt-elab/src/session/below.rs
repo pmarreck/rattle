@@ -367,14 +367,23 @@ impl Lower {
     /// Whether each of `folders` is still the one at its path. A step replaces its folder by a rename ([`put_the_parts`]), and a new folder cannot take the inode of one that is held open, so
     /// one that was replaced and made again is seen. `unheld`: the answer for one that could not be held open.
     pub(crate) fn folders_have_stayed(&self, unheld: bool) -> bool {
-        use std::os::unix::fs::MetadataExt as _;
-        let number = |it: std::fs::Metadata| (it.dev(), it.ino());
-        (self.all.iter().zip(&*self.folders)).all(|(b, folder)| {
-            let now = || std::fs::metadata(b.dir.join(CARRIED)).ok().map(number);
-            let stayed =
-                |open: &std::fs::File| (open.metadata()).is_ok_and(|it| Some(number(it)) == now());
-            (folder.iter()).all(|it| it.as_ref().map_or(unheld, stayed))
-        })
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let number = |it: std::fs::Metadata| (it.dev(), it.ino());
+            (self.all.iter().zip(&*self.folders)).all(|(b, folder)| {
+                let now = || std::fs::metadata(b.dir.join(CARRIED)).ok().map(number);
+                let stayed = |open: &std::fs::File| {
+                    (open.metadata()).is_ok_and(|it| Some(number(it)) == now())
+                };
+                (folder.iter()).all(|it| it.as_ref().map_or(unheld, stayed))
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = unheld;
+            true
+        }
     }
 
     /// [`Lower::of`], for a check under `opts`.
@@ -731,7 +740,11 @@ pub(crate) const CARRIED: &str = "carried";
 fn beside_the_parts(dir: &std::path::Path, which: &str) -> std::path::PathBuf {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.map_or(0, |since| since.as_nanos());
-    dir.join(format!("{CARRIED}.{which}.{}.{now:x}", std::process::id()))
+    #[cfg(target_arch = "wasm32")]
+    let pid = 1u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let pid = std::process::id();
+    dir.join(format!("{CARRIED}.{which}.{pid}.{now:x}"))
 }
 
 /// Takes the folder of parts out of `dir` by one rename, so that its sum never lies over only some of its files.

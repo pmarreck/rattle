@@ -16,6 +16,7 @@ pub fn exit_now(code: u8) -> ! {
 
 /// Install `handler` for `sig` (SIG_IGN, SIG_DFL or a function), asserting in debug builds that the
 /// kernel accepted it.
+#[cfg(unix)]
 fn set_signal(sig: libc::c_int, handler: libc::sighandler_t) {
     // SAFETY: signal(2) with a valid disposition; installing one has no memory preconditions
     // (what a HANDLER may do is argued where the handler is defined).
@@ -44,31 +45,39 @@ fn set_signal(sig: libc::c_int, handler: libc::sighandler_t) {
 ///
 /// Forked children inherit the handler, and the forking thread's `errno`. Call it once; a second call changes nothing.
 pub fn exit_where_memory_ran_out(code: u8, says: &'static str) {
-    static ENDS: std::sync::OnceLock<(u8, &'static str)> = std::sync::OnceLock::new();
-    if ENDS.set((code, says)).is_err() {
+    #[cfg(not(unix))]
+    {
+        let _ = (code, says);
         return;
     }
-    extern "C" fn on_abort(_: libc::c_int) {
-        // (it reads the calling thread's errno and allocates nothing)
-        let refused = std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOMEM);
-        if refused && let Some((code, says)) = ENDS.get() {
-            // SAFETY: write and _exit are async-signal-safe (OnceLock::get is an acquire load of an initialized
-            // cell); `says` is a static string, read for its own length; _exit never returns.
+    #[cfg(unix)]
+    {
+        static ENDS: std::sync::OnceLock<(u8, &'static str)> = std::sync::OnceLock::new();
+        if ENDS.set((code, says)).is_err() {
+            return;
+        }
+        extern "C" fn on_abort(_: libc::c_int) {
+            // (it reads the calling thread's errno and allocates nothing)
+            let refused = std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOMEM);
+            if refused && let Some((code, says)) = ENDS.get() {
+                // SAFETY: write and _exit are async-signal-safe (OnceLock::get is an acquire load of an initialized
+                // cell); `says` is a static string, read for its own length; _exit never returns.
+                unsafe {
+                    libc::write(2, says.as_ptr().cast(), says.len());
+                    libc::_exit(i32::from(*code));
+                }
+            }
+            // SAFETY: signal and raise are async-signal-safe. The signal takes its default course.
             unsafe {
-                libc::write(2, says.as_ptr().cast(), says.len());
-                libc::_exit(i32::from(*code));
+                libc::signal(libc::SIGABRT, libc::SIG_DFL);
+                libc::raise(libc::SIGABRT);
             }
         }
-        // SAFETY: signal and raise are async-signal-safe. The signal takes its default course.
-        unsafe {
-            libc::signal(libc::SIGABRT, libc::SIG_DFL);
-            libc::raise(libc::SIGABRT);
-        }
+        set_signal(
+            libc::SIGABRT,
+            on_abort as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
     }
-    set_signal(
-        libc::SIGABRT,
-        on_abort as extern "C" fn(libc::c_int) as libc::sighandler_t,
-    );
 }
 
 /// From now on the system gives this process no transparent huge pages, even where its allocator asks for them.
@@ -84,21 +93,34 @@ pub fn no_huge_pages() {
 
 /// Whether another process group is in the foreground of standard error's terminal.
 pub fn is_a_background_job() -> bool {
-    // SAFETY: both calls take and return plain numbers and touch no memory of ours.
-    let (in_front, own) = unsafe { (libc::tcgetpgrp(libc::STDERR_FILENO), libc::getpgrp()) };
-    in_front != -1 && in_front != own
+    #[cfg(unix)]
+    {
+        // SAFETY: both calls take and return plain numbers and touch no memory of ours.
+        let (in_front, own) = unsafe { (libc::tcgetpgrp(libc::STDERR_FILENO), libc::getpgrp()) };
+        in_front != -1 && in_front != own
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// Whether a process with this id exists right now (`kill(pid, 0)`: no signal is sent). A process
 /// of another user's counts as existing (EPERM).
 pub fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if pid <= 0 {
-        return false;
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return false;
+        }
+        // SAFETY: kill with signal 0 performs only the existence and permission check.
+        let r = unsafe { libc::kill(pid, 0) };
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    // SAFETY: kill with signal 0 performs only the existence and permission check.
-    let r = unsafe { libc::kill(pid, 0) };
-    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
 }

@@ -56,11 +56,25 @@ pub struct Cells {
     clean: usize,
 }
 
-#[cfg(not(miri))]
+#[cfg(all(not(miri), not(target_arch = "wasm32")))]
 unsafe extern "C" {
     fn mmap(at: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize;
     fn munmap(at: usize, len: usize) -> i32;
     fn madvise(at: usize, len: usize, advice: i32) -> i32;
+}
+
+/// On wasm32, the proved slow kernel is gated off (only the fast judge kernel runs there).
+#[cfg(all(target_arch = "wasm32", not(miri)))]
+unsafe fn mmap(_: usize, _: usize, _: i32, _: i32, _: i32, _: i64) -> usize {
+    usize::MAX
+}
+#[cfg(all(target_arch = "wasm32", not(miri)))]
+unsafe fn munmap(_: usize, _: usize) -> i32 {
+    -1
+}
+#[cfg(all(target_arch = "wasm32", not(miri)))]
+unsafe fn madvise(_: usize, _: usize, _: i32) -> i32 {
+    -1
 }
 
 #[cfg(target_os = "macos")]
@@ -73,7 +87,7 @@ fn map(at: usize, len: usize) -> Option<usize> {
     // read and write; private, anonymous, not reserved
     // SAFETY: the address is a hint, so nothing that is mapped moves.
     let base = unsafe { mmap(at, len, 3, MAP_FLAGS, -1, 0) };
-    if base != usize::MAX && (at != 0 && base != at || (base + len) >> 48 != 0) {
+    if base != usize::MAX && (at != 0 && base != at || ((base + len) as u64) >> 48 != 0) {
         // SAFETY: it was made just now.
         unsafe { munmap(base, len) };
         return None;
@@ -323,7 +337,7 @@ fn full() -> ! {
 
 #[inline(always)]
 fn node(a: &mut Arena, before: usize, label: T, aux: u64, top: u64, weight: u8, kids: &[T]) -> T {
-    if (kids.len() | before) >> 32 != 0 || top >> 24 != 0 {
+    if ((kids.len() | before) as u64) >> 32 != 0 || top >> 24 != 0 {
         full()
     }
     if 8 * (before + 3 + kids.len()) > a.end.wrapping_sub(a.next) {
@@ -347,7 +361,7 @@ fn node(a: &mut Arena, before: usize, label: T, aux: u64, top: u64, weight: u8, 
 fn short_node(a: &mut Arena, label: T, mask: u64, weight: u8, kids: &[T]) -> T {
     let at = (a.next - 12).max(a.base);
     let next = at + 8 * (3 + kids.len());
-    if kids.len() >> 32 != 0 {
+    if (kids.len() as u64) >> 32 != 0 {
         full()
     }
     if next > a.end {
@@ -409,13 +423,13 @@ pub fn open_node(
     list: &Vec<usize>,
 ) -> T {
     let label = leaf(tag, flags, 0);
-    assert!(label.0 & OPEN != 0 && loose >> 32 == 0);
+    assert!(label.0 & OPEN != 0 && (loose as u64) >> 32 == 0);
     if a.task | aux | top | mask >> 24 == 0 && loose == bits(mask) && list.is_empty() {
         return short_node(a, label, mask, weight, kids);
     }
     let t = node(a, 2 + list.len().div_ceil(2), label, aux, top, weight, kids);
     write(t, -1, mask);
-    write(t, -2, (list.len() << 32 | loose) as u64);
+    write(t, -2, (list.len() as u64) << 32 | loose as u64);
     list.iter()
         .enumerate()
         .for_each(|(k, &x)| write_half(t, -5 - k as isize, x as u64));
