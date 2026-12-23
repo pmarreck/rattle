@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground</title>
+  <meta name="description" content="Chronological engineering devlog and live WebAssembly AnTT proof-assistant playground for pmarreck/rattle: #![bounded] complexity contracts, verified x86-64 AVX2 and ARM64 NEON/SME2 codegen, and pure Nix reproducibility.">
+  <meta property="og:title" content="Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://pmarreck.github.io/rattle/">
+  <meta property="og:description" content="Live AnTT proof checking in WebAssembly, native #![bounded] CPU/memory complexity proofs, and cross-architecture x86-64 AVX2 / ARM64 NEON+SME2 determinism built in pure Nix.">
+  <meta property="og:image" content="https://pmarreck.github.io/rattle/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Rattle Fork Proof Pyramid: #![bounded] frontend down to verified x86-64 AVX2 and ARM64 NEON/SME2 machine code">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground">
+  <meta name="twitter:description" content="Live AnTT proof checking in WebAssembly, native #![bounded] complexity proofs, and cross-arch x86-64 / ARM64 determinism.">
+  <meta name="twitter:image" content="https://pmarreck.github.io/rattle/assets/og-card.png">
+  <meta name="twitter:image:alt" content="Rattle Fork Proof Pyramid diagram">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <noscript>
+      <main class="noscript-fallback">
+        <h1>Rattle Fork — Engineering Show &amp; Tell</h1>
+        <p>JavaScript is disabled, so the interactive Elm UI and live <code>antt.wasm</code> WebAssembly proof checker cannot run here. Here is the Day 1 summary (2026-12-22):</p>
+        <ul>
+          <li><strong>Native <code>#![bounded]</code> &amp; <code>cost { steps, mem_bytes, space }</code></strong> (<code>e16aa28b5</code>): AnTT-verified complexity contracts directly in the Rattle frontend, 30/30 tight N/N-1 MFIC controls.</li>
+          <li><strong>Verified Cross-Arch SIMD</strong> (<code>00d42826a</code>): Compiler-emitted x86-64 AVX2 and ARM64 NEON + Apple M4 Max SME2 (<code>SVL=64B</code>) with zero runtime stack or bounds checks.</li>
+          <li><strong>TCB &amp; Parser Hardening</strong> (<code>3662585a8</code>): Modulovalue parser fixes, LEB128/header/JSON hardening, E172/E291, and automated spec-vacuity gate.</li>
+          <li><strong>Full <code>antt.wasm</code> on wasm32-wasip1</strong> (<code>7d1c653db</code>): Built 100% offline in Nix (<code>nix build .#antt-wasm</code>), verified with 5/5 Wasmtime MFIC controls.</li>
+        </ul>
+        <p>Source repository: <a class="footer-link" href="https://github.com/pmarreck/rattle">github.com/pmarreck/rattle</a></p>
+        <p><a class="footer-link" href="https://usgraphics.com/products/berkeley-mono">Berkeley Mono</a> by U.S. Graphics Company · Output palette adapted from <a class="footer-link" href="https://github.com/mbadolato/iTerm2-Color-Schemes/blob/master/ghostty/Cobalt2">Cobalt2 theme</a></p>
+      </main>
+    </noscript>
+  </div>
+  <script src="elm.min.js" defer></script>
+  <script src="js/boot.js" defer></script>
+</body>
+</html>

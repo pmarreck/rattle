@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <defs>
+    <linearGradient id="ogbg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a141f"/>
+      <stop offset="100%" stop-color="#193549"/>
+    </linearGradient>
+    <style>
+      .kicker { font: 700 22px "Berkeley Mono", ui-monospace, monospace; fill: #ffc600; }
+      .h1 { font: 700 46px system-ui, sans-serif; fill: #ffffff; }
+      .sub { font: 400 24px system-ui, sans-serif; fill: #c4daf0; }
+      .boxt { font: 700 20px "Berkeley Mono", ui-monospace, monospace; fill: #ffc600; }
+      .boxs { font: 400 16px "Berkeley Mono", ui-monospace, monospace; fill: #d7e7f5; }
+      .foot { font: 700 18px "Berkeley Mono", ui-monospace, monospace; fill: #80ffbb; }
+    </style>
+  </defs>
+  <rect width="1200" height="630" fill="url(#ogbg)"/>
+  <rect x="28" y="28" width="1144" height="574" rx="20" fill="none" stroke="#2d5377" stroke-width="2.5"/>
+
+  <text x="72" y="102" class="kicker">pmarreck/rattle · Pure Nix · Live antt.wasm</text>
+  <text x="72" y="164" class="h1">Rattle Fork — Engineering Show &amp; Tell</text>
+  <text x="72" y="210" class="sub">Native #![bounded] complexity proofs, verified x86-64 AVX2 &amp; ARM64 NEON/SME2, and live WebAssembly AnTT.</text>
+
+  <rect x="72" y="256" width="510" height="118" rx="12" fill="#112233" stroke="#ffc600" stroke-width="2"/>
+  <text x="96" y="298" class="boxt">#![bounded] &amp; cost { steps, mem_bytes, space }</text>
+  <text x="96" y="330" class="boxs">AnTT-verified frontend complexity bounds</text>
+  <text x="96" y="354" class="boxs">30/30 tight N vs N-1 MFIC controls</text>
+
+  <rect x="618" y="256" width="510" height="118" rx="12" fill="#112233" stroke="#80ffbb" stroke-width="2"/>
+  <text x="642" y="298" class="boxt">x86-64 AVX2 ≡ ARM64 NEON + M4 SME2</text>
+  <text x="642" y="330" class="boxs">CrossArchSimd &amp; zero runtime stack/OOB checks</text>
+  <text x="642" y="354" class="boxs">Qualified on AMD Zen 2/4 &amp; Apple M4 Max</text>
+
+  <rect x="72" y="400" width="1056" height="106" rx="12" fill="#102030" stroke="#5ec2f2" stroke-width="2"/>
+  <text x="96" y="444" class="boxt">Live In-Browser AnTT Proof Assistant (Real antt.wasm · wasm32-wasip1)</text>
+  <text x="96" y="478" class="boxs">Full elaborator + fast judge kernel in WebAssembly · Zero Python · Zero Docker · Zero mocked outputs</text>
+
+  <text x="72" y="562" class="foot">github.com/pmarreck/rattle · AGPL-3.0-only fork additions over Apache-2.0 upstream</text>
+</svg>
