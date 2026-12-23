@@ -240,6 +240,26 @@ input:focus-visible {
   margin-bottom: 1rem;
 }
 
+.hero-explainer {
+  margin-bottom: 1.25rem;
+  border-color: var(--border-strong);
+  background: linear-gradient(150deg, #13283d 0%, #112233 100%);
+}
+
+.hero-points {
+  margin: 0.75rem 0 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.93rem;
+  color: var(--text-muted);
+}
+
+.hero-points strong {
+  color: var(--text);
+}
+
 .day-btn {
   padding: 0.4rem 0.8rem;
   border-radius: 8px;

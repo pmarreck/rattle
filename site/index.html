@@ -4,18 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground</title>
-  <meta name="description" content="Chronological engineering devlog and live WebAssembly AnTT proof-assistant playground for pmarreck/rattle: #![bounded] complexity contracts, verified x86-64 AVX2 and ARM64 NEON/SME2 codegen, and pure Nix reproducibility.">
+  <meta name="description" content="Zero panics, zero hangs, zero runtime bounds checks — proved down to x86-64 AVX2 and ARM64 NEON/SME2 machine bytes. Engineering devlog and live WebAssembly AnTT proof-assistant playground for pmarreck/rattle.">
   <meta property="og:title" content="Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://pmarreck.github.io/rattle/">
-  <meta property="og:description" content="Live AnTT proof checking in WebAssembly, native #![bounded] CPU/memory complexity proofs, and cross-architecture x86-64 AVX2 / ARM64 NEON+SME2 determinism built in pure Nix.">
+  <meta property="og:description" content="Zero panics, zero hangs, zero runtime bounds checks — proved down to x86-64 &amp; ARM64 bytes, with live AnTT proof checking in WebAssembly and pure offline Nix builds.">
   <meta property="og:image" content="https://pmarreck.github.io/rattle/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Rattle Fork Proof Pyramid: #![bounded] frontend down to verified x86-64 AVX2 and ARM64 NEON/SME2 machine code">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground">
-  <meta name="twitter:description" content="Live AnTT proof checking in WebAssembly, native #![bounded] complexity proofs, and cross-arch x86-64 / ARM64 determinism.">
+  <meta name="twitter:description" content="Zero panics, zero hangs, zero runtime bounds checks — proved down to x86-64 &amp; ARM64 bytes, with live AnTT proof checking in WebAssembly.">
   <meta name="twitter:image" content="https://pmarreck.github.io/rattle/assets/og-card.png">
   <meta name="twitter:image:alt" content="Rattle Fork Proof Pyramid diagram">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -28,7 +28,15 @@
     <noscript>
       <main class="noscript-fallback">
         <h1>Rattle Fork — Engineering Show &amp; Tell</h1>
-        <p>JavaScript is disabled, so the interactive Elm UI and live <code>antt.wasm</code> WebAssembly proof checker cannot run here. Here is the Day 1 summary (2026-12-22):</p>
+        <p>JavaScript is disabled, so the interactive Elm UI and live <code>antt.wasm</code> WebAssembly proof checker cannot run here. Every milestone below is guarded by <a class="footer-link" href="https://gist.github.com/pmarreck/b30aa3ca69cb70a5526f8a63ab8c8d7e">Mechanically-Falsifiable Independent Controls (MFIC)</a>.</p>
+        <h2>Day 2 (2026-12-23)</h2>
+        <ul>
+          <li><strong>PrintableBinary Dogfooding &amp; Per-Callee Cost Diagnostics</strong> (<code>7896e7676</code>): Proved a 256-byte codec from scratch in Rattle, fixed two compiler bugs surfaced by dogfooding, added structured per-callee cost breakdowns + AnTT counterexamples (33/33 MFIC controls), and proved <code>--weak-contracts</code>.</li>
+          <li><strong>MIR-to-MemStmt &amp; Unified Single-Frame Byte-Memory Proofs</strong> (<code>a9c1f59f5</code>): Closed the MIR lowering and unified flat stack-frame refinement gaps (<code>MirToMem.antt</code> 54 decls, x86-64 &amp; ARM64 <code>SingleFrame.antt</code> with dynamic <code>max_scratch</code> bounds and 14 semantic mutation controls).</li>
+          <li><strong>Pure Offline Nix Lean 4.33.1 <code>wasm32</code> &amp; Hardened AArch64 Models</strong> (<code>7800668da</code>): Zero-dependency Lean reference models (<code>--trust=0</code>, standard axioms only) with fail-closed unmapped reads and strict 16-byte SP alignment.</li>
+          <li><strong>Dynamic Parallel Stage 1-&gt;5 Fixed-Point Bootstrap</strong> (<code>077adf999</code>): Memory-bounded dynamic core scaling cut Stage 1 MIR compilation ~12x and full unseeded Stage 1-&gt;5 verification from ~7.5h to ~2h.</li>
+        </ul>
+        <h2>Day 1 (2026-12-22)</h2>
         <ul>
           <li><strong>Native <code>#![bounded]</code> &amp; <code>cost { steps, mem_bytes, space }</code></strong> (<code>e16aa28b5</code>): AnTT-verified complexity contracts directly in the Rattle frontend, 30/30 tight N/N-1 MFIC controls.</li>
           <li><strong>Verified Cross-Arch SIMD</strong> (<code>00d42826a</code>): Compiler-emitted x86-64 AVX2 and ARM64 NEON + Apple M4 Max SME2 (<code>SVL=64B</code>) with zero runtime stack or bounds checks.</li>

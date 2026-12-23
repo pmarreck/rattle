@@ -1,56 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" role="img" aria-label="Rattle Fork Proof Pyramid: Frontend #![bounded] Cost Contracts down to Verified x86-64 AVX2 and ARM64 NEON/SME2 Machine Code">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 520" role="img" aria-label="Rattle Fork Proof Pyramid: Frontend #![bounded] Cost Contracts down to Verified x86-64 AVX2 and ARM64 NEON/SME2 Machine Code">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0d1b2a"/>
       <stop offset="100%" stop-color="#193549"/>
     </linearGradient>
     <style>
-      .title { font: 700 15px "Berkeley Mono", ui-monospace, monospace; fill: #ffc600; }
-      .sub { font: 400 12px "Berkeley Mono", ui-monospace, monospace; fill: #d7e7f5; }
-      .tag { font: 700 11px "Berkeley Mono", ui-monospace, monospace; fill: #0d1b2a; }
+      .title { font: 700 13.5px "Berkeley Mono", ui-monospace, monospace; fill: #ffc600; }
+      .sub { font: 400 11.5px "Berkeley Mono", ui-monospace, monospace; fill: #d7e7f5; }
+      .tag { font: 700 11.5px "Berkeley Mono", ui-monospace, monospace; fill: #0d1b2a; }
       .tcb { font: 400 11px "Berkeley Mono", ui-monospace, monospace; fill: #ff9d8a; }
     </style>
   </defs>
-  <rect width="920" height="380" rx="14" fill="url(#bg)"/>
+  <rect width="1000" height="520" rx="14" fill="url(#bg)"/>
 
   <!-- Layer 1: Surface Rattle -->
-  <rect x="200" y="20" width="520" height="58" rx="8" fill="#152b3f" stroke="#ffc600" stroke-width="2"/>
-  <text x="218" y="44" class="title">1. Rattle Frontend: #![bounded] &amp; cost { steps, mem_bytes, space }</text>
-  <text x="218" y="64" class="sub">AnTT-verified parser + MIR cost extraction + 30/30 tight N/N-1 controls</text>
+  <rect id="box-l1" x="150" y="20" width="700" height="72" rx="8" fill="#152b3f" stroke="#ffc600" stroke-width="2"/>
+  <text data-box="box-l1" x="500" y="47" text-anchor="middle" class="title">1. Frontend: #![bounded] &amp; cost { steps, mem_bytes, space }</text>
+  <text data-box="box-l1" x="500" y="70" text-anchor="middle" class="sub">AnTT-verified parser · per-callee counterexamples · 33/33 N/N-1 controls</text>
 
-  <!-- Arrow -->
-  <path d="M460 78 L460 96" stroke="#80ffbb" stroke-width="2.5" marker-end="none"/>
-  <polygon points="454,93 466,93 460,101" fill="#80ffbb"/>
+  <!-- Arrow 1 -> 2 -->
+  <path d="M500 92 L500 110" stroke="#80ffbb" stroke-width="2.5"/>
+  <polygon points="494,107 506,107 500,115" fill="#80ffbb"/>
 
-  <!-- Layer 2: MIR + Cost Monoid -->
-  <rect x="130" y="102" width="660" height="58" rx="8" fill="#152b3f" stroke="#80ffbb" stroke-width="2"/>
-  <text x="148" y="126" class="title">2. MIR Semantics: Rules.Agree + Rules.Cost + Rules.MemLoop + Rules.Simd</text>
-  <text x="148" y="146" class="sub">Whole-program determinism, zero-guard call DAGs, WASM-style linear byte views</text>
+  <!-- Layer 2: MIR + Refinement -->
+  <rect id="box-l2" x="90" y="116" width="820" height="76" rx="8" fill="#152b3f" stroke="#80ffbb" stroke-width="2"/>
+  <text data-box="box-l2" x="500" y="142" text-anchor="middle" class="title">2. MIR Semantics &amp; Refinement: Rules + MirToMem</text>
+  <text data-box="box-l2" x="500" y="162" text-anchor="middle" class="sub">Whole-program determinism · Cost monoid · WASM-style linear byte views</text>
+  <text data-box="box-l2" x="500" y="180" text-anchor="middle" class="sub">Direct MIR WithStorage/Loop -&gt; MemStmt refinement (54 AnTT decls, 0 holes)</text>
 
-  <!-- Split Arrows -->
-  <path d="M310 160 L230 184" stroke="#80ffbb" stroke-width="2.5"/>
-  <path d="M610 160 L690 184" stroke="#80ffbb" stroke-width="2.5"/>
+  <!-- Split Arrows 2 -> 3a / 3b -->
+  <path d="M340 192 L252 214" stroke="#80ffbb" stroke-width="2.5"/>
+  <polygon points="246,210 258,215 247,220" fill="#80ffbb"/>
+  <path d="M660 192 L748 214" stroke="#80ffbb" stroke-width="2.5"/>
+  <polygon points="754,210 742,215 753,220" fill="#80ffbb"/>
 
   <!-- Layer 3 Left: x86-64 -->
-  <rect x="36" y="186" width="404" height="72" rx="8" fill="#132638" stroke="#5ec2f2" stroke-width="2"/>
-  <text x="54" y="210" class="title">3a. x86-64 Linux ELF (X64Codegen)</text>
-  <text x="54" y="230" class="sub">AVX2 (CPUID/XGETBV) + scalar tail · 0 %r15 guards</text>
-  <text x="54" y="248" class="sub">249 AnTT decls · 100% BCE · Zen 2 &amp; Zen 4 tested</text>
+  <rect id="box-l3a" x="30" y="220" width="445" height="90" rx="8" fill="#132638" stroke="#5ec2f2" stroke-width="2"/>
+  <text data-box="box-l3a" x="252.5" y="244" text-anchor="middle" class="title">3a. x86-64 Linux ELF (X64Codegen)</text>
+  <text data-box="box-l3a" x="252.5" y="264" text-anchor="middle" class="sub">AVX2 (CPUID/XGETBV) + scalar tail · 0 %r15 guards</text>
+  <text data-box="box-l3a" x="252.5" y="282" text-anchor="middle" class="sub">Unified SingleFrame flat ByteMem · 100% BCE</text>
+  <text data-box="box-l3a" x="252.5" y="300" text-anchor="middle" class="sub">326 AnTT decls · AMD Zen 2 &amp; Zen 4 verified</text>
 
   <!-- Layer 3 Right: ARM64 -->
-  <rect x="480" y="186" width="404" height="72" rx="8" fill="#132638" stroke="#c792ea" stroke-width="2"/>
-  <text x="498" y="210" class="title">3b. ARM64 ELF &amp; macOS Mach-O (Arm64Codegen)</text>
-  <text x="498" y="230" class="sub">NEON + Apple M4 Max SME2 (SVL=64B) · x18-free</text>
-  <text x="498" y="248" class="sub">Zero runtime stack/bounds checks · M4 rusage verified</text>
+  <rect id="box-l3b" x="525" y="220" width="445" height="90" rx="8" fill="#132638" stroke="#c792ea" stroke-width="2"/>
+  <text data-box="box-l3b" x="747.5" y="244" text-anchor="middle" class="title">3b. ARM64 ELF &amp; macOS (Arm64Codegen)</text>
+  <text data-box="box-l3b" x="747.5" y="264" text-anchor="middle" class="sub">NEON + Apple M4 Max SME2 (SVL=64B) · x18-free</text>
+  <text data-box="box-l3b" x="747.5" y="282" text-anchor="middle" class="sub">Unified SingleFrame flat ByteMem · 0 OOB checks</text>
+  <text data-box="box-l3b" x="747.5" y="300" text-anchor="middle" class="sub">M4 Max rusage verified · 4 KiB vs 16 KiB pages</text>
 
-  <!-- Cross-Arch Equivalence Bridge -->
-  <rect x="372" y="206" width="176" height="32" rx="16" fill="#ffc600"/>
-  <text x="387" y="226" class="tag">CrossArch + Simd ≡</text>
+  <!-- Cross-Arch Equivalence Bridge (cleanly below 3a & 3b, zero overlap) -->
+  <path d="M252 310 L252 340 L352 340" fill="none" stroke="#ffc600" stroke-width="2"/>
+  <path d="M748 310 L748 340 L648 340" fill="none" stroke="#ffc600" stroke-width="2"/>
+  <rect id="box-bridge" x="352" y="324" width="296" height="32" rx="16" fill="#ffc600"/>
+  <text data-box="box-bridge" x="500" y="344" text-anchor="middle" class="tag">CrossArch + CrossArchSimd ≡</text>
 
-  <!-- Layer 4: Checker + Nix -->
-  <rect x="36" y="278" width="848" height="46" rx="8" fill="#102030" stroke="#3ad900" stroke-width="2"/>
-  <text x="54" y="306" class="title">4. Hardened AnTT Kernel (Native + wasm32-wasip1) · Pure Offline Nix Flake (0 Python, 0 Docker)</text>
+  <!-- Arrow Bridge -> 4 -->
+  <path d="M500 356 L500 374" stroke="#80ffbb" stroke-width="2.5"/>
+  <polygon points="494,371 506,371 500,379" fill="#80ffbb"/>
 
-  <!-- Honest TCB Footer -->
-  <text x="36" y="352" class="tcb">Honest TCB: AnTT fast judge kernel (WASM), Rust/LLVM toolchain, OS loader, assembler/linker, and MIR→MemStmt refinement (open next).</text>
+  <!-- Layer 4: Checker + Lean + Nix -->
+  <rect id="box-l4" x="30" y="380" width="940" height="76" rx="8" fill="#102030" stroke="#3ad900" stroke-width="2"/>
+  <text data-box="box-l4" x="500" y="405" text-anchor="middle" class="title">4. Hardened AnTT Kernel + Lean 4.33.1 Models · Pure Offline Nix</text>
+  <text data-box="box-l4" x="500" y="425" text-anchor="middle" class="sub">Native Linux/macOS + wasm32-wasip1 · Lean wasm32 &amp; fail-closed A64 (--trust=0)</text>
+  <text data-box="box-l4" x="500" y="443" text-anchor="middle" class="sub">Zero Python · Zero Docker · Single flake.lock · Stage 1-&gt;5 bit-identical</text>
+
+  <!-- Honest TCB Footer (2 lines, guaranteed inside viewBox) -->
+  <text data-box="root" x="500" y="482" text-anchor="middle" class="tcb">Honest TCB: AnTT fast judge kernel (WASM), Rust/LLVM toolchain, OS loader, assembler/linker,</text>
+  <text data-box="root" x="500" y="500" text-anchor="middle" class="tcb">and .rt emitter text formatting (checked via differential runs + emitter-mutation controls).</text>
 </svg>

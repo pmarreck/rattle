@@ -5,6 +5,9 @@ For native determinism work, start with the [research handoff](docs/plan_context
 
 ## Rebuild isolation
 
+- Add fine-grained content-addressed per-function proof and typecheck caching so unchanged functions skip redundant re-proving. (tags: #caching #perf #dx, impact: 5, exposure: 10, upfront: 6, carrying: 2, id: 01a2a3bd792d7ce8ac078f82687979f5)
+- Bump default RATTLE_CORES cap to 32 (keeping dynamic MemAvailable guard) and raise lab/verdict + lab/limit-cpus from 2 to 4-8 cores for faster local qualification. (tags: #perf #nix #ci, impact: 5, exposure: 5, upfront: 2, carrying: 1, id: 01a2a3bd798075468d87187f2c22f815)
+
 
 ## Determinism milestones
 
@@ -35,6 +38,7 @@ For native determinism work, start with the [research handoff](docs/plan_context
 - [x] Harden AnTT deserialization (LEB128 wraparound, duplicate singleton headers, JSON u32 truncation), operator fixity clashes (E172), unreadable-path errors (E291), semantic weak-contract warnings, antt-core wasm32-wasip1 support, and hardened Lean A64/wasm32 reference models. (tags: #hardening #wasm #arm64, impact: 10, exposure: 5, upfront: 5, carrying: 1, id: 01a29e5f54137a34b2cdf99b03d7cc85, done: 2026-12-23T04:53:02.147146448-05:00)
 - [x] Update README.md with fork positioning (proof depth vs commit-count breadth, pure Nix flakes vs Python/Docker, #![bounded] cost proofs, proved ARM64/SIMD), add AGPL-3.0-only + commercial dual-licensing for our fork additions, and configure Mechatron Prime CI + live badge. (tags: #docs #ci #license, impact: 5, exposure: 10, upfront: 3, carrying: 1, id: 01a29e5f54bb7d2a85cbaf7170fe4693, done: 2026-12-22T11:53:46.151743575-05:00)
 - [ ] Lift certified loop bounds and decreasing recursion variants into the #![bounded] compiler frontend (rattle/compiler/proving/prover/src/bounded.rt) and connect MIR cost { steps, mem_bytes, space } to backend retired-instruction and machine-frame bounds (enabling #![bounded] proofs on loop-heavy crates like printable_binary and zlib). (tags: #cost #loops #refinement, impact: 10, exposure: 10, upfront: 8, carrying: 3, id: 01a29f64559b7403af9f5bf13f39a1eb)
+- Add static effect/impurity and external-dependency rows to function signatures (pure /{} deterministic core vs explicit Clock/Fs/IO effects) to extend #![bounded] and determinism to I/O. (tags: #effects #io #determinism, impact: 10, exposure: 5, upfront: 7, carrying: 3, id: 01a2a3bd78ca7809ab5d35bd06e39d54)
 
 ## ARM compatibility
 
@@ -52,3 +56,4 @@ For native determinism work, start with the [research handoff](docs/plan_context
 - [x] Compile standalone antt to wasm32-wasip1 as a Nix flake output and build the chronological Elm Show-and-Tell engineering devlog once live in-browser proof checking works. (tags: #wasm #devlog #elm, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a29e23a708749292d1bc4fc63f03c2, done: 2026-12-22T23:04:52.734658989-05:00)
 - Add a verified WASM/WASI backend to Rattle targeting wasm64 (Memory64) with deductive wasm32 lowering when memory cost is proven under 4 GiB. (tags: #wasm #backend, impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a29e23a7377cbfbbd146a95ec34fd9)
 - Flesh out ../antt_wasm_txt (comment-annotated .wat prover over AnTT, trusting host Wasm lowering) for no-trap, bounded-step, bounded-memory, deterministic plugins like aedicule and mecha_beamflix after the upcoming push lands. (tags: #wasm #wat #plugins, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a29e23a77f7edfa1c4f25f72b953c3, context: ../antt_wasm_txt/BRIEF.md)
+- Add live in-browser zlib demo on the Show-and-Tell page demonstrating both a real #![bounded] cost-proof violation and live throughput speedup from compile-time bounds/stack-check elimination. (tags: #wasm #demo #zlib #cost, impact: 10, exposure: 10, upfront: 6, carrying: 2, id: 01a2a3e38fbc7bb6a187cea5675a3cfa)

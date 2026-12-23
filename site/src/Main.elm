@@ -74,7 +74,7 @@ init rawFlags =
         initialModel : Model
         initialModel =
             { activeTab = parsed.tab
-            , selectedDay = 1
+            , selectedDay = 2
             , selectedLayer = FrontendLayer
             , activePreset = Just initialPreset.id
             , command = CheckCmd
