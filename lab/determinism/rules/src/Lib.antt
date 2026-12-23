@@ -5,4 +5,5 @@ pub mod Agree
 pub mod Machine
 pub mod Cost
 pub mod MemLoop
+pub mod MirToMem
 pub mod Simd

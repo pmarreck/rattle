@@ -4,7 +4,7 @@ from X64Codegen.Ir use Reg, SlotOffOk, StackAlignOk, Width, X64Cond
 from std.List use List
 
 -- Structured x86-64 machine instruction set with type-level encodability constraints,
--- mirroring lab/backend/x86_64/inst.rt 1-for-1.
+-- modeling the scalar subset of lab/backend/x86_64/inst.rt.
 pub data X64Inst : Type 0 where
   x64_movabs        : (dst : Reg) → (imm : ℕ) → imm < 2 ^ 64 → X64Inst
   x64_mov_load_rbp  : (dst : Reg) → (off : ℕ) → SlotOffOk off → X64Inst

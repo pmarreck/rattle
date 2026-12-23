@@ -122,3 +122,10 @@ refuse Simd '/^encode_ext_word ew_smstart_sm[[:space:]]*=/s/3573760895/429496729
 refuse Simd '/^    (a64_simd_insts m4_max_caps 4096 ≡ 470)/s/470/469/' m4_max_4096_witness
 refuse Simd '/^exec_lse_add64 true  old delta =/s/delta % (2 \^ 64)/0/' a64_lse_dispatch_sound
 refuse Simd '/^exec_sha256su0_lane true  w0 w1 =/s/sha256_sigma0 w1/0/' a64_sha256_dispatch_sound
+
+# Unified single-frame flat ByteMem refinement & non-vacuous dynamic max_scratch (Opus H-3/M-1)
+refuse SingleFrame '/^scratch_end_bytes lay (ctr k) =/s/8 \* (lay\.n_temps + k)/0/' a64_single_frame_exact
+refuse SingleFrame '/^    (a64_flat_after (λ _ st\. st\.mem 4096) ≡ 222)/s/222/223/' a64_single_frame_exact
+refuse SingleFrame '/^    (a64_flat_after (λ _ st\. st\.max_scratch) ≡ 24)/s/24/23/' a64_single_frame_exact
+refuse SingleFrame '/^abbrev pub a64_too_small_layout :/{n;s/n_temps = 1/n_temps = 2/;}' a64_scratch_overflow_faults
+refuse SingleFrame '/^    exec_a64_flat a64_fill_xor_layout 17/{n;s/4159/4160/;}' a64_buf_oob_into_frame_faults

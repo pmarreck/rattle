@@ -41,7 +41,7 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
 
--- 1. Real MIR-to-X64Code compiler lowering mirroring lab/backend/x86_64/emit.rt 1-for-1.
+-- 1. Structured MIR-to-X64Code scalar compiler lowering corresponding to lab/backend/x86_64/emit.rt.
 
 abbrev pub lower_args : {types : List Ty} → ℕ → (xs : List Operand) → Args64 types xs → List X64Inst
 lower_args _ [] _ = []
@@ -140,7 +140,7 @@ call_x64_child adm ok64 guard link k cid cst =
     dispatch_child (adm.graph.marked cid) (ltb (adm.graph.rank cid) k)
       (λ hm hr. exec_x64_node adm ok64 guard link k cid hm (ltb_to_lt (adm.graph.rank cid) k hr) cst)
 
--- Models `_start` in lab/backend/x86_64/emit.rt 1-for-1:
+-- Models `_start` in lab/backend/x86_64/emit.rt:
 --   `andq $-16, %rsp` -> `call _rattle_fn_main` -> `movzbl %al, %edi` (exit status in %rdi).
 abbrev pub exec_x64_start : {units : Units} {entry : FunctionId}
     (guard : Option ℕ) (link : FunctionId → ℕ)

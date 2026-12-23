@@ -51,3 +51,7 @@ refuse Simd '/^abbrev pub ceil_div_pos :/{n;s/(len + w)/len/;}' pred_loop_eq_sca
 refuse Simd '/^dispatch_simd cap_avx2   true/s/32/31/' dispatch_eq_scalar
 refuse Simd '/^  steps     = (len \/ width) + (len % width);/s/len % width/len/' chunk_simd_cost_le_scalar
 refuse Simd '/^pub witness_4109_tail_steps :/{n;n;n;s/≡ 65/≡ 64/;}' witness_4109_tail_steps
+refuse MirToMem '/^MirIdxSafe len env e =/s/k ≤ len/0 ≤ len/' mir_expr_sound
+refuse MirToMem '/^guarded_write_mir =/s/mrs_if_lt_const 0 16/mrs_if_lt_const 0 17/' guarded_write_safe
+refuse MirToMem '/^    mrs_with_buf 0/s/mrs_with_buf 0/mrs_with_buf 1/' fill_and_xor_mir_lowers_exact
+refuse MirToMem '/^pub oob_mir_unguarded_local_traps :/{n;n;s/exec_trap/exec_fault/;}' oob_mir_unguarded_local_traps

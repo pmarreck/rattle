@@ -1,0 +1,1035 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Unified single-frame flat byte-memory refinement, non-vacuous dynamic scratch-byte
+-- high-water mark, and honest emitted loop-overhead accounting for x86-64 (Opus H-2, H-3, M-1).
+--
+-- Refines the slot-abstract `X64MemState` (`X64Codegen.MemMachine`) into a single flat
+-- byte-addressed memory `ByteMem` (`ℕ → ℕ`) holding ALL THREE regions simultaneously:
+--   1. Stack byte buffer `[buf_base, buf_base + buf_len)`
+--   2. 8-byte little-endian frame slots `[rbp - frame_bytes, rbp)` (`loc`, `ptr`, `tmp`, `ctr`)
+--   3. Caller's saved `%rbp` and return address `[rbp, rbp + 16)`
+-- Every slot load/store and buffer byte load/store operates on the SAME flat `ByteMem`
+-- and checks hardware bounds; out-of-bounds slots or buffer accesses fault (`exec_fault`),
+-- saved `[rbp, rbp + 16)` is proved untouched byte-for-byte, and `max_scratch` dynamically
+-- tracks the highest scratch byte offset actually written (non-vacuous `peak_mem` bound!).
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from Rules.Cost use Cost, CostLe, MachineCostMap, cost_le_trans, scale_cost
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    ByteMem, LoopIdxOk, MemState, MemStmt, SameBuf, StmtSafe,
+    fill_and_xor_stmt, static_stmt_cost, write_byte
+from X64Codegen.Ir use RFlags, Reg, cmp64_flags, empty_flags, eqb_Reg, eval_cond, rax, rcx, rdx
+from X64Codegen.MemExprs use X64Rep
+from X64Codegen.MemLoop use
+    X64MemOutcome, x64_mem_loop_sound
+from X64Codegen.MemMachine use
+    Slot, X64MemCode, X64MemInst, X64MemState, ctr, exec_x64m, loc,
+    lower_x64_stmt, mapped, ptr, retire, run_x64m_do_rdx, run_x64m_insts,
+    run_x64m_while, same_slot, step_x64m, stmt_loops, stmt_temps, tmp,
+    x64_cost_scaled, x64_scratch_bytes, x64_static_cost, xm_add_imm,
+    xm_add_rcx_rax, xm_and_rcx_rax, xm_cmp_rcx_rax, xm_imul_rcx_rax,
+    xm_load_byte, xm_load_slot, xm_movabs, xm_not_rax, xm_or_rcx_rax,
+    xm_setcc_al, xm_shl_cl_rax, xm_shr_cl_rax, xm_store_byte, xm_store_slot,
+    xm_sub_imm, xm_sub_rcx_rax, xm_xor_rcx_rax, xm_zext_u8, xmc_do_nz_rdx,
+    xmc_if_bit0, xmc_insts, xmc_seq, xmc_while_bit0
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 1. Little-endian 64-bit word operations over a single flat `ByteMem` (`ℕ → ℕ`).
+
+abbrev pub read_u64 : ByteMem → ℕ → ℕ
+read_u64 m a =
+    (m a % 256)
+  + (m (a + 1) % 256) * 256
+  + (m (a + 2) % 256) * 65536
+  + (m (a + 3) % 256) * 16777216
+  + (m (a + 4) % 256) * 4294967296
+  + (m (a + 5) % 256) * 1099511627776
+  + (m (a + 6) % 256) * 281474976710656
+  + (m (a + 7) % 256) * 72057594037927936
+
+abbrev pub write_u64 : ByteMem → ℕ → ℕ → ByteMem
+write_u64 m addr v a =
+    cond (leb addr a && ltb a (addr + 8))
+      ((v / (2 ^ (8 * (a - addr)))) % 256)
+      (m a)
+
+pub write_u64_outside : (m : ByteMem) (addr v a : ℕ) →
+    (a < addr) ⊎ (addr + 8 ≤ a) → write_u64 m addr v a ≡ m a
+write_u64_outside _ addr _ a out =
+    let f : (leb addr a && ltb a (addr + 8)) ≡ false =
+        elim out [ inl lt ↦ grind_qf lt | inr ge ↦ grind_qf ge ] in
+    rw f refl
+
+write_u64_at : (m : ByteMem) (addr v k : ℕ) → k < 8 →
+    write_u64 m addr v (addr + k) % 256 ≡ (v / (2 ^ (8 * k))) % 256
+write_u64_at _ addr v k hk =
+    let ht : (leb addr (addr + k) && ltb (addr + k) (addr + 8)) ≡ true = grind_qf hk in
+    let hd : (addr + k) - addr ≡ k = omega in
+    let hmod : ((v / (2 ^ (8 * k))) % 256) % 256 ≡ (v / (2 ^ (8 * k))) % 256 = grind_qf in
+    rw (ht, hd) hmod
+
+reassemble_8 : (v : ℕ) →
+    (v % 256)
+  + ((v / 256) % 256) * 256
+  + ((v / 65536) % 256) * 65536
+  + ((v / 16777216) % 256) * 16777216
+  + ((v / 4294967296) % 256) * 4294967296
+  + ((v / 1099511627776) % 256) * 1099511627776
+  + ((v / 281474976710656) % 256) * 281474976710656
+  + ((v / 72057594037927936) % 256) * 72057594037927936
+  ≡ v % (2 ^ 64)
+reassemble_8 v =
+    let q1 : v / 256 ≡ v % 65536 / 256 + (v / 65536) * 256 = omega in
+    let h0 : v % 256 + (v / 256 % 256) * 256 ≡ v % 65536 = omega q1 in
+    let h1 : v % 65536 + (v / 65536 % 256) * 65536 ≡ v % 16777216 = omega in
+    let h2 : v % 16777216 + (v / 16777216 % 256) * 16777216 ≡ v % 4294967296 = omega in
+    let h3 : v % 4294967296 + (v / 4294967296 % 256) * 4294967296 ≡ v % 1099511627776 = omega in
+    let h4 : v % 1099511627776 + (v / 1099511627776 % 256) * 1099511627776 ≡ v % 281474976710656 = omega in
+    let h5 : v % 281474976710656 + (v / 281474976710656 % 256) * 281474976710656 ≡ v % 72057594037927936 = omega in
+    let h6 : v % 72057594037927936 + (v / 72057594037927936 % 256) * 72057594037927936 ≡ v % (2 ^ 64) = omega in
+    omega (h0, h1, h2, h3, h4, h5, h6)
+
+pub read_write_u64_same : (m : ByteMem) (addr v : ℕ) →
+    read_u64 (write_u64 m addr v) addr ≡ v % (2 ^ 64)
+read_write_u64_same m addr v =
+    let e0 = write_u64_at m addr v 0 omega in
+    let e1 = write_u64_at m addr v 1 omega in
+    let e2 = write_u64_at m addr v 2 omega in
+    let e3 = write_u64_at m addr v 3 omega in
+    let e4 = write_u64_at m addr v 4 omega in
+    let e5 = write_u64_at m addr v 5 omega in
+    let e6 = write_u64_at m addr v 6 omega in
+    let e7 = write_u64_at m addr v 7 omega in
+    let ht0 : (leb addr addr && ltb addr (addr + 8)) ≡ true = grind_qf in
+    let hd0 : addr - addr ≡ 0 = omega in
+    let e0' : write_u64 m addr v addr % 256 ≡ v % 256 = rw (ht0, hd0) grind_qf in
+    omega (e0', e1, e2, e3, e4, e5, e6, e7, reassemble_8 v)
+
+pub read_write_u64_disjoint : (m : ByteMem) (a1 a2 v : ℕ) →
+    (a2 + 8 ≤ a1) ⊎ (a1 + 8 ≤ a2) →
+    read_u64 (write_u64 m a1 v) a2 ≡ read_u64 m a2
+read_write_u64_disjoint m a1 a2 v disj =
+    let f : (k : ℕ) → k < 8 → write_u64 m a1 v (a2 + k) ≡ m (a2 + k) =
+        λ k hk. write_u64_outside m a1 v (a2 + k)
+                  (elim disj [ inl h ↦ inl (omega (h, hk)) | inr h ↦ inr (omega h) ]) in
+    let hz : a2 + 0 ≡ a2 = omega in
+    let e0 : write_u64 m a1 v a2 ≡ m a2 = rw (← hz) (f 0 omega) in
+    let e1 = f 1 omega in
+    let e2 = f 2 omega in
+    let e3 = f 3 omega in
+    let e4 = f 4 omega in
+    let e5 = f 5 omega in
+    let e6 = f 6 omega in
+    let e7 = f 7 omega in
+    rw (e0, e1, e2, e3, e4, e5, e6, e7) refl
+
+pub read_write_byte_disjoint : (m : ByteMem) (b addr v : ℕ) →
+    (b < addr) ⊎ (addr + 8 ≤ b) →
+    read_u64 (write_byte m b v) addr ≡ read_u64 m addr
+read_write_byte_disjoint m b addr v disj =
+    let f : (k : ℕ) → k < 8 → write_byte m b v (addr + k) ≡ m (addr + k) =
+        λ k hk.
+          let ne : eqb (addr + k) b ≡ false =
+              elim disj [ inl h ↦ grind_qf (h, hk) | inr h ↦ grind_qf (h, hk) ] in
+          rw ne refl in
+    let hz : addr + 0 ≡ addr = omega in
+    let e0 : write_byte m b v addr ≡ m addr = rw (← hz) (f 0 omega) in
+    let e1 = f 1 omega in
+    let e2 = f 2 omega in
+    let e3 = f 3 omega in
+    let e4 = f 4 omega in
+    let e5 = f 5 omega in
+    let e6 = f 6 omega in
+    let e7 = f 7 omega in
+    rw (e0, e1, e2, e3, e4, e5, e6, e7) refl
+
+-- 2. Concrete x86-64 single-frame layout in ONE flat `ByteMem`:
+--      [buf_base, buf_base + buf_len)   : stack byte buffer
+--      [rbp - frame_bytes, rbp)         : 8-byte LE slots (loc, ptr, tmp, ctr)
+--      [rbp, rbp + 16)                  : caller's saved %rbp + return address
+
+pub record X64FrameLayout : Type 0 where
+  pub rbp      : ℕ
+  pub n_locals : ℕ
+  pub n_temps  : ℕ
+  pub n_loops  : ℕ
+  pub buf_base : ℕ
+  pub buf_len  : ℕ
+
+abbrev pub x64_total_slots : X64FrameLayout → ℕ
+x64_total_slots lay = lay.n_locals + 1 + lay.n_temps + lay.n_loops
+
+abbrev pub x64_frame_bytes : X64FrameLayout → ℕ
+x64_frame_bytes lay = 8 * x64_total_slots lay
+
+abbrev pub X64LayoutValid : X64FrameLayout → Type 0
+X64LayoutValid lay =
+    (x64_frame_bytes lay ≤ lay.rbp) ×
+    (lay.buf_base + lay.buf_len ≤ lay.rbp - x64_frame_bytes lay) ×
+    (lay.rbp + 16 < 2 ^ 64)
+
+abbrev pub slot_in_bounds : X64FrameLayout → Slot → Bool
+slot_in_bounds lay (loc i) = ltb i lay.n_locals
+slot_in_bounds _   ptr     = true
+slot_in_bounds lay (tmp j) = ltb j lay.n_temps
+slot_in_bounds lay (ctr k) = ltb 0 k && leb k lay.n_loops
+
+abbrev pub slot_idx : X64FrameLayout → Slot → ℕ
+slot_idx _   (loc i) = i
+slot_idx lay ptr     = lay.n_locals
+slot_idx lay (tmp j) = lay.n_locals + 1 + j
+slot_idx lay (ctr k) = lay.n_locals + 1 + lay.n_temps + (k - 1)
+
+abbrev pub slot_addr : X64FrameLayout → Slot → ℕ
+slot_addr lay q = (lay.rbp - x64_frame_bytes lay) + 8 * slot_idx lay q
+
+-- Dynamic scratch byte offset reached by writing to slot `q` (Opus M-1: non-vacuous peak_mem!).
+abbrev pub scratch_end_bytes : X64FrameLayout → Slot → ℕ
+scratch_end_bytes _   (loc _) = 0
+scratch_end_bytes _   ptr     = 0
+scratch_end_bytes _   (tmp j) = 8 * suc j
+scratch_end_bytes lay (ctr k) = 8 * (lay.n_temps + k)
+
+pub scratch_end_le_budget : (lay : X64FrameLayout) (q : Slot) →
+    slot_in_bounds lay q ≡ true →
+    scratch_end_bytes lay q ≤ 8 * (lay.n_temps + lay.n_loops)
+scratch_end_le_budget _ (loc _) _ = omega
+scratch_end_le_budget _ ptr _ = omega
+scratch_end_le_budget _ (tmp _) h = grind_qf h
+scratch_end_le_budget _ (ctr _) h = grind_qf h
+
+pub slot_idx_lt_total : (lay : X64FrameLayout) (q : Slot) →
+    slot_in_bounds lay q ≡ true → slot_idx lay q < x64_total_slots lay
+slot_idx_lt_total _ (loc _) h = grind_qf h
+slot_idx_lt_total _ ptr _ = omega
+slot_idx_lt_total _ (tmp _) h = grind_qf h
+slot_idx_lt_total _ (ctr _) h = grind_qf h
+
+pub slot_idx_distinct : (lay : X64FrameLayout) (p q : Slot) →
+    slot_in_bounds lay p ≡ true → slot_in_bounds lay q ≡ true →
+    same_slot q p ≡ false →
+    (slot_idx lay q < slot_idx lay p) ⊎ (slot_idx lay p < slot_idx lay q)
+slot_idx_distinct _ (loc _) (loc _) _ _ hne = grind_qf hne
+slot_idx_distinct _ (loc _) ptr hp _ _ = inr (grind_qf hp)
+slot_idx_distinct _ (loc _) (tmp _) hp _ _ = inr (grind_qf hp)
+slot_idx_distinct _ (loc _) (ctr _) hp _ _ = inr (grind_qf hp)
+slot_idx_distinct _ ptr (loc _) _ hq _ = inl (grind_qf hq)
+slot_idx_distinct _ ptr ptr _ _ bad = absurd (grind_qf bad)
+slot_idx_distinct _ ptr (tmp _) _ _ _ = inr omega
+slot_idx_distinct _ ptr (ctr _) _ _ _ = inr omega
+slot_idx_distinct _ (tmp _) (loc _) _ hq _ = inl (grind_qf hq)
+slot_idx_distinct _ (tmp _) ptr _ _ _ = inl omega
+slot_idx_distinct _ (tmp _) (tmp _) _ _ hne = grind_qf hne
+slot_idx_distinct _ (tmp _) (ctr _) hp _ _ = inr (grind_qf hp)
+slot_idx_distinct _ (ctr _) (loc _) _ hq _ = inl (grind_qf hq)
+slot_idx_distinct _ (ctr _) ptr _ _ _ = inl omega
+slot_idx_distinct _ (ctr _) (tmp _) _ hq _ = inl (grind_qf hq)
+slot_idx_distinct _ (ctr _) (ctr _) hp hq hne = grind_qf (hp, hq, hne)
+
+pub slot_addr_disjoint : (lay : X64FrameLayout) (p q : Slot) →
+    slot_in_bounds lay p ≡ true → slot_in_bounds lay q ≡ true →
+    same_slot q p ≡ false →
+    (slot_addr lay q + 8 ≤ slot_addr lay p) ⊎ (slot_addr lay p + 8 ≤ slot_addr lay q)
+slot_addr_disjoint lay p q hp hq hne =
+    elim (slot_idx_distinct lay p q hp hq hne) [
+      | inl h ↦ inl (omega h)
+      | inr h ↦ inr (omega h)
+    ]
+
+pub slot_disjoint_buf : (lay : X64FrameLayout) (q : Slot) (a : ℕ) →
+    X64LayoutValid lay → slot_in_bounds lay q ≡ true →
+    a < lay.buf_base + lay.buf_len →
+    a < slot_addr lay q
+slot_disjoint_buf lay q a hv _ ha = omega (hv.1, ha)
+
+pub slot_disjoint_saved : (lay : X64FrameLayout) (q : Slot) (a : ℕ) →
+    X64LayoutValid lay → slot_in_bounds lay q ≡ true →
+    lay.rbp ≤ a →
+    slot_addr lay q + 8 ≤ a
+slot_disjoint_saved lay q a hv hq ha =
+    let lt = slot_idx_lt_total lay q hq in
+    omega (hv.0, lt, ha)
+
+-- 3. Unified single-frame flat byte-memory x86-64 machine WITH dynamic `max_scratch`!
+
+pub record X64FlatState : Type 0 where
+  pub regs        : Reg → ℕ
+  pub flags       : RFlags
+  pub mem         : ByteMem
+  pub insts       : ℕ
+  pub mem_bytes   : ℕ
+  pub max_scratch : ℕ
+
+abbrev pub set_freg : X64FlatState → Reg → ℕ → X64FlatState
+set_freg st r v = record st {
+  regs = λ r'. cond (eqb_Reg r' r) (v % (2 ^ 64)) (st.regs r');
+}
+
+abbrev pub fretire : ℕ → X64FlatState → X64FlatState
+fretire n st = record st { insts = st.insts + n }
+
+abbrev pub flat_mapped : X64FrameLayout → X64MemInst → X64FlatState → Bool
+flat_mapped lay (xm_load_slot _ q) _ = slot_in_bounds lay q
+flat_mapped lay (xm_store_slot _ q) _ = slot_in_bounds lay q
+flat_mapped lay (xm_load_byte pr _) st =
+    leb lay.buf_base (st.regs pr) && ltb (st.regs pr) (lay.buf_base + lay.buf_len)
+flat_mapped lay (xm_store_byte _ pr) st =
+    leb lay.buf_base (st.regs pr) && ltb (st.regs pr) (lay.buf_base + lay.buf_len)
+flat_mapped _ _ _ = true
+
+abbrev pub step_x64_flat : X64FrameLayout → X64MemInst → X64FlatState → X64FlatState
+step_x64_flat _ (xm_movabs dst v) st = fretire 1 (set_freg st dst v)
+step_x64_flat lay (xm_load_slot dst q) st =
+    fretire 1 (set_freg st dst (read_u64 st.mem (slot_addr lay q)))
+step_x64_flat lay (xm_store_slot src q) st =
+    fretire 1 (record st {
+      mem = write_u64 st.mem (slot_addr lay q) (st.regs src);
+      max_scratch = max st.max_scratch (scratch_end_bytes lay q);
+    })
+step_x64_flat _ xm_add_rcx_rax st = fretire 1 (set_freg st rax (st.regs rax + st.regs rcx))
+step_x64_flat _ xm_sub_rcx_rax st =
+    fretire 1 (set_freg st rax (st.regs rax % (2 ^ 64) + 2 ^ 64 - st.regs rcx % (2 ^ 64)))
+step_x64_flat _ xm_imul_rcx_rax st = fretire 1 (set_freg st rax (st.regs rax * st.regs rcx))
+step_x64_flat _ xm_and_rcx_rax st =
+    fretire 1 (set_freg st rax (Nat.bit_and (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64))))
+step_x64_flat _ xm_or_rcx_rax st =
+    fretire 1 (set_freg st rax (Nat.bit_or (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64))))
+step_x64_flat _ xm_xor_rcx_rax st =
+    fretire 1 (set_freg st rax (Nat.bit_xor (st.regs rax % (2 ^ 64)) (st.regs rcx % (2 ^ 64))))
+step_x64_flat _ xm_shl_cl_rax st =
+    fretire 1 (set_freg st rax ((st.regs rax % (2 ^ 64)) * 2 ^ (st.regs rcx % 64)))
+step_x64_flat _ xm_shr_cl_rax st =
+    fretire 1 (set_freg st rax ((st.regs rax % (2 ^ 64)) / (2 ^ (st.regs rcx % 64))))
+step_x64_flat _ xm_not_rax st =
+    fretire 1 (set_freg st rax (2 ^ 64 - 1 - (st.regs rax % (2 ^ 64))))
+step_x64_flat _ (xm_zext_u8 dst) st = fretire 1 (set_freg st dst (st.regs dst % 256))
+step_x64_flat _ (xm_add_imm dst imm) st = fretire 1 (set_freg st dst (st.regs dst + imm))
+step_x64_flat _ (xm_sub_imm dst imm) st =
+    fretire 1 (set_freg st dst (st.regs dst % (2 ^ 64) + 2 ^ 64 - imm % (2 ^ 64)))
+step_x64_flat _ xm_cmp_rcx_rax st =
+    fretire 1 (record st { flags = cmp64_flags (st.regs rax) (st.regs rcx) })
+step_x64_flat _ (xm_setcc_al cc) st =
+    fretire 1 (set_freg st rax (cond (eval_cond cc st.flags) 1 0))
+step_x64_flat _ (xm_load_byte pr dr) st =
+    record (set_freg st dr (st.mem (st.regs pr) % 256)) {
+      insts = st.insts + 1;
+      mem_bytes = st.mem_bytes + 1;
+    }
+step_x64_flat _ (xm_store_byte sr pr) st =
+    record st {
+      mem = write_byte st.mem (st.regs pr) (st.regs sr);
+      insts = st.insts + 1;
+      mem_bytes = st.mem_bytes + 1;
+    }
+
+abbrev pub and_flat : ExecResult X64FlatState → (X64FlatState → ExecResult X64FlatState) → ExecResult X64FlatState
+and_flat r f = elim r [
+  | exec_ok st ↦ f st
+  | exec_trap ↦ exec_trap
+  | exec_fault ↦ exec_fault
+]
+
+abbrev pub run_x64_flat_insts : X64FrameLayout → List X64MemInst → X64FlatState → ExecResult X64FlatState
+run_x64_flat_insts _ [] st = exec_ok st
+run_x64_flat_insts lay (i ∷ rest) st =
+    cond (flat_mapped lay i st) (run_x64_flat_insts lay rest (step_x64_flat lay i st)) exec_fault
+
+abbrev pub run_x64_flat_while :
+    (test body : X64FlatState → ExecResult X64FlatState) (fuel : ℕ) →
+    X64FlatState → ExecResult X64FlatState
+run_x64_flat_while _ _ zero _ = exec_fault
+run_x64_flat_while test body (suc n) st =
+    and_flat (test st) (λ t.
+      cond (eqb (t.regs rax % 2) 1)
+        (and_flat (body (fretire 2 t)) (λ a. run_x64_flat_while test body n (fretire 1 a)))
+        (exec_ok (fretire 2 t)))
+
+abbrev pub run_x64_flat_do_rdx :
+    (body : X64FlatState → ExecResult X64FlatState) (fuel : ℕ) →
+    X64FlatState → ExecResult X64FlatState
+run_x64_flat_do_rdx _ zero _ = exec_fault
+run_x64_flat_do_rdx body (suc n) st =
+    and_flat (body st) (λ a.
+      cond (eqb (a.regs rdx) 0)
+        (exec_ok (fretire 1 a))
+        (run_x64_flat_do_rdx body n (fretire 1 a)))
+
+abbrev pub exec_x64_flat : X64FrameLayout → (fuel : ℕ) → X64MemCode → X64FlatState → ExecResult X64FlatState
+exec_x64_flat lay _ (xmc_insts is) st = run_x64_flat_insts lay is st
+exec_x64_flat lay fuel (xmc_seq a b) st =
+    and_flat (exec_x64_flat lay fuel a st) (exec_x64_flat lay fuel b)
+exec_x64_flat lay fuel (xmc_if_bit0 t f) st =
+    cond (eqb (st.regs rax % 2) 1)
+      (and_flat (exec_x64_flat lay fuel t (fretire 2 st)) (λ r. exec_ok (fretire 1 r)))
+      (exec_x64_flat lay fuel f (fretire 2 st))
+exec_x64_flat lay fuel (xmc_while_bit0 test body) st =
+    run_x64_flat_while (exec_x64_flat lay fuel test) (exec_x64_flat lay fuel body) fuel st
+exec_x64_flat lay fuel (xmc_do_nz_rdx body) st =
+    run_x64_flat_do_rdx (exec_x64_flat lay fuel body) fuel st
+
+-- 4. Static slot-range fitness predicate (`CodeSlotsFit`) and flat-vs-slot bisimulation!
+
+abbrev pub InstSlotsFit : X64FrameLayout → X64MemInst → Type 0
+InstSlotsFit lay (xm_load_slot _ q) = slot_in_bounds lay q ≡ true
+InstSlotsFit lay (xm_store_slot _ q) = slot_in_bounds lay q ≡ true
+InstSlotsFit _ _ = Unit
+
+abbrev pub InstsFit : X64FrameLayout → List X64MemInst → Type 0
+InstsFit _ [] = Unit
+InstsFit lay (i ∷ rest) = InstSlotsFit lay i × InstsFit lay rest
+
+abbrev pub CodeSlotsFit : X64FrameLayout → X64MemCode → Type 0
+CodeSlotsFit lay (xmc_insts is) = InstsFit lay is
+CodeSlotsFit lay (xmc_seq a b) = CodeSlotsFit lay a × CodeSlotsFit lay b
+CodeSlotsFit lay (xmc_if_bit0 t f) = CodeSlotsFit lay t × CodeSlotsFit lay f
+CodeSlotsFit lay (xmc_while_bit0 test body) = CodeSlotsFit lay test × CodeSlotsFit lay body
+CodeSlotsFit lay (xmc_do_nz_rdx body) = CodeSlotsFit lay body
+
+-- Bisimulation invariant between slot-abstract `X64MemState` and unified flat `X64FlatState`!
+pub record FlatRel (lay : X64FrameLayout) (s : X64MemState) (f : X64FlatState) : Type 0 where
+  pub regs_eq   : (r : Reg) → f.regs r ≡ s.regs r
+  pub flags_eq  : f.flags ≡ s.flags
+  pub insts_eq  : f.insts ≡ s.insts
+  pub bytes_eq  : f.mem_bytes ≡ s.mem_bytes
+  pub slots_eq  : (q : Slot) → slot_in_bounds lay q ≡ true →
+      read_u64 f.mem (slot_addr lay q) ≡ s.frame q % (2 ^ 64)
+  pub buf_eq    : SameBuf f.mem lay.buf_base s.mem lay.buf_base lay.buf_len
+
+-- Saved caller frame (`[rbp, rbp + 16)`) preservation!
+abbrev pub SavedPreserved : X64FrameLayout → ByteMem → ByteMem → Type 0
+SavedPreserved lay m0 m1 = (a : ℕ) → lay.rbp ≤ a → m1 a ≡ m0 a
+
+same_slot_eq : (a b : Slot) → same_slot a b ≡ true → a ≡ b
+same_slot_eq (loc _) (loc _) h = ap loc (grind_qf h)
+same_slot_eq (tmp _) (tmp _) h = ap tmp (grind_qf h)
+same_slot_eq (ctr _) (ctr _) h = ap ctr (grind_qf h)
+same_slot_eq ptr ptr _ = refl
+same_slot_eq (loc _) (tmp _) bad = absurd (grind_qf bad)
+same_slot_eq (loc _) (ctr _) bad = absurd (grind_qf bad)
+same_slot_eq (loc _) ptr bad = absurd (grind_qf bad)
+same_slot_eq (tmp _) (loc _) bad = absurd (grind_qf bad)
+same_slot_eq (tmp _) (ctr _) bad = absurd (grind_qf bad)
+same_slot_eq (tmp _) ptr bad = absurd (grind_qf bad)
+same_slot_eq (ctr _) (loc _) bad = absurd (grind_qf bad)
+same_slot_eq (ctr _) (tmp _) bad = absurd (grind_qf bad)
+same_slot_eq (ctr _) ptr bad = absurd (grind_qf bad)
+same_slot_eq ptr (loc _) bad = absurd (grind_qf bad)
+same_slot_eq ptr (tmp _) bad = absurd (grind_qf bad)
+same_slot_eq ptr (ctr _) bad = absurd (grind_qf bad)
+
+step_flat_refines : (lay : X64FrameLayout) (i : X64MemInst) (s : X64MemState) (f : X64FlatState) →
+    X64LayoutValid lay → InstSlotsFit lay i → FlatRel lay s f →
+    (flat_mapped lay i f ≡ mapped lay.buf_base lay.buf_len i s) ×
+    (mapped lay.buf_base lay.buf_len i s ≡ true →
+      FlatRel lay (step_x64m i s) (step_x64_flat lay i f) ×
+      SavedPreserved lay f.mem (step_x64_flat lay i f).mem ×
+      ((step_x64_flat lay i f).max_scratch ≤ max f.max_scratch (8 * (lay.n_temps + lay.n_loops))))
+step_flat_refines _ (xm_movabs dst v) s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. go r (eqb_Reg r dst) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+  where
+    go : (r : Reg) (e : Bool) → eqb_Reg r dst ≡ e → cond e (v % (2 ^ 64)) (f.regs r) ≡ cond e (v % (2 ^ 64)) (s.regs r)
+    go _ true _ = refl
+    go r false _ = rel.regs_eq r
+step_flat_refines lay (xm_load_slot dst q) s f _ hq rel =
+    (hq, λ _. (record {
+      regs_eq = λ r. go r (eqb_Reg r dst) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+  where
+    go : (r : Reg) (e : Bool) → eqb_Reg r dst ≡ e →
+        cond e (read_u64 f.mem (slot_addr lay q) % (2 ^ 64)) (f.regs r) ≡ cond e (s.frame q % (2 ^ 64)) (s.regs r)
+    go _ true _ = rw (rel.slots_eq q hq) grind_qf
+    go r false _ = rel.regs_eq r
+step_flat_refines lay (xm_store_slot src p) s f hv hp rel =
+    (hp, λ _. (record {
+      regs_eq = rel.regs_eq; flags_eq = rel.flags_eq;
+      insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = λ q hq. go_slot q hq (same_slot q p) refl;
+      buf_eq = λ idx ilt.
+          write_u64_outside f.mem (slot_addr lay p) (f.regs src) (lay.buf_base + idx)
+            (inl (slot_disjoint_buf lay p (lay.buf_base + idx) hv hp (omega ilt)))
+          ∙ rel.buf_eq idx ilt;
+    },
+    λ a ha. write_u64_outside f.mem (slot_addr lay p) (f.regs src) a
+              (inr (slot_disjoint_saved lay p a hv hp ha)),
+    grind_qf (scratch_end_le_budget lay p hp)))
+  where
+    go_slot : (q : Slot) → slot_in_bounds lay q ≡ true → (e : Bool) → same_slot q p ≡ e →
+        read_u64 (write_u64 f.mem (slot_addr lay p) (f.regs src)) (slot_addr lay q)
+        ≡ cond e (s.regs src % (2 ^ 64)) (s.frame q) % (2 ^ 64)
+    go_slot q _ true he =
+        let eq : q ≡ p = same_slot_eq q p he in
+        rw (eq, rel.regs_eq src) (read_write_u64_same f.mem (slot_addr lay p) (s.regs src) ∙ grind_qf)
+    go_slot q hq false hne =
+        read_write_u64_disjoint f.mem (slot_addr lay p) (slot_addr lay q) (f.regs src)
+          (slot_addr_disjoint lay p q hp hq hne)
+        ∙ rel.slots_eq q hq
+step_flat_refines _ xm_add_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_sub_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_imul_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_and_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_or_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_xor_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_shl_cl_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_shr_cl_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq rcx, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_not_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq rax, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ (xm_zext_u8 dst) s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq dst, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ (xm_add_imm dst _) s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq dst, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ (xm_sub_imm dst _) s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.regs_eq dst, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ xm_cmp_rcx_rax s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = rel.regs_eq;
+      flags_eq = rw (rel.regs_eq rax, rel.regs_eq rcx) refl;
+      insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines _ (xm_setcc_al _) s f _ _ rel =
+    (refl, λ _. (record {
+      regs_eq = λ r. rw (rel.flags_eq, rel.regs_eq r) refl;
+      flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+      slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+    }, λ _ _. refl, grind_qf))
+step_flat_refines lay (xm_load_byte pr dr) s f _ _ rel =
+    (rw (rel.regs_eq pr) refl,
+     λ hmap.
+       let hidx : s.regs pr - lay.buf_base < lay.buf_len = grind_qf hmap in
+       let haddr : lay.buf_base + (s.regs pr - lay.buf_base) ≡ s.regs pr = grind_qf hmap in
+       let hbyte : f.mem (f.regs pr) ≡ s.mem (s.regs pr) =
+           rw (rel.regs_eq pr, sym haddr) (rel.buf_eq (s.regs pr - lay.buf_base) hidx) in
+       (record {
+         regs_eq = λ r. rw (hbyte, rel.regs_eq r) refl;
+         flags_eq = rel.flags_eq; insts_eq = omega rel.insts_eq; bytes_eq = omega rel.bytes_eq;
+         slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+       }, λ _ _. refl, grind_qf))
+step_flat_refines lay (xm_store_byte sr pr) s f hv _ rel =
+    (rw (rel.regs_eq pr) refl,
+     λ hmap.
+       let hlt : s.regs pr < lay.buf_base + lay.buf_len = grind_qf hmap in
+       let hge : lay.buf_base ≤ s.regs pr = grind_qf hmap in
+       (record {
+         regs_eq = rel.regs_eq; flags_eq = rel.flags_eq;
+         insts_eq = omega rel.insts_eq; bytes_eq = omega rel.bytes_eq;
+         slots_eq = λ q hq.
+             rw (rel.regs_eq pr)
+               (read_write_byte_disjoint f.mem (s.regs pr) (slot_addr lay q) (f.regs sr)
+                  (inl (slot_disjoint_buf lay q (s.regs pr) hv hq hlt))
+                ∙ rel.slots_eq q hq);
+         buf_eq = λ idx ilt.
+             rw (rel.regs_eq pr, rel.regs_eq sr) (go_buf idx ilt (eqb (lay.buf_base + idx) (s.regs pr)) refl);
+       },
+       λ a ha.
+           let ne : eqb a (f.regs pr) ≡ false =
+               rw (rel.regs_eq pr) (grind_qf (hv.0, hv.1, hlt, ha)) in
+           rw ne refl,
+       grind_qf))
+  where
+    go_buf : (idx : ℕ) → idx < lay.buf_len → (e : Bool) → eqb (lay.buf_base + idx) (s.regs pr) ≡ e →
+        cond e (s.regs sr % 256) (f.mem (lay.buf_base + idx)) ≡ cond e (s.regs sr % 256) (s.mem (lay.buf_base + idx))
+    go_buf _ _ true _ = refl
+    go_buf idx ilt false _ = rel.buf_eq idx ilt
+
+pub record FlatExecResult (lay : X64FrameLayout) (s' : X64MemState) (f : X64FlatState)
+    (res : ExecResult X64FlatState) : Type 0 where
+  pub f'      : X64FlatState
+  pub run_eq  : res ≡ exec_ok f'
+  pub rel     : FlatRel lay s' f'
+  pub saved   : SavedPreserved lay f.mem f'.mem
+  pub scratch : f'.max_scratch ≤ max f.max_scratch (8 * (lay.n_temps + lay.n_loops))
+
+flat_retire_rel : (lay : X64FrameLayout) (n : ℕ) (s : X64MemState) (f : X64FlatState) →
+    FlatRel lay s f → FlatRel lay (retire n s) (fretire n f)
+flat_retire_rel _ _ _ _ rel = record {
+  regs_eq = rel.regs_eq; flags_eq = rel.flags_eq;
+  insts_eq = omega rel.insts_eq; bytes_eq = rel.bytes_eq;
+  slots_eq = rel.slots_eq; buf_eq = rel.buf_eq;
+}
+
+run_insts_flat_refines : (lay : X64FrameLayout) (is : List X64MemInst)
+    (s s' : X64MemState) (f : X64FlatState) →
+    X64LayoutValid lay → InstsFit lay is → FlatRel lay s f →
+    run_x64m_insts lay.buf_base lay.buf_len is s ≡ exec_ok s' →
+    FlatExecResult lay s' f (run_x64_flat_insts lay is f)
+run_insts_flat_refines _ [] s s' f _ _ rel hok =
+    let eq : s ≡ s' = ap (elim [ exec_ok x ↦ x | exec_trap ↦ s | exec_fault ↦ s ]) hok in
+    record {
+      f' = f; run_eq = refl; rel = rw (← eq) rel;
+      saved = λ _ _. refl; scratch = grind_qf;
+    }
+run_insts_flat_refines lay (i ∷ rest) s s' f hv fit rel hok =
+    let st = step_flat_refines lay i s f hv fit.0 rel in
+    go st (mapped lay.buf_base lay.buf_len i s) refl hok
+      (λ hmap r_next hrest.
+         run_insts_flat_refines lay rest (step_x64m i s) s' (step_x64_flat lay i f) hv fit.1 r_next hrest)
+  where
+    go : (st' : (flat_mapped lay i f ≡ mapped lay.buf_base lay.buf_len i s) ×
+                (mapped lay.buf_base lay.buf_len i s ≡ true →
+                  FlatRel lay (step_x64m i s) (step_x64_flat lay i f) ×
+                  SavedPreserved lay f.mem (step_x64_flat lay i f).mem ×
+                  ((step_x64_flat lay i f).max_scratch ≤ max f.max_scratch (8 * (lay.n_temps + lay.n_loops))))) →
+         (m : Bool) → mapped lay.buf_base lay.buf_len i s ≡ m →
+         cond m (run_x64m_insts lay.buf_base lay.buf_len rest (step_x64m i s)) exec_fault ≡ exec_ok s' →
+         (mapped lay.buf_base lay.buf_len i s ≡ true →
+           FlatRel lay (step_x64m i s) (step_x64_flat lay i f) →
+           run_x64m_insts lay.buf_base lay.buf_len rest (step_x64m i s) ≡ exec_ok s' →
+           FlatExecResult lay s' (step_x64_flat lay i f) (run_x64_flat_insts lay rest (step_x64_flat lay i f))) →
+         FlatExecResult lay s' f (run_x64_flat_insts lay (i ∷ rest) f)
+    go _ false _ bad _ = absurd (grind_qf bad)
+    go st' true hm hrest frec =
+        let p = st'.1 hm in
+        let r = frec hm p.0 hrest in
+        record {
+          f' = r.f';
+          run_eq = rw (st'.0, hm, r.run_eq) refl;
+          rel = r.rel;
+          saved = λ a ha. r.saved a ha ∙ p.1 a ha;
+          scratch = grind_qf (r.scratch, p.2);
+        }
+
+exec_while_flat_refines : (lay : X64FrameLayout)
+    (ts bs : X64MemState → ExecResult X64MemState)
+    (tf bf : X64FlatState → ExecResult X64FlatState) (n : ℕ)
+    (s s' : X64MemState) (f : X64FlatState) →
+    ((s0 s1 : X64MemState) (f0 : X64FlatState) → FlatRel lay s0 f0 → ts s0 ≡ exec_ok s1 →
+      FlatExecResult lay s1 f0 (tf f0)) →
+    ((s0 s1 : X64MemState) (f0 : X64FlatState) → FlatRel lay s0 f0 → bs s0 ≡ exec_ok s1 →
+      FlatExecResult lay s1 f0 (bf f0)) →
+    FlatRel lay s f →
+    run_x64m_while ts bs n s ≡ exec_ok s' →
+    FlatExecResult lay s' f (run_x64_flat_while tf bf n f)
+exec_while_flat_refines _ _ _ _ _ zero _ _ _ _ _ _ bad = absurd (grind_qf bad)
+exec_while_flat_refines lay ts bs tf bf (suc n) s s' f ht hb rel hok =
+    go_test (ts s) refl hok
+      (λ t1 f1 rel1 hrest.
+         exec_while_flat_refines lay ts bs tf bf n t1 s' f1 ht hb rel1 hrest)
+  where
+    go_body : (t : X64MemState) (rt : FlatExecResult lay t f (tf f))
+        (br : ExecResult X64MemState) → bs (retire 2 t) ≡ br →
+        eqb (t.regs rax % 2) 1 ≡ true →
+        (elim br [ exec_ok a ↦ run_x64m_while ts bs n (retire 1 a) | exec_trap ↦ exec_trap | exec_fault ↦ exec_fault ]) ≡ exec_ok s' →
+        ((t1 : X64MemState) (f1 : X64FlatState) → FlatRel lay t1 f1 →
+          run_x64m_while ts bs n t1 ≡ exec_ok s' →
+          FlatExecResult lay s' f1 (run_x64_flat_while tf bf n f1)) →
+        FlatExecResult lay s' f (run_x64_flat_while tf bf (suc n) f)
+    go_body _ _ exec_trap _ _ bad _ = absurd (grind_qf bad)
+    go_body _ _ exec_fault _ _ bad _ = absurd (grind_qf bad)
+    go_body t rt (exec_ok a) hba hgo hrest frec =
+        let rb = hb (retire 2 t) a (fretire 2 rt.f') (flat_retire_rel lay 2 t rt.f' rt.rel) hba in
+        let rr = frec (retire 1 a) (fretire 1 rb.f') (flat_retire_rel lay 1 a rb.f' rb.rel) hrest in
+        let hgo_f : eqb (rt.f'.regs rax % 2) 1 ≡ true = rw (rt.rel.regs_eq rax) hgo in
+        record {
+          f' = rr.f';
+          run_eq = rw (rt.run_eq, hgo_f, rb.run_eq, rr.run_eq) refl;
+          rel = rr.rel;
+          saved = λ x hx. rr.saved x hx ∙ rb.saved x hx ∙ rt.saved x hx;
+          scratch = grind_qf (rr.scratch, rb.scratch, rt.scratch);
+        }
+    go_branch : (t : X64MemState) (rt : FlatExecResult lay t f (tf f)) (e : Bool) →
+        eqb (t.regs rax % 2) 1 ≡ e →
+        cond e (elim (bs (retire 2 t)) [ exec_ok a ↦ run_x64m_while ts bs n (retire 1 a) | exec_trap ↦ exec_trap | exec_fault ↦ exec_fault ])
+               (exec_ok (retire 2 t)) ≡ exec_ok s' →
+        ((t1 : X64MemState) (f1 : X64FlatState) → FlatRel lay t1 f1 →
+          run_x64m_while ts bs n t1 ≡ exec_ok s' →
+          FlatExecResult lay s' f1 (run_x64_flat_while tf bf n f1)) →
+        FlatExecResult lay s' f (run_x64_flat_while tf bf (suc n) f)
+    go_branch t rt true hgo hrest frec = go_body t rt (bs (retire 2 t)) refl hgo hrest frec
+    go_branch t rt false hstop hdone _ =
+        let eq : retire 2 t ≡ s' = ap (elim [ exec_ok x ↦ x | exec_trap ↦ s' | exec_fault ↦ s' ]) hdone in
+        let hstop_f : eqb (rt.f'.regs rax % 2) 1 ≡ false = rw (rt.rel.regs_eq rax) hstop in
+        record {
+          f' = fretire 2 rt.f';
+          run_eq = rw (rt.run_eq, hstop_f) refl;
+          rel = rw (← eq) (flat_retire_rel lay 2 t rt.f' rt.rel);
+          saved = rt.saved;
+          scratch = rt.scratch;
+        }
+    go_test : (tr : ExecResult X64MemState) → ts s ≡ tr →
+        (elim tr [
+          | exec_ok t ↦ cond (eqb (t.regs rax % 2) 1)
+                          (elim (bs (retire 2 t)) [ exec_ok a ↦ run_x64m_while ts bs n (retire 1 a) | exec_trap ↦ exec_trap | exec_fault ↦ exec_fault ])
+                          (exec_ok (retire 2 t))
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]) ≡ exec_ok s' →
+        ((t1 : X64MemState) (f1 : X64FlatState) → FlatRel lay t1 f1 →
+          run_x64m_while ts bs n t1 ≡ exec_ok s' →
+          FlatExecResult lay s' f1 (run_x64_flat_while tf bf n f1)) →
+        FlatExecResult lay s' f (run_x64_flat_while tf bf (suc n) f)
+    go_test exec_trap _ bad _ = absurd (grind_qf bad)
+    go_test exec_fault _ bad _ = absurd (grind_qf bad)
+    go_test (exec_ok t) hts hrest frec =
+        let rt = ht s t f rel hts in
+        go_branch t rt (eqb (t.regs rax % 2) 1) refl hrest frec
+
+exec_do_flat_refines : (lay : X64FrameLayout)
+    (bs : X64MemState → ExecResult X64MemState)
+    (bf : X64FlatState → ExecResult X64FlatState) (n : ℕ)
+    (s s' : X64MemState) (f : X64FlatState) →
+    ((s0 s1 : X64MemState) (f0 : X64FlatState) → FlatRel lay s0 f0 → bs s0 ≡ exec_ok s1 →
+      FlatExecResult lay s1 f0 (bf f0)) →
+    FlatRel lay s f →
+    run_x64m_do_rdx bs n s ≡ exec_ok s' →
+    FlatExecResult lay s' f (run_x64_flat_do_rdx bf n f)
+exec_do_flat_refines _ _ _ zero _ _ _ _ _ bad = absurd (grind_qf bad)
+exec_do_flat_refines lay bs bf (suc n) s s' f hb rel hok =
+    go_body (bs s) refl hok
+      (λ a1 f1 rel1 hrest. exec_do_flat_refines lay bs bf n a1 s' f1 hb rel1 hrest)
+  where
+    go_done : (a : X64MemState) (rb : FlatExecResult lay a f (bf f)) (e : Bool) →
+        eqb (a.regs rdx) 0 ≡ e →
+        cond e (exec_ok (retire 1 a)) (run_x64m_do_rdx bs n (retire 1 a)) ≡ exec_ok s' →
+        ((a1 : X64MemState) (f1 : X64FlatState) → FlatRel lay a1 f1 →
+          run_x64m_do_rdx bs n a1 ≡ exec_ok s' →
+          FlatExecResult lay s' f1 (run_x64_flat_do_rdx bf n f1)) →
+        FlatExecResult lay s' f (run_x64_flat_do_rdx bf (suc n) f)
+    go_done a rb true hz hdone _ =
+        let eq : retire 1 a ≡ s' = ap (elim [ exec_ok x ↦ x | exec_trap ↦ s' | exec_fault ↦ s' ]) hdone in
+        let hz_f : eqb (rb.f'.regs rdx) 0 ≡ true = rw (rb.rel.regs_eq rdx) hz in
+        record {
+          f' = fretire 1 rb.f';
+          run_eq = rw (rb.run_eq, hz_f) refl;
+          rel = rw (← eq) (flat_retire_rel lay 1 a rb.f' rb.rel);
+          saved = rb.saved;
+          scratch = rb.scratch;
+        }
+    go_done a rb false hnz hrest frec =
+        let rr = frec (retire 1 a) (fretire 1 rb.f') (flat_retire_rel lay 1 a rb.f' rb.rel) hrest in
+        let hnz_f : eqb (rb.f'.regs rdx) 0 ≡ false = rw (rb.rel.regs_eq rdx) hnz in
+        record {
+          f' = rr.f';
+          run_eq = rw (rb.run_eq, hnz_f, rr.run_eq) refl;
+          rel = rr.rel;
+          saved = λ x hx. rr.saved x hx ∙ rb.saved x hx;
+          scratch = grind_qf (rr.scratch, rb.scratch);
+        }
+    go_body : (br : ExecResult X64MemState) → bs s ≡ br →
+        (elim br [
+          | exec_ok a ↦ cond (eqb (a.regs rdx) 0) (exec_ok (retire 1 a)) (run_x64m_do_rdx bs n (retire 1 a))
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]) ≡ exec_ok s' →
+        ((a1 : X64MemState) (f1 : X64FlatState) → FlatRel lay a1 f1 →
+          run_x64m_do_rdx bs n a1 ≡ exec_ok s' →
+          FlatExecResult lay s' f1 (run_x64_flat_do_rdx bf n f1)) →
+        FlatExecResult lay s' f (run_x64_flat_do_rdx bf (suc n) f)
+    go_body exec_trap _ bad _ = absurd (grind_qf bad)
+    go_body exec_fault _ bad _ = absurd (grind_qf bad)
+    go_body (exec_ok a) hba hrest frec =
+        let rb = hb s a f rel hba in
+        go_done a rb (eqb (a.regs rdx) 0) refl hrest frec
+
+pub exec_x64_flat_refines : (lay : X64FrameLayout) (fuel : ℕ) (code : X64MemCode)
+    (s s' : X64MemState) (f : X64FlatState) →
+    X64LayoutValid lay → CodeSlotsFit lay code → FlatRel lay s f →
+    exec_x64m lay.buf_base lay.buf_len fuel code s ≡ exec_ok s' →
+    FlatExecResult lay s' f (exec_x64_flat lay fuel code f)
+exec_x64_flat_refines lay _ (xmc_insts is) s s' f hv fit rel hok =
+    run_insts_flat_refines lay is s s' f hv fit rel hok
+exec_x64_flat_refines lay fuel (xmc_seq a b) s s' f hv fit rel hok =
+    go (exec_x64m lay.buf_base lay.buf_len fuel a s) refl hok
+      (λ sa ha. exec_x64_flat_refines lay fuel a s sa f hv fit.0 rel ha)
+      (λ sa fa rela hb. exec_x64_flat_refines lay fuel b sa s' fa hv fit.1 rela hb)
+  where
+    go : (ra : ExecResult X64MemState) → exec_x64m lay.buf_base lay.buf_len fuel a s ≡ ra →
+        (elim ra [ exec_ok sa ↦ exec_x64m lay.buf_base lay.buf_len fuel b sa | exec_trap ↦ exec_trap | exec_fault ↦ exec_fault ]) ≡ exec_ok s' →
+        ((sa : X64MemState) → exec_x64m lay.buf_base lay.buf_len fuel a s ≡ exec_ok sa →
+          FlatExecResult lay sa f (exec_x64_flat lay fuel a f)) →
+        ((sa : X64MemState) (fa : X64FlatState) → FlatRel lay sa fa →
+          exec_x64m lay.buf_base lay.buf_len fuel b sa ≡ exec_ok s' →
+          FlatExecResult lay s' fa (exec_x64_flat lay fuel b fa)) →
+        FlatExecResult lay s' f (exec_x64_flat lay fuel (xmc_seq a b) f)
+    go exec_trap _ bad _ _ = absurd (grind_qf bad)
+    go exec_fault _ bad _ _ = absurd (grind_qf bad)
+    go (exec_ok sa) ha hb fa_fn fb_fn =
+        let ra = fa_fn sa ha in
+        let rb = fb_fn sa ra.f' ra.rel hb in
+        record {
+          f' = rb.f';
+          run_eq = rw (ra.run_eq, rb.run_eq) refl;
+          rel = rb.rel;
+          saved = λ x hx. rb.saved x hx ∙ ra.saved x hx;
+          scratch = grind_qf (rb.scratch, ra.scratch);
+        }
+exec_x64_flat_refines lay fuel (xmc_if_bit0 t f_br) s s' f hv fit rel hok =
+    go (eqb (s.regs rax % 2) 1) refl hok
+      (λ st' ht'. exec_x64_flat_refines lay fuel t (retire 2 s) st' (fretire 2 f) hv fit.0 (flat_retire_rel lay 2 s f rel) ht')
+      (λ hf'. exec_x64_flat_refines lay fuel f_br (retire 2 s) s' (fretire 2 f) hv fit.1 (flat_retire_rel lay 2 s f rel) hf')
+  where
+    go_t : (rt_res : ExecResult X64MemState) → exec_x64m lay.buf_base lay.buf_len fuel t (retire 2 s) ≡ rt_res →
+        eqb (s.regs rax % 2) 1 ≡ true →
+        (elim rt_res [ exec_ok r ↦ exec_ok (retire 1 r) | exec_trap ↦ exec_trap | exec_fault ↦ exec_fault ]) ≡ exec_ok s' →
+        ((st' : X64MemState) → exec_x64m lay.buf_base lay.buf_len fuel t (retire 2 s) ≡ exec_ok st' →
+          FlatExecResult lay st' (fretire 2 f) (exec_x64_flat lay fuel t (fretire 2 f))) →
+        FlatExecResult lay s' f (exec_x64_flat lay fuel (xmc_if_bit0 t f_br) f)
+    go_t exec_trap _ _ bad _ = absurd (grind_qf bad)
+    go_t exec_fault _ _ bad _ = absurd (grind_qf bad)
+    go_t (exec_ok r) hr hbr hdone ft_fn =
+        let eq : retire 1 r ≡ s' = ap (elim [ exec_ok x ↦ x | exec_trap ↦ s' | exec_fault ↦ s' ]) hdone in
+        let rr = ft_fn r hr in
+        let hbr_f : eqb (f.regs rax % 2) 1 ≡ true = rw (rel.regs_eq rax) hbr in
+        record {
+          f' = fretire 1 rr.f';
+          run_eq = rw (hbr_f, rr.run_eq) refl;
+          rel = rw (← eq) (flat_retire_rel lay 1 r rr.f' rr.rel);
+          saved = rr.saved;
+          scratch = rr.scratch;
+        }
+    go : (e : Bool) → eqb (s.regs rax % 2) 1 ≡ e →
+        cond e
+          (elim (exec_x64m lay.buf_base lay.buf_len fuel t (retire 2 s))
+            [ exec_ok r ↦ exec_ok (retire 1 r) | exec_trap ↦ exec_trap | exec_fault ↦ exec_fault ])
+          (exec_x64m lay.buf_base lay.buf_len fuel f_br (retire 2 s)) ≡ exec_ok s' →
+        ((st' : X64MemState) → exec_x64m lay.buf_base lay.buf_len fuel t (retire 2 s) ≡ exec_ok st' →
+          FlatExecResult lay st' (fretire 2 f) (exec_x64_flat lay fuel t (fretire 2 f))) →
+        (exec_x64m lay.buf_base lay.buf_len fuel f_br (retire 2 s) ≡ exec_ok s' →
+          FlatExecResult lay s' (fretire 2 f) (exec_x64_flat lay fuel f_br (fretire 2 f))) →
+        FlatExecResult lay s' f (exec_x64_flat lay fuel (xmc_if_bit0 t f_br) f)
+    go true hbr hdone ft_fn _ =
+        go_t (exec_x64m lay.buf_base lay.buf_len fuel t (retire 2 s)) refl hbr hdone ft_fn
+    go false hbr hdone _ ff_fn =
+        let rr = ff_fn hdone in
+        let hbr_f : eqb (f.regs rax % 2) 1 ≡ false = rw (rel.regs_eq rax) hbr in
+        record {
+          f' = rr.f';
+          run_eq = rw (hbr_f, rr.run_eq) refl;
+          rel = rr.rel;
+          saved = rr.saved;
+          scratch = rr.scratch;
+        }
+exec_x64_flat_refines lay fuel (xmc_while_bit0 test body) s s' f hv fit rel hok =
+    exec_while_flat_refines lay
+      (exec_x64m lay.buf_base lay.buf_len fuel test)
+      (exec_x64m lay.buf_base lay.buf_len fuel body)
+      (exec_x64_flat lay fuel test)
+      (exec_x64_flat lay fuel body)
+      fuel s s' f
+      (λ s0 s1 f0 r0 h0. exec_x64_flat_refines lay fuel test s0 s1 f0 hv fit.0 r0 h0)
+      (λ s0 s1 f0 r0 h0. exec_x64_flat_refines lay fuel body s0 s1 f0 hv fit.1 r0 h0)
+      rel hok
+exec_x64_flat_refines lay fuel (xmc_do_nz_rdx body) s s' f hv fit rel hok =
+    exec_do_flat_refines lay
+      (exec_x64m lay.buf_base lay.buf_len fuel body)
+      (exec_x64_flat lay fuel body)
+      fuel s s' f
+      (λ s0 s1 f0 r0 h0. exec_x64_flat_refines lay fuel body s0 s1 f0 hv fit r0 h0)
+      rel hok
+
+-- 5. Non-vacuous dynamic cost metric (`x64_flat_run_cost`) & Opus H-2 emitted loop-overhead bound!
+
+-- Dynamic `peak_mem` comes directly from `after.max_scratch`, NOT from `x64_scratch_bytes stmt`!
+abbrev pub x64_flat_run_cost : (before after : X64FlatState) → Cost
+x64_flat_run_cost s t = record {
+  steps = t.insts - s.insts;
+  mem_bytes = t.mem_bytes - s.mem_bytes;
+  peak_mem = t.max_scratch;
+}
+
+-- Honest emitted x86-64 loop-trip overhead (Opus H-2):
+-- `MemMachine.antt` models 11 insts/trip (`test_code` 5 + `testb/je/jmp` 3 + `next_code` 3),
+-- whereas `lab/backend/x86_64/emit.rt` emits 15 insts/trip (spilling/reloading `shape.test`
+-- across `emit_cond` + `jmp .Lend` + `movabsq $1; addq`). Both are bounded cleanly by scaling!
+abbrev pub x64_emitted_loop_trip_insts : ℕ
+x64_emitted_loop_trip_insts = 15
+
+abbrev pub x64_emitted_cost_map : ℕ → MemStmt → MachineCostMap
+x64_emitted_cost_map len s = record {
+  inst_per_step = x64_emitted_loop_trip_insts;
+  overhead_insts = 4 * (static_stmt_cost len s).mem_bytes;
+  frame_overhead = x64_scratch_bytes s;
+}
+
+-- Composed top-level single-frame soundness theorem:
+-- Connects checked/unchecked MIR (`Rules.MemLoop`) -> slot x86-64 -> unified single-frame
+-- flat `ByteMem` x86-64, proving non-vacuous dynamic `max_scratch <= x64_scratch_bytes stmt`,
+-- `CostLe` against both static and emitted-overhead scaling maps, and saved `%rbp`/ret preservation!
+pub record X64SingleFrameOutcome (lay : X64FrameLayout) (rbase fuel iv : ℕ)
+    (st : MemState) (f : X64FlatState) (stmt : MemStmt) : Type 0 where
+  pub st_out    : MemState
+  pub cost      : Cost
+  pub f_out     : X64FlatState
+  pub run       : exec_x64_flat lay fuel (lower_x64_stmt lay.buf_len 0 stmt) f ≡ exec_ok f_out
+  pub locals    : (i : ℕ) → ltb i lay.n_locals ≡ true →
+      read_u64 f_out.mem (slot_addr lay (loc i)) ≡ st_out.locals i % (2 ^ 64)
+  pub buffer    : SameBuf f_out.mem lay.buf_base st_out.mem rbase lay.buf_len
+  pub saved     : SavedPreserved lay f.mem f_out.mem
+  pub cost_le   : CostLe (x64_flat_run_cost f f_out) (x64_static_cost lay.buf_len stmt)
+  pub scaled_le : CostLe (x64_flat_run_cost f f_out)
+                    (scale_cost (x64_emitted_cost_map lay.buf_len stmt) (static_stmt_cost lay.buf_len stmt))
+
+pub x64_single_frame_sound :
+    (lay : X64FrameLayout) (rbase fuel iv : ℕ) (b : Option ℕ)
+    (st : MemState) (s : X64MemState) (f : X64FlatState) (stmt : MemStmt) →
+    X64LayoutValid lay →
+    lay.n_temps ≡ stmt_temps stmt →
+    lay.n_loops ≡ stmt_loops stmt →
+    f.max_scratch ≡ 0 →
+    lay.buf_len < fuel →
+    LoopIdxOk b iv →
+    StmtSafe lay.buf_len b stmt →
+    X64Rep lay.buf_base rbase lay.buf_len 0 iv b st s →
+    FlatRel lay s f →
+    CodeSlotsFit lay (lower_x64_stmt lay.buf_len 0 stmt) →
+    X64SingleFrameOutcome lay rbase fuel iv st f stmt
+x64_single_frame_sound lay rbase fuel iv b st s f stmt hv htemps hloops hscr0 hfuel hiv safe rep rel fit =
+    let room : lay.buf_base + lay.buf_len < 2 ^ 64 = omega (hv.0, hv.1, hv.2) in
+    let o : X64MemOutcome lay.buf_base rbase lay.buf_len fuel iv st s stmt =
+        x64_mem_loop_sound lay.buf_base rbase lay.buf_len fuel iv b st s stmt room hfuel hiv safe rep in
+    let fr = exec_x64_flat_refines lay fuel (lower_x64_stmt lay.buf_len 0 stmt) s o.out f hv fit rel o.run in
+    let hpeak : fr.f'.max_scratch ≤ x64_scratch_bytes stmt =
+        grind_qf (fr.scratch, hscr0, htemps, hloops) in
+    let c_le : CostLe (x64_flat_run_cost f fr.f') (x64_static_cost lay.buf_len stmt) =
+        (omega (fr.rel.insts_eq, rel.insts_eq, o.cost_le.0),
+         omega (fr.rel.bytes_eq, rel.bytes_eq, o.cost_le.1),
+         hpeak) in
+    let sc11 = x64_cost_scaled lay.buf_len stmt in
+    let sc15 : CostLe (x64_static_cost lay.buf_len stmt)
+                      (scale_cost (x64_emitted_cost_map lay.buf_len stmt) (static_stmt_cost lay.buf_len stmt)) =
+        (omega sc11.0, omega sc11.1, omega sc11.2) in
+    record {
+      st_out = o.st_out; cost = o.cost; f_out = fr.f';
+      run = fr.run_eq;
+      locals = λ i hi. fr.rel.slots_eq (loc i) hi ∙ rw (o.locals i) grind_qf;
+      buffer = λ idx ilt. fr.rel.buf_eq idx ilt ∙ o.buffer idx ilt;
+      saved = fr.saved;
+      cost_le = c_le;
+      scaled_le = cost_le_trans c_le sc15;
+    }
+
+-- 6. Concrete end-to-end unified single-frame witnesses & live negative controls!
+
+-- Layout for `fill_and_xor_stmt` (1 local, 3 temps, 1 loop, 16-byte stack buffer, rbp = 8192):
+--   Buffer:     [4096, 4112)
+--   Frame:      [8144, 8192)  (6 slots * 8 bytes = 48 bytes: loc 0, ptr, tmp 0..2, ctr 1)
+--   Saved rbp:  [8192, 8208)  (16 bytes initialized to sentinel 0xDE!)
+abbrev pub x64_fill_xor_layout : X64FrameLayout
+x64_fill_xor_layout = record {
+  rbp = 8192; n_locals = 1; n_temps = 3; n_loops = 1;
+  buf_base = 4096; buf_len = 16;
+}
+
+pub x64_fill_xor_layout_valid : X64LayoutValid x64_fill_xor_layout
+x64_fill_xor_layout_valid = (omega, omega, omega)
+
+abbrev pub x64_flat_init_mem : ByteMem
+x64_flat_init_mem =
+    write_u64
+      (write_u64
+        (λ a. cond (leb 8192 a && ltb a 8208) 222 0)
+        (slot_addr x64_fill_xor_layout ptr) 4096)
+      (slot_addr x64_fill_xor_layout (loc 0)) 0
+
+abbrev pub x64_flat_init : X64FlatState
+x64_flat_init = record {
+  regs = λ _. 0; flags = empty_flags; mem = x64_flat_init_mem;
+  insts = 0; mem_bytes = 0; max_scratch = 0;
+}
+
+abbrev pub x64_flat_after : (X64FrameLayout → X64FlatState → ℕ) → ℕ
+x64_flat_after obs =
+    elim (exec_x64_flat x64_fill_xor_layout 17 (lower_x64_stmt 16 0 fill_and_xor_stmt) x64_flat_init) [
+      | exec_ok st ↦ obs x64_fill_xor_layout st
+      | exec_trap ↦ 1000000
+      | exec_fault ↦ 2000000
+    ]
+
+-- End-to-end unified flat ByteMem proof on `fill_and_xor_stmt`:
+--   * `loc 0` read from flat LE memory == 32
+--   * `buf[15]` read from same flat memory == 52
+--   * `saved rbp` sentinel byte at `8192` & return-addr byte at `8207` == 222 (UNTOUCHED!)
+--   * Dynamic `max_scratch` rises from 0 to EXACTLY 32 bytes (== `x64_scratch_bytes`, NON-VACUOUS!)
+--   * Exact retired instructions == static bound!
+pub x64_single_frame_exact :
+    (x64_flat_after (λ lay st. read_u64 st.mem (slot_addr lay (loc 0))) ≡ 32) ×
+    (x64_flat_after (λ lay st. st.mem (lay.buf_base + 15)) ≡ 52) ×
+    (x64_flat_after (λ _ st. st.mem 8192) ≡ 222) ×
+    (x64_flat_after (λ _ st. st.mem 8207) ≡ 222) ×
+    (x64_flat_after (λ _ st. st.max_scratch) ≡ 32) ×
+    (x64_flat_after (λ _ st. st.insts) ≡ (x64_static_cost 16 fill_and_xor_stmt).steps)
+x64_single_frame_exact = (refl, refl, refl, refl, refl, refl)
+
+-- Live negative control (Opus M-1): shrinking `n_temps` from 3 to 2 FAULTS at the hardware slot check!
+abbrev pub x64_too_small_layout : X64FrameLayout
+x64_too_small_layout = record x64_fill_xor_layout { n_temps = 2 }
+
+pub x64_scratch_overflow_faults :
+    exec_x64_flat x64_too_small_layout 17 (lower_x64_stmt 16 0 fill_and_xor_stmt) x64_flat_init ≡ exec_fault
+x64_scratch_overflow_faults = refl
+
+-- Live negative control (Opus H-3): attempting to write past buffer end into frame FAULTS!
+pub x64_buf_oob_into_frame_faults :
+    exec_x64_flat x64_fill_xor_layout 17
+      (xmc_insts (xm_movabs rax 4112 ∷ xm_movabs rcx 77 ∷ xm_store_byte rcx rax ∷ []))
+      x64_flat_init ≡ exec_fault
+x64_buf_oob_into_frame_faults = refl

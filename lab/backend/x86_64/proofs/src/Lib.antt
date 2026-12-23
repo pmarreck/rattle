@@ -7,6 +7,7 @@ pub mod Lower
 pub mod MemMachine
 pub mod MemExprs
 pub mod MemLoop
+pub mod SingleFrame
 pub mod CrossArch
 pub mod CrossArchMem
 pub mod Simd

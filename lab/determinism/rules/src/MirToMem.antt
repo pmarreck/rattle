@@ -1,0 +1,1133 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- MIR-to-MemStmt refinement and verified guarded/copied bounds-check elimination (Opus C-1 & H-4).
+-- Connects MIR statements with explicit runtime bounds checks (WithStorage, guarded Cond,
+-- copied index locals, while-lt loops, checked Load/Store) directly to MemStmt / unchecked
+-- execution, proving zero runtime traps, bit-identical locals and byte buffers, and Cost agreement.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+use Prim.Native.Nat as Nat
+from Rules.Cost use Cost, cost_mem, cost_seq, cost_step, cost_zero
+from Rules.Machine use ExecResult, exec_fault, exec_ok, exec_trap
+from Rules.MemLoop use
+    ByteMem, MemBinOp, MemExpr, MemState, MemStmt, OutsidePreserved, SameBuf,
+    eval_binop, eval_expr, eval_for, eval_stmt, fill_and_xor_stmt, fill_bytes,
+    fill_bytes_outside, fill_bytes_same_buf, mb_add, mb_and, mb_eq, mb_ge,
+    mb_gt, mb_le, mb_lt, mb_mul, mb_ne, mb_or, mb_shl, mb_shr, mb_sub, mb_xor,
+    me_bin, me_cast_u8, me_const, me_idx, me_load_byte, me_local, me_not_u8,
+    ms_assign, ms_fill_buf, ms_for, ms_if, ms_nop, ms_seq, ms_store_byte,
+    set_local, write_byte, write_byte_outside, write_byte_same_buf
+from native.Bits use bit_and-div-two-pow, bit_or-lt-two-pow, bit_xor-lt-two-pow, zero-bit_and
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 1. Static bounds-fact environment mirroring `bounds.rt` (`below` + `guard` + copy propagation).
+
+abbrev pub BoundsEnv : Type 0
+BoundsEnv = ℕ → Option ℕ
+
+abbrev pub empty_env : BoundsEnv
+empty_env _ = none
+
+abbrev pub set_bound : BoundsEnv → ℕ → Option ℕ → BoundsEnv
+set_bound env dst b i = cond (eqb i dst) b (env i)
+
+abbrev pub forget_bound : BoundsEnv → ℕ → BoundsEnv
+forget_bound env dst = set_bound env dst none
+
+abbrev pub EnvSound : BoundsEnv → MemState → Type 0
+EnvSound env st = (i : ℕ) → elim (env i) [ none ↦ Unit | some k ↦ st.locals i % (2 ^ 64) < k ]
+
+pub empty_env_sound : (st : MemState) → EnvSound empty_env st
+empty_env_sound _ _ = tt
+
+pub env_sound_forget : (env : BoundsEnv) (st : MemState) (dst v : ℕ) →
+    EnvSound env st →
+    EnvSound (forget_bound env dst) (record { locals = set_local st.locals dst v; mem = st.mem })
+env_sound_forget env st dst v es i = go (eqb i dst) refl
+  where
+    go : (e : Bool) → eqb i dst ≡ e →
+        elim (cond e none (env i)) [ none ↦ Unit | some k ↦ cond e (v % (2 ^ 64)) (st.locals i) % (2 ^ 64) < k ]
+    go true _ = tt
+    go false _ = es i
+
+pub env_sound_set : (env : BoundsEnv) (st : MemState) (dst v k : ℕ) →
+    EnvSound env st → v % (2 ^ 64) < k →
+    EnvSound (set_bound env dst (some k)) (record { locals = set_local st.locals dst v; mem = st.mem })
+env_sound_set env st dst v k es hv i = go (eqb i dst) refl
+  where
+    go : (e : Bool) → eqb i dst ≡ e →
+        elim (cond e (some k) (env i)) [ none ↦ Unit | some b ↦ cond e (v % (2 ^ 64)) (st.locals i) % (2 ^ 64) < b ]
+    go true _ = grind_qf hv
+    go false _ = es i
+
+pub env_sound_refine : (env : BoundsEnv) (st : MemState) (id bound : ℕ) →
+    EnvSound env st → st.locals id % (2 ^ 64) < bound →
+    EnvSound (set_bound env id (some bound)) st
+env_sound_refine env st id bound es hlt i = go (eqb i id) refl
+  where
+    go : (e : Bool) → eqb i id ≡ e →
+        elim (cond e (some bound) (env i)) [ none ↦ Unit | some k ↦ st.locals i % (2 ^ 64) < k ]
+    go true he =
+        let eq : i ≡ id = grind_qf he in
+        rw eq hlt
+    go false _ = es i
+
+pub env_sound_opt : (env : BoundsEnv) (st : MemState) (dst v : ℕ) (ob : Option ℕ) →
+    EnvSound env st →
+    elim ob [ none ↦ Unit | some k ↦ v % (2 ^ 64) < k ] →
+    EnvSound (set_bound env dst ob) (record { locals = set_local st.locals dst v; mem = st.mem })
+env_sound_opt env st dst v none es _ = env_sound_forget env st dst v es
+env_sound_opt env st dst v (some k) es hv = env_sound_set env st dst v k es hv
+
+-- 2. Admitted MIR storage + guarded-index + copied-index + counted-loop IR.
+
+pub data MirExpr : Type 0 where
+  mre_const     : ℕ → MirExpr
+  mre_local     : ℕ → MirExpr
+  mre_cast_u8   : MirExpr → MirExpr
+  mre_not_u8    : MirExpr → MirExpr
+  mre_bin       : MemBinOp → MirExpr → MirExpr → MirExpr
+  mre_load_byte : MirExpr → MirExpr
+
+pub data MirStmt : Type 0 where
+  mrs_nop         : MirStmt
+  mrs_assign      : ℕ → MirExpr → MirStmt
+  mrs_store_byte  : MirExpr → MirExpr → MirStmt
+  mrs_with_buf    : (init_val : ℕ) → MirStmt → MirStmt
+  mrs_if          : MirExpr → MirStmt → MirStmt → MirStmt
+  -- Explicit guarded-index branch `if local_id < bound { on_true } else { on_false }` (Opus H-4).
+  mrs_if_lt_const : (id bound : ℕ) → MirStmt → MirStmt → MirStmt
+  mrs_seq         : MirStmt → MirStmt → MirStmt
+  -- Explicit MIR counted loop `ctr = 0; while ctr < limit { body; ctr += 1 }` with real local `ctr`.
+  mrs_while_lt    : (ctr limit : ℕ) → MirStmt → MirStmt
+
+-- Direct MIR operational semantics:
+--   `checked = true`  -> explicit runtime OOB bounds checks (`idx >= len` traps with `exec_trap`).
+--   `checked = false` -> bounds-check-eliminated execution (zero runtime checks).
+
+abbrev pub eval_mir_expr : (checked : Bool) (base len : ℕ) → MirExpr → MemState → ExecResult (ℕ × Cost)
+eval_mir_expr _ _ _ (mre_const k) _ = exec_ok (k % (2 ^ 64), cost_step)
+eval_mir_expr _ _ _ (mre_local i) st = exec_ok (st.locals i % (2 ^ 64), cost_step)
+eval_mir_expr chk base len (mre_cast_u8 e) st =
+    elim (eval_mir_expr chk base len e st) [
+      | exec_ok p ↦ exec_ok (p.0 % 256, cost_seq p.1 cost_step)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_expr chk base len (mre_not_u8 e) st =
+    elim (eval_mir_expr chk base len e st) [
+      | exec_ok p ↦ exec_ok (255 - (p.0 % 256), cost_seq p.1 cost_step)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_expr chk base len (mre_bin op a b) st =
+    elim (eval_mir_expr chk base len a st) [
+      | exec_ok pa ↦ elim (eval_mir_expr chk base len b st) [
+          | exec_ok pb ↦ exec_ok (eval_binop op pa.0 pb.0, cost_seq (cost_seq pa.1 pb.1) cost_step)
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_expr chk base len (mre_load_byte idx) st =
+    elim (eval_mir_expr chk base len idx st) [
+      | exec_ok p ↦
+          cond chk
+            (cond (ltb p.0 len)
+              (exec_ok (st.mem (base + p.0) % 256, cost_seq p.1 (cost_mem 1)))
+              exec_trap)
+            (exec_ok (st.mem (base + p.0) % 256, cost_seq p.1 (cost_mem 1)))
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+
+abbrev pub eval_mir_while :
+    (step : MemState → ExecResult (MemState × Cost)) →
+    (ctr limit rem : ℕ) → MemState → ExecResult (MemState × Cost)
+eval_mir_while _ _ _ zero st = exec_ok (st, cost_step)
+eval_mir_while step ctr limit (suc rem) st =
+    cond (ltb (st.locals ctr % (2 ^ 64)) limit)
+      (elim (step st) [
+        | exec_ok p ↦
+            let st_next : MemState = record {
+              locals = set_local p.0.locals ctr (p.0.locals ctr % (2 ^ 64) + 1);
+              mem = p.0.mem;
+            } in
+            elim (eval_mir_while step ctr limit rem st_next) [
+              | exec_ok q ↦ exec_ok (q.0, cost_seq (cost_seq cost_step p.1) q.1)
+              | exec_trap ↦ exec_trap
+              | exec_fault ↦ exec_fault
+            ]
+        | exec_trap ↦ exec_trap
+        | exec_fault ↦ exec_fault
+      ])
+      (exec_ok (st, cost_step))
+
+abbrev pub eval_mir_stmt : (checked : Bool) (base len : ℕ) → MirStmt → MemState → ExecResult (MemState × Cost)
+eval_mir_stmt _ _ _ mrs_nop st = exec_ok (st, cost_zero)
+eval_mir_stmt chk base len (mrs_assign dst e) st =
+    elim (eval_mir_expr chk base len e st) [
+      | exec_ok p ↦ exec_ok (record { locals = set_local st.locals dst p.0; mem = st.mem }, cost_seq p.1 cost_step)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_stmt chk base len (mrs_store_byte idx val) st =
+    elim (eval_mir_expr chk base len idx st) [
+      | exec_ok pi ↦ elim (eval_mir_expr chk base len val st) [
+          | exec_ok pv ↦
+              cond chk
+                (cond (ltb pi.0 len)
+                  (exec_ok (record { locals = st.locals; mem = write_byte st.mem (base + pi.0) pv.0 },
+                            cost_seq (cost_seq pi.1 pv.1) (cost_mem 1)))
+                  exec_trap)
+                (exec_ok (record { locals = st.locals; mem = write_byte st.mem (base + pi.0) pv.0 },
+                          cost_seq (cost_seq pi.1 pv.1) (cost_mem 1)))
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_stmt chk base len (mrs_with_buf init_val body) st =
+    let st0 : MemState = record { locals = st.locals; mem = fill_bytes st.mem base len init_val } in
+    elim (eval_mir_stmt chk base len body st0) [
+      | exec_ok p ↦ exec_ok (p.0, cost_seq (cost_mem len) p.1)
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_stmt chk base len (mrs_if c t e) st =
+    elim (eval_mir_expr chk base len c st) [
+      | exec_ok pc ↦
+          cond (eqb (pc.0 % 2) 1)
+            (elim (eval_mir_stmt chk base len t st) [
+              | exec_ok pt ↦ exec_ok (pt.0, cost_seq (cost_seq pc.1 cost_step) pt.1)
+              | exec_trap ↦ exec_trap
+              | exec_fault ↦ exec_fault
+            ])
+            (elim (eval_mir_stmt chk base len e st) [
+              | exec_ok pe ↦ exec_ok (pe.0, cost_seq (cost_seq pc.1 cost_step) pe.1)
+              | exec_trap ↦ exec_trap
+              | exec_fault ↦ exec_fault
+            ])
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_stmt chk base len (mrs_if_lt_const id bound t e) st =
+    cond (ltb (st.locals id % (2 ^ 64)) bound)
+      (elim (eval_mir_stmt chk base len t st) [
+        | exec_ok pt ↦ exec_ok (pt.0, cost_seq cost_step pt.1)
+        | exec_trap ↦ exec_trap
+        | exec_fault ↦ exec_fault
+      ])
+      (elim (eval_mir_stmt chk base len e st) [
+        | exec_ok pe ↦ exec_ok (pe.0, cost_seq cost_step pe.1)
+        | exec_trap ↦ exec_trap
+        | exec_fault ↦ exec_fault
+      ])
+eval_mir_stmt chk base len (mrs_seq a b) st =
+    elim (eval_mir_stmt chk base len a st) [
+      | exec_ok pa ↦ elim (eval_mir_stmt chk base len b pa.0) [
+          | exec_ok pb ↦ exec_ok (pb.0, cost_seq pa.1 pb.1)
+          | exec_trap ↦ exec_trap
+          | exec_fault ↦ exec_fault
+        ]
+      | exec_trap ↦ exec_trap
+      | exec_fault ↦ exec_fault
+    ]
+eval_mir_stmt chk base len (mrs_while_lt ctr limit body) st =
+    let st0 : MemState = record { locals = set_local st.locals ctr 0; mem = st.mem } in
+    eval_mir_while (eval_mir_stmt chk base len body) ctr limit limit st0
+
+-- 3. Verified bounds-check analysis (`MirIdxSafe`, `MirExprSafe`, `MirStmtSafe`) with
+--    constants, guarded locals, copy propagation (`let j = i`), and counted loops (Opus H-4).
+
+abbrev pub expr_upper : BoundsEnv → MirExpr → Option ℕ
+expr_upper _ (mre_const k) = some (suc (k % (2 ^ 64)))
+expr_upper env (mre_local i) = env i
+expr_upper _ (mre_cast_u8 _) = some 256
+expr_upper _ (mre_not_u8 _) = some 256
+expr_upper _ (mre_load_byte _) = some 256
+expr_upper _ (mre_bin _ _ _) = none
+
+abbrev pub MirIdxSafe : ℕ → BoundsEnv → MirExpr → Type 0
+MirIdxSafe len env e = elim (expr_upper env e) [ none ↦ ⊥ | some k ↦ k ≤ len ]
+
+abbrev pub MirExprSafe : ℕ → BoundsEnv → MirExpr → Type 0
+MirExprSafe _ _ (mre_const _) = Unit
+MirExprSafe _ _ (mre_local _) = Unit
+MirExprSafe len env (mre_cast_u8 e) = MirExprSafe len env e
+MirExprSafe len env (mre_not_u8 e) = MirExprSafe len env e
+MirExprSafe len env (mre_bin _ a b) = MirExprSafe len env a × MirExprSafe len env b
+MirExprSafe len env (mre_load_byte idx) = MirExprSafe len env idx × MirIdxSafe len env idx
+
+-- Conservative post-environment of a MIR statement (propagates `j = i` copies & constants, forgets others).
+abbrev pub post_env : BoundsEnv → MirStmt → BoundsEnv
+post_env env mrs_nop = env
+post_env env (mrs_assign dst e) = set_bound env dst (expr_upper env e)
+post_env env (mrs_store_byte _ _) = env
+post_env env (mrs_with_buf _ body) = post_env env body
+post_env _ (mrs_if _ _ _) = empty_env
+post_env _ (mrs_if_lt_const _ _ _ _) = empty_env
+post_env env (mrs_seq a b) = post_env (post_env env a) b
+post_env _ (mrs_while_lt _ _ _) = empty_env
+
+-- Static check that a statement never writes to local `c`.
+abbrev pub PreservesLocal : ℕ → MirStmt → Type 0
+PreservesLocal _ mrs_nop = Unit
+PreservesLocal c (mrs_assign dst _) = eqb dst c ≡ false
+PreservesLocal _ (mrs_store_byte _ _) = Unit
+PreservesLocal c (mrs_with_buf _ b) = PreservesLocal c b
+PreservesLocal c (mrs_if _ t e) = PreservesLocal c t × PreservesLocal c e
+PreservesLocal c (mrs_if_lt_const _ _ t e) = PreservesLocal c t × PreservesLocal c e
+PreservesLocal c (mrs_seq a b) = PreservesLocal c a × PreservesLocal c b
+PreservesLocal c (mrs_while_lt inner _ b) = (eqb inner c ≡ false) × PreservesLocal c b
+
+abbrev pub MirStmtSafe : ℕ → BoundsEnv → MirStmt → Type 0
+MirStmtSafe _ _ mrs_nop = Unit
+MirStmtSafe len env (mrs_assign _ e) = MirExprSafe len env e
+MirStmtSafe len env (mrs_store_byte idx val) =
+    MirExprSafe len env idx × MirIdxSafe len env idx × MirExprSafe len env val
+MirStmtSafe len env (mrs_with_buf _ body) = MirStmtSafe len env body
+MirStmtSafe len env (mrs_if c t e) =
+    MirExprSafe len env c × MirStmtSafe len env t × MirStmtSafe len env e
+MirStmtSafe len env (mrs_if_lt_const id bound t e) =
+    MirStmtSafe len (set_bound env id (some bound)) t × MirStmtSafe len env e
+MirStmtSafe len env (mrs_seq a b) =
+    MirStmtSafe len env a × MirStmtSafe len (post_env env a) b
+MirStmtSafe len _ (mrs_while_lt ctr limit body) =
+    (limit < 2 ^ 64) × PreservesLocal ctr body × MirStmtSafe len (set_bound empty_env ctr (some limit)) body
+
+-- 4. Direct translation from MirStmt to Rules.MemLoop.MemStmt (Opus C-1).
+
+abbrev pub lower_mir_expr_to_mem : Option ℕ → MirExpr → MemExpr
+lower_mir_expr_to_mem _ (mre_const k) = me_const k
+lower_mir_expr_to_mem (some c) (mre_local i) = cond (eqb i c) me_idx (me_local i)
+lower_mir_expr_to_mem none (mre_local i) = me_local i
+lower_mir_expr_to_mem oc (mre_cast_u8 e) = me_cast_u8 (lower_mir_expr_to_mem oc e)
+lower_mir_expr_to_mem oc (mre_not_u8 e) = me_not_u8 (lower_mir_expr_to_mem oc e)
+lower_mir_expr_to_mem oc (mre_bin op a b) =
+    me_bin op (lower_mir_expr_to_mem oc a) (lower_mir_expr_to_mem oc b)
+lower_mir_expr_to_mem oc (mre_load_byte idx) = me_load_byte (lower_mir_expr_to_mem oc idx)
+
+abbrev pub lower_mir_to_mem : Option ℕ → MirStmt → MemStmt
+lower_mir_to_mem _ mrs_nop = ms_nop
+lower_mir_to_mem oc (mrs_assign dst e) = ms_assign dst (lower_mir_expr_to_mem oc e)
+lower_mir_to_mem oc (mrs_store_byte idx val) =
+    ms_store_byte (lower_mir_expr_to_mem oc idx) (lower_mir_expr_to_mem oc val)
+lower_mir_to_mem oc (mrs_with_buf init_val body) =
+    ms_seq (ms_fill_buf (me_const init_val)) (lower_mir_to_mem oc body)
+lower_mir_to_mem oc (mrs_if c t e) =
+    ms_if (lower_mir_expr_to_mem oc c) (lower_mir_to_mem oc t) (lower_mir_to_mem oc e)
+lower_mir_to_mem oc (mrs_if_lt_const id bound t e) =
+    ms_if (me_bin mb_lt (lower_mir_expr_to_mem oc (mre_local id)) (me_const bound))
+          (lower_mir_to_mem oc t) (lower_mir_to_mem oc e)
+lower_mir_to_mem oc (mrs_seq a b) = ms_seq (lower_mir_to_mem oc a) (lower_mir_to_mem oc b)
+lower_mir_to_mem _ (mrs_while_lt ctr limit body) =
+    ms_for limit (lower_mir_to_mem (some ctr) body)
+
+-- 5. Soundness of `MirExprSafe` & `MirStmtSafe`:
+--    * Zero runtime bounds-check traps (`eval_mir_stmt true` ≡ `eval_mir_stmt false` ≡ `exec_ok`)
+--    * Bit-identical locals & `SameBuf` across arbitrary 64-bit buffer base addresses
+--    * `OutsidePreserved` outside `[base, base + len)`
+--    * Exact `EnvSound (post_env env s)` preservation across sequential statements
+--    * Exact `PreservesLocal` preservation for unmutated loop counters!
+
+pub record MirExprResult (base1 base2 len : ℕ) (st1 st2 : MemState) (e : MirExpr) : Type 0 where
+  pub val  : ℕ
+  pub cost : Cost
+  pub chk1 : eval_mir_expr true  base1 len e st1 ≡ exec_ok (val, cost)
+  pub unc1 : eval_mir_expr false base1 len e st1 ≡ exec_ok (val, cost)
+  pub chk2 : eval_mir_expr true  base2 len e st2 ≡ exec_ok (val, cost)
+  pub unc2 : eval_mir_expr false base2 len e st2 ≡ exec_ok (val, cost)
+  pub bound : (env : BoundsEnv) → EnvSound env st1 →
+      elim (expr_upper env e) [ none ↦ Unit | some k ↦ val % (2 ^ 64) < k ]
+  pub lt64 : val < 2 ^ 64
+
+pub mir_expr_sound : (base1 base2 len : ℕ) (env : BoundsEnv)
+    (st1 st2 : MemState) (e : MirExpr) →
+    ((i : ℕ) → st1.locals i % (2 ^ 64) ≡ st2.locals i % (2 ^ 64)) →
+    SameBuf st1.mem base1 st2.mem base2 len →
+    EnvSound env st1 →
+    MirExprSafe len env e →
+    MirExprResult base1 base2 len st1 st2 e
+mir_expr_sound _ _ _ _ _ _ (mre_const k) _ _ _ _ = record {
+  val = k % (2 ^ 64); cost = cost_step;
+  chk1 = refl; unc1 = refl; chk2 = refl; unc2 = refl;
+  bound = λ _ _. grind_qf;
+  lt64 = grind_qf;
+}
+mir_expr_sound _ _ _ _ st1 st2 (mre_local i) sl _ _ _ = record {
+  val = st1.locals i % (2 ^ 64); cost = cost_step;
+  chk1 = refl; unc1 = refl; chk2 = rw (sl i) refl; unc2 = rw (sl i) refl;
+  bound = λ env' es'. go (env' i) (es' i);
+  lt64 = grind_qf;
+}
+  where
+    go : (ob : Option ℕ) →
+        elim ob [ none ↦ Unit | some k ↦ st1.locals i % (2 ^ 64) < k ] →
+        elim ob [ none ↦ Unit | some k ↦ (st1.locals i % (2 ^ 64)) % (2 ^ 64) < k ]
+    go none _ = tt
+    go (some _) h = grind_qf h
+mir_expr_sound base1 base2 len env st1 st2 (mre_cast_u8 e) sl sb es safe =
+    let r = mir_expr_sound base1 base2 len env st1 st2 e sl sb es safe in
+    record {
+      val = r.val % 256; cost = cost_seq r.cost cost_step;
+      chk1 = rw r.chk1 refl; unc1 = rw r.unc1 refl;
+      chk2 = rw r.chk2 refl; unc2 = rw r.unc2 refl;
+      bound = λ _ _. grind_qf;
+      lt64 = grind_qf;
+    }
+mir_expr_sound base1 base2 len env st1 st2 (mre_not_u8 e) sl sb es safe =
+    let r = mir_expr_sound base1 base2 len env st1 st2 e sl sb es safe in
+    record {
+      val = 255 - (r.val % 256); cost = cost_seq r.cost cost_step;
+      chk1 = rw r.chk1 refl; unc1 = rw r.unc1 refl;
+      chk2 = rw r.chk2 refl; unc2 = rw r.unc2 refl;
+      bound = λ _ _. grind_qf;
+      lt64 = grind_qf;
+    }
+mir_expr_sound base1 base2 len env st1 st2 (mre_bin op a b) sl sb es safe =
+    let ra = mir_expr_sound base1 base2 len env st1 st2 a sl sb es safe.0 in
+    let rb = mir_expr_sound base1 base2 len env st1 st2 b sl sb es safe.1 in
+    record {
+      val = eval_binop op ra.val rb.val; cost = cost_seq (cost_seq ra.cost rb.cost) cost_step;
+      chk1 = rw (ra.chk1, rb.chk1) refl; unc1 = rw (ra.unc1, rb.unc1) refl;
+      chk2 = rw (ra.chk2, rb.chk2) refl; unc2 = rw (ra.unc2, rb.unc2) refl;
+      bound = λ _ _. tt;
+      lt64 = bin_lt64 op ra.val rb.val;
+    }
+  where
+    bin_lt64 : (o : MemBinOp) (x y : ℕ) → eval_binop o x y < 2 ^ 64
+    bin_lt64 mb_add _ _ = grind_qf
+    bin_lt64 mb_sub _ _ = grind_qf
+    bin_lt64 mb_mul _ _ = grind_qf
+    bin_lt64 mb_and x y =
+        let ha0 : (x % (2 ^ 64)) / (2 ^ 64) ≡ 0 = grind_qf in
+        let hdiv : Nat.bit_and (x % (2 ^ 64)) (y % (2 ^ 64)) / (2 ^ 64) ≡ 0 =
+            bit_and-div-two-pow 64 (x % (2 ^ 64)) (y % (2 ^ 64))
+            ∙ rw ha0 (zero-bit_and _) in
+        grind_qf hdiv
+    bin_lt64 mb_or x y = bit_or-lt-two-pow 64 (x % (2 ^ 64)) (y % (2 ^ 64)) grind_qf grind_qf
+    bin_lt64 mb_xor x y = bit_xor-lt-two-pow 64 (x % (2 ^ 64)) (y % (2 ^ 64)) grind_qf grind_qf
+    bin_lt64 mb_shl _ _ = grind_qf
+    bin_lt64 mb_shr _ _ = grind_qf
+    bin_lt64 mb_eq _ _ = grind_qf
+    bin_lt64 mb_ne _ _ = grind_qf
+    bin_lt64 mb_lt _ _ = grind_qf
+    bin_lt64 mb_le _ _ = grind_qf
+    bin_lt64 mb_gt _ _ = grind_qf
+    bin_lt64 mb_ge _ _ = grind_qf
+mir_expr_sound base1 base2 len env st1 st2 (mre_load_byte idx) sl sb es safe =
+    let r = mir_expr_sound base1 base2 len env st1 st2 idx sl sb es safe.0 in
+    let ilt : r.val < len = idx_lt r.val (expr_upper env idx) (r.bound env es) safe.1 r.lt64 in
+    let hlt : ltb r.val len ≡ true = grind_qf ilt in
+    let hb : st1.mem (base1 + r.val) % 256 ≡ st2.mem (base2 + r.val) % 256 =
+        ap (λ x. x % 256) (sb r.val ilt) in
+    record {
+      val = st1.mem (base1 + r.val) % 256;
+      cost = cost_seq r.cost (cost_mem 1);
+      chk1 = rw (r.chk1, hlt) refl;
+      unc1 = rw r.unc1 refl;
+      chk2 = rw (r.chk2, hlt, hb) refl;
+      unc2 = rw (r.unc2, hb) refl;
+      bound = λ _ _. grind_qf;
+      lt64 = grind_qf;
+    }
+  where
+    idx_lt : (x : ℕ) (u : Option ℕ) → elim u [ none ↦ Unit | some k ↦ x % (2 ^ 64) < k ] →
+        elim u [ none ↦ ⊥ | some k ↦ k ≤ len ] → x < 2 ^ 64 → x < len
+    idx_lt _ none _ bad _ = absurd bad
+    idx_lt _ (some _) h1 h2 h64 = grind_qf (h1, h2, h64)
+
+pub record MirStmtResult (base1 base2 len : ℕ) (env : BoundsEnv)
+    (st1 st2 : MemState) (s : MirStmt) : Type 0 where
+  pub st1'      : MemState
+  pub st2'      : MemState
+  pub cost      : Cost
+  pub chk1      : eval_mir_stmt true  base1 len s st1 ≡ exec_ok (st1', cost)
+  pub unc1      : eval_mir_stmt false base1 len s st1 ≡ exec_ok (st1', cost)
+  pub chk2      : eval_mir_stmt true  base2 len s st2 ≡ exec_ok (st2', cost)
+  pub unc2      : eval_mir_stmt false base2 len s st2 ≡ exec_ok (st2', cost)
+  pub locals    : (i : ℕ) → st1'.locals i % (2 ^ 64) ≡ st2'.locals i % (2 ^ 64)
+  pub buffer    : SameBuf st1'.mem base1 st2'.mem base2 len
+  pub outside1  : OutsidePreserved st1.mem st1'.mem base1 len
+  pub outside2  : OutsidePreserved st2.mem st2'.mem base2 len
+  pub post      : EnvSound (post_env env s) st1'
+  pub preserves : (c : ℕ) → PreservesLocal c s → st1'.locals c % (2 ^ 64) ≡ st1.locals c % (2 ^ 64)
+
+record MirWhileResult (base1 base2 len ctr limit rem : ℕ)
+    (st1 st2 : MemState) (body : MirStmt) : Type 0 where
+  st1'      : MemState
+  st2'      : MemState
+  cost      : Cost
+  chk1      : eval_mir_while (eval_mir_stmt true  base1 len body) ctr limit rem st1 ≡ exec_ok (st1', cost)
+  unc1      : eval_mir_while (eval_mir_stmt false base1 len body) ctr limit rem st1 ≡ exec_ok (st1', cost)
+  chk2      : eval_mir_while (eval_mir_stmt true  base2 len body) ctr limit rem st2 ≡ exec_ok (st2', cost)
+  unc2      : eval_mir_while (eval_mir_stmt false base2 len body) ctr limit rem st2 ≡ exec_ok (st2', cost)
+  locals    : (i : ℕ) → st1'.locals i % (2 ^ 64) ≡ st2'.locals i % (2 ^ 64)
+  buffer    : SameBuf st1'.mem base1 st2'.mem base2 len
+  outside1  : OutsidePreserved st1.mem st1'.mem base1 len
+  outside2  : OutsidePreserved st2.mem st2'.mem base2 len
+  preserves : (c : ℕ) → eqb ctr c ≡ false → PreservesLocal c body →
+      st1'.locals c % (2 ^ 64) ≡ st1.locals c % (2 ^ 64)
+
+outside_trans_m : {m0 m1 m2 : ByteMem} {base len : ℕ} →
+    OutsidePreserved m0 m1 base len → OutsidePreserved m1 m2 base len →
+    OutsidePreserved m0 m2 base len
+outside_trans_m h1 h2 a out = h2 a out ∙ h1 a out
+
+set_local_same : (l1 l2 : ℕ → ℕ) (dst v : ℕ) →
+    ((i : ℕ) → l1 i % (2 ^ 64) ≡ l2 i % (2 ^ 64)) →
+    (i : ℕ) → set_local l1 dst v i % (2 ^ 64) ≡ set_local l2 dst v i % (2 ^ 64)
+set_local_same l1 l2 dst v sl i = go (eqb i dst) refl
+  where
+    go : (e : Bool) → eqb i dst ≡ e →
+        cond e (v % (2 ^ 64)) (l1 i) % (2 ^ 64) ≡ cond e (v % (2 ^ 64)) (l2 i) % (2 ^ 64)
+    go true _ = refl
+    go false _ = sl i
+
+set_local_other : (l : ℕ → ℕ) (dst c v : ℕ) → eqb dst c ≡ false →
+    set_local l dst v c % (2 ^ 64) ≡ l c % (2 ^ 64)
+set_local_other _ dst c _ hne =
+    let h : eqb c dst ≡ false = grind_qf hne in
+    rw h refl
+
+mir_while_sound : (base1 base2 len ctr limit cur rem : ℕ)
+    (st1 st2 : MemState) (body : MirStmt) →
+    limit < 2 ^ 64 → cur + rem ≡ limit →
+    PreservesLocal ctr body →
+    ((s1 s2 : MemState) →
+      ((i : ℕ) → s1.locals i % (2 ^ 64) ≡ s2.locals i % (2 ^ 64)) →
+      SameBuf s1.mem base1 s2.mem base2 len →
+      EnvSound (set_bound empty_env ctr (some limit)) s1 →
+      MirStmtResult base1 base2 len (set_bound empty_env ctr (some limit)) s1 s2 body) →
+    ((i : ℕ) → st1.locals i % (2 ^ 64) ≡ st2.locals i % (2 ^ 64)) →
+    SameBuf st1.mem base1 st2.mem base2 len →
+    st1.locals ctr % (2 ^ 64) ≡ cur →
+    MirWhileResult base1 base2 len ctr limit rem st1 st2 body
+mir_while_sound _ _ _ _ _ _ zero st1 st2 _ _ _ _ _ sl sb _ = record {
+  st1' = st1; st2' = st2; cost = cost_step;
+  chk1 = refl; unc1 = refl; chk2 = refl; unc2 = refl;
+  locals = sl; buffer = sb;
+  outside1 = λ _ _. refl; outside2 = λ _ _. refl;
+  preserves = λ _ _ _. refl;
+}
+mir_while_sound b1 b2 len ctr limit cur (suc rem) st1 st2 body hlim htot hpc hbody sl sb hcur =
+    let hcur2 : st2.locals ctr % (2 ^ 64) ≡ cur = sym (sl ctr) ∙ hcur in
+    let hlt1 : ltb (st1.locals ctr % (2 ^ 64)) limit ≡ true = rw hcur (grind_qf htot) in
+    let hlt2 : ltb (st2.locals ctr % (2 ^ 64)) limit ≡ true = rw hcur2 (grind_qf htot) in
+    let es : EnvSound (set_bound empty_env ctr (some limit)) st1 =
+        env_sound_refine empty_env st1 ctr limit (empty_env_sound st1) (rw hcur (omega htot)) in
+    let r = hbody st1 st2 sl sb es in
+    let hc1 : r.st1'.locals ctr % (2 ^ 64) ≡ cur = r.preserves ctr hpc ∙ hcur in
+    let hc2 : r.st2'.locals ctr % (2 ^ 64) ≡ cur = sym (r.locals ctr) ∙ hc1 in
+    let st1_n : MemState = record {
+      locals = set_local r.st1'.locals ctr (r.st1'.locals ctr % (2 ^ 64) + 1);
+      mem = r.st1'.mem;
+    } in
+    let st2_n : MemState = record {
+      locals = set_local r.st2'.locals ctr (r.st2'.locals ctr % (2 ^ 64) + 1);
+      mem = r.st2'.mem;
+    } in
+    let sl_n : (i : ℕ) → st1_n.locals i % (2 ^ 64) ≡ st2_n.locals i % (2 ^ 64) =
+        λ i. rw (hc1, hc2) (set_local_same r.st1'.locals r.st2'.locals ctr (cur + 1) r.locals i) in
+    let hcur_n : st1_n.locals ctr % (2 ^ 64) ≡ suc cur =
+        let eq : eqb ctr ctr ≡ true = grind_qf in
+        rw (eq, hc1) (grind_qf (hlim, htot)) in
+    let rest = mir_while_sound b1 b2 len ctr limit (suc cur) rem st1_n st2_n body
+                 hlim (omega htot) hpc hbody sl_n r.buffer hcur_n in
+    record {
+      st1' = rest.st1'; st2' = rest.st2';
+      cost = cost_seq (cost_seq cost_step r.cost) rest.cost;
+      chk1 = rw (hlt1, r.chk1, rest.chk1) refl;
+      unc1 = rw (hlt1, r.unc1, rest.unc1) refl;
+      chk2 = rw (hlt2, r.chk2, rest.chk2) refl;
+      unc2 = rw (hlt2, r.unc2, rest.unc2) refl;
+      locals = rest.locals;
+      buffer = rest.buffer;
+      outside1 = outside_trans_m r.outside1 rest.outside1;
+      outside2 = outside_trans_m r.outside2 rest.outside2;
+      preserves = λ c hne hp.
+          rest.preserves c hne hp
+          ∙ set_local_other r.st1'.locals ctr c (r.st1'.locals ctr % (2 ^ 64) + 1) hne
+          ∙ r.preserves c hp;
+    }
+
+pub mir_stmt_sound : (base1 base2 len : ℕ) (env : BoundsEnv)
+    (st1 st2 : MemState) (s : MirStmt) →
+    ((i : ℕ) → st1.locals i % (2 ^ 64) ≡ st2.locals i % (2 ^ 64)) →
+    SameBuf st1.mem base1 st2.mem base2 len →
+    EnvSound env st1 →
+    MirStmtSafe len env s →
+    MirStmtResult base1 base2 len env st1 st2 s
+mir_stmt_sound _ _ _ _ st1 st2 mrs_nop sl sb es _ = record {
+  st1' = st1; st2' = st2; cost = cost_zero;
+  chk1 = refl; unc1 = refl; chk2 = refl; unc2 = refl;
+  locals = sl; buffer = sb;
+  outside1 = λ _ _. refl; outside2 = λ _ _. refl;
+  post = es; preserves = λ _ _. refl;
+}
+mir_stmt_sound b1 b2 len env st1 st2 (mrs_assign dst e) sl sb es safe =
+    let r = mir_expr_sound b1 b2 len env st1 st2 e sl sb es safe in
+    record {
+      st1' = record { locals = set_local st1.locals dst r.val; mem = st1.mem };
+      st2' = record { locals = set_local st2.locals dst r.val; mem = st2.mem };
+      cost = cost_seq r.cost cost_step;
+      chk1 = rw r.chk1 refl; unc1 = rw r.unc1 refl;
+      chk2 = rw r.chk2 refl; unc2 = rw r.unc2 refl;
+      locals = set_local_same st1.locals st2.locals dst r.val sl;
+      buffer = sb;
+      outside1 = λ _ _. refl; outside2 = λ _ _. refl;
+      post = env_sound_opt env st1 dst r.val (expr_upper env e) es (r.bound env es);
+      preserves = λ c hne. set_local_other st1.locals dst c r.val hne;
+    }
+mir_stmt_sound b1 b2 len env st1 st2 (mrs_store_byte idx val) sl sb es safe =
+    let ri = mir_expr_sound b1 b2 len env st1 st2 idx sl sb es safe.0 in
+    let rv = mir_expr_sound b1 b2 len env st1 st2 val sl sb es safe.2 in
+    let ilt : ri.val < len = idx_lt ri.val (expr_upper env idx) (ri.bound env es) safe.1 ri.lt64 in
+    let hlt : ltb ri.val len ≡ true = grind_qf ilt in
+    record {
+      st1' = record { locals = st1.locals; mem = write_byte st1.mem (b1 + ri.val) rv.val };
+      st2' = record { locals = st2.locals; mem = write_byte st2.mem (b2 + ri.val) rv.val };
+      cost = cost_seq (cost_seq ri.cost rv.cost) (cost_mem 1);
+      chk1 = rw (ri.chk1, rv.chk1, hlt) refl;
+      unc1 = rw (ri.unc1, rv.unc1) refl;
+      chk2 = rw (ri.chk2, rv.chk2, hlt) refl;
+      unc2 = rw (ri.unc2, rv.unc2) refl;
+      locals = sl;
+      buffer = write_byte_same_buf st1.mem st2.mem b1 b2 len ri.val rv.val sb ilt;
+      outside1 = write_byte_outside st1.mem b1 len ri.val rv.val ilt;
+      outside2 = write_byte_outside st2.mem b2 len ri.val rv.val ilt;
+      post = es;
+      preserves = λ _ _. refl;
+    }
+  where
+    idx_lt : (x : ℕ) (u : Option ℕ) → elim u [ none ↦ Unit | some k ↦ x % (2 ^ 64) < k ] →
+        elim u [ none ↦ ⊥ | some k ↦ k ≤ len ] → x < 2 ^ 64 → x < len
+    idx_lt _ none _ bad _ = absurd bad
+    idx_lt _ (some _) h1 h2 h64 = grind_qf (h1, h2, h64)
+mir_stmt_sound b1 b2 len env st1 st2 (mrs_with_buf init_val body) sl sb es safe =
+    let st1_0 : MemState = record { locals = st1.locals; mem = fill_bytes st1.mem b1 len init_val } in
+    let st2_0 : MemState = record { locals = st2.locals; mem = fill_bytes st2.mem b2 len init_val } in
+    let r = mir_stmt_sound b1 b2 len env st1_0 st2_0 body sl
+              (fill_bytes_same_buf st1.mem st2.mem b1 b2 len init_val) es safe in
+    record {
+      st1' = r.st1'; st2' = r.st2';
+      cost = cost_seq (cost_mem len) r.cost;
+      chk1 = rw r.chk1 refl; unc1 = rw r.unc1 refl;
+      chk2 = rw r.chk2 refl; unc2 = rw r.unc2 refl;
+      locals = r.locals; buffer = r.buffer;
+      outside1 = outside_trans_m (fill_bytes_outside st1.mem b1 len init_val) r.outside1;
+      outside2 = outside_trans_m (fill_bytes_outside st2.mem b2 len init_val) r.outside2;
+      post = r.post;
+      preserves = r.preserves;
+    }
+mir_stmt_sound b1 b2 len env st1 st2 (mrs_if c t e) sl sb es safe =
+    let rc = mir_expr_sound b1 b2 len env st1 st2 c sl sb es safe.0 in
+    go rc (eqb (rc.val % 2) 1) refl
+      (mir_stmt_sound b1 b2 len env st1 st2 t sl sb es safe.1)
+      (mir_stmt_sound b1 b2 len env st1 st2 e sl sb es safe.2)
+  where
+    go : (rc' : MirExprResult b1 b2 len st1 st2 c) (br : Bool) → eqb (rc'.val % 2) 1 ≡ br →
+        MirStmtResult b1 b2 len env st1 st2 t →
+        MirStmtResult b1 b2 len env st1 st2 e →
+        MirStmtResult b1 b2 len env st1 st2 (mrs_if c t e)
+    go rc' true hbr rt _ =
+        record {
+          st1' = rt.st1'; st2' = rt.st2';
+          cost = cost_seq (cost_seq rc'.cost cost_step) rt.cost;
+          chk1 = rw (rc'.chk1, hbr, rt.chk1) refl;
+          unc1 = rw (rc'.unc1, hbr, rt.unc1) refl;
+          chk2 = rw (rc'.chk2, hbr, rt.chk2) refl;
+          unc2 = rw (rc'.unc2, hbr, rt.unc2) refl;
+          locals = rt.locals; buffer = rt.buffer;
+          outside1 = rt.outside1; outside2 = rt.outside2;
+          post = empty_env_sound rt.st1';
+          preserves = λ k hp. rt.preserves k hp.0;
+        }
+    go rc' false hbr _ re =
+        record {
+          st1' = re.st1'; st2' = re.st2';
+          cost = cost_seq (cost_seq rc'.cost cost_step) re.cost;
+          chk1 = rw (rc'.chk1, hbr, re.chk1) refl;
+          unc1 = rw (rc'.unc1, hbr, re.unc1) refl;
+          chk2 = rw (rc'.chk2, hbr, re.chk2) refl;
+          unc2 = rw (rc'.unc2, hbr, re.unc2) refl;
+          locals = re.locals; buffer = re.buffer;
+          outside1 = re.outside1; outside2 = re.outside2;
+          post = empty_env_sound re.st1';
+          preserves = λ k hp. re.preserves k hp.1;
+        }
+mir_stmt_sound b1 b2 len env st1 st2 (mrs_if_lt_const id bound t e) sl sb es safe =
+    go (ltb (st1.locals id % (2 ^ 64)) bound) refl
+      (λ es_t. mir_stmt_sound b1 b2 len (set_bound env id (some bound)) st1 st2 t sl sb es_t safe.0)
+      (mir_stmt_sound b1 b2 len env st1 st2 e sl sb es safe.1)
+  where
+    go : (br : Bool) → ltb (st1.locals id % (2 ^ 64)) bound ≡ br →
+        (EnvSound (set_bound env id (some bound)) st1 →
+          MirStmtResult b1 b2 len (set_bound env id (some bound)) st1 st2 t) →
+        MirStmtResult b1 b2 len env st1 st2 e →
+        MirStmtResult b1 b2 len env st1 st2 (mrs_if_lt_const id bound t e)
+    go true hbr ft _ =
+        let hbr2 : ltb (st2.locals id % (2 ^ 64)) bound ≡ true = rw (sym (sl id)) hbr in
+        let rt = ft (env_sound_refine env st1 id bound es (grind_qf hbr)) in
+        record {
+          st1' = rt.st1'; st2' = rt.st2';
+          cost = cost_seq cost_step rt.cost;
+          chk1 = rw (hbr, rt.chk1) refl; unc1 = rw (hbr, rt.unc1) refl;
+          chk2 = rw (hbr2, rt.chk2) refl; unc2 = rw (hbr2, rt.unc2) refl;
+          locals = rt.locals; buffer = rt.buffer;
+          outside1 = rt.outside1; outside2 = rt.outside2;
+          post = empty_env_sound rt.st1';
+          preserves = λ k hp. rt.preserves k hp.0;
+        }
+    go false hbr _ re =
+        let hbr2 : ltb (st2.locals id % (2 ^ 64)) bound ≡ false = rw (sym (sl id)) hbr in
+        record {
+          st1' = re.st1'; st2' = re.st2';
+          cost = cost_seq cost_step re.cost;
+          chk1 = rw (hbr, re.chk1) refl; unc1 = rw (hbr, re.unc1) refl;
+          chk2 = rw (hbr2, re.chk2) refl; unc2 = rw (hbr2, re.unc2) refl;
+          locals = re.locals; buffer = re.buffer;
+          outside1 = re.outside1; outside2 = re.outside2;
+          post = empty_env_sound re.st1';
+          preserves = λ k hp. re.preserves k hp.1;
+        }
+mir_stmt_sound b1 b2 len env st1 st2 (mrs_seq a d) sl sb es safe =
+    let ra = mir_stmt_sound b1 b2 len env st1 st2 a sl sb es safe.0 in
+    let rd = mir_stmt_sound b1 b2 len (post_env env a) ra.st1' ra.st2' d ra.locals ra.buffer ra.post safe.1 in
+    record {
+      st1' = rd.st1'; st2' = rd.st2';
+      cost = cost_seq ra.cost rd.cost;
+      chk1 = rw (ra.chk1, rd.chk1) refl; unc1 = rw (ra.unc1, rd.unc1) refl;
+      chk2 = rw (ra.chk2, rd.chk2) refl; unc2 = rw (ra.unc2, rd.unc2) refl;
+      locals = rd.locals; buffer = rd.buffer;
+      outside1 = outside_trans_m ra.outside1 rd.outside1;
+      outside2 = outside_trans_m ra.outside2 rd.outside2;
+      post = rd.post;
+      preserves = λ k hp. rd.preserves k hp.1 ∙ ra.preserves k hp.0;
+    }
+mir_stmt_sound b1 b2 len _ st1 st2 (mrs_while_lt ctr limit body) sl sb _ safe =
+    let st1_0 : MemState = record { locals = set_local st1.locals ctr 0; mem = st1.mem } in
+    let st2_0 : MemState = record { locals = set_local st2.locals ctr 0; mem = st2.mem } in
+    let hcur0 : st1_0.locals ctr % (2 ^ 64) ≡ 0 =
+        let eq : eqb ctr ctr ≡ true = grind_qf in rw eq refl in
+    let rw_res = mir_while_sound b1 b2 len ctr limit 0 limit st1_0 st2_0 body
+                   safe.0 omega safe.1
+                   (λ s1 s2 sl' sb' es'.
+                      mir_stmt_sound b1 b2 len (set_bound empty_env ctr (some limit)) s1 s2 body sl' sb' es' safe.2)
+                   (set_local_same st1.locals st2.locals ctr 0 sl) sb hcur0 in
+    record {
+      st1' = rw_res.st1'; st2' = rw_res.st2'; cost = rw_res.cost;
+      chk1 = rw_res.chk1; unc1 = rw_res.unc1;
+      chk2 = rw_res.chk2; unc2 = rw_res.unc2;
+      locals = rw_res.locals; buffer = rw_res.buffer;
+      outside1 = rw_res.outside1; outside2 = rw_res.outside2;
+      post = empty_env_sound rw_res.st1';
+      preserves = λ k hp. rw_res.preserves k hp.0 hp.1 ∙ set_local_other st1.locals ctr k 0 hp.0;
+    }
+
+-- 6. Direct semantic refinement connecting `lower_mir_to_mem` to `Rules.MemLoop.eval_stmt` (Opus C-1).
+--    Relates MIR states (where loop counters are real locals) to `MemLoop` states (where the
+--    innermost counter is carried in `iv`), proving bit-identical observable locals & byte buffers!
+
+abbrev pub LocalsAgree : (live : ℕ → Bool) → Option ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+LocalsAgree live none _ lm lr =
+    (i : ℕ) → live i ≡ true → lm i % (2 ^ 64) ≡ lr i % (2 ^ 64)
+LocalsAgree live (some c) iv lm lr =
+    ((i : ℕ) → live i ≡ true → eqb i c ≡ false → lm i % (2 ^ 64) ≡ lr i % (2 ^ 64)) ×
+    (lm c % (2 ^ 64) ≡ iv % (2 ^ 64))
+
+abbrev pub LiveExpr : (live : ℕ → Bool) → Option ℕ → MirExpr → Type 0
+LiveExpr _ _ (mre_const _) = Unit
+LiveExpr live none (mre_local i) = live i ≡ true
+LiveExpr live (some c) (mre_local i) = cond (eqb i c) Unit (live i ≡ true)
+LiveExpr live oc (mre_cast_u8 e) = LiveExpr live oc e
+LiveExpr live oc (mre_not_u8 e) = LiveExpr live oc e
+LiveExpr live oc (mre_bin _ a b) = LiveExpr live oc a × LiveExpr live oc b
+LiveExpr live oc (mre_load_byte idx) = LiveExpr live oc idx
+
+abbrev pub LowerableMir : (live : ℕ → Bool) → Option ℕ → MirStmt → Type 0
+LowerableMir _ _ mrs_nop = Unit
+LowerableMir live none (mrs_assign _ e) = LiveExpr live none e
+LowerableMir live (some c) (mrs_assign dst e) = (eqb dst c ≡ false) × LiveExpr live (some c) e
+LowerableMir live oc (mrs_store_byte idx val) = LiveExpr live oc idx × LiveExpr live oc val
+LowerableMir live oc (mrs_with_buf _ body) = LowerableMir live oc body
+LowerableMir live oc (mrs_if c t e) = LiveExpr live oc c × LowerableMir live oc t × LowerableMir live oc e
+LowerableMir live oc (mrs_if_lt_const id bound t e) =
+    (bound < 2 ^ 64) × LiveExpr live oc (mre_local id) × LowerableMir live oc t × LowerableMir live oc e
+LowerableMir live oc (mrs_seq a b) = LowerableMir live oc a × LowerableMir live oc b
+LowerableMir live none (mrs_while_lt ctr limit body) =
+    (limit < 2 ^ 64) × (live ctr ≡ false) × PreservesLocal ctr body × LowerableMir live (some ctr) body
+LowerableMir _ (some _) (mrs_while_lt _ _ _) = ⊥
+
+pub record MirToMemExprRes (base len iv : ℕ) (oc : Option ℕ)
+    (sm sr : MemState) (e : MirExpr) : Type 0 where
+  pub val  : ℕ
+  pub cm   : Cost
+  pub cr   : Cost
+  pub em   : eval_mir_expr false base len e sm ≡ exec_ok (val, cm)
+  pub er   : eval_expr false base len iv sr (lower_mir_expr_to_mem oc e) ≡ exec_ok (val, cr)
+
+pub lower_mir_expr_refines : (base len iv : ℕ) (live : ℕ → Bool) (oc : Option ℕ)
+    (sm sr : MemState) (e : MirExpr) →
+    LocalsAgree live oc iv sm.locals sr.locals →
+    ((a : ℕ) → sm.mem a ≡ sr.mem a) →
+    LiveExpr live oc e →
+    MirToMemExprRes base len iv oc sm sr e
+lower_mir_expr_refines _ _ _ _ _ _ _ (mre_const k) _ _ _ = record {
+  val = k % (2 ^ 64); cm = cost_step; cr = cost_step; em = refl; er = refl;
+}
+lower_mir_expr_refines _ _ _ _ none sm sr (mre_local i) la _ lv = record {
+  val = sm.locals i % (2 ^ 64); cm = cost_step; cr = cost_step;
+  em = refl; er = rw (la i lv) refl;
+}
+lower_mir_expr_refines base len iv live (some c) sm sr (mre_local i) la _ lv =
+    go (eqb i c) refl lv
+  where
+    go : (b : Bool) → eqb i c ≡ b → cond b Unit (live i ≡ true) →
+        MirToMemExprRes base len iv (some c) sm sr (mre_local i)
+    go true he _ =
+        let eq : i ≡ c = grind_qf he in
+        record {
+          val = sm.locals i % (2 ^ 64); cm = cost_step; cr = cost_step;
+          em = refl; er = rw (he, eq, la.1) refl;
+        }
+    go false hne lvi = record {
+      val = sm.locals i % (2 ^ 64); cm = cost_step; cr = cost_step;
+      em = refl; er = rw (hne, la.0 i lvi hne) refl;
+    }
+lower_mir_expr_refines base len iv live oc sm sr (mre_cast_u8 e) la hm lv =
+    let r = lower_mir_expr_refines base len iv live oc sm sr e la hm lv in
+    record {
+      val = r.val % 256; cm = cost_seq r.cm cost_step; cr = cost_seq r.cr cost_step;
+      em = rw r.em refl; er = rw r.er refl;
+    }
+lower_mir_expr_refines base len iv live oc sm sr (mre_not_u8 e) la hm lv =
+    let r = lower_mir_expr_refines base len iv live oc sm sr e la hm lv in
+    record {
+      val = 255 - (r.val % 256); cm = cost_seq r.cm cost_step; cr = cost_seq r.cr cost_step;
+      em = rw r.em refl; er = rw r.er refl;
+    }
+lower_mir_expr_refines base len iv live oc sm sr (mre_bin op a b) la hm lv =
+    let ra = lower_mir_expr_refines base len iv live oc sm sr a la hm lv.0 in
+    let rb = lower_mir_expr_refines base len iv live oc sm sr b la hm lv.1 in
+    record {
+      val = eval_binop op ra.val rb.val;
+      cm = cost_seq (cost_seq ra.cm rb.cm) cost_step;
+      cr = cost_seq (cost_seq ra.cr rb.cr) cost_step;
+      em = rw (ra.em, rb.em) refl; er = rw (ra.er, rb.er) refl;
+    }
+lower_mir_expr_refines base len iv live oc sm sr (mre_load_byte idx) la hm lv =
+    let r = lower_mir_expr_refines base len iv live oc sm sr idx la hm lv in
+    record {
+      val = sm.mem (base + r.val) % 256;
+      cm = cost_seq r.cm (cost_mem 1); cr = cost_seq r.cr (cost_mem 1);
+      em = rw r.em refl; er = rw (r.er, hm (base + r.val)) refl;
+    }
+
+pub record MirToMemStmtRes (base len iv : ℕ) (live : ℕ → Bool) (oc : Option ℕ)
+    (sm sr : MemState) (s : MirStmt) : Type 0 where
+  pub sm' : MemState
+  pub sr' : MemState
+  pub cm  : Cost
+  pub cr  : Cost
+  pub em  : eval_mir_stmt false base len s sm ≡ exec_ok (sm', cm)
+  pub er  : eval_stmt false base len iv (lower_mir_to_mem oc s) sr ≡ exec_ok (sr', cr)
+  pub la  : LocalsAgree live oc iv sm'.locals sr'.locals
+  pub mem : (a : ℕ) → sm'.mem a ≡ sr'.mem a
+
+record MirToMemForRes (base len ctr limit cur rem : ℕ) (live : ℕ → Bool)
+    (sm sr : MemState) (body : MirStmt) : Type 0 where
+  sm' : MemState
+  sr' : MemState
+  cm  : Cost
+  cr  : Cost
+  em  : eval_mir_while (eval_mir_stmt false base len body) ctr limit rem sm ≡ exec_ok (sm', cm)
+  er  : eval_for (λ iv' s'. eval_stmt false base len iv' (lower_mir_to_mem (some ctr) body) s') cur rem sr ≡ exec_ok (sr', cr)
+  la  : LocalsAgree live none 0 sm'.locals sr'.locals
+  mem : (a : ℕ) → sm'.mem a ≡ sr'.mem a
+
+locals_agree_set_none : (live : ℕ → Bool) (lm lr : ℕ → ℕ) (dst v : ℕ) →
+    LocalsAgree live none 0 lm lr →
+    LocalsAgree live none 0 (set_local lm dst v) (set_local lr dst v)
+locals_agree_set_none live lm lr dst v la i lvi = go (eqb i dst) refl
+  where
+    go : (e : Bool) → eqb i dst ≡ e →
+        cond e (v % (2 ^ 64)) (lm i) % (2 ^ 64) ≡ cond e (v % (2 ^ 64)) (lr i) % (2 ^ 64)
+    go true _ = refl
+    go false _ = la i lvi
+
+locals_agree_set_some : (live : ℕ → Bool) (c iv : ℕ) (lm lr : ℕ → ℕ) (dst v : ℕ) →
+    eqb dst c ≡ false →
+    LocalsAgree live (some c) iv lm lr →
+    LocalsAgree live (some c) iv (set_local lm dst v) (set_local lr dst v)
+locals_agree_set_some live c iv lm lr dst v hne la =
+    (λ i lvi hnc. go_i i lvi hnc (eqb i dst) refl,
+     let hc : eqb c dst ≡ false = grind_qf hne in rw hc la.1)
+  where
+    go_i : (i : ℕ) → live i ≡ true → eqb i c ≡ false → (e : Bool) → eqb i dst ≡ e →
+        cond e (v % (2 ^ 64)) (lm i) % (2 ^ 64) ≡ cond e (v % (2 ^ 64)) (lr i) % (2 ^ 64)
+    go_i _ _ _ true _ = refl
+    go_i i lvi hnc false _ = la.0 i lvi hnc
+
+lower_mir_for_refines : (base len ctr limit cur rem : ℕ) (live : ℕ → Bool)
+    (sm sr : MemState) (body : MirStmt) →
+    limit < 2 ^ 64 → cur + rem ≡ limit → live ctr ≡ false →
+    ((iv' : ℕ) (sm0 sr0 : MemState) →
+      LocalsAgree live (some ctr) iv' sm0.locals sr0.locals → ((a : ℕ) → sm0.mem a ≡ sr0.mem a) →
+      MirToMemStmtRes base len iv' live (some ctr) sm0 sr0 body) →
+    LocalsAgree live (some ctr) cur sm.locals sr.locals →
+    ((a : ℕ) → sm.mem a ≡ sr.mem a) →
+    MirToMemForRes base len ctr limit cur rem live sm sr body
+lower_mir_for_refines _ _ ctr _ _ zero live sm sr _ _ _ hdead _ la hm = record {
+  sm' = sm; sr' = sr; cm = cost_step; cr = cost_step;
+  em = refl; er = refl;
+  la = λ i lvi. la.0 i lvi (not_ctr i lvi);
+  mem = hm;
+}
+  where
+    not_ctr : (i : ℕ) → live i ≡ true → eqb i ctr ≡ false
+    not_ctr i lvi = go (eqb i ctr) refl
+      where
+        go : (e : Bool) → eqb i ctr ≡ e → e ≡ false
+        go false _ = refl
+        go true he =
+            let eq : i ≡ ctr = grind_qf he in
+            let bad : true ≡ false = sym (rw (← eq) lvi) ∙ hdead in
+            absurd (grind_qf bad)
+lower_mir_for_refines base len ctr limit cur (suc rem) live sm sr body hlim htot hdead hbody la hm =
+    let hcur : sm.locals ctr % (2 ^ 64) ≡ cur = la.1 ∙ grind_qf (hlim, htot) in
+    let hlt : ltb (sm.locals ctr % (2 ^ 64)) limit ≡ true = rw hcur (grind_qf htot) in
+    let r = hbody cur sm sr la hm in
+    let hrc : r.sm'.locals ctr % (2 ^ 64) ≡ cur = r.la.1 ∙ grind_qf (hlim, htot) in
+    let sm_n : MemState = record {
+      locals = set_local r.sm'.locals ctr (r.sm'.locals ctr % (2 ^ 64) + 1);
+      mem = r.sm'.mem;
+    } in
+    let la_n : LocalsAgree live (some ctr) (suc cur) sm_n.locals r.sr'.locals =
+        (λ i lvi hnc. rw hnc (r.la.0 i lvi hnc),
+         let eq : eqb ctr ctr ≡ true = grind_qf in rw (eq, hrc) (grind_qf (hlim, htot))) in
+    let rest = lower_mir_for_refines base len ctr limit (suc cur) rem live sm_n r.sr' body
+                 hlim (omega htot) hdead hbody la_n r.mem in
+    record {
+      sm' = rest.sm'; sr' = rest.sr';
+      cm = cost_seq (cost_seq cost_step r.cm) rest.cm;
+      cr = cost_seq (cost_seq cost_step r.cr) rest.cr;
+      em = rw (hlt, r.em, rest.em) refl;
+      er = rw (r.er, rest.er) refl;
+      la = rest.la; mem = rest.mem;
+    }
+
+pub lower_mir_to_mem_refines : (base len iv : ℕ) (live : ℕ → Bool) (oc : Option ℕ)
+    (sm sr : MemState) (s : MirStmt) →
+    LocalsAgree live oc iv sm.locals sr.locals →
+    ((a : ℕ) → sm.mem a ≡ sr.mem a) →
+    LowerableMir live oc s →
+    MirToMemStmtRes base len iv live oc sm sr s
+lower_mir_to_mem_refines _ _ _ _ _ sm sr mrs_nop la hm _ = record {
+  sm' = sm; sr' = sr; cm = cost_zero; cr = cost_zero;
+  em = refl; er = refl; la = la; mem = hm;
+}
+lower_mir_to_mem_refines base len iv live none sm sr (mrs_assign dst e) la hm lv =
+    let r = lower_mir_expr_refines base len iv live none sm sr e la hm lv in
+    record {
+      sm' = record { locals = set_local sm.locals dst r.val; mem = sm.mem };
+      sr' = record { locals = set_local sr.locals dst r.val; mem = sr.mem };
+      cm = cost_seq r.cm cost_step; cr = cost_seq r.cr cost_step;
+      em = rw r.em refl; er = rw r.er refl;
+      la = locals_agree_set_none live sm.locals sr.locals dst r.val la;
+      mem = hm;
+    }
+lower_mir_to_mem_refines base len iv live (some c) sm sr (mrs_assign dst e) la hm lv =
+    let r = lower_mir_expr_refines base len iv live (some c) sm sr e la hm lv.1 in
+    record {
+      sm' = record { locals = set_local sm.locals dst r.val; mem = sm.mem };
+      sr' = record { locals = set_local sr.locals dst r.val; mem = sr.mem };
+      cm = cost_seq r.cm cost_step; cr = cost_seq r.cr cost_step;
+      em = rw r.em refl; er = rw r.er refl;
+      la = locals_agree_set_some live c iv sm.locals sr.locals dst r.val lv.0 la;
+      mem = hm;
+    }
+lower_mir_to_mem_refines base len iv live oc sm sr (mrs_store_byte idx val) la hm lv =
+    let ri = lower_mir_expr_refines base len iv live oc sm sr idx la hm lv.0 in
+    let rv = lower_mir_expr_refines base len iv live oc sm sr val la hm lv.1 in
+    record {
+      sm' = record { locals = sm.locals; mem = write_byte sm.mem (base + ri.val) rv.val };
+      sr' = record { locals = sr.locals; mem = write_byte sr.mem (base + ri.val) rv.val };
+      cm = cost_seq (cost_seq ri.cm rv.cm) (cost_mem 1);
+      cr = cost_seq (cost_seq ri.cr rv.cr) (cost_mem 1);
+      em = rw (ri.em, rv.em) refl; er = rw (ri.er, rv.er) refl;
+      la = la; mem = λ a. rw (hm a) refl;
+    }
+lower_mir_to_mem_refines base len iv live oc sm sr (mrs_with_buf init_val body) la hm lv =
+    let sm0 : MemState = record { locals = sm.locals; mem = fill_bytes sm.mem base len init_val } in
+    let sr0 : MemState = record { locals = sr.locals; mem = fill_bytes sr.mem base len (init_val % (2 ^ 64)) } in
+    let r = lower_mir_to_mem_refines base len iv live oc sm0 sr0 body la go_fill lv in
+    record {
+      sm' = r.sm'; sr' = r.sr';
+      cm = cost_seq (cost_mem len) r.cm;
+      cr = cost_seq (cost_seq cost_step (cost_mem len)) r.cr;
+      em = rw r.em refl; er = rw r.er refl;
+      la = r.la; mem = r.mem;
+    }
+  where
+    go_fill : (a : ℕ) → fill_bytes sm.mem base len init_val a ≡ fill_bytes sr.mem base len (init_val % (2 ^ 64)) a
+    go_fill a =
+        let hmod : (init_val % (2 ^ 64)) % 256 ≡ init_val % 256 = grind_qf in
+        rw (hm a, hmod) refl
+lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if c t e) la hm lv =
+    let rc = lower_mir_expr_refines base len iv live oc sm sr c la hm lv.0 in
+    go rc (eqb (rc.val % 2) 1) refl
+      (lower_mir_to_mem_refines base len iv live oc sm sr t la hm lv.1)
+      (lower_mir_to_mem_refines base len iv live oc sm sr e la hm lv.2)
+  where
+    go : (rc' : MirToMemExprRes base len iv oc sm sr c) (br : Bool) → eqb (rc'.val % 2) 1 ≡ br →
+        MirToMemStmtRes base len iv live oc sm sr t →
+        MirToMemStmtRes base len iv live oc sm sr e →
+        MirToMemStmtRes base len iv live oc sm sr (mrs_if c t e)
+    go rc' true hbr rt _ =
+        record {
+          sm' = rt.sm'; sr' = rt.sr';
+          cm = cost_seq (cost_seq rc'.cm cost_step) rt.cm;
+          cr = cost_seq (cost_seq rc'.cr cost_step) rt.cr;
+          em = rw (rc'.em, hbr, rt.em) refl; er = rw (rc'.er, hbr, rt.er) refl;
+          la = rt.la; mem = rt.mem;
+        }
+    go rc' false hbr _ re =
+        record {
+          sm' = re.sm'; sr' = re.sr';
+          cm = cost_seq (cost_seq rc'.cm cost_step) re.cm;
+          cr = cost_seq (cost_seq rc'.cr cost_step) re.cr;
+          em = rw (rc'.em, hbr, re.em) refl; er = rw (rc'.er, hbr, re.er) refl;
+          la = re.la; mem = re.mem;
+        }
+lower_mir_to_mem_refines base len iv live oc sm sr (mrs_if_lt_const id bound t e) la hm lv =
+    let rloc = lower_mir_expr_refines base len iv live oc sm sr (mre_local id) la hm lv.1 in
+    let hval : rloc.val ≡ sm.locals id % (2 ^ 64) =
+        sym (ap (elim [ exec_ok p ↦ p.0 | exec_trap ↦ 0 | exec_fault ↦ 0 ]) rloc.em) in
+    let hbmod : bound % (2 ^ 64) ≡ bound = grind_qf lv.0 in
+    go rloc hval hbmod (ltb (sm.locals id % (2 ^ 64)) bound) refl
+      (lower_mir_to_mem_refines base len iv live oc sm sr t la hm lv.2)
+      (lower_mir_to_mem_refines base len iv live oc sm sr e la hm lv.3)
+  where
+    go : (rloc' : MirToMemExprRes base len iv oc sm sr (mre_local id)) →
+        rloc'.val ≡ sm.locals id % (2 ^ 64) →
+        bound % (2 ^ 64) ≡ bound →
+        (br : Bool) → ltb (sm.locals id % (2 ^ 64)) bound ≡ br →
+        MirToMemStmtRes base len iv live oc sm sr t →
+        MirToMemStmtRes base len iv live oc sm sr e →
+        MirToMemStmtRes base len iv live oc sm sr (mrs_if_lt_const id bound t e)
+    go rloc' hv hbm true hbr rt _ =
+        let hcond : eqb (eval_binop mb_lt rloc'.val (bound % (2 ^ 64)) % 2) 1 ≡ true =
+            grind_qf (hv, hbm, hbr) in
+        record {
+          sm' = rt.sm'; sr' = rt.sr';
+          cm = cost_seq cost_step rt.cm;
+          cr = cost_seq (cost_seq (cost_seq (cost_seq rloc'.cr cost_step) cost_step) cost_step) rt.cr;
+          em = rw (hbr, rt.em) refl; er = rw (rloc'.er, hcond, rt.er) refl;
+          la = rt.la; mem = rt.mem;
+        }
+    go rloc' hv hbm false hbr _ re =
+        let hcond : eqb (eval_binop mb_lt rloc'.val (bound % (2 ^ 64)) % 2) 1 ≡ false =
+            grind_qf (hv, hbm, hbr) in
+        record {
+          sm' = re.sm'; sr' = re.sr';
+          cm = cost_seq cost_step re.cm;
+          cr = cost_seq (cost_seq (cost_seq (cost_seq rloc'.cr cost_step) cost_step) cost_step) re.cr;
+          em = rw (hbr, re.em) refl; er = rw (rloc'.er, hcond, re.er) refl;
+          la = re.la; mem = re.mem;
+        }
+lower_mir_to_mem_refines base len iv live oc sm sr (mrs_seq a d) la hm lv =
+    let ra = lower_mir_to_mem_refines base len iv live oc sm sr a la hm lv.0 in
+    let rd = lower_mir_to_mem_refines base len iv live oc ra.sm' ra.sr' d ra.la ra.mem lv.1 in
+    record {
+      sm' = rd.sm'; sr' = rd.sr';
+      cm = cost_seq ra.cm rd.cm; cr = cost_seq ra.cr rd.cr;
+      em = rw (ra.em, rd.em) refl; er = rw (ra.er, rd.er) refl;
+      la = rd.la; mem = rd.mem;
+    }
+lower_mir_to_mem_refines base len _ live none sm sr (mrs_while_lt ctr limit body) la hm lv =
+    let sm0 : MemState = record { locals = set_local sm.locals ctr 0; mem = sm.mem } in
+    let la0 : LocalsAgree live (some ctr) 0 sm0.locals sr.locals =
+        (λ i lvi hnc. rw hnc (la i lvi),
+         let eq : eqb ctr ctr ≡ true = grind_qf in rw eq refl) in
+    let rf = lower_mir_for_refines base len ctr limit 0 limit live sm0 sr body
+               lv.0 omega lv.1
+               (λ iv' s1 s2 la' hm'. lower_mir_to_mem_refines base len iv' live (some ctr) s1 s2 body la' hm' lv.3)
+               la0 hm in
+    record {
+      sm' = rf.sm'; sr' = rf.sr'; cm = rf.cm; cr = rf.cr;
+      em = rf.em; er = rf.er; la = rf.la; mem = rf.mem;
+    }
+lower_mir_to_mem_refines _ _ _ _ (some _) _ _ (mrs_while_lt _ _ _) _ _ bad = absurd bad
+
+-- 7. Concrete Opus C-1 & H-4 witnesses and live OOB negative controls!
+
+-- (A) Opus H-4 guarded-index BCE: `if x < 16 { buf[x] = 99 } else { nop }`
+abbrev pub guarded_write_mir : MirStmt
+guarded_write_mir = mrs_if_lt_const 0 16 (mrs_store_byte (mre_local 0) (mre_const 99)) mrs_nop
+
+pub guarded_write_safe : MirStmtSafe 16 empty_env guarded_write_mir
+guarded_write_safe = ((tt, omega, tt), tt)
+
+pub guarded_write_trap_free : (base1 base2 : ℕ) (st1 st2 : MemState) →
+    ((i : ℕ) → st1.locals i % (2 ^ 64) ≡ st2.locals i % (2 ^ 64)) →
+    SameBuf st1.mem base1 st2.mem base2 16 →
+    MirStmtResult base1 base2 16 empty_env st1 st2 guarded_write_mir
+guarded_write_trap_free b1 b2 st1 st2 sl sb =
+    mir_stmt_sound b1 b2 16 empty_env st1 st2 guarded_write_mir sl sb (empty_env_sound st1) guarded_write_safe
+
+-- (B) Opus H-4 copied-index BCE: `while i < 16 { j = i; buf[j] = (j * 3 + 7) as u8 }`
+abbrev pub copied_loop_mir : MirStmt
+copied_loop_mir =
+    mrs_while_lt 1 16
+      (mrs_seq (mrs_assign 2 (mre_local 1))
+        (mrs_store_byte (mre_local 2)
+          (mre_cast_u8 (mre_bin mb_add (mre_bin mb_mul (mre_local 2) (mre_const 3)) (mre_const 7)))))
+
+pub copied_loop_safe : MirStmtSafe 16 empty_env copied_loop_mir
+copied_loop_safe = (omega, (refl, tt), (tt, (tt, omega, ((tt, tt), tt))))
+
+-- (C) Opus C-1 direct MIR-to-MemLoop bridge: `fill_and_xor_mir` lowers DEFINITIONALLY to
+--     `Rules.MemLoop.fill_and_xor_stmt`, connecting checked MIR -> MemLoop -> x86-64 & ARM64!
+abbrev pub fill_and_xor_mir : MirStmt
+fill_and_xor_mir =
+    mrs_with_buf 0
+      (mrs_seq
+        (mrs_while_lt 1 16
+          (mrs_store_byte (mre_local 1)
+            (mre_cast_u8 (mre_bin mb_add (mre_bin mb_mul (mre_local 1) (mre_const 3)) (mre_const 7)))))
+        (mrs_seq
+          (mrs_assign 0 (mre_const 0))
+          (mrs_while_lt 1 16
+            (mrs_assign 0 (mre_bin mb_xor (mre_local 0) (mre_load_byte (mre_local 1)))))))
+
+pub fill_and_xor_mir_safe : MirStmtSafe 16 empty_env fill_and_xor_mir
+fill_and_xor_mir_safe =
+    ((omega, tt, (tt, omega, ((tt, tt), tt))),
+     (tt, (omega, refl, (tt, (tt, omega)))))
+
+pub fill_and_xor_mir_lowers_exact : lower_mir_to_mem none fill_and_xor_mir ≡ fill_and_xor_stmt
+fill_and_xor_mir_lowers_exact = refl
+
+pub fill_and_xor_mir_lowerable : LowerableMir (λ i. eqb i 0) none fill_and_xor_mir
+fill_and_xor_mir_lowerable =
+    ((omega, refl, tt, (tt, ((tt, tt), tt))),
+     (tt, (omega, refl, refl, (refl, (refl, tt)))))
+
+-- (D) Live negative controls: unguarded OOB writes trap under `checked = true`!
+pub oob_mir_const_traps :
+    eval_mir_stmt true 4096 16 (mrs_store_byte (mre_const 16) (mre_const 9))
+      (record { locals = λ _. 0; mem = λ _. 0 }) ≡ exec_trap
+oob_mir_const_traps = refl
+
+pub oob_mir_unguarded_local_traps :
+    eval_mir_stmt true 4096 16 (mrs_store_byte (mre_local 0) (mre_const 9))
+      (record { locals = λ _. 16; mem = λ _. 0 }) ≡ exec_trap
+oob_mir_unguarded_local_traps = refl

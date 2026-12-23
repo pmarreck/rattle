@@ -25,7 +25,7 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
--- 1. Real x86-64 expression lowering matching lab/backend/x86_64/emit.rt 1-for-1.
+-- 1. Structured x86-64 scalar expression lowering corresponding to lab/backend/x86_64/emit.rt.
 
 abbrev pub lower_load_op : {types : List Ty} → Reg → (op : Operand) → Arg64 types op → List X64Inst
 lower_load_op reg (copy id) _ = x64_mov_load_rbp reg (8 + id * 8) (slot_off_ok id) ∷ []
