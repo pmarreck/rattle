@@ -237,7 +237,7 @@ viewRunOutput state =
         NotRunYet ->
             div [ Attr.class "terminal-empty" ]
                 [ p [] [ text "Press \"Run in antt.wasm\" to check /work/src/Lib.antt in WebAssembly." ]
-                , p [ Attr.class "terminal-sub" ] [ text "First run fetches & compiles antt.wasm.gz (~17 MiB gzipped); subsequent runs execute in ~150-750 ms." ]
+                , p [ Attr.class "terminal-sub" ] [ text "Cold first run downloads & compiles antt.wasm.gz (~17 MiB gz, ~3-5 s); warm subsequent checks typically complete in ~170-650 ms." ]
                 ]
 
         Running _ ->

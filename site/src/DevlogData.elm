@@ -30,36 +30,36 @@ dayTwo : DayEntry
 dayTwo =
     { dayNumber = 2
     , dateLabel = "2026-12-23"
-    , headline = "Day 2 — Closing the MIR/SingleFrame Refinement Gaps, Lean 4.33.1 Models & 12x Faster Stage 1->5"
-    , intro = "We put the fork under adversarial pressure: closed every refinement hole flagged in an Opus 5.6 audit (connecting MIR directly to linear memory and proving unified flat stack-frame layouts on both x86-64 and ARM64), dogfooded a brand-new 256-byte codec from scratch to expose real compiler bugs, added pure-Nix Lean 4.33.1 wasm32 and AArch64 reference models, and cut full Stage 1->5 self-hosted verification from ~7.5h to ~2h."
+    , headline = "Day 2 — MIR/SingleFrame Refinement, Lean 4.33.1 Models & 12x Faster Stage 1 MIR (3.75x Stage 1->5)"
+    , intro = "We put the fork under adversarial pressure: closed MIR-to-MemLoop and flat SingleFrame refinement gaps on modeled x86-64 and ARM64 semantics, dogfooded a 256-byte PrintableBinary codec (and committed its replay crate), added pure-Nix Lean 4.33.1 wasm32 and AArch64 reference models cross-checking the canonical 16-byte fill_and_xor fixture, and cut Stage 1 MIR compilation ~12x (~3h -> ~15m) and full unseeded Stage 1->5 self-hosted verification ~3.75x (~7.5h -> ~2h)."
     , highlights =
         [ { commit = "a9c1f59f5"
           , badge = "Refinement Closed"
           , title = "MirToMem + Unified Single-Frame Flat ByteMem Proofs (x86-64 & ARM64)"
-          , summary = "Closed all five refinement gaps (C-1/H-2/H-3/H-4/M-1) surfaced by an adversarial audit: proved direct lowering from compiler MIR WithStorage/Loop statements to MemLoop (MirToMem.antt, 54 decls) and unified stack buffers, 8-byte LE locals, and caller saved-frame slots inside one flat ByteMem on both x86-64 (59 decls) and ARM64 (61 decls)."
-          , proofDetail = "Replaced fixed-size scratch assumptions with a dynamic non-vacuous max_scratch high-water mark (exact 32 B on x86-64, 24 B on ARM64) and honest 15-instruction/trip emitted x86-64 loop accounting — proving OOB writes cannot clobber locals or saved return addresses."
-          , controlNote = "All 4 Nix proof checks (rules, x64-codegen, arm64-codegen, hardening) pass with 14 new semantic mutation controls rejected — including OOB-into-frame writes and tightened scratch bounds."
+          , summary = "Closed five modeled refinement gaps (C-1/H-2/H-3/H-4/M-1): proved direct lowering from modeled MIR WithStorage/Loop statements to MemLoop (MirToMem.antt, 55 decls, exporting CostLe/mem_eq/peak_eq) and unified stack buffers, 8-byte LE locals, and caller saved-frame slots inside one flat ByteMem on both x86-64 (60 decls) and ARM64 (62 decls), with checked/unchecked equations exported on SingleFrameOutcome."
+          , proofDetail = "Replaced fixed-size scratch assumptions with a dynamic non-vacuous max_scratch high-water mark (exact 32 B on x86-64, 24 B on ARM64) and stepped per-instruction micro-semantics on both x86-64 and ARM64 SIMD models — proving OOB writes cannot clobber locals or saved return addresses."
+          , controlNote = "All 4 Nix proof checks (rules, x64-codegen, arm64-codegen, hardening) pass with semantic mutation controls rejected — including valid-32-bit instruction swaps via llvm-mc, SVL threshold/dispatch mutations, +1 nop-per-trip mutants, and OOB-into-frame writes."
           }
         , { commit = "7896e7676"
           , badge = "Dogfooding + UX"
           , title = "PrintableBinary Codec Dogfood, Per-Callee Cost Diagnostics & --weak-contracts"
-          , summary = "Gave a fresh LLM a standalone spec for a 256-byte PrintableBinary codec with zero prior context. It proved the full codec in Rattle and uncovered two real compiler bugs (generic struct array layouts and --trial --only on #![bounded] crates), both fixed immediately."
-          , proofDetail = "Upgraded failed #![bounded] diagnostics to print per-callee symbolic cost breakdowns alongside verbatim AnTT counterexamples, and wired --weak-contracts to flag vacuous or redundant preconditions before code ships."
-          , controlNote = "33/33 tight N / N-1 MFIC controls in bounded.sh plus contract_strength_test verified in Bazel and full Stage 1->5 Nix."
+          , summary = "Gave a fresh LLM a standalone spec for a 256-byte PrintableBinary codec with zero prior context. It proved single-byte round-trip (roundtrip_256), single-byte injectivity across all 65,536 pairs (encode_byte_injective), and 52 #![bounded] leaf/dispatch functions (now preserved permanently at lab/codec/printable_binary/), while exposing two real compiler bugs (generic struct array layouts and --trial --only on #![bounded] crates)."
+          , proofDetail = "Upgraded failed #![bounded] diagnostics to print per-callee symbolic cost breakdowns alongside verbatim AnTT counterexamples, and wired --weak-contracts to flag vacuous or redundant preconditions before code ships. Arbitrary-slice encode_slice/decode_slice composition remains an explicit open follow-up."
+          , controlNote = "33 MFIC controls in bounded.sh (7 positive, 6 contract refusals, 18 theorem refusals, 2 diagnostic controls — including tight N vs N-1 boundaries on steps 7/6, mem_bytes 8/7, space 96/95) plus contract_strength_test and lab/codec/printable_binary/check.sh."
           }
         , { commit = "7800668da"
           , badge = "Lean 4.33.1 + WASM"
           , title = "Pure Offline Nix Lean 4.33.1 wasm32 & Fail-Closed AArch64 Reference Models"
           , summary = "Built zero-dependency Lean 4.33.1 operational semantics for wasm32 (3,184 lines, zero Python, zero network) and hardened AArch64 (fail-closed unmapped LDR/LDRB, strict 16-byte SP alignment fault, Darwin x18 prohibition, STP/LDP) as an independent cross-check alongside AnTT."
-          , proofDetail = "Both models compile with --trust=0 and #print axioms restricted strictly to [propext, Quot.sound] — zero sorry, zero unsafe, zero custom axioms — plus a 4-byte fill_and_xor witness agreeing with AnTT."
-          , controlNote = "Automated mutation check rejects a silent-zero unmapped-read patch in the AArch64 model; wired into checks.x86_64-linux.test and Mechatron Prime CI."
+          , proofDetail = "Both models compile with --trust=0 and #print axioms restricted strictly to [propext, Quot.sound] — zero sorry, zero unsafe, zero custom axioms — and A64Test.fill_and_xor_agrees_with_antt cross-checks the exact canonical 16-byte fill_and_xor witness (XOR=32, all 16 bytes [7, 10, ..., 52]) against Arm64Codegen.MemExamples."
+          , controlNote = "Automated mutation checks reject both a 16-byte model-disagreement patch and a silent-zero unmapped-read patch in A64Test; wired into checks.x86_64-linux.test and Mechatron Prime CI."
           }
         , { commit = "077adf999"
           , badge = "Stage 1->5 Speed"
-          , title = "Memory-Guarded Parallel Stage 1->5 Fixed-Point Bootstrap (~12x Faster MIR)"
+          , title = "Memory-Guarded Parallel Stage 1->5 Bootstrap (~12x Stage 1 MIR, ~3.75x Full)"
           , summary = "Replaced the hardcoded 2-job bottleneck in the 5-stage compiler bootstrap with dynamic NIX_BUILD_CORES capped by MemAvailable / 2.5 GiB, keeping the entire unseeded Stage 1->5 self-hosting fixed point bit-identical while slashing turnaround time."
           , proofDetail = "All 29 Nix derivations build cleanly from scratch on x86-64 Linux (Stage 4 == Stage 5 bit-identical) and all 11 native derivations pass --rebuild on physical Apple M4 Max macOS in 12m08s."
-          , controlNote = "Stage 1 MIR compilation (2,680 batches) dropped from ~3h to ~15m; full unseeded Stage 1->5 ./test dropped from ~7.5h to ~2h with zero OOMs."
+          , controlNote = "Stage 1 MIR compilation (2,680 batches) dropped from ~3h to ~15m (~12x); full unseeded Stage 1->5 ./test dropped from ~7.5h to ~2h (~3.75x) with zero OOMs."
           }
         ]
     }
@@ -111,60 +111,60 @@ proofLayers =
       , subtitle = "Parser grammar proofs + MIR cost extraction"
       , status = "Implemented & Stage 1->5 Bootstrapped"
       , metrics =
-            [ ( "MFIC Controls", "33/33 pass (tight N vs N-1)" )
+            [ ( "MFIC Controls", "33+ controls (incl. tight N/N-1)" )
             , ( "Diagnostics", "Per-callee breakdown + counterexample" )
-            , ( "Dogfooded", "256-byte PrintableBinary codec" )
+            , ( "Dogfooded", "pb3b single-byte codec (52 leaves)" )
             ]
-      , explanation = "Functions in #![bounded] crates declare concrete parametric upper bounds (which imply Big-O without constant-factor gaming). The prover extracts symbolic MIR cost expressions and asks AnTT to prove them — emitting per-callee breakdowns and verbatim counterexamples when violated."
-      , honestGap = "Certified counting-loop iteration bounds and decreasing self-recursion in bounded.rt are the active next milestone so loop-heavy crates like printable_binary and zlib prove natively under #![bounded]."
+      , explanation = "Functions in #![bounded] crates declare concrete parametric upper bounds on MIR abstract steps, linear memory traffic, and peak transient space. The prover extracts symbolic MIR cost expressions and asks AnTT to prove them — emitting per-callee breakdowns and verbatim counterexamples when violated."
+      , honestGap = "MIR abstract steps are distinct from retired target instructions and wall-clock time; connecting frontend #![bounded] MIR bounds directly to emitted machine-instruction certificates on the same program is an active milestone."
       }
     , { id = MirLayer
       , title = "2. MIR Semantics & Refinement (Rules + MirToMem)"
       , subtitle = "Rules.Agree + Rules.Cost + Rules.MemLoop + MirToMem"
-      , status = "Proved in AnTT (54 MirToMem decls, 0 holes)"
+      , status = "Proved in AnTT (55 MirToMem decls, 0 holes)"
       , metrics =
             [ ( "Memory Model", "WASM-style linear view + proven offsets" )
-            , ( "Refinement", "MIR WithStorage/Loop -> MemLoop exact" )
+            , ( "Refinement", "Modeled MIR -> MemLoop + CostLe" )
             , ( "Cost Algebra", "(steps+, mem_bytes+, space max)" )
             ]
-      , explanation = "Admitted MIR programs operate over linear byte views with proven offsets and static call-DAG depth bounds. MirToMem.antt directly proves that MIR WithStorage, guarded bounds checks, copy-propagated locals, and counted while-loops refine Rules.MemLoop with identical output bytes."
-      , honestGap = "General heap allocation, trait objects, and concurrent threads remain outside the admitted deterministic subset and are explicitly rejected fail-closed."
+      , explanation = "Admitted modeled MIR programs operate over linear byte views with proven offsets and static call-DAG depth bounds. MirToMem.antt proves that modeled MIR WithStorage, guarded bounds checks, copy-propagated locals, and counted while-loops refine Rules.MemLoop with identical output bytes and exported CostLe / mem_bytes / peak_mem correspondence."
+      , honestGap = "No checked parser/validator yet connects serialized compiler MirFile binaries automatically into Rules.MirToMem.MirStmt; general heap allocation, trait objects, and threads remain outside the admitted subset."
       }
     , { id = X64Layer
       , title = "3a. x86-64 Linux ELF Backend (X64Codegen + SingleFrame)"
-      , subtitle = "AVX2 + scalar tail, %r15-free, flat ByteMem"
-      , status = "326 AnTT decls admitted · Zen 2 & Zen 4 verified"
+      , subtitle = "Standalone emitter · AVX2 + scalar tail · %r15-free"
+      , status = "346 AnTT decls admitted · Zen 2 & Zen 4 tested"
       , metrics =
-            [ ( "AnTT Proofs", "326 decls (incl. 59 SingleFrame), 0 holes" )
+            [ ( "AnTT Proofs", "346 decls (stepped SIMD + SingleFrame)" )
             , ( "Frame Bound", "Dynamic max_scratch = 32 B exact" )
-            , ( "Runtime Guards", "0 %r15 stack guards, 100% BCE" )
+            , ( "Full Oracle", "4,125 B nonuniform buffer + 0 guards" )
             ]
-      , explanation = "Emits standalone zero-libc Linux ELF binaries with explicit RW non-executable stack. SingleFrame.antt unifies stack buffers, 8-byte LE locals, and caller saved %rbp/return slots into one flat ByteMem, proving no loop write can corrupt frame metadata."
-      , honestGap = "Assembly text formatting, llvm-mc, ld, and Linux exit_group remain in the TCB; the .rt emitter is verified by differential execution and emitter-mutation controls rather than extracted directly from AnTT."
+      , explanation = "Standalone x86_64-emit produces zero-libc Linux ELF binaries with explicit RW non-executable stack and cold CPUID/XGETBV probe included in the startup instruction count. SingleFrame exports checked/unchecked source-eval equations, and X64Codegen.Simd steps lowered micro-instructions directly."
+      , honestGap = "The standalone .rt emitter, assembly text printer, llvm-mc, and ld remain in the TCB (checked by full-buffer differential testing and emitter-mutation rebuilds rather than verified extraction or binary decoding of linked .text bytes)."
       }
     , { id = Arm64Layer
       , title = "3b. ARM64 ELF & Apple Silicon Mach-O (Arm64Codegen + SingleFrame)"
-      , subtitle = "x18-free, NEON + Apple M4 Max FEAT_SME2 (SVL=64B)"
-      , status = "Qualified natively on physical Apple M4 Max"
+      , subtitle = "Standalone emitter · x18-free · NEON + SME2 (SVL >= 64)"
+      , status = "556 AnTT decls · Qualified on Apple M4 Max"
       , metrics =
-            [ ( "Cross-Arch Thm", "CrossArch + CrossArchMem + CrossArchSimd" )
-            , ( "Frame Bound", "61 SingleFrame decls · max_scratch = 24 B" )
-            , ( "Page Sizes", "Proved across 4 KiB x86 vs 16 KiB M4" )
+            [ ( "Word Audit", "31/31 llvm-mc + 28/28 inst.rt bijection" )
+            , ( "Dispatch Model", "SVL >= 64 SME2 · 9-inst short-SVL" )
+            , ( "Warm vs Cold", "Memoized _main vs external sysctlbyname" )
             ]
-      , explanation = "Pairs a clean x18-free AArch64 backend with unified SingleFrame flat ByteMem proofs and CrossArch equivalence theorems showing x86-64 and ARM64 binaries compute identical output bytes across differing page sizes and vector widths."
-      , honestGap = "Wired as a standalone compiler tool (arm64-emit); direct `rattle build --target arm64-macos` CLI driver plumbing is a subsequent PLAN.md item."
+      , explanation = "Pairs a standalone x18-free AArch64 emitter with stepped SIMD micro-semantics, llvm-mc word verification (plus valid-32-bit semantic negative controls), explicit SVL >= 64 / short-SVL fallback modeling, and CrossArchSimd theorems proving bytewise equality with x86-64."
+      , honestGap = "Standalone tool (arm64-emit), not yet plumbed as `rattle build --target arm64-macos`; Darwin warm certificates exclude first-call external `_sysctlbyname` and OS `dyld` startup, and linked Mach-O bytes are not yet formally decoded back into AnTT."
       }
     , { id = KernelLayer
       , title = "4. Hardened AnTT Kernel, Lean 4.33.1 Models & Pure Nix"
       , subtitle = "Native Linux/macOS + wasm32-wasip1 · Zero Python, Zero Docker"
       , status = "Live in this browser via antt.wasm!"
       , metrics =
-            [ ( "WASM Binary", "antt.wasm 17 MiB gz · 110 ms V8 compile" )
-            , ( "Lean 4.33.1", "wasm32 + fail-closed A64 (--trust=0)" )
-            , ( "Reproducibility", "Single flake.lock · Stage 1->5 exact" )
+            [ ( "WASM Binary", "17 MiB gz · ~170-650 ms warm checks" )
+            , ( "Lean 4.33.1", "16 B fill_and_xor cross-check (--trust=0)" )
+            , ( "Reproducibility", "Single flake.lock · Stage 4 == Stage 5" )
             ]
-      , explanation = "Every claim is mechanically checked by AnTT and cross-checked against zero-dependency Lean 4.33.1 wasm32 and AArch64 models inside pure offline Nix derivations. The same AnTT Rust workspace compiles to wasm32-wasip1 so anyone can verify proofs live in the browser."
-      , honestGap = "Honest TCB disclosure: the browser WASM build runs the fast `antt-judge` kernel; the slower Aeneas-verified `proved` kernel stays fail-closed on wasm32 and runs natively on Linux/macOS."
+      , explanation = "Proofs are checked by AnTT and cross-checked on the canonical 16-byte fill_and_xor fixture against zero-dependency Lean 4.33.1 wasm32 and AArch64 models inside pure offline Nix derivations. The same AnTT Rust workspace compiles to wasm32-wasip1 for live browser verification."
+      , honestGap = "Honest TCB disclosure: the browser WASM build runs the fast `antt-judge` kernel (the Aeneas-verified `proved` kernel runs natively on Linux/macOS); Lean cross-checks cover the scalar/frame fixture, not yet SIMD; independent multi-host clean rebuilds remain to be published."
       }
     ]
 

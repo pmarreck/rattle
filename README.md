@@ -4,18 +4,20 @@
 
 ## Goals of this fork
 
-We aim for **100% formally proved determinism**, **compile-time CPU and memory complexity bounds**, and **verified ARM64 + x86-64 codegen (including SIMD)** on both Linux and macOS (Apple Silicon).
-Read [why we are building this fork](INTENT.md) and how to challenge its claims.
+We are working toward four simultaneous guarantees in the same compiler pipeline, for the same admitted programs: **mechanically verified functional correctness down to executable machine bytes**, **bit-identical determinism across x86-64 and ARM64 (including SIMD)**, **compile-time CPU and memory resource ceilings enabling safe check elimination**, and **fully reproducible Nix builds**.
+Read [why we are building this fork](INTENT.md) and inspect the exact arrow-by-arrow trust boundary in [docs/VERIFICATION_MATRIX.md](docs/VERIFICATION_MATRIX.md).
+
+**Current honest status**: We added compiler-checked resource contracts (`#![bounded]`) to Rattle and proved that modeled bytewise operations agree across x86-64 and ARM64 vector widths (AVX2, NEON, Apple SME2 with `SVL >= 64`, and scalar fallback). Our standalone backends (`x86_64-emit` and `arm64-emit`) emit native code for a restricted subset without per-call stack guards or runtime loop bounds checks and are tested on AMD x86-64 and Apple M4 Max hardware with full-buffer differential oracles. We are actively connecting those modeled proofs to exact linked executables and unifying frontend loop cost checking with backend retired-instruction certificates.
 
 ### Why this fork takes a different path from breadth-first community forks
 
 Some community forks optimize for commit volume and horizontal feature checklists — shipping unproved ARM64 backends, unproved full-stack UI/cloud frameworks, and imperative `python3` + Docker test harnesses while skipping compiler proofs in CI. That creates a fundamental **impedance mismatch** for a formally verified, deterministic compiler:
 
-- **Proof depth over commit-count breadth**: Every guarantee in this fork must be mechanically proved down to target bytes and backed by tight positive + negative MFIC controls (including exact `N` vs `N-1` failure boundaries). Unproved paths stay closed rather than shipping `--unproved` bypasses.
-- **Pure Nix flakes over Python + Docker**: You cannot credibly claim bit-exact deterministic compilation when your own build and test harness depends on ambient host Python, mutable `rustup` installs, and opaque Docker layers. Our entire toolchain, 5-stage fixed-point bootstrap, AnTT proof checker, and cross-architecture verification matrix live in one pure, content-addressed [flake.nix](flake.nix) across `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` — zero Python, zero Docker.
-- **Native `#![bounded]` and `cost { steps, mem_bytes, space }` complexity proofs**: Implemented directly in the Rattle compiler frontend (syntax with verified AnTT parser proofs, resolve, statements, and MIR cost extraction checked by AnTT with synthesized counterexamples), addressing upstream's stated weakness on resource bounds without runtime fuel/gas metering.
-- **Formally proved cross-architecture SIMD & determinism**: Parametric AnTT proofs (`Rules.Simd`, `Arm64Codegen.Simd`, `X64Codegen.Simd`, `CrossArchSimd`) paired with verified x86-64 AVX2 (`CPUID`/`XGETBV` dispatch + scalar fallback) and ARM64 NEON + Apple M4 Max SME2 (`SVL=64`) emitters, validated on real silicon (`x86_64` Zen 2/Zen 4 and Apple M4 Max) including hardware retired-instruction counters.
-- **Hardened proof & parser TCB**: Hardened AnTT link digests, step locking, axiom pinning, and macOS build-id/mmap fixes; all three Modulovalue parser bugs fixed with regression suites; `#1140` literal-pattern refusal and spec-vacuity gate; adversarial soundness audits at every milestone.
+- **Proof depth and honest TCB accounting over commit-count breadth**: Every advertised guarantee is mapped to a theorem or validator and backed by tight positive + negative [MFIC](https://gist.github.com/pmarreck/b30aa3ca69cb70a5526f8a63ab8c8d7e) controls (including exact `N` vs `N-1` failure boundaries, `llvm-mc` word-encoding audits, full-buffer oracles, and emitter-mutation controls). Every remaining `--unproved` tool-construction invocation and open refinement boundary is inventoried explicitly in [docs/VERIFICATION_MATRIX.md](docs/VERIFICATION_MATRIX.md).
+- **Pure Nix flakes over Python + Docker**: You cannot credibly claim reproducible deterministic compilation when your own build and test harness depends on ambient host Python, mutable `rustup` installs, and opaque Docker layers. Our toolchain, 5-stage self-hosting fixed-point bootstrap (`stage4 == stage5`), AnTT proof checker, Lean 4.33.1 reference models, and Elm + `antt.wasm` show-and-tell site live in one pure, content-addressed [flake.nix](flake.nix) across `x86_64-linux`, `aarch64-linux`, and `aarch64-darwin` — zero Python, zero Docker.
+- **Native `#![bounded]` and `cost { steps, mem_bytes, space }` complexity proofs**: Implemented directly in the Rattle compiler frontend (syntax with verified AnTT parser proofs, resolve, statements, and MIR cost extraction checked by AnTT with per-callee diagnostics and synthesized counterexamples). Note that MIR abstract `steps` and linear `mem_bytes` are distinct from retired target instructions and wall-clock latency; connecting both metrics on the same program is tracked in [docs/VERIFICATION_MATRIX.md](docs/VERIFICATION_MATRIX.md).
+- **Modeled cross-architecture SIMD proofs + standalone native emitters**: Parametric AnTT proofs (`Rules.Simd`, `Arm64Codegen.Simd`, `X64Codegen.Simd`, `CrossArchSimd`) with stepped micro-instruction semantics and `llvm-mc`-checked ARM64 instruction encodings, paired with standalone `x86_64-emit` (AVX2 `CPUID`/`XGETBV` dispatch + scalar fallback) and `arm64-emit` (NEON + Apple M4 Max SME2 `SVL >= 64` + 9-inst short-SVL fallback), qualified on AMD Zen 2/Zen 4 and Apple M4 Max (with warm memoized vs. cold external `_sysctlbyname` startup assumptions explicitly separated).
+- **Hardened proof & parser TCB + Lean 4.33.1 cross-checks**: Hardened AnTT link digests, step locking, axiom pinning, and macOS build-id/mmap fixes; all three Modulovalue parser bugs fixed with regression suites; `#1140` literal-pattern refusal, `--weak-contracts` vacuity gate, and zero-dependency Lean 4.33.1 (`--trust=0`) wasm32 & AArch64 reference models cross-checking the canonical 16-byte `fill_and_xor` witness.
 
 ### Why go all the way to the hardware?
 
@@ -47,42 +49,19 @@ A proof only covers the promises we write down. It still relies on the
 [proof checker, compiler front end and machine model](rattle/docs/THREAT_MODEL.md).
 It cannot rule out every security flaw or guarantee a speedup.
 
-### Where the fork stands
+### Where the fork stands (historical milestones & current status)
 
-Our [goal](PLAN.md#determinism-milestones) is to prove that the same inputs
-and responses from the outside world always lead to the same outputs
-and the same way of ending. So far we have [proofs for individual functions](docs/plan_context/domain/results.md)
-and an [experimental filter](docs/experiments.md#opt-in-mir-restriction)
-for Rattle's intermediate representation (MIR). We still need to prove
-the guarantee for every program the filter accepts.
+For the current arrow-by-arrow proof chain, `--unproved` tool inventory, cold-vs-warm startup assumptions, and exact Nix/Bazel/hardware verification commands, see [docs/VERIFICATION_MATRIX.md](docs/VERIFICATION_MATRIX.md).
 
-For example, [the checker proved two possible endings](docs/plan_context/domain/results.md#one-program-two-endings)
-for a program that simply returns 42. It can return 42, or the machine
-model can report a stack overflow before the first instruction of the
-function body. Any stronger promise has to explain why there is enough
-stack space.
+**Current standalone backends & proofs (2026-12-23):**
+- Native `#![bounded]` and `cost { steps, mem_bytes, space }` checked in the Rattle frontend (`rattle/compiler/proving/prover/src/bounded.rt`), bootstrapped through Stage 1->5.
+- Modeled MIR-to-`MemLoop` (`MirToMem.antt`), flat `SingleFrame` (`X64Codegen` & `Arm64Codegen`), stepped SIMD (`Simd.antt`), and cross-architecture equivalence (`CrossArchSimd.antt`) proved in AnTT, with `verify_words.sh` (`llvm-mc` disassembly + 28/28 `inst.rt` bijection) and Lean 4.33.1 (`--trust=0`) 16-byte `fill_and_xor` cross-checking.
+- Standalone compiler-emitted MIR-to-machine backends (`lab/backend/x86_64/` and `lab/backend/arm64/`) emitting zero-guard x86-64 AVX2 ELFs and ARM64 NEON / Apple M4 Max SME2 Mach-O & ELF objects, qualified via full-buffer 4,125-byte differential oracles (`simd_full_oracle.rt`) and emitter-mutation rebuilds. Rattle's integrated CLI (`rattle build`) still targets x86-64 Linux directly.
 
-For [one program with nested calls](docs/plan_context/transport/results.md),
-we connected the compiler's serialized application to models of the
-instructions in real binaries. The compiled amd64 functions need 320
-bytes of stack allowance to return 42. A handwritten ARM64 version
-needs 32. The proof covers every budget, including those too small
-to finish. We also checked both cutoffs on hardware. The result relies
-on a rule for granting stack space, accessible memory and a successful
-launch. A general proof for the compiler remains open.
-
-The operating system's stack limit alone can be misleading. In
-[48 Linux launches with the same 24 KiB limit](docs/plan_context/transport/launch.md),
-44 returned 42 and four trapped. Startup left different amounts of
-space for the program. Accounting for the starting layout let us
-predict every outcome.
-
-The AnTT proof checker runs natively on [ARM64 Linux and macOS](docs/plan_context/arm/results.md).
-The [first SIMD experiments](docs/plan_context/simd/results.md) process 16
-bytes at once on ARM and up to 32 on x86-64. Rattle itself still targets
-x86-64 Linux. We [check the linked bytes](docs/plan_context/metal/results.md)
-of both Rattle XOR routines on amd64 and a [hand-written ARM routine](docs/plan_context/arm64/results.md)
-on Linux and macOS. The ARM tests also exercise C intrinsics.
+**Earlier foundation milestones (preserved in `docs/plan_context/`):**
+- [Individual function proofs](docs/plan_context/domain/results.md) and the [experimental MIR filter](docs/experiments.md#opt-in-mir-restriction): proved two possible endings (return `42` or stack overflow) before static call-DAG stack bounds were added.
+- [Nested-call stack cutoff transport](docs/plan_context/transport/results.md): connected the compiler's serialized application to instruction models (320 bytes amd64 vs. 32 bytes for an early handwritten ARM64 baseline) and checked [48 Linux stack-limit launches](docs/plan_context/transport/launch.md).
+- Early [native ARM64 AnTT](docs/plan_context/arm/results.md), [initial SIMD](docs/plan_context/simd/results.md), [amd64 linked-byte XOR](docs/plan_context/metal/results.md), and [hand-written ARM routine](docs/plan_context/arm64/results.md) prototypes that preceded the current standalone `arm64-emit` and `x86_64-emit` compiler backends.
 
 On ARM64 Linux or macOS with Nix, run `nix build .#antt` for the checker
 and `./test` for the proof and SIMD tests.

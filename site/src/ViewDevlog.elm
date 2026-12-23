@@ -61,32 +61,32 @@ viewPlainEnglishHero : Html Msg
 viewPlainEnglishHero =
     section [ Attr.class "card hero-explainer" ]
         [ span [ Attr.class "badge" ] [ text "In Plain English" ]
-        , h2 [ Attr.class "section-title" ] [ text "Zero panics, zero hangs, zero runtime bounds checks — proved down to machine bytes" ]
+        , h2 [ Attr.class "section-title" ] [ text "Compiler-checked resource bounds & cross-architecture SIMD proofs" ]
         , p [ Attr.class "prose" ]
-            [ text "Real binary parsers and codecs still crash, panic, or hang on adversarial inputs (even well-tested C, Rust, and Zig decoders routinely hit panics and infinite loops on malformed 7z, MP4, JPEG, and zlib files). This fork of Rattle adds compile-time CPU and memory bounds ("
+            [ text "Real binary parsers and codecs still crash, panic, or hang on adversarial inputs (even well-tested C, Rust, and Zig decoders routinely hit panics and infinite loops on malformed 7z, MP4, JPEG, and zlib files). We added compiler-checked resource contracts ("
             , code [] [ text "#![bounded]" ]
-            , text ") and proves them all the way down to standalone x86-64 and ARM64 machine code — so the compiler can safely delete runtime stack probes and array bounds checks."
+            , text ") to Rattle and proved that modeled bytewise operations agree across x86-64 and ARM64 vector widths. Our standalone backends emit native code for a restricted subset without per-call stack guards or runtime loop bounds checks and are tested on AMD and Apple Silicon hardware — while we actively connect those proofs to exact linked executables and extend cost checking to loops."
             ]
         , ul [ Attr.class "hero-points" ]
             [ li []
-                [ strong [] [ text "Why it is faster AND safer: " ]
-                , text "When the proof assistant ("
+                [ strong [] [ text "Why proofs and speed align: " ]
+                , text "When "
                 , code [] [ text "AnTT" ]
-                , text ") proves every loop index and stack frame fits ahead of time, the backend emits zero runtime stack guards and 100% bounds-check-eliminated AVX2 / NEON / Apple M4 SME2 loops."
+                , text " proves loop indices and call-DAG stack frames fit at compile time, our standalone x86-64 AVX2 and ARM64 NEON / Apple M4 SME2 emitters safely omit runtime stack probes and loop bounds checks (with honest separation of warm vs. cold capability-probe assumptions)."
                 ]
             , li []
                 [ strong [] [ text "How we keep proofs honest: " ]
                 , text "Every claim is backed by "
                 , viewMficLink "Mechanically-Falsifiable Independent Controls (MFIC)"
-                , text " — automated tight N vs N-1 boundary and mutation tests that must fail when a proof or emitter is weakened."
+                , text " — automated tight N vs N-1 boundaries, llvm-mc word checks, full-buffer differential oracles, and mutation tests that must fail when a proof or emitter is weakened."
                 ]
             , li []
                 [ strong [] [ text "Up next in this browser: " ]
-                , text "Once certified counting loops land in "
+                , text "As certified counting loops land in "
                 , code [] [ text "#![bounded]" ]
-                , text ", we are adding a live in-browser "
+                , text ", we are building a single vertical end-to-end showcase (and a live in-browser "
                 , code [] [ text "zlib" ]
-                , text " demo showing a real compile-time bounded-cost violation side by side with the live speedup from skipping runtime checks."
+                , text " demo) connecting source bounds, emitted machine bytes, and live check-elimination speedups."
                 ]
             ]
         ]
@@ -225,7 +225,7 @@ viewWhyNixCard =
             [ text "You cannot claim bit-exact deterministic builds while running your compiler test suite on ambient host Python and mutable Docker layers. Every proof, binary, Lean 4.33.1 reference model, and this entire Elm + antt.wasm site builds offline from one pinned flake.lock." ]
         , pre [ Attr.class "code-snippet" ]
             [ code []
-                [ text "nix build .#antt-wasm\nnix build .#checks.x86_64-linux.antt-wasm\nnix build .#checks.x86_64-linux.rattle-lean-models\nnix build .#checks.x86_64-linux.x86_64-emit" ]
+                [ text "nix build .#antt-wasm\nnix build .#checks.x86_64-linux.antt-wasm\nnix build .#checks.x86_64-linux.lean-models\nnix build .#checks.x86_64-linux.x86_64-emit" ]
             ]
         , p [ Attr.class "prose-compact" ]
             [ a

@@ -116,4 +116,34 @@ suite =
                     String.contains "Expect REJECT: 3 + 4 = 7 > 6" src
                         |> Expect.equal True
             ]
+        , describe "Verified preset obligations (P2-1)"
+            [ test "cost-pass checks steps, mem_bytes, peak space, and reversed peak space" <|
+                \_ ->
+                    let
+                        src : String
+                        src =
+                            (Presets.findPreset CostPassPreset).source
+                    in
+                    Expect.all
+                        [ \s -> String.contains "pub traffic :" s |> Expect.equal True
+                        , \s -> String.contains "pub peak :" s |> Expect.equal True
+                        , \s -> String.contains "pub peak_rev :" s |> Expect.equal True
+                        , \s -> String.contains "pub fits_budget :" s |> Expect.equal True
+                        ]
+                        src
+            , test "bounds-elim checks vector chunk BCE, scalar tail BCE, and tail overrun trap" <|
+                \_ ->
+                    let
+                        src : String
+                        src =
+                            (Presets.findPreset BoundsElimPreset).source
+                    in
+                    Expect.all
+                        [ \s -> String.contains "pub vec_chunk_bce :" s |> Expect.equal True
+                        , \s -> String.contains "pub tail_lane0_bce :" s |> Expect.equal True
+                        , \s -> String.contains "pub tail_lane1_bce :" s |> Expect.equal True
+                        , \s -> String.contains "pub tail_vector_overrun_traps :" s |> Expect.equal True
+                        ]
+                        src
+            ]
         ]
