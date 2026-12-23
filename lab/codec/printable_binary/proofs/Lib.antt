@@ -1,0 +1,58 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.pb3b.crate.needs use roundtrip_byte-returns-clause-roundtrips-goal
+from Rattle.pb3b.specs use decode_raw, encode_byte, rt_ok
+from RattleGenerated.Prelude use Bool, eqb, false, inl, inr, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+
+all_rt_ok : ℕ → Bool
+all_rt_ok zero = true
+all_rt_ok (suc k) = rt_ok k && all_rt_ok k
+
+all_rt_sound : (n b : ℕ) → all_rt_ok n ≡ true → b < n → rt_ok b ≡ true
+unfolding all_rt_ok
+all_rt_sound zero b _ h = absurd omega
+all_rt_sound (suc k) b ok lt =
+  let cases : (b ≡ k) ⊎ (b < k) = omega in
+  elim cases
+    [ inl eq ↦ rw eq (grind_qf only (ok))
+    | inr smaller ↦ all_rt_sound k b (grind_qf only (ok)) smaller ]
+
+all_rt_256_holds : all_rt_ok 256 ≡ true
+unfolding all_rt_ok
+all_rt_256_holds = refl
+
+pub rt_ok_all_256 : (b : ℕ) → b < 256 → rt_ok b ≡ true
+rt_ok_all_256 b h = all_rt_sound 256 b all_rt_256_holds h
+
+-- Full 256-byte round-trip theorem on specs:
+pub roundtrip_256 : (b : ℕ) → b < 256 →
+  decode_raw (encode_byte b).0 (encode_byte b).1 (encode_byte b).2 (encode_byte b).3
+    ≡ (true, b, (encode_byte b).3)
+roundtrip_256 b h = grind_qf only (rt_ok_all_256 b h)
+
+-- Full 256-byte injectivity (all 65,536 pairs) derived from roundtrip_256:
+pub encode_byte_injective : (b1 b2 : ℕ) → b1 < 256 → b2 < 256 → encode_byte b1 ≡ encode_byte b2 → b1 ≡ b2
+encode_byte_injective b1 b2 h1 h2 eq =
+  let step1 : decode_raw (encode_byte b1).0 (encode_byte b1).1 (encode_byte b1).2 (encode_byte b1).3
+            ≡ decode_raw (encode_byte b2).0 (encode_byte b2).1 (encode_byte b2).2 (encode_byte b2).3
+            = ap (λ g. decode_raw g.0 g.1 g.2 g.3) eq in
+  let step2 : (true, b1, (encode_byte b1).3) ≡ (true, b2, (encode_byte b2).3)
+            = sym (roundtrip_256 b1 h1) ∙ step1 ∙ roundtrip_256 b2 h2 in
+  ap (λ t. t.1) step2
+
+pub roundtrip_byte-returns-clause-roundtrips {𝓁} : roundtrip_byte-returns-clause-roundtrips-goal {𝓁}
+roundtrip_byte-returns-clause-roundtrips known =
+  let rt = roundtrip_256 known.args.b known.ranges.b in
+  elim known.after-if-valid.branch
+    [ inl way ↦ way.value-is
+    | inr way ↦
+        elim way.not-then-valid.branch
+          [ inl w1 ↦ absurd (grind_qf only (known.encode_byte-g.ensures.spec, known.decode_glyph_raw-d.ensures.spec, rt, w1.if-valid.is))
+          | inr (inl w2) ↦ absurd (grind_qf only (known.encode_byte-g.ensures.spec, known.decode_glyph_raw-d.ensures.spec, rt, w2.if-byte-b.is))
+          | inr (inr w3) ↦ absurd (grind_qf only (known.encode_byte-g.ensures.spec, known.decode_glyph_raw-d.ensures.spec, rt, w3.if-consumed-len.is)) ] ]
+
+pub ruleset default_tactic = (auto)

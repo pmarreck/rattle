@@ -1,0 +1,1213 @@
+#![targets("x86_64-linux")]
+#![total]
+#![bounded]
+
+#[derive(Copy, Clone)]
+pub struct Glyph {
+    pub b0: u8,
+    pub b1: u8,
+    pub b2: u8,
+    pub len: u8,
+}
+
+#[derive(Copy, Clone)]
+pub struct Decoded {
+    pub valid: bool,
+    pub byte: u8,
+    pub consumed: u8,
+}
+
+pub fn is_passthrough(b: u8) -> bool
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures { result ≡ specs.is_passthrough b }
+{
+    b == 0x2E
+        || (b >= 0x30 && b <= 0x39)
+        || (b >= 0x40 && b <= 0x5A)
+        || b == 0x5E
+        || b == 0x5F
+        || (b >= 0x61 && b <= 0x7A)
+}
+
+fn enc_hi_0(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_0 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x00 => Glyph { b0: 0xC2, b1: 0xB7, b2: 0x00, len: 2 },
+        0x01 => Glyph { b0: 0xC2, b1: 0xAF, b2: 0x00, len: 2 },
+        0x02 => Glyph { b0: 0xC2, b1: 0xAB, b2: 0x00, len: 2 },
+        0x03 => Glyph { b0: 0xC2, b1: 0xBB, b2: 0x00, len: 2 },
+        0x04 => Glyph { b0: 0xCF, b1: 0x9F, b2: 0x00, len: 2 },
+        0x05 => Glyph { b0: 0xC2, b1: 0xBF, b2: 0x00, len: 2 },
+        0x06 => Glyph { b0: 0xC2, b1: 0xA1, b2: 0x00, len: 2 },
+        0x07 => Glyph { b0: 0xC2, b1: 0xAA, b2: 0x00, len: 2 },
+        0x08 => Glyph { b0: 0xE2, b1: 0x8C, b2: 0xAB, len: 3 },
+        0x09 => Glyph { b0: 0xE2, b1: 0x87, b2: 0xA5, len: 3 },
+        0x0A => Glyph { b0: 0xC2, b1: 0xB6, b2: 0x00, len: 2 },
+        0x0B => Glyph { b0: 0xE2, b1: 0x86, b2: 0xA7, len: 3 },
+        0x0C => Glyph { b0: 0xC2, b1: 0xA7, b2: 0x00, len: 2 },
+        0x0D => Glyph { b0: 0xE2, b1: 0x8F, b2: 0x8E, len: 3 },
+        0x0E => Glyph { b0: 0xC8, b1: 0xAF, b2: 0x00, len: 2 },
+        0x0F => Glyph { b0: 0xCA, b1: 0x98, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_1(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_1 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x10 => Glyph { b0: 0xC6, b1: 0x94, b2: 0x00, len: 2 },
+        0x11 => Glyph { b0: 0xC2, b1: 0xB9, b2: 0x00, len: 2 },
+        0x12 => Glyph { b0: 0xC2, b1: 0xB2, b2: 0x00, len: 2 },
+        0x13 => Glyph { b0: 0xC2, b1: 0xBA, b2: 0x00, len: 2 },
+        0x14 => Glyph { b0: 0xC2, b1: 0xB3, b2: 0x00, len: 2 },
+        0x15 => Glyph { b0: 0xC2, b1: 0xB5, b2: 0x00, len: 2 },
+        0x16 => Glyph { b0: 0xC9, b1: 0xA8, b2: 0x00, len: 2 },
+        0x17 => Glyph { b0: 0xE2, b1: 0x8F, b2: 0xB9, len: 3 },
+        0x18 => Glyph { b0: 0xC2, b1: 0xA9, b2: 0x00, len: 2 },
+        0x19 => Glyph { b0: 0xC2, b1: 0xA6, b2: 0x00, len: 2 },
+        0x1A => Glyph { b0: 0xC6, b1: 0xB5, b2: 0x00, len: 2 },
+        0x1B => Glyph { b0: 0xE2, b1: 0x8E, b2: 0x8B, len: 3 },
+        0x1C => Glyph { b0: 0xCE, b1: 0x9E, b2: 0x00, len: 2 },
+        0x1D => Glyph { b0: 0xC7, b1: 0x81, b2: 0x00, len: 2 },
+        0x1E => Glyph { b0: 0xC7, b1: 0x80, b2: 0x00, len: 2 },
+        0x1F => Glyph { b0: 0xC2, b1: 0xAC, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_2(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_2 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x20 => Glyph { b0: 0xE2, b1: 0x90, b2: 0xA3, len: 3 },
+        0x21 => Glyph { b0: 0xC7, b1: 0x83, b2: 0x00, len: 2 },
+        0x22 => Glyph { b0: 0xCB, b1: 0xAE, b2: 0x00, len: 2 },
+        0x23 => Glyph { b0: 0xE2, b1: 0x99, b2: 0xAF, len: 3 },
+        0x24 => Glyph { b0: 0xEA, b1: 0x9E, b2: 0xA8, len: 3 },
+        0x25 => Glyph { b0: 0xE2, b1: 0x80, b2: 0xB0, len: 3 },
+        0x26 => Glyph { b0: 0xE2, b1: 0x85, b2: 0x8B, len: 3 },
+        0x27 => Glyph { b0: 0xCA, b1: 0xBC, b2: 0x00, len: 2 },
+        0x28 => Glyph { b0: 0xE2, b1: 0x9D, b2: 0xA8, len: 3 },
+        0x29 => Glyph { b0: 0xE2, b1: 0x9D, b2: 0xA9, len: 3 },
+        0x2A => Glyph { b0: 0xE2, b1: 0x81, b2: 0x8E, len: 3 },
+        0x2B => Glyph { b0: 0xE2, b1: 0xA8, b2: 0xA6, len: 3 },
+        0x2C => Glyph { b0: 0xD9, b1: 0xAB, b2: 0x00, len: 2 },
+        0x2D => Glyph { b0: 0xCB, b1: 0x97, b2: 0x00, len: 2 },
+        0x2F => Glyph { b0: 0xE2, b1: 0x81, b2: 0x84, len: 3 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_3(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_3 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x3A => Glyph { b0: 0xEA, b1: 0x9E, b2: 0x89, len: 3 },
+        0x3B => Glyph { b0: 0xCD, b1: 0xBE, b2: 0x00, len: 2 },
+        0x3C => Glyph { b0: 0xCB, b1: 0x82, b2: 0x00, len: 2 },
+        0x3D => Glyph { b0: 0xEA, b1: 0x9E, b2: 0x8A, len: 3 },
+        0x3E => Glyph { b0: 0xCB, b1: 0x83, b2: 0x00, len: 2 },
+        0x3F => Glyph { b0: 0xC9, b1: 0x81, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_4(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_4 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    Glyph { b0: b, b1: 0, b2: 0, len: 1 }
+}
+
+fn enc_hi_5(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_5 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x5B => Glyph { b0: 0xE2, b1: 0x9F, b2: 0xA6, len: 3 },
+        0x5C => Glyph { b0: 0xE2, b1: 0xA7, b2: 0xB7, len: 3 },
+        0x5D => Glyph { b0: 0xE2, b1: 0x9F, b2: 0xA7, len: 3 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_6(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_6 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x60 => Glyph { b0: 0xCB, b1: 0x8B, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_7(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_7 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x7B => Glyph { b0: 0xE2, b1: 0x9D, b2: 0xB4, len: 3 },
+        0x7C => Glyph { b0: 0xE2, b1: 0x88, b2: 0xA3, len: 3 },
+        0x7D => Glyph { b0: 0xE2, b1: 0x9D, b2: 0xB5, len: 3 },
+        0x7E => Glyph { b0: 0xCB, b1: 0x9C, b2: 0x00, len: 2 },
+        0x7F => Glyph { b0: 0xE2, b1: 0x8C, b2: 0xA6, len: 3 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_8(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_8 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x80 => Glyph { b0: 0xC4, b1: 0x83, b2: 0x00, len: 2 },
+        0x81 => Glyph { b0: 0xC4, b1: 0x82, b2: 0x00, len: 2 },
+        0x82 => Glyph { b0: 0xC7, b1: 0x8D, b2: 0x00, len: 2 },
+        0x83 => Glyph { b0: 0xC7, b1: 0x9F, b2: 0x00, len: 2 },
+        0x84 => Glyph { b0: 0xC7, b1: 0x9E, b2: 0x00, len: 2 },
+        0x85 => Glyph { b0: 0xC8, b1: 0xA7, b2: 0x00, len: 2 },
+        0x86 => Glyph { b0: 0xC8, b1: 0xA6, b2: 0x00, len: 2 },
+        0x87 => Glyph { b0: 0xC7, b1: 0xA1, b2: 0x00, len: 2 },
+        0x88 => Glyph { b0: 0xC6, b1: 0x80, b2: 0x00, len: 2 },
+        0x89 => Glyph { b0: 0xC9, b1: 0x83, b2: 0x00, len: 2 },
+        0x8A => Glyph { b0: 0xC6, b1: 0x81, b2: 0x00, len: 2 },
+        0x8B => Glyph { b0: 0xC6, b1: 0x83, b2: 0x00, len: 2 },
+        0x8C => Glyph { b0: 0xC6, b1: 0x82, b2: 0x00, len: 2 },
+        0x8D => Glyph { b0: 0xC4, b1: 0x87, b2: 0x00, len: 2 },
+        0x8E => Glyph { b0: 0xC4, b1: 0x86, b2: 0x00, len: 2 },
+        0x8F => Glyph { b0: 0xC4, b1: 0x89, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_9(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_9 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0x90 => Glyph { b0: 0xC4, b1: 0x88, b2: 0x00, len: 2 },
+        0x91 => Glyph { b0: 0xC4, b1: 0x8D, b2: 0x00, len: 2 },
+        0x92 => Glyph { b0: 0xC4, b1: 0x8C, b2: 0x00, len: 2 },
+        0x93 => Glyph { b0: 0xC4, b1: 0x8B, b2: 0x00, len: 2 },
+        0x94 => Glyph { b0: 0xC4, b1: 0x8A, b2: 0x00, len: 2 },
+        0x95 => Glyph { b0: 0xC4, b1: 0x8F, b2: 0x00, len: 2 },
+        0x96 => Glyph { b0: 0xC4, b1: 0x8E, b2: 0x00, len: 2 },
+        0x97 => Glyph { b0: 0xC4, b1: 0x90, b2: 0x00, len: 2 },
+        0x98 => Glyph { b0: 0xC8, b1: 0xB8, b2: 0x00, len: 2 },
+        0x99 => Glyph { b0: 0xC6, b1: 0x8A, b2: 0x00, len: 2 },
+        0x9A => Glyph { b0: 0xC6, b1: 0x8C, b2: 0x00, len: 2 },
+        0x9B => Glyph { b0: 0xC6, b1: 0x8B, b2: 0x00, len: 2 },
+        0x9C => Glyph { b0: 0xC8, b1: 0xA1, b2: 0x00, len: 2 },
+        0x9D => Glyph { b0: 0xC4, b1: 0x95, b2: 0x00, len: 2 },
+        0x9E => Glyph { b0: 0xC4, b1: 0x94, b2: 0x00, len: 2 },
+        0x9F => Glyph { b0: 0xC4, b1: 0x9A, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_10(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_10 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0xA0 => Glyph { b0: 0xC4, b1: 0x97, b2: 0x00, len: 2 },
+        0xA1 => Glyph { b0: 0xC8, b1: 0xA9, b2: 0x00, len: 2 },
+        0xA2 => Glyph { b0: 0xC8, b1: 0xA8, b2: 0x00, len: 2 },
+        0xA3 => Glyph { b0: 0xC6, b1: 0x92, b2: 0x00, len: 2 },
+        0xA4 => Glyph { b0: 0xC6, b1: 0x91, b2: 0x00, len: 2 },
+        0xA5 => Glyph { b0: 0xC7, b1: 0xB5, b2: 0x00, len: 2 },
+        0xA6 => Glyph { b0: 0xC7, b1: 0xB4, b2: 0x00, len: 2 },
+        0xA7 => Glyph { b0: 0xC4, b1: 0x9F, b2: 0x00, len: 2 },
+        0xA8 => Glyph { b0: 0xC4, b1: 0x9E, b2: 0x00, len: 2 },
+        0xA9 => Glyph { b0: 0xC7, b1: 0xA7, b2: 0x00, len: 2 },
+        0xAA => Glyph { b0: 0xC7, b1: 0xA6, b2: 0x00, len: 2 },
+        0xAB => Glyph { b0: 0xE1, b1: 0xB8, b2: 0xA1, len: 3 },
+        0xAC => Glyph { b0: 0xE1, b1: 0xB8, b2: 0xA0, len: 3 },
+        0xAD => Glyph { b0: 0xC4, b1: 0xA5, b2: 0x00, len: 2 },
+        0xAE => Glyph { b0: 0xC4, b1: 0xA4, b2: 0x00, len: 2 },
+        0xAF => Glyph { b0: 0xC8, b1: 0x9F, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_11(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_11 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0xB0 => Glyph { b0: 0xC8, b1: 0x9E, b2: 0x00, len: 2 },
+        0xB1 => Glyph { b0: 0xC6, b1: 0x95, b2: 0x00, len: 2 },
+        0xB2 => Glyph { b0: 0xC7, b1: 0xB6, b2: 0x00, len: 2 },
+        0xB3 => Glyph { b0: 0xC4, b1: 0xAD, b2: 0x00, len: 2 },
+        0xB4 => Glyph { b0: 0xC4, b1: 0xAC, b2: 0x00, len: 2 },
+        0xB5 => Glyph { b0: 0xC7, b1: 0x8F, b2: 0x00, len: 2 },
+        0xB6 => Glyph { b0: 0xC4, b1: 0xB0, b2: 0x00, len: 2 },
+        0xB7 => Glyph { b0: 0xC8, b1: 0x89, b2: 0x00, len: 2 },
+        0xB8 => Glyph { b0: 0xC8, b1: 0x8B, b2: 0x00, len: 2 },
+        0xB9 => Glyph { b0: 0xC4, b1: 0xB5, b2: 0x00, len: 2 },
+        0xBA => Glyph { b0: 0xC4, b1: 0xB4, b2: 0x00, len: 2 },
+        0xBB => Glyph { b0: 0xC7, b1: 0xB0, b2: 0x00, len: 2 },
+        0xBC => Glyph { b0: 0xC7, b1: 0xA9, b2: 0x00, len: 2 },
+        0xBD => Glyph { b0: 0xC7, b1: 0xA8, b2: 0x00, len: 2 },
+        0xBE => Glyph { b0: 0xC4, b1: 0xB7, b2: 0x00, len: 2 },
+        0xBF => Glyph { b0: 0xC4, b1: 0xB6, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_12(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_12 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0xC0 => Glyph { b0: 0xC6, b1: 0x99, b2: 0x00, len: 2 },
+        0xC1 => Glyph { b0: 0xC6, b1: 0x98, b2: 0x00, len: 2 },
+        0xC2 => Glyph { b0: 0xC4, b1: 0xBA, b2: 0x00, len: 2 },
+        0xC3 => Glyph { b0: 0xC4, b1: 0xB9, b2: 0x00, len: 2 },
+        0xC4 => Glyph { b0: 0xC4, b1: 0xBE, b2: 0x00, len: 2 },
+        0xC5 => Glyph { b0: 0xC4, b1: 0xBD, b2: 0x00, len: 2 },
+        0xC6 => Glyph { b0: 0xC6, b1: 0x9A, b2: 0x00, len: 2 },
+        0xC7 => Glyph { b0: 0xC8, b1: 0xBD, b2: 0x00, len: 2 },
+        0xC8 => Glyph { b0: 0xC5, b1: 0x83, b2: 0x00, len: 2 },
+        0xC9 => Glyph { b0: 0xC7, b1: 0xB9, b2: 0x00, len: 2 },
+        0xCA => Glyph { b0: 0xC5, b1: 0x87, b2: 0x00, len: 2 },
+        0xCB => Glyph { b0: 0xC5, b1: 0x86, b2: 0x00, len: 2 },
+        0xCC => Glyph { b0: 0xC5, b1: 0x85, b2: 0x00, len: 2 },
+        0xCD => Glyph { b0: 0xC8, b1: 0xB5, b2: 0x00, len: 2 },
+        0xCE => Glyph { b0: 0xC5, b1: 0x8F, b2: 0x00, len: 2 },
+        0xCF => Glyph { b0: 0xC5, b1: 0x8E, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_13(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_13 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0xD0 => Glyph { b0: 0xC7, b1: 0x91, b2: 0x00, len: 2 },
+        0xD1 => Glyph { b0: 0xC8, b1: 0xAB, b2: 0x00, len: 2 },
+        0xD2 => Glyph { b0: 0xC8, b1: 0xAA, b2: 0x00, len: 2 },
+        0xD3 => Glyph { b0: 0xC8, b1: 0xB1, b2: 0x00, len: 2 },
+        0xD4 => Glyph { b0: 0xC6, b1: 0xA5, b2: 0x00, len: 2 },
+        0xD5 => Glyph { b0: 0xC6, b1: 0xA4, b2: 0x00, len: 2 },
+        0xD6 => Glyph { b0: 0xC8, b1: 0xB9, b2: 0x00, len: 2 },
+        0xD7 => Glyph { b0: 0xC9, b1: 0x8B, b2: 0x00, len: 2 },
+        0xD8 => Glyph { b0: 0xC5, b1: 0x95, b2: 0x00, len: 2 },
+        0xD9 => Glyph { b0: 0xC5, b1: 0x94, b2: 0x00, len: 2 },
+        0xDA => Glyph { b0: 0xC5, b1: 0x99, b2: 0x00, len: 2 },
+        0xDB => Glyph { b0: 0xC5, b1: 0x98, b2: 0x00, len: 2 },
+        0xDC => Glyph { b0: 0xC5, b1: 0x97, b2: 0x00, len: 2 },
+        0xDD => Glyph { b0: 0xC5, b1: 0x96, b2: 0x00, len: 2 },
+        0xDE => Glyph { b0: 0xC5, b1: 0x9B, b2: 0x00, len: 2 },
+        0xDF => Glyph { b0: 0xC5, b1: 0x9A, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_14(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_14 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0xE0 => Glyph { b0: 0xC5, b1: 0xA1, b2: 0x00, len: 2 },
+        0xE1 => Glyph { b0: 0xC5, b1: 0xA0, b2: 0x00, len: 2 },
+        0xE2 => Glyph { b0: 0xC5, b1: 0x9F, b2: 0x00, len: 2 },
+        0xE3 => Glyph { b0: 0xC5, b1: 0x9E, b2: 0x00, len: 2 },
+        0xE4 => Glyph { b0: 0xC5, b1: 0xA5, b2: 0x00, len: 2 },
+        0xE5 => Glyph { b0: 0xC5, b1: 0xA4, b2: 0x00, len: 2 },
+        0xE6 => Glyph { b0: 0xC5, b1: 0xA3, b2: 0x00, len: 2 },
+        0xE7 => Glyph { b0: 0xC5, b1: 0xA2, b2: 0x00, len: 2 },
+        0xE8 => Glyph { b0: 0xC8, b1: 0x9B, b2: 0x00, len: 2 },
+        0xE9 => Glyph { b0: 0xC8, b1: 0x9A, b2: 0x00, len: 2 },
+        0xEA => Glyph { b0: 0xC5, b1: 0xAD, b2: 0x00, len: 2 },
+        0xEB => Glyph { b0: 0xC5, b1: 0xAC, b2: 0x00, len: 2 },
+        0xEC => Glyph { b0: 0xC7, b1: 0x93, b2: 0x00, len: 2 },
+        0xED => Glyph { b0: 0xC5, b1: 0xB1, b2: 0x00, len: 2 },
+        0xEE => Glyph { b0: 0xC8, b1: 0x95, b2: 0x00, len: 2 },
+        0xEF => Glyph { b0: 0xC9, b1: 0x84, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+fn enc_hi_15(b: u8) -> Glyph
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.enc_hi_15 b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    match b {
+        0xF0 => Glyph { b0: 0xE1, b1: 0xB9, b2: 0xBE, len: 3 },
+        0xF1 => Glyph { b0: 0xC6, b1: 0xB2, b2: 0x00, len: 2 },
+        0xF2 => Glyph { b0: 0xC5, b1: 0xB5, b2: 0x00, len: 2 },
+        0xF3 => Glyph { b0: 0xC5, b1: 0xB4, b2: 0x00, len: 2 },
+        0xF4 => Glyph { b0: 0xC5, b1: 0xB7, b2: 0x00, len: 2 },
+        0xF5 => Glyph { b0: 0xC5, b1: 0xB6, b2: 0x00, len: 2 },
+        0xF6 => Glyph { b0: 0xC5, b1: 0xB8, b2: 0x00, len: 2 },
+        0xF7 => Glyph { b0: 0xC8, b1: 0xB3, b2: 0x00, len: 2 },
+        0xF8 => Glyph { b0: 0xC6, b1: 0xB4, b2: 0x00, len: 2 },
+        0xF9 => Glyph { b0: 0xC6, b1: 0xB3, b2: 0x00, len: 2 },
+        0xFA => Glyph { b0: 0xC5, b1: 0xBA, b2: 0x00, len: 2 },
+        0xFB => Glyph { b0: 0xC5, b1: 0xB9, b2: 0x00, len: 2 },
+        0xFC => Glyph { b0: 0xC5, b1: 0xBE, b2: 0x00, len: 2 },
+        0xFD => Glyph { b0: 0xC5, b1: 0xBD, b2: 0x00, len: 2 },
+        0xFE => Glyph { b0: 0xC5, b1: 0xBC, b2: 0x00, len: 2 },
+        0xFF => Glyph { b0: 0xC5, b1: 0xBB, b2: 0x00, len: 2 },
+        _ => Glyph { b0: b, b1: 0, b2: 0, len: 1 },
+    }
+}
+
+pub fn encode_byte(b: u8) -> Glyph
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.encode_byte b }
+    ensures len_ok { 1 ≤ result.len × result.len ≤ 3 }
+{
+    if is_passthrough(b) {
+        return Glyph { b0: b, b1: 0, b2: 0, len: 1 };
+    }
+    match b / 16 {
+        0 => enc_hi_0(b),
+        1 => enc_hi_1(b),
+        2 => enc_hi_2(b),
+        3 => enc_hi_3(b),
+        4 => enc_hi_4(b),
+        5 => enc_hi_5(b),
+        6 => enc_hi_6(b),
+        7 => enc_hi_7(b),
+        8 => enc_hi_8(b),
+        9 => enc_hi_9(b),
+        10 => enc_hi_10(b),
+        11 => enc_hi_11(b),
+        12 => enc_hi_12(b),
+        13 => enc_hi_13(b),
+        14 => enc_hi_14(b),
+        _ => enc_hi_15(b),
+    }
+}
+
+fn dec2_194_lo(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_194_lo b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_194_hi(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_194_hi b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xA1 => Decoded { valid: true, byte: 0x06, consumed: 2 },
+        0xA6 => Decoded { valid: true, byte: 0x19, consumed: 2 },
+        0xA7 => Decoded { valid: true, byte: 0x0C, consumed: 2 },
+        0xA9 => Decoded { valid: true, byte: 0x18, consumed: 2 },
+        0xAA => Decoded { valid: true, byte: 0x07, consumed: 2 },
+        0xAB => Decoded { valid: true, byte: 0x02, consumed: 2 },
+        0xAC => Decoded { valid: true, byte: 0x1F, consumed: 2 },
+        0xAF => Decoded { valid: true, byte: 0x01, consumed: 2 },
+        0xB2 => Decoded { valid: true, byte: 0x12, consumed: 2 },
+        0xB3 => Decoded { valid: true, byte: 0x14, consumed: 2 },
+        0xB5 => Decoded { valid: true, byte: 0x15, consumed: 2 },
+        0xB6 => Decoded { valid: true, byte: 0x0A, consumed: 2 },
+        0xB7 => Decoded { valid: true, byte: 0x00, consumed: 2 },
+        0xB9 => Decoded { valid: true, byte: 0x11, consumed: 2 },
+        0xBA => Decoded { valid: true, byte: 0x13, consumed: 2 },
+        0xBB => Decoded { valid: true, byte: 0x03, consumed: 2 },
+        0xBF => Decoded { valid: true, byte: 0x05, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_194(b1: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_194 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    if b1 < 0xA0 { dec2_194_lo(b1) } else { dec2_194_hi(b1) }
+}
+
+fn dec2_196_lo(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_196_lo b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x82 => Decoded { valid: true, byte: 0x81, consumed: 2 },
+        0x83 => Decoded { valid: true, byte: 0x80, consumed: 2 },
+        0x86 => Decoded { valid: true, byte: 0x8E, consumed: 2 },
+        0x87 => Decoded { valid: true, byte: 0x8D, consumed: 2 },
+        0x88 => Decoded { valid: true, byte: 0x90, consumed: 2 },
+        0x89 => Decoded { valid: true, byte: 0x8F, consumed: 2 },
+        0x8A => Decoded { valid: true, byte: 0x94, consumed: 2 },
+        0x8B => Decoded { valid: true, byte: 0x93, consumed: 2 },
+        0x8C => Decoded { valid: true, byte: 0x92, consumed: 2 },
+        0x8D => Decoded { valid: true, byte: 0x91, consumed: 2 },
+        0x8E => Decoded { valid: true, byte: 0x96, consumed: 2 },
+        0x8F => Decoded { valid: true, byte: 0x95, consumed: 2 },
+        0x90 => Decoded { valid: true, byte: 0x97, consumed: 2 },
+        0x94 => Decoded { valid: true, byte: 0x9E, consumed: 2 },
+        0x95 => Decoded { valid: true, byte: 0x9D, consumed: 2 },
+        0x97 => Decoded { valid: true, byte: 0xA0, consumed: 2 },
+        0x9A => Decoded { valid: true, byte: 0x9F, consumed: 2 },
+        0x9E => Decoded { valid: true, byte: 0xA8, consumed: 2 },
+        0x9F => Decoded { valid: true, byte: 0xA7, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_196_hi(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_196_hi b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xA4 => Decoded { valid: true, byte: 0xAE, consumed: 2 },
+        0xA5 => Decoded { valid: true, byte: 0xAD, consumed: 2 },
+        0xAC => Decoded { valid: true, byte: 0xB4, consumed: 2 },
+        0xAD => Decoded { valid: true, byte: 0xB3, consumed: 2 },
+        0xB0 => Decoded { valid: true, byte: 0xB6, consumed: 2 },
+        0xB4 => Decoded { valid: true, byte: 0xBA, consumed: 2 },
+        0xB5 => Decoded { valid: true, byte: 0xB9, consumed: 2 },
+        0xB6 => Decoded { valid: true, byte: 0xBF, consumed: 2 },
+        0xB7 => Decoded { valid: true, byte: 0xBE, consumed: 2 },
+        0xB9 => Decoded { valid: true, byte: 0xC3, consumed: 2 },
+        0xBA => Decoded { valid: true, byte: 0xC2, consumed: 2 },
+        0xBD => Decoded { valid: true, byte: 0xC5, consumed: 2 },
+        0xBE => Decoded { valid: true, byte: 0xC4, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_196(b1: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_196 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    if b1 < 0xA0 { dec2_196_lo(b1) } else { dec2_196_hi(b1) }
+}
+
+fn dec2_197_lo(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_197_lo b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x83 => Decoded { valid: true, byte: 0xC8, consumed: 2 },
+        0x85 => Decoded { valid: true, byte: 0xCC, consumed: 2 },
+        0x86 => Decoded { valid: true, byte: 0xCB, consumed: 2 },
+        0x87 => Decoded { valid: true, byte: 0xCA, consumed: 2 },
+        0x8E => Decoded { valid: true, byte: 0xCF, consumed: 2 },
+        0x8F => Decoded { valid: true, byte: 0xCE, consumed: 2 },
+        0x94 => Decoded { valid: true, byte: 0xD9, consumed: 2 },
+        0x95 => Decoded { valid: true, byte: 0xD8, consumed: 2 },
+        0x96 => Decoded { valid: true, byte: 0xDD, consumed: 2 },
+        0x97 => Decoded { valid: true, byte: 0xDC, consumed: 2 },
+        0x98 => Decoded { valid: true, byte: 0xDB, consumed: 2 },
+        0x99 => Decoded { valid: true, byte: 0xDA, consumed: 2 },
+        0x9A => Decoded { valid: true, byte: 0xDF, consumed: 2 },
+        0x9B => Decoded { valid: true, byte: 0xDE, consumed: 2 },
+        0x9E => Decoded { valid: true, byte: 0xE3, consumed: 2 },
+        0x9F => Decoded { valid: true, byte: 0xE2, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_197_hi(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_197_hi b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xA0 => Decoded { valid: true, byte: 0xE1, consumed: 2 },
+        0xA1 => Decoded { valid: true, byte: 0xE0, consumed: 2 },
+        0xA2 => Decoded { valid: true, byte: 0xE7, consumed: 2 },
+        0xA3 => Decoded { valid: true, byte: 0xE6, consumed: 2 },
+        0xA4 => Decoded { valid: true, byte: 0xE5, consumed: 2 },
+        0xA5 => Decoded { valid: true, byte: 0xE4, consumed: 2 },
+        0xAC => Decoded { valid: true, byte: 0xEB, consumed: 2 },
+        0xAD => Decoded { valid: true, byte: 0xEA, consumed: 2 },
+        0xB1 => Decoded { valid: true, byte: 0xED, consumed: 2 },
+        0xB4 => Decoded { valid: true, byte: 0xF3, consumed: 2 },
+        0xB5 => Decoded { valid: true, byte: 0xF2, consumed: 2 },
+        0xB6 => Decoded { valid: true, byte: 0xF5, consumed: 2 },
+        0xB7 => Decoded { valid: true, byte: 0xF4, consumed: 2 },
+        0xB8 => Decoded { valid: true, byte: 0xF6, consumed: 2 },
+        0xB9 => Decoded { valid: true, byte: 0xFB, consumed: 2 },
+        0xBA => Decoded { valid: true, byte: 0xFA, consumed: 2 },
+        0xBB => Decoded { valid: true, byte: 0xFF, consumed: 2 },
+        0xBC => Decoded { valid: true, byte: 0xFE, consumed: 2 },
+        0xBD => Decoded { valid: true, byte: 0xFD, consumed: 2 },
+        0xBE => Decoded { valid: true, byte: 0xFC, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_197(b1: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_197 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    if b1 < 0xA0 { dec2_197_lo(b1) } else { dec2_197_hi(b1) }
+}
+
+fn dec2_198_lo(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_198_lo b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x80 => Decoded { valid: true, byte: 0x88, consumed: 2 },
+        0x81 => Decoded { valid: true, byte: 0x8A, consumed: 2 },
+        0x82 => Decoded { valid: true, byte: 0x8C, consumed: 2 },
+        0x83 => Decoded { valid: true, byte: 0x8B, consumed: 2 },
+        0x8A => Decoded { valid: true, byte: 0x99, consumed: 2 },
+        0x8B => Decoded { valid: true, byte: 0x9B, consumed: 2 },
+        0x8C => Decoded { valid: true, byte: 0x9A, consumed: 2 },
+        0x91 => Decoded { valid: true, byte: 0xA4, consumed: 2 },
+        0x92 => Decoded { valid: true, byte: 0xA3, consumed: 2 },
+        0x94 => Decoded { valid: true, byte: 0x10, consumed: 2 },
+        0x95 => Decoded { valid: true, byte: 0xB1, consumed: 2 },
+        0x98 => Decoded { valid: true, byte: 0xC1, consumed: 2 },
+        0x99 => Decoded { valid: true, byte: 0xC0, consumed: 2 },
+        0x9A => Decoded { valid: true, byte: 0xC6, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_198_hi(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_198_hi b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xA4 => Decoded { valid: true, byte: 0xD5, consumed: 2 },
+        0xA5 => Decoded { valid: true, byte: 0xD4, consumed: 2 },
+        0xB2 => Decoded { valid: true, byte: 0xF1, consumed: 2 },
+        0xB3 => Decoded { valid: true, byte: 0xF9, consumed: 2 },
+        0xB4 => Decoded { valid: true, byte: 0xF8, consumed: 2 },
+        0xB5 => Decoded { valid: true, byte: 0x1A, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_198(b1: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_198 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    if b1 < 0xA0 { dec2_198_lo(b1) } else { dec2_198_hi(b1) }
+}
+
+fn dec2_199_lo(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_199_lo b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x80 => Decoded { valid: true, byte: 0x1E, consumed: 2 },
+        0x81 => Decoded { valid: true, byte: 0x1D, consumed: 2 },
+        0x83 => Decoded { valid: true, byte: 0x21, consumed: 2 },
+        0x8D => Decoded { valid: true, byte: 0x82, consumed: 2 },
+        0x8F => Decoded { valid: true, byte: 0xB5, consumed: 2 },
+        0x91 => Decoded { valid: true, byte: 0xD0, consumed: 2 },
+        0x93 => Decoded { valid: true, byte: 0xEC, consumed: 2 },
+        0x9E => Decoded { valid: true, byte: 0x84, consumed: 2 },
+        0x9F => Decoded { valid: true, byte: 0x83, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_199_hi(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_199_hi b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xA1 => Decoded { valid: true, byte: 0x87, consumed: 2 },
+        0xA6 => Decoded { valid: true, byte: 0xAA, consumed: 2 },
+        0xA7 => Decoded { valid: true, byte: 0xA9, consumed: 2 },
+        0xA8 => Decoded { valid: true, byte: 0xBD, consumed: 2 },
+        0xA9 => Decoded { valid: true, byte: 0xBC, consumed: 2 },
+        0xB0 => Decoded { valid: true, byte: 0xBB, consumed: 2 },
+        0xB4 => Decoded { valid: true, byte: 0xA6, consumed: 2 },
+        0xB5 => Decoded { valid: true, byte: 0xA5, consumed: 2 },
+        0xB6 => Decoded { valid: true, byte: 0xB2, consumed: 2 },
+        0xB9 => Decoded { valid: true, byte: 0xC9, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_199(b1: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_199 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    if b1 < 0xA0 { dec2_199_lo(b1) } else { dec2_199_hi(b1) }
+}
+
+fn dec2_200_lo(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_200_lo b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x89 => Decoded { valid: true, byte: 0xB7, consumed: 2 },
+        0x8B => Decoded { valid: true, byte: 0xB8, consumed: 2 },
+        0x95 => Decoded { valid: true, byte: 0xEE, consumed: 2 },
+        0x9A => Decoded { valid: true, byte: 0xE9, consumed: 2 },
+        0x9B => Decoded { valid: true, byte: 0xE8, consumed: 2 },
+        0x9E => Decoded { valid: true, byte: 0xB0, consumed: 2 },
+        0x9F => Decoded { valid: true, byte: 0xAF, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_200_hi(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_200_hi b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xA1 => Decoded { valid: true, byte: 0x9C, consumed: 2 },
+        0xA6 => Decoded { valid: true, byte: 0x86, consumed: 2 },
+        0xA7 => Decoded { valid: true, byte: 0x85, consumed: 2 },
+        0xA8 => Decoded { valid: true, byte: 0xA2, consumed: 2 },
+        0xA9 => Decoded { valid: true, byte: 0xA1, consumed: 2 },
+        0xAA => Decoded { valid: true, byte: 0xD2, consumed: 2 },
+        0xAB => Decoded { valid: true, byte: 0xD1, consumed: 2 },
+        0xAF => Decoded { valid: true, byte: 0x0E, consumed: 2 },
+        0xB1 => Decoded { valid: true, byte: 0xD3, consumed: 2 },
+        0xB3 => Decoded { valid: true, byte: 0xF7, consumed: 2 },
+        0xB5 => Decoded { valid: true, byte: 0xCD, consumed: 2 },
+        0xB8 => Decoded { valid: true, byte: 0x98, consumed: 2 },
+        0xB9 => Decoded { valid: true, byte: 0xD6, consumed: 2 },
+        0xBD => Decoded { valid: true, byte: 0xC7, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_200(b1: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_200 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    if b1 < 0xA0 { dec2_200_lo(b1) } else { dec2_200_hi(b1) }
+}
+
+fn dec2_201(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_201 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x81 => Decoded { valid: true, byte: 0x3F, consumed: 2 },
+        0x83 => Decoded { valid: true, byte: 0x89, consumed: 2 },
+        0x84 => Decoded { valid: true, byte: 0xEF, consumed: 2 },
+        0x8B => Decoded { valid: true, byte: 0xD7, consumed: 2 },
+        0xA8 => Decoded { valid: true, byte: 0x16, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_202(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_202 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x98 => Decoded { valid: true, byte: 0x0F, consumed: 2 },
+        0xBC => Decoded { valid: true, byte: 0x27, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_203(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_203 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x82 => Decoded { valid: true, byte: 0x3C, consumed: 2 },
+        0x83 => Decoded { valid: true, byte: 0x3E, consumed: 2 },
+        0x8B => Decoded { valid: true, byte: 0x60, consumed: 2 },
+        0x97 => Decoded { valid: true, byte: 0x2D, consumed: 2 },
+        0x9C => Decoded { valid: true, byte: 0x7E, consumed: 2 },
+        0xAE => Decoded { valid: true, byte: 0x22, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_205(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_205 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xBE => Decoded { valid: true, byte: 0x3B, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_206(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_206 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x9E => Decoded { valid: true, byte: 0x1C, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_207(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_207 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0x9F => Decoded { valid: true, byte: 0x04, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2_217(b1: u8) -> Decoded
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2_217 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b1 {
+        0xAB => Decoded { valid: true, byte: 0x2C, consumed: 2 },
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec2(b0: u8, b1: u8) -> Decoded
+    cost steps { 384 }
+    cost mem_bytes { 0 }
+    cost space { 384 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec2 b0 b1 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 2 }
+{
+    match b0 {
+        0xC2 => dec2_194(b1),
+        0xC4 => dec2_196(b1),
+        0xC5 => dec2_197(b1),
+        0xC6 => dec2_198(b1),
+        0xC7 => dec2_199(b1),
+        0xC8 => dec2_200(b1),
+        0xC9 => dec2_201(b1),
+        0xCA => dec2_202(b1),
+        0xCB => dec2_203(b1),
+        0xCD => dec2_205(b1),
+        0xCE => dec2_206(b1),
+        0xCF => dec2_207(b1),
+        0xD9 => dec2_217(b1),
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+fn dec3_225(b1: u8, b2: u8) -> Decoded
+    cost steps { 192 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec3_225 b1 b2 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 3 }
+{
+    if b1 == 0xB8 && b2 == 0xA0 {
+        Decoded { valid: true, byte: 0xAC, consumed: 3 }
+    } else if b1 == 0xB8 && b2 == 0xA1 {
+        Decoded { valid: true, byte: 0xAB, consumed: 3 }
+    } else if b1 == 0xB9 && b2 == 0xBE {
+        Decoded { valid: true, byte: 0xF0, consumed: 3 }
+    } else {
+        Decoded { valid: false, byte: 0, consumed: 0 }
+    }
+}
+
+fn dec3_226_lo(b1: u8, b2: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec3_226_lo b1 b2 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 3 }
+{
+    if b1 == 0x80 && b2 == 0xB0 {
+        Decoded { valid: true, byte: 0x25, consumed: 3 }
+    } else if b1 == 0x81 && b2 == 0x84 {
+        Decoded { valid: true, byte: 0x2F, consumed: 3 }
+    } else if b1 == 0x81 && b2 == 0x8E {
+        Decoded { valid: true, byte: 0x2A, consumed: 3 }
+    } else if b1 == 0x85 && b2 == 0x8B {
+        Decoded { valid: true, byte: 0x26, consumed: 3 }
+    } else if b1 == 0x86 && b2 == 0xA7 {
+        Decoded { valid: true, byte: 0x0B, consumed: 3 }
+    } else if b1 == 0x87 && b2 == 0xA5 {
+        Decoded { valid: true, byte: 0x09, consumed: 3 }
+    } else if b1 == 0x88 && b2 == 0xA3 {
+        Decoded { valid: true, byte: 0x7C, consumed: 3 }
+    } else if b1 == 0x8C && b2 == 0xA6 {
+        Decoded { valid: true, byte: 0x7F, consumed: 3 }
+    } else if b1 == 0x8C && b2 == 0xAB {
+        Decoded { valid: true, byte: 0x08, consumed: 3 }
+    } else if b1 == 0x8E && b2 == 0x8B {
+        Decoded { valid: true, byte: 0x1B, consumed: 3 }
+    } else if b1 == 0x8F && b2 == 0x8E {
+        Decoded { valid: true, byte: 0x0D, consumed: 3 }
+    } else if b1 == 0x8F && b2 == 0xB9 {
+        Decoded { valid: true, byte: 0x17, consumed: 3 }
+    } else {
+        Decoded { valid: false, byte: 0, consumed: 0 }
+    }
+}
+
+fn dec3_226_hi(b1: u8, b2: u8) -> Decoded
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec3_226_hi b1 b2 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 3 }
+{
+    if b1 == 0x90 && b2 == 0xA3 {
+        Decoded { valid: true, byte: 0x20, consumed: 3 }
+    } else if b1 == 0x99 && b2 == 0xAF {
+        Decoded { valid: true, byte: 0x23, consumed: 3 }
+    } else if b1 == 0x9D && b2 == 0xA8 {
+        Decoded { valid: true, byte: 0x28, consumed: 3 }
+    } else if b1 == 0x9D && b2 == 0xA9 {
+        Decoded { valid: true, byte: 0x29, consumed: 3 }
+    } else if b1 == 0x9D && b2 == 0xB4 {
+        Decoded { valid: true, byte: 0x7B, consumed: 3 }
+    } else if b1 == 0x9D && b2 == 0xB5 {
+        Decoded { valid: true, byte: 0x7D, consumed: 3 }
+    } else if b1 == 0x9F && b2 == 0xA6 {
+        Decoded { valid: true, byte: 0x5B, consumed: 3 }
+    } else if b1 == 0x9F && b2 == 0xA7 {
+        Decoded { valid: true, byte: 0x5D, consumed: 3 }
+    } else if b1 == 0xA7 && b2 == 0xB7 {
+        Decoded { valid: true, byte: 0x5C, consumed: 3 }
+    } else if b1 == 0xA8 && b2 == 0xA6 {
+        Decoded { valid: true, byte: 0x2B, consumed: 3 }
+    } else {
+        Decoded { valid: false, byte: 0, consumed: 0 }
+    }
+}
+
+fn dec3_226(b1: u8, b2: u8) -> Decoded
+    cost steps { 384 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec3_226 b1 b2 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 3 }
+{
+    if b1 < 0x90 { dec3_226_lo(b1, b2) } else { dec3_226_hi(b1, b2) }
+}
+
+fn dec3_234(b1: u8, b2: u8) -> Decoded
+    cost steps { 192 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec3_234 b1 b2 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 3 }
+{
+    if b1 == 0x9E && b2 == 0x89 {
+        Decoded { valid: true, byte: 0x3A, consumed: 3 }
+    } else if b1 == 0x9E && b2 == 0x8A {
+        Decoded { valid: true, byte: 0x3D, consumed: 3 }
+    } else if b1 == 0x9E && b2 == 0xA8 {
+        Decoded { valid: true, byte: 0x24, consumed: 3 }
+    } else {
+        Decoded { valid: false, byte: 0, consumed: 0 }
+    }
+}
+
+fn dec3(b0: u8, b1: u8, b2: u8) -> Decoded
+    cost steps { 512 }
+    cost mem_bytes { 0 }
+    cost space { 384 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.dec3 b0 b1 b2 }
+    ensures ok { result.valid ≡ true → result.consumed ≡ 3 }
+{
+    match b0 {
+        0xE1 => dec3_225(b1, b2),
+        0xE2 => dec3_226(b1, b2),
+        0xEA => dec3_234(b1, b2),
+        _ => Decoded { valid: false, byte: 0, consumed: 0 },
+    }
+}
+
+pub fn decode_glyph_raw(b0: u8, b1: u8, b2: u8, avail: u8) -> Decoded
+    cost steps { 1024 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+    ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.decode_raw b0 b1 b2 avail }
+    ensures consumed_ok {
+        result.valid ≡ true → 1 ≤ result.consumed × result.consumed ≤ 3 × result.consumed ≤ avail
+    }
+{
+    if avail == 0 {
+        return Decoded { valid: false, byte: 0, consumed: 0 };
+    }
+    if is_passthrough(b0) {
+        return Decoded { valid: true, byte: b0, consumed: 1 };
+    }
+    if avail >= 2 {
+        let r2 = dec2(b0, b1);
+        if r2.valid {
+            return r2;
+        }
+    }
+    if avail >= 3 {
+        return dec3(b0, b1, b2);
+    }
+    Decoded { valid: false, byte: 0, consumed: 0 }
+}
+
+// Single-byte round-trip verified for EVERY u8 (0..=255), with zero preconditions!
+pub fn roundtrip_byte(b: u8) -> bool
+    cost steps { 1536 }
+    cost mem_bytes { 0 }
+    cost space { 768 }
+    ensures roundtrips { result ≡ true }
+{
+    let g = encode_byte(b);
+    let d = decode_glyph_raw(g.b0, g.b1, g.b2, g.len);
+    d.valid && d.byte == b && d.consumed == g.len
+}
+
+#[unbounded]
+pub fn decode_glyph(input: &[u8]) -> Option<(u8, usize)>
+    ensures len_ok {
+        (b : ℕ) → (k : ℕ) → result ≡ Some (b, k) → 1 ≤ k × k ≤ 3 × k ≤ length input.now
+    }
+{
+    let n = input.len();
+    if n == 0 {
+        return None;
+    }
+    let b0 = input[0];
+    let b1 = if n >= 2 { input[1] } else { 0 };
+    let b2 = if n >= 3 { input[2] } else { 0 };
+    let avail: u8 = if n >= 3 { 3 } else { n as u8 };
+    let d = decode_glyph_raw(b0, b1, b2, avail);
+    if d.valid {
+        Some((d.byte, d.consumed as usize))
+    } else {
+        None
+    }
+}
+
+#[unbounded]
+pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
+    requires buf_fits { 3 * length input.now ≤ length out.old }
+    ensures written_bound { result ≤ 3 * length input.now }
+    ensures out_len_kept { length out.new ≡ length out.old }
+{
+    let mut i: usize = 0;
+    let mut pos: usize = 0;
+    while i < input.len() {
+        let g = encode_byte(input[i]);
+        out[pos] = g.b0;
+        if g.len >= 2 {
+            out[pos + 1] = g.b1;
+        }
+        if g.len == 3 {
+            out[pos + 2] = g.b2;
+        }
+        pos += g.len as usize;
+        i += 1;
+    }
+    pos
+}
+
+#[unbounded]
+pub fn decode_slice(input: &[u8], out: &mut [u8]) -> Result<usize, usize>
+    requires buf_fits { length input.now ≤ length out.old }
+    ensures ok_bound { (n : ℕ) → result ≡ Ok n → n ≤ length input.now }
+    ensures err_bound { (p : ℕ) → result ≡ Err p → p < length input.now }
+    ensures out_len_kept { length out.new ≡ length out.old }
+{
+    let mut pos: usize = 0;
+    let mut written: usize = 0;
+    let n = input.len();
+    while pos < n {
+        let rem = n - pos;
+        let b0 = input[pos];
+        let b1 = if rem >= 2 { input[pos + 1] } else { 0 };
+        let b2 = if rem >= 3 { input[pos + 2] } else { 0 };
+        let avail: u8 = if rem >= 3 { 3 } else { rem as u8 };
+        let d = decode_glyph_raw(b0, b1, b2, avail);
+        if !d.valid {
+            return Err(pos);
+        }
+        out[written] = d.byte;
+        written += 1;
+        pos += d.consumed as usize;
+    }
+    Ok(written)
+}
+
+#[unbounded]
+fn main() -> u8 {
+    // Full 256-byte slice encode & decode round-trip
+    let mut all_bytes: [u8; 256] = [0; 256];
+    let mut i: usize = 0;
+    while i < 256 {
+        all_bytes[i] = i as u8;
+        i += 1;
+    }
+    let mut enc: [u8; 768] = [0; 768];
+    let n = encode_slice(&all_bytes, &mut enc);
+    let mut dec: [u8; 768] = [0; 768];
+    match decode_slice(&enc[0..n], &mut dec) {
+        Ok(k) => {
+            if k != 256 { return 1; }
+            let mut j: usize = 0;
+            while j < 256 {
+                if dec[j] != all_bytes[j] { return 2; }
+                j += 1;
+            }
+        }
+        Err(_) => { return 3; }
+    }
+
+    // Section 4 vectors
+    let hello: [u8; 5] = [0x48, 0x65, 0x6C, 0x6C, 0x6F];
+    let mut oh: [u8; 15] = [0; 15];
+    if encode_slice(&hello, &mut oh) != 5 || oh[0] != 0x48 || oh[4] != 0x6F { return 4; }
+
+    let v0: [u8; 1] = [0x00];
+    let mut o0: [u8; 3] = [0; 3];
+    if encode_slice(&v0, &mut o0) != 2 || o0[0] != 0xC2 || o0[1] != 0xB7 { return 5; }
+
+    let v20: [u8; 1] = [0x20];
+    let mut o20: [u8; 3] = [0; 3];
+    if encode_slice(&v20, &mut o20) != 3 || o20[0] != 0xE2 || o20[1] != 0x90 || o20[2] != 0xA3 { return 6; }
+
+    let v23: [u8; 1] = [0x23];
+    let mut o23: [u8; 3] = [0; 3];
+    if encode_slice(&v23, &mut o23) != 3 || o23[0] != 0xE2 || o23[1] != 0x99 || o23[2] != 0xAF { return 7; }
+
+    // Canonical Section 6 mixed vector (00 20 41 7F FE FF)
+    let v6: [u8; 6] = [0x00, 0x20, 0x41, 0x7F, 0xFE, 0xFF];
+    let mut o6: [u8; 18] = [0; 18];
+    let n6 = encode_slice(&v6, &mut o6);
+    if n6 != 13 { return 8; }
+    let exp6: [u8; 13] = [0xC2, 0xB7, 0xE2, 0x90, 0xA3, 0x41, 0xE2, 0x8C, 0xA6, 0xC5, 0xBC, 0xC5, 0xBB];
+    let mut m: usize = 0;
+    while m < 13 {
+        if o6[m] != exp6[m] { return 9; }
+        m += 1;
+    }
+
+    0
+}

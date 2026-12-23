@@ -1,0 +1,214 @@
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use Bool, cond, eqb, false, leb, ltb, true, ◌&&◌, ◌/◌, ◌||◌
+
+abbrev pub is_passthrough : ℕ → Bool
+is_passthrough b =
+  eqb b 46
+    || (leb 48 b && leb b 57)
+    || (leb 64 b && leb b 90)
+    || eqb b 94
+    || eqb b 95
+    || (leb 97 b && leb b 122)
+
+abbrev pub enc_hi_0 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_0 b =
+  cond (eqb b 0) (194, 183, 0, 2) (cond (eqb b 1) (194, 175, 0, 2) (cond (eqb b 2) (194, 171, 0, 2) (cond (eqb b 3) (194, 187, 0, 2) (cond (eqb b 4) (207, 159, 0, 2) (cond (eqb b 5) (194, 191, 0, 2) (cond (eqb b 6) (194, 161, 0, 2) (cond (eqb b 7) (194, 170, 0, 2) (cond (eqb b 8) (226, 140, 171, 3) (cond (eqb b 9) (226, 135, 165, 3) (cond (eqb b 10) (194, 182, 0, 2) (cond (eqb b 11) (226, 134, 167, 3) (cond (eqb b 12) (194, 167, 0, 2) (cond (eqb b 13) (226, 143, 142, 3) (cond (eqb b 14) (200, 175, 0, 2) (cond (eqb b 15) (202, 152, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_1 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_1 b =
+  cond (eqb b 16) (198, 148, 0, 2) (cond (eqb b 17) (194, 185, 0, 2) (cond (eqb b 18) (194, 178, 0, 2) (cond (eqb b 19) (194, 186, 0, 2) (cond (eqb b 20) (194, 179, 0, 2) (cond (eqb b 21) (194, 181, 0, 2) (cond (eqb b 22) (201, 168, 0, 2) (cond (eqb b 23) (226, 143, 185, 3) (cond (eqb b 24) (194, 169, 0, 2) (cond (eqb b 25) (194, 166, 0, 2) (cond (eqb b 26) (198, 181, 0, 2) (cond (eqb b 27) (226, 142, 139, 3) (cond (eqb b 28) (206, 158, 0, 2) (cond (eqb b 29) (199, 129, 0, 2) (cond (eqb b 30) (199, 128, 0, 2) (cond (eqb b 31) (194, 172, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_2 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_2 b =
+  cond (eqb b 32) (226, 144, 163, 3) (cond (eqb b 33) (199, 131, 0, 2) (cond (eqb b 34) (203, 174, 0, 2) (cond (eqb b 35) (226, 153, 175, 3) (cond (eqb b 36) (234, 158, 168, 3) (cond (eqb b 37) (226, 128, 176, 3) (cond (eqb b 38) (226, 133, 139, 3) (cond (eqb b 39) (202, 188, 0, 2) (cond (eqb b 40) (226, 157, 168, 3) (cond (eqb b 41) (226, 157, 169, 3) (cond (eqb b 42) (226, 129, 142, 3) (cond (eqb b 43) (226, 168, 166, 3) (cond (eqb b 44) (217, 171, 0, 2) (cond (eqb b 45) (203, 151, 0, 2) (cond (eqb b 47) (226, 129, 132, 3) ((b, 0, 0, 1))))))))))))))))
+
+abbrev pub enc_hi_3 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_3 b =
+  cond (eqb b 58) (234, 158, 137, 3) (cond (eqb b 59) (205, 190, 0, 2) (cond (eqb b 60) (203, 130, 0, 2) (cond (eqb b 61) (234, 158, 138, 3) (cond (eqb b 62) (203, 131, 0, 2) (cond (eqb b 63) (201, 129, 0, 2) ((b, 0, 0, 1)))))))
+
+abbrev pub enc_hi_4 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_4 b =
+  (b, 0, 0, 1)
+
+abbrev pub enc_hi_5 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_5 b =
+  cond (eqb b 91) (226, 159, 166, 3) (cond (eqb b 92) (226, 167, 183, 3) (cond (eqb b 93) (226, 159, 167, 3) ((b, 0, 0, 1))))
+
+abbrev pub enc_hi_6 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_6 b =
+  cond (eqb b 96) (203, 139, 0, 2) ((b, 0, 0, 1))
+
+abbrev pub enc_hi_7 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_7 b =
+  cond (eqb b 123) (226, 157, 180, 3) (cond (eqb b 124) (226, 136, 163, 3) (cond (eqb b 125) (226, 157, 181, 3) (cond (eqb b 126) (203, 156, 0, 2) (cond (eqb b 127) (226, 140, 166, 3) ((b, 0, 0, 1))))))
+
+abbrev pub enc_hi_8 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_8 b =
+  cond (eqb b 128) (196, 131, 0, 2) (cond (eqb b 129) (196, 130, 0, 2) (cond (eqb b 130) (199, 141, 0, 2) (cond (eqb b 131) (199, 159, 0, 2) (cond (eqb b 132) (199, 158, 0, 2) (cond (eqb b 133) (200, 167, 0, 2) (cond (eqb b 134) (200, 166, 0, 2) (cond (eqb b 135) (199, 161, 0, 2) (cond (eqb b 136) (198, 128, 0, 2) (cond (eqb b 137) (201, 131, 0, 2) (cond (eqb b 138) (198, 129, 0, 2) (cond (eqb b 139) (198, 131, 0, 2) (cond (eqb b 140) (198, 130, 0, 2) (cond (eqb b 141) (196, 135, 0, 2) (cond (eqb b 142) (196, 134, 0, 2) (cond (eqb b 143) (196, 137, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_9 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_9 b =
+  cond (eqb b 144) (196, 136, 0, 2) (cond (eqb b 145) (196, 141, 0, 2) (cond (eqb b 146) (196, 140, 0, 2) (cond (eqb b 147) (196, 139, 0, 2) (cond (eqb b 148) (196, 138, 0, 2) (cond (eqb b 149) (196, 143, 0, 2) (cond (eqb b 150) (196, 142, 0, 2) (cond (eqb b 151) (196, 144, 0, 2) (cond (eqb b 152) (200, 184, 0, 2) (cond (eqb b 153) (198, 138, 0, 2) (cond (eqb b 154) (198, 140, 0, 2) (cond (eqb b 155) (198, 139, 0, 2) (cond (eqb b 156) (200, 161, 0, 2) (cond (eqb b 157) (196, 149, 0, 2) (cond (eqb b 158) (196, 148, 0, 2) (cond (eqb b 159) (196, 154, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_10 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_10 b =
+  cond (eqb b 160) (196, 151, 0, 2) (cond (eqb b 161) (200, 169, 0, 2) (cond (eqb b 162) (200, 168, 0, 2) (cond (eqb b 163) (198, 146, 0, 2) (cond (eqb b 164) (198, 145, 0, 2) (cond (eqb b 165) (199, 181, 0, 2) (cond (eqb b 166) (199, 180, 0, 2) (cond (eqb b 167) (196, 159, 0, 2) (cond (eqb b 168) (196, 158, 0, 2) (cond (eqb b 169) (199, 167, 0, 2) (cond (eqb b 170) (199, 166, 0, 2) (cond (eqb b 171) (225, 184, 161, 3) (cond (eqb b 172) (225, 184, 160, 3) (cond (eqb b 173) (196, 165, 0, 2) (cond (eqb b 174) (196, 164, 0, 2) (cond (eqb b 175) (200, 159, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_11 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_11 b =
+  cond (eqb b 176) (200, 158, 0, 2) (cond (eqb b 177) (198, 149, 0, 2) (cond (eqb b 178) (199, 182, 0, 2) (cond (eqb b 179) (196, 173, 0, 2) (cond (eqb b 180) (196, 172, 0, 2) (cond (eqb b 181) (199, 143, 0, 2) (cond (eqb b 182) (196, 176, 0, 2) (cond (eqb b 183) (200, 137, 0, 2) (cond (eqb b 184) (200, 139, 0, 2) (cond (eqb b 185) (196, 181, 0, 2) (cond (eqb b 186) (196, 180, 0, 2) (cond (eqb b 187) (199, 176, 0, 2) (cond (eqb b 188) (199, 169, 0, 2) (cond (eqb b 189) (199, 168, 0, 2) (cond (eqb b 190) (196, 183, 0, 2) (cond (eqb b 191) (196, 182, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_12 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_12 b =
+  cond (eqb b 192) (198, 153, 0, 2) (cond (eqb b 193) (198, 152, 0, 2) (cond (eqb b 194) (196, 186, 0, 2) (cond (eqb b 195) (196, 185, 0, 2) (cond (eqb b 196) (196, 190, 0, 2) (cond (eqb b 197) (196, 189, 0, 2) (cond (eqb b 198) (198, 154, 0, 2) (cond (eqb b 199) (200, 189, 0, 2) (cond (eqb b 200) (197, 131, 0, 2) (cond (eqb b 201) (199, 185, 0, 2) (cond (eqb b 202) (197, 135, 0, 2) (cond (eqb b 203) (197, 134, 0, 2) (cond (eqb b 204) (197, 133, 0, 2) (cond (eqb b 205) (200, 181, 0, 2) (cond (eqb b 206) (197, 143, 0, 2) (cond (eqb b 207) (197, 142, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_13 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_13 b =
+  cond (eqb b 208) (199, 145, 0, 2) (cond (eqb b 209) (200, 171, 0, 2) (cond (eqb b 210) (200, 170, 0, 2) (cond (eqb b 211) (200, 177, 0, 2) (cond (eqb b 212) (198, 165, 0, 2) (cond (eqb b 213) (198, 164, 0, 2) (cond (eqb b 214) (200, 185, 0, 2) (cond (eqb b 215) (201, 139, 0, 2) (cond (eqb b 216) (197, 149, 0, 2) (cond (eqb b 217) (197, 148, 0, 2) (cond (eqb b 218) (197, 153, 0, 2) (cond (eqb b 219) (197, 152, 0, 2) (cond (eqb b 220) (197, 151, 0, 2) (cond (eqb b 221) (197, 150, 0, 2) (cond (eqb b 222) (197, 155, 0, 2) (cond (eqb b 223) (197, 154, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_14 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_14 b =
+  cond (eqb b 224) (197, 161, 0, 2) (cond (eqb b 225) (197, 160, 0, 2) (cond (eqb b 226) (197, 159, 0, 2) (cond (eqb b 227) (197, 158, 0, 2) (cond (eqb b 228) (197, 165, 0, 2) (cond (eqb b 229) (197, 164, 0, 2) (cond (eqb b 230) (197, 163, 0, 2) (cond (eqb b 231) (197, 162, 0, 2) (cond (eqb b 232) (200, 155, 0, 2) (cond (eqb b 233) (200, 154, 0, 2) (cond (eqb b 234) (197, 173, 0, 2) (cond (eqb b 235) (197, 172, 0, 2) (cond (eqb b 236) (199, 147, 0, 2) (cond (eqb b 237) (197, 177, 0, 2) (cond (eqb b 238) (200, 149, 0, 2) (cond (eqb b 239) (201, 132, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub enc_hi_15 : ℕ → ℕ × ℕ × ℕ × ℕ
+enc_hi_15 b =
+  cond (eqb b 240) (225, 185, 190, 3) (cond (eqb b 241) (198, 178, 0, 2) (cond (eqb b 242) (197, 181, 0, 2) (cond (eqb b 243) (197, 180, 0, 2) (cond (eqb b 244) (197, 183, 0, 2) (cond (eqb b 245) (197, 182, 0, 2) (cond (eqb b 246) (197, 184, 0, 2) (cond (eqb b 247) (200, 179, 0, 2) (cond (eqb b 248) (198, 180, 0, 2) (cond (eqb b 249) (198, 179, 0, 2) (cond (eqb b 250) (197, 186, 0, 2) (cond (eqb b 251) (197, 185, 0, 2) (cond (eqb b 252) (197, 190, 0, 2) (cond (eqb b 253) (197, 189, 0, 2) (cond (eqb b 254) (197, 188, 0, 2) (cond (eqb b 255) (197, 187, 0, 2) ((b, 0, 0, 1)))))))))))))))))
+
+abbrev pub encode_byte : ℕ → ℕ × ℕ × ℕ × ℕ
+encode_byte b =
+  cond (is_passthrough b) (b, 0, 0, 1) (cond (eqb (b / 16) 0) (enc_hi_0 b) (cond (eqb (b / 16) 1) (enc_hi_1 b) (cond (eqb (b / 16) 2) (enc_hi_2 b) (cond (eqb (b / 16) 3) (enc_hi_3 b) (cond (eqb (b / 16) 4) (enc_hi_4 b) (cond (eqb (b / 16) 5) (enc_hi_5 b) (cond (eqb (b / 16) 6) (enc_hi_6 b) (cond (eqb (b / 16) 7) (enc_hi_7 b) (cond (eqb (b / 16) 8) (enc_hi_8 b) (cond (eqb (b / 16) 9) (enc_hi_9 b) (cond (eqb (b / 16) 10) (enc_hi_10 b) (cond (eqb (b / 16) 11) (enc_hi_11 b) (cond (eqb (b / 16) 12) (enc_hi_12 b) (cond (eqb (b / 16) 13) (enc_hi_13 b) (cond (eqb (b / 16) 14) (enc_hi_14 b) (enc_hi_15 b))))))))))))))))
+
+abbrev pub dec2_194_lo : ℕ → Bool × ℕ × ℕ
+dec2_194_lo b1 =
+  (false, 0, 0)
+
+abbrev pub dec2_194_hi : ℕ → Bool × ℕ × ℕ
+dec2_194_hi b1 =
+  cond (eqb b1 161) (true, 6, 2) (cond (eqb b1 166) (true, 25, 2) (cond (eqb b1 167) (true, 12, 2) (cond (eqb b1 169) (true, 24, 2) (cond (eqb b1 170) (true, 7, 2) (cond (eqb b1 171) (true, 2, 2) (cond (eqb b1 172) (true, 31, 2) (cond (eqb b1 175) (true, 1, 2) (cond (eqb b1 178) (true, 18, 2) (cond (eqb b1 179) (true, 20, 2) (cond (eqb b1 181) (true, 21, 2) (cond (eqb b1 182) (true, 10, 2) (cond (eqb b1 183) (true, 0, 2) (cond (eqb b1 185) (true, 17, 2) (cond (eqb b1 186) (true, 19, 2) (cond (eqb b1 187) (true, 3, 2) (cond (eqb b1 191) (true, 5, 2) ((false, 0, 0))))))))))))))))))
+
+abbrev pub dec2_194 : ℕ → Bool × ℕ × ℕ
+dec2_194 b1 = cond (ltb b1 160) (dec2_194_lo b1) (dec2_194_hi b1)
+
+abbrev pub dec2_196_lo : ℕ → Bool × ℕ × ℕ
+dec2_196_lo b1 =
+  cond (eqb b1 130) (true, 129, 2) (cond (eqb b1 131) (true, 128, 2) (cond (eqb b1 134) (true, 142, 2) (cond (eqb b1 135) (true, 141, 2) (cond (eqb b1 136) (true, 144, 2) (cond (eqb b1 137) (true, 143, 2) (cond (eqb b1 138) (true, 148, 2) (cond (eqb b1 139) (true, 147, 2) (cond (eqb b1 140) (true, 146, 2) (cond (eqb b1 141) (true, 145, 2) (cond (eqb b1 142) (true, 150, 2) (cond (eqb b1 143) (true, 149, 2) (cond (eqb b1 144) (true, 151, 2) (cond (eqb b1 148) (true, 158, 2) (cond (eqb b1 149) (true, 157, 2) (cond (eqb b1 151) (true, 160, 2) (cond (eqb b1 154) (true, 159, 2) (cond (eqb b1 158) (true, 168, 2) (cond (eqb b1 159) (true, 167, 2) ((false, 0, 0))))))))))))))))))))
+
+abbrev pub dec2_196_hi : ℕ → Bool × ℕ × ℕ
+dec2_196_hi b1 =
+  cond (eqb b1 164) (true, 174, 2) (cond (eqb b1 165) (true, 173, 2) (cond (eqb b1 172) (true, 180, 2) (cond (eqb b1 173) (true, 179, 2) (cond (eqb b1 176) (true, 182, 2) (cond (eqb b1 180) (true, 186, 2) (cond (eqb b1 181) (true, 185, 2) (cond (eqb b1 182) (true, 191, 2) (cond (eqb b1 183) (true, 190, 2) (cond (eqb b1 185) (true, 195, 2) (cond (eqb b1 186) (true, 194, 2) (cond (eqb b1 189) (true, 197, 2) (cond (eqb b1 190) (true, 196, 2) ((false, 0, 0))))))))))))))
+
+abbrev pub dec2_196 : ℕ → Bool × ℕ × ℕ
+dec2_196 b1 = cond (ltb b1 160) (dec2_196_lo b1) (dec2_196_hi b1)
+
+abbrev pub dec2_197_lo : ℕ → Bool × ℕ × ℕ
+dec2_197_lo b1 =
+  cond (eqb b1 131) (true, 200, 2) (cond (eqb b1 133) (true, 204, 2) (cond (eqb b1 134) (true, 203, 2) (cond (eqb b1 135) (true, 202, 2) (cond (eqb b1 142) (true, 207, 2) (cond (eqb b1 143) (true, 206, 2) (cond (eqb b1 148) (true, 217, 2) (cond (eqb b1 149) (true, 216, 2) (cond (eqb b1 150) (true, 221, 2) (cond (eqb b1 151) (true, 220, 2) (cond (eqb b1 152) (true, 219, 2) (cond (eqb b1 153) (true, 218, 2) (cond (eqb b1 154) (true, 223, 2) (cond (eqb b1 155) (true, 222, 2) (cond (eqb b1 158) (true, 227, 2) (cond (eqb b1 159) (true, 226, 2) ((false, 0, 0)))))))))))))))))
+
+abbrev pub dec2_197_hi : ℕ → Bool × ℕ × ℕ
+dec2_197_hi b1 =
+  cond (eqb b1 160) (true, 225, 2) (cond (eqb b1 161) (true, 224, 2) (cond (eqb b1 162) (true, 231, 2) (cond (eqb b1 163) (true, 230, 2) (cond (eqb b1 164) (true, 229, 2) (cond (eqb b1 165) (true, 228, 2) (cond (eqb b1 172) (true, 235, 2) (cond (eqb b1 173) (true, 234, 2) (cond (eqb b1 177) (true, 237, 2) (cond (eqb b1 180) (true, 243, 2) (cond (eqb b1 181) (true, 242, 2) (cond (eqb b1 182) (true, 245, 2) (cond (eqb b1 183) (true, 244, 2) (cond (eqb b1 184) (true, 246, 2) (cond (eqb b1 185) (true, 251, 2) (cond (eqb b1 186) (true, 250, 2) (cond (eqb b1 187) (true, 255, 2) (cond (eqb b1 188) (true, 254, 2) (cond (eqb b1 189) (true, 253, 2) (cond (eqb b1 190) (true, 252, 2) ((false, 0, 0)))))))))))))))))))))
+
+abbrev pub dec2_197 : ℕ → Bool × ℕ × ℕ
+dec2_197 b1 = cond (ltb b1 160) (dec2_197_lo b1) (dec2_197_hi b1)
+
+abbrev pub dec2_198_lo : ℕ → Bool × ℕ × ℕ
+dec2_198_lo b1 =
+  cond (eqb b1 128) (true, 136, 2) (cond (eqb b1 129) (true, 138, 2) (cond (eqb b1 130) (true, 140, 2) (cond (eqb b1 131) (true, 139, 2) (cond (eqb b1 138) (true, 153, 2) (cond (eqb b1 139) (true, 155, 2) (cond (eqb b1 140) (true, 154, 2) (cond (eqb b1 145) (true, 164, 2) (cond (eqb b1 146) (true, 163, 2) (cond (eqb b1 148) (true, 16, 2) (cond (eqb b1 149) (true, 177, 2) (cond (eqb b1 152) (true, 193, 2) (cond (eqb b1 153) (true, 192, 2) (cond (eqb b1 154) (true, 198, 2) ((false, 0, 0)))))))))))))))
+
+abbrev pub dec2_198_hi : ℕ → Bool × ℕ × ℕ
+dec2_198_hi b1 =
+  cond (eqb b1 164) (true, 213, 2) (cond (eqb b1 165) (true, 212, 2) (cond (eqb b1 178) (true, 241, 2) (cond (eqb b1 179) (true, 249, 2) (cond (eqb b1 180) (true, 248, 2) (cond (eqb b1 181) (true, 26, 2) ((false, 0, 0)))))))
+
+abbrev pub dec2_198 : ℕ → Bool × ℕ × ℕ
+dec2_198 b1 = cond (ltb b1 160) (dec2_198_lo b1) (dec2_198_hi b1)
+
+abbrev pub dec2_199_lo : ℕ → Bool × ℕ × ℕ
+dec2_199_lo b1 =
+  cond (eqb b1 128) (true, 30, 2) (cond (eqb b1 129) (true, 29, 2) (cond (eqb b1 131) (true, 33, 2) (cond (eqb b1 141) (true, 130, 2) (cond (eqb b1 143) (true, 181, 2) (cond (eqb b1 145) (true, 208, 2) (cond (eqb b1 147) (true, 236, 2) (cond (eqb b1 158) (true, 132, 2) (cond (eqb b1 159) (true, 131, 2) ((false, 0, 0))))))))))
+
+abbrev pub dec2_199_hi : ℕ → Bool × ℕ × ℕ
+dec2_199_hi b1 =
+  cond (eqb b1 161) (true, 135, 2) (cond (eqb b1 166) (true, 170, 2) (cond (eqb b1 167) (true, 169, 2) (cond (eqb b1 168) (true, 189, 2) (cond (eqb b1 169) (true, 188, 2) (cond (eqb b1 176) (true, 187, 2) (cond (eqb b1 180) (true, 166, 2) (cond (eqb b1 181) (true, 165, 2) (cond (eqb b1 182) (true, 178, 2) (cond (eqb b1 185) (true, 201, 2) ((false, 0, 0)))))))))))
+
+abbrev pub dec2_199 : ℕ → Bool × ℕ × ℕ
+dec2_199 b1 = cond (ltb b1 160) (dec2_199_lo b1) (dec2_199_hi b1)
+
+abbrev pub dec2_200_lo : ℕ → Bool × ℕ × ℕ
+dec2_200_lo b1 =
+  cond (eqb b1 137) (true, 183, 2) (cond (eqb b1 139) (true, 184, 2) (cond (eqb b1 149) (true, 238, 2) (cond (eqb b1 154) (true, 233, 2) (cond (eqb b1 155) (true, 232, 2) (cond (eqb b1 158) (true, 176, 2) (cond (eqb b1 159) (true, 175, 2) ((false, 0, 0))))))))
+
+abbrev pub dec2_200_hi : ℕ → Bool × ℕ × ℕ
+dec2_200_hi b1 =
+  cond (eqb b1 161) (true, 156, 2) (cond (eqb b1 166) (true, 134, 2) (cond (eqb b1 167) (true, 133, 2) (cond (eqb b1 168) (true, 162, 2) (cond (eqb b1 169) (true, 161, 2) (cond (eqb b1 170) (true, 210, 2) (cond (eqb b1 171) (true, 209, 2) (cond (eqb b1 175) (true, 14, 2) (cond (eqb b1 177) (true, 211, 2) (cond (eqb b1 179) (true, 247, 2) (cond (eqb b1 181) (true, 205, 2) (cond (eqb b1 184) (true, 152, 2) (cond (eqb b1 185) (true, 214, 2) (cond (eqb b1 189) (true, 199, 2) ((false, 0, 0)))))))))))))))
+
+abbrev pub dec2_200 : ℕ → Bool × ℕ × ℕ
+dec2_200 b1 = cond (ltb b1 160) (dec2_200_lo b1) (dec2_200_hi b1)
+
+abbrev pub dec2_201 : ℕ → Bool × ℕ × ℕ
+dec2_201 b1 =
+  cond (eqb b1 129) (true, 63, 2) (cond (eqb b1 131) (true, 137, 2) (cond (eqb b1 132) (true, 239, 2) (cond (eqb b1 139) (true, 215, 2) (cond (eqb b1 168) (true, 22, 2) ((false, 0, 0))))))
+
+abbrev pub dec2_202 : ℕ → Bool × ℕ × ℕ
+dec2_202 b1 =
+  cond (eqb b1 152) (true, 15, 2) (cond (eqb b1 188) (true, 39, 2) ((false, 0, 0)))
+
+abbrev pub dec2_203 : ℕ → Bool × ℕ × ℕ
+dec2_203 b1 =
+  cond (eqb b1 130) (true, 60, 2) (cond (eqb b1 131) (true, 62, 2) (cond (eqb b1 139) (true, 96, 2) (cond (eqb b1 151) (true, 45, 2) (cond (eqb b1 156) (true, 126, 2) (cond (eqb b1 174) (true, 34, 2) ((false, 0, 0)))))))
+
+abbrev pub dec2_205 : ℕ → Bool × ℕ × ℕ
+dec2_205 b1 =
+  cond (eqb b1 190) (true, 59, 2) ((false, 0, 0))
+
+abbrev pub dec2_206 : ℕ → Bool × ℕ × ℕ
+dec2_206 b1 =
+  cond (eqb b1 158) (true, 28, 2) ((false, 0, 0))
+
+abbrev pub dec2_207 : ℕ → Bool × ℕ × ℕ
+dec2_207 b1 =
+  cond (eqb b1 159) (true, 4, 2) ((false, 0, 0))
+
+abbrev pub dec2_217 : ℕ → Bool × ℕ × ℕ
+dec2_217 b1 =
+  cond (eqb b1 171) (true, 44, 2) ((false, 0, 0))
+
+abbrev pub dec2 : ℕ → ℕ → Bool × ℕ × ℕ
+dec2 b0 b1 =
+  cond (eqb b0 194) (dec2_194 b1) (cond (eqb b0 196) (dec2_196 b1) (cond (eqb b0 197) (dec2_197 b1) (cond (eqb b0 198) (dec2_198 b1) (cond (eqb b0 199) (dec2_199 b1) (cond (eqb b0 200) (dec2_200 b1) (cond (eqb b0 201) (dec2_201 b1) (cond (eqb b0 202) (dec2_202 b1) (cond (eqb b0 203) (dec2_203 b1) (cond (eqb b0 205) (dec2_205 b1) (cond (eqb b0 206) (dec2_206 b1) (cond (eqb b0 207) (dec2_207 b1) (cond (eqb b0 217) (dec2_217 b1) ((false, 0, 0))))))))))))))
+
+abbrev pub dec3_225 : ℕ → ℕ → Bool × ℕ × ℕ
+dec3_225 b1 b2 =
+  cond (eqb b1 184 && eqb b2 160) (true, 172, 3) (cond (eqb b1 184 && eqb b2 161) (true, 171, 3) (cond (eqb b1 185 && eqb b2 190) (true, 240, 3) ((false, 0, 0))))
+
+abbrev pub dec3_226_lo : ℕ → ℕ → Bool × ℕ × ℕ
+dec3_226_lo b1 b2 =
+  cond (eqb b1 128 && eqb b2 176) (true, 37, 3) (cond (eqb b1 129 && eqb b2 132) (true, 47, 3) (cond (eqb b1 129 && eqb b2 142) (true, 42, 3) (cond (eqb b1 133 && eqb b2 139) (true, 38, 3) (cond (eqb b1 134 && eqb b2 167) (true, 11, 3) (cond (eqb b1 135 && eqb b2 165) (true, 9, 3) (cond (eqb b1 136 && eqb b2 163) (true, 124, 3) (cond (eqb b1 140 && eqb b2 166) (true, 127, 3) (cond (eqb b1 140 && eqb b2 171) (true, 8, 3) (cond (eqb b1 142 && eqb b2 139) (true, 27, 3) (cond (eqb b1 143 && eqb b2 142) (true, 13, 3) (cond (eqb b1 143 && eqb b2 185) (true, 23, 3) ((false, 0, 0)))))))))))))
+
+abbrev pub dec3_226_hi : ℕ → ℕ → Bool × ℕ × ℕ
+dec3_226_hi b1 b2 =
+  cond (eqb b1 144 && eqb b2 163) (true, 32, 3) (cond (eqb b1 153 && eqb b2 175) (true, 35, 3) (cond (eqb b1 157 && eqb b2 168) (true, 40, 3) (cond (eqb b1 157 && eqb b2 169) (true, 41, 3) (cond (eqb b1 157 && eqb b2 180) (true, 123, 3) (cond (eqb b1 157 && eqb b2 181) (true, 125, 3) (cond (eqb b1 159 && eqb b2 166) (true, 91, 3) (cond (eqb b1 159 && eqb b2 167) (true, 93, 3) (cond (eqb b1 167 && eqb b2 183) (true, 92, 3) (cond (eqb b1 168 && eqb b2 166) (true, 43, 3) ((false, 0, 0)))))))))))
+
+abbrev pub dec3_226 : ℕ → ℕ → Bool × ℕ × ℕ
+dec3_226 b1 b2 = cond (ltb b1 144) (dec3_226_lo b1 b2) (dec3_226_hi b1 b2)
+
+abbrev pub dec3_234 : ℕ → ℕ → Bool × ℕ × ℕ
+dec3_234 b1 b2 =
+  cond (eqb b1 158 && eqb b2 137) (true, 58, 3) (cond (eqb b1 158 && eqb b2 138) (true, 61, 3) (cond (eqb b1 158 && eqb b2 168) (true, 36, 3) ((false, 0, 0))))
+
+abbrev pub dec3 : ℕ → ℕ → ℕ → Bool × ℕ × ℕ
+dec3 b0 b1 b2 =
+  cond (eqb b0 225) (dec3_225 b1 b2) (cond (eqb b0 226) (dec3_226 b1 b2) (cond (eqb b0 234) (dec3_234 b1 b2) ((false, 0, 0))))
+
+abbrev pub decode_raw : ℕ → ℕ → ℕ → ℕ → Bool × ℕ × ℕ
+decode_raw b0 b1 b2 avail =
+  cond (eqb avail 0) (false, 0, 0)
+    (cond (is_passthrough b0) (true, b0, 1)
+      (let r2 = cond (leb 2 avail) (dec2 b0 b1) (false, 0, 0) in
+       cond r2.0 r2
+         (cond (leb 3 avail) (dec3 b0 b1 b2) (false, 0, 0))))
+
+abbrev pub rt_ok : ℕ → Bool
+rt_ok b =
+  let g = encode_byte b in
+  let d = decode_raw g.0 g.1 g.2 g.3 in
+  d.0 && eqb d.1 b && eqb d.2 g.3

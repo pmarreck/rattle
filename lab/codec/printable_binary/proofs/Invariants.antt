@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.pb3b.crate.given use decode_slice-given, encode_slice-given, main-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+
+abbrev pub encode_slice {𝓁} : encode_slice-given {𝓁, _}
+encode_slice = record {
+  loop-i = λ now.
+    now.i ≤ length now.input.now
+      × now.pos ≤ 3 * now.i
+      × length now.out.old ≡ length now.args.out.old;
+  loop-i-measure = λ now. length now.input - now.i;
+}
+
+abbrev pub decode_slice {𝓁} : decode_slice-given {𝓁, _}
+decode_slice = record {
+  loop-pos = λ now.
+    now.pos ≤ length now.input.now
+      × now.written ≤ now.pos
+      × length now.out.old ≡ length now.args.out.old;
+  loop-pos-measure = λ now. length now.input - now.pos;
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-i = λ now. now.i ≤ 256;
+  loop-i-measure = λ now. 256 - now.i;
+  loop-j = λ now. now.j ≤ 256;
+  loop-j-measure = λ now. 256 - now.j;
+  loop-m = λ now. now.m ≤ 13;
+  loop-m-measure = λ now. 13 - now.m;
+}
