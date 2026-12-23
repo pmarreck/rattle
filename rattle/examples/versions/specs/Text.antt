@@ -1,0 +1,65 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How a version is written, after sections 2, 9 and 10 of Semantic Versioning 2.0.0.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.versions.specs.Order use Version, has_zero, is_digit, is_number, names, value
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, not, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌^◌, ◌||◌,
+    ◌∷◌, ◌≡◌, ◌≤◌
+
+-- A number is digits, at least one, and the first is no zero unless it is the only one.
+abbrev pub is_plain : List ℕ → Bool
+is_plain [] = false
+is_plain (b ∷ []) = is_digit b
+is_plain (b ∷ next ∷ rest) = is_number (b ∷ next ∷ rest) && not (eqb b 48)
+
+abbrev pub Writes_number : ℕ → List ℕ → Type 0
+Writes_number n text = (is_plain text ≡ true) × (value text ≡ n)
+
+-- Letters, digits and `-`, which is 45. `A` to `Z` are 65 to 90, and `a` to `z` are 97 to 122.
+abbrev pub is_letter : ℕ → Bool
+is_letter b = is_digit b || (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || eqb b 45
+
+abbrev pub are_letters : List ℕ → Bool
+are_letters [] = true
+are_letters (b ∷ rest) = is_letter b && are_letters rest
+
+-- A name isn't empty. In a pre-release, a number has no zero in front.
+abbrev pub is_name : (is_pre : Bool) → List ℕ → Bool
+is_name _ [] = false
+is_name is_pre (b ∷ rest) =
+    are_letters (b ∷ rest) && not (is_pre && is_number (b ∷ rest) && not (is_plain (b ∷ rest)))
+
+abbrev pub are_all_names : (is_pre : Bool) → List (List ℕ) → Bool
+are_all_names _ [] = true
+are_all_names is_pre (name ∷ rest) = is_name is_pre name && are_all_names is_pre rest
+
+-- Names with a `.` between them, or nothing at all.
+abbrev pub are_names : (is_pre : Bool) → List ℕ → Bool
+are_names _ [] = true
+are_names is_pre (b ∷ rest) = are_all_names is_pre (names (b ∷ rest))
+
+-- `-` or `+` and then the names, or nothing.
+abbrev pub marked : ℕ → List ℕ → List ℕ
+marked _ [] = []
+marked mark (b ∷ rest) = mark ∷ b ∷ rest
+
+-- `text` is how `v` is written: three numbers with a `.` between them, then what follows the `-`,
+-- which is 45, and what follows the `+`, which is 43.
+pub record Writes (v : Version) (text : List ℕ) : Type 0 where
+  pub major : List ℕ
+  pub minor : List ℕ
+  pub patch : List ℕ
+  pub is_major : Writes_number v.major major
+  pub is_minor : Writes_number v.minor minor
+  pub is_patch : Writes_number v.patch patch
+  pub is_pre : are_names true v.pre ≡ true
+  pub is_build : are_names false v.build ≡ true
+  pub is_all :
+      text ≡ major ++ (46 ∷ minor ++ (46 ∷ patch ++ (marked 45 v.pre ++ marked 43 v.build)))
+
+-- Each of the three numbers has 64 bits.
+abbrev pub Fits : Version → Type 0
+Fits v = (v.major < 2 ^ 64) × (v.minor < 2 ^ 64) × (v.patch < 2 ^ 64)

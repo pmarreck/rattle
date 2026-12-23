@@ -211,6 +211,12 @@ For the scenes:
 - Martin-Dorel, Hanrot, Mayero and Théry, *Formally Verified Certificate Checkers for Hardest-to-Round Computation* (2015): a proof assistant checks the results of such a search. Here it runs the search.
 - Makino and Berz, *Taylor Models and Other Validated Functional Inclusion Methods* (2003), and van der Hoeven, *Ball Arithmetic* (2009): enclosing a curve in a polynomial with errors.
 
+## examples/json_strings, examples/sha256 and examples/versions
+
+- Bray, *The JavaScript Object Notation (JSON) Data Interchange Format* (RFC 8259): the strings, and their escapes.
+- FIPS 180-4, *Secure Hash Standard*: SHA-256.
+- Preston-Werner, *Semantic Versioning 2.0.0*: how versions are written, and their order.
+
 ## Tests and benchmarks
 
 - Knuth's MMIX, and *Numerical Recipes*: the constants of linear congruential generators.

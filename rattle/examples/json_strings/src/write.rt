@@ -1,0 +1,65 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! From a text to a string in JSON.
+
+use crate::append::append;
+
+/// Writes `text` with its quotes at the start of `out`, and gives the size, or `None` if there is no
+/// room. There always is for six times the text and 2 bytes more.
+pub fn write(text: &[u8], out: &mut [u8]) -> Option<usize>
+    ensures some {
+        (n : ℕ) → result ≡ Some n
+          → (n ≤ length out.old) × (take n out.new ≡ 34 ∷ specs.escaped text.now ++ [ 34 ])
+    }
+    ensures none { result ≡ None → length out.old < 6 * length text.now + 2 }
+{
+    let Some(mut n) = append(b"\"", out, 0) else {
+        return None;
+    };
+    let mut i = 0;
+    while i < text.len() {
+        let (bytes, size) = escaped(text[i]);
+        let Some(end) = append(&bytes[..size], out, n) else {
+            return None;
+        };
+        n = end;
+        i += 1;
+    }
+    append(b"\"", out, n)
+}
+
+/// How a byte is written, of which only the first bytes count, and their number.
+fn escaped(b: u8) -> ([u8; 6], usize)
+    ensures is { take result.1 result.0 ≡ specs.escaped_byte b }
+    ensures size { result.1 ≤ 6 }
+{
+    match b {
+        b'"' => ([b'\\', b'"', 0, 0, 0, 0], 2),
+        b'\\' => ([b'\\', b'\\', 0, 0, 0, 0], 2),
+        0x20.. => ([b, 0, 0, 0, 0, 0], 1),
+        8 => ([b'\\', b'b', 0, 0, 0, 0], 2),
+        12 => ([b'\\', b'f', 0, 0, 0, 0], 2),
+        b'\n' => ([b'\\', b'n', 0, 0, 0, 0], 2),
+        b'\r' => ([b'\\', b'r', 0, 0, 0, 0], 2),
+        b'\t' => ([b'\\', b't', 0, 0, 0, 0], 2),
+        _ => (
+            [
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                hex_digit(b / 16),
+                hex_digit(b % 16),
+            ],
+            6,
+        ),
+    }
+}
+
+fn hex_digit(n: u8) -> u8
+    requires { n < 16 }
+    ensures { result ≡ specs.hex_digit n }
+{
+    if n < 10 { b'0' + n } else { 87 + n }
+}

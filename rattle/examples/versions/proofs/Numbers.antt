@@ -1,0 +1,80 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for the functions that read a number.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Numbers ⦃this_target : ThisTarget⦄ where
+from Rattle.versions.crate.needs use
+    read-digits-loop-n-preserved-goal, read-digits-returns-clause-end-goal,
+    read-dotted-returns-else-number-clause-none-goal,
+    read-dotted-returns-then-rest-ne46-clause-none-goal, read-number-returns-clause-some-goal,
+    read-number-returns-else-value-clause-none-goal
+from Rattle.versions.crate.proofs.Pieces use ended, number-once, one-more, rejoined, these-digits
+from Rattle.versions.specs use all_are, is_digit, is_plain, starts, value
+from RattleGenerated.Prelude use
+    List, Some, drop, false, inl, inr, length, take, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.Path use ap, sym, ◌∙◌
+
+pub read-digits-loop-n-preserved {𝓁} : read-digits-loop-n-preserved-goal {𝓁}
+read-digits-loop-n-preserved known =
+    let text = known.args.text.now in
+    let (_, all) = known.loop-n.invariant in
+    let good : is_digit known.element-text.value ≡ true =
+      grind only (known.if-text.is, known.if-text-le57.is) in
+    (omega only (known.n.is, known.if-n-len.is, known.len.ensures.value),
+      ap (λ m. all_are is_digit (take m text)) known.n.is
+        ∙ one-more is_digit text known.loop-n.n known.element-text.value all known.element-text.is
+            good)
+
+pub read-digits-returns-clause-end {𝓁} : read-digits-returns-clause-end-goal {𝓁}
+read-digits-returns-clause-end known =
+    ended is_digit known.args.text.now known.loop-n.n (elim known.not-then-n-len.branch [
+      | inl way ↦ inl (omega only (way.if-n-len.is, known.len.ensures.value))
+      | inr (inl way) ↦ inr (way.element-text.value, way.element-text.is, grind only way.if-text.is)
+      | inr (inr way) ↦
+          inr (way.element-text.value, way.element-text.is, grind only way.if-text-le57.is)
+    ])
+
+pub read-number-returns-else-value-clause-none {𝓁} :
+    read-number-returns-else-value-clause-none-goal {𝓁}
+read-number-returns-else-value-clause-none known _ n rest small begins =
+    let digits = known.digits-size.ensures in
+    let (_, is) =
+      these-digits n known.digits-size.result known.args.text.now rest digits.digits digits.end
+        begins in
+    let large = known.value-n.ensures.none known.in-None.is in
+    let same = ap value known.index-found.ensures.value ∙ is in omega only (large, same, small)
+
+pub read-number-returns-clause-some {𝓁} : read-number-returns-clause-some-goal {𝓁}
+read-number-returns-clause-some known n rest e =
+    let text = known.args.text.now in
+    let size = known.digits-size.result in
+    let found = known.index-found.ensures.value in
+    let is-n : known.in-Some.field-0 ≡ n = cc only e in
+    let is-rest : known.index.result ≡ rest = cc only e in
+    let after : drop size text ≡ rest.now =
+      sym known.index.ensures.value ∙ ap (λ it. it.now) is-rest in
+    (take size text,
+      (ap is_plain (sym found) ∙ sym known.is_plain.ensures.value ∙ known.if-not-is_plain.is,
+        ap value (sym found)
+          ∙ sym (known.value-n.ensures.some known.in-Some.field-0 known.in-Some.is)
+          ∙ is-n),
+      sym (rejoined size text) ∙ ap (λ it. take size text ++ it) after,
+      ap (starts is_digit) (sym after) ∙ known.digits-size.ensures.end)
+
+pub read-dotted-returns-else-number-clause-none {𝓁} :
+    read-dotted-returns-else-number-clause-none-goal {𝓁}
+read-dotted-returns-else-number-clause-none known _ n rest small begins =
+    known.number-n.ensures.none known.in-None.is n (46 ∷ rest) small begins
+
+pub read-dotted-returns-then-rest-ne46-clause-none {𝓁} :
+    read-dotted-returns-then-rest-ne46-clause-none-goal {𝓁}
+read-dotted-returns-then-rest-ne46-clause-none known _ n rest _ begins =
+    let (m, after) = known.in-Some.field-0 in
+    let ours = known.number-n.ensures.some m after known.in-Some.is in
+    let (_, same) = number-once m n known.args.text.now after.now (46 ∷ rest) ours begins in
+    elim known.after-if-len-eq0-2.branch [
+      | inl way ↦ omega only (ap length same, way.if-len-eq0.is, known.len.ensures.value)
+      | inr way ↦ grind only (same, way.element-rest.is, way.if-rest-ne46.is)
+    ]

@@ -1,0 +1,132 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What stands between the two quotes of a string in JSON, after section 7 of RFC 8259. A text is a list of
+-- bytes. Whether it is valid UTF-8 isn't decided here.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, take, ℕ, ◌%◌,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌∷◌
+pub mod Allows
+
+-- ---- Escapes
+
+-- What one letter after a backslash stands for: `"`, `\`, `/`, `b`, `f`, `n`, `r` and `t`.
+abbrev pub short : ℕ → Option ℕ
+short c = cond (eqb c 34) (Some 34) (
+    cond (eqb c 92) (Some 92) (
+      cond (eqb c 47) (Some 47) (
+        cond (eqb c 98) (Some 8) (
+          cond (eqb c 102) (Some 12) (
+            cond (eqb c 110) (Some 10)
+              (cond (eqb c 114) (Some 13) (cond (eqb c 116) (Some 9) None)))))))
+
+-- `0` to `9`, `A` to `F` and `a` to `f`.
+abbrev pub digit : ℕ → Option ℕ
+digit c = cond (leb 48 c && leb c 57) (Some (c - 48)) (
+    cond (leb 65 c && leb c 70) (Some (c - 55)) (cond (leb 97 c && leb c 102) (Some (c - 87)) None))
+
+abbrev pub next_digit : Option ℕ → ℕ → Option ℕ
+next_digit None _ = None
+next_digit (Some n) c = elim (digit c) [ None ↦ None | Some d ↦ Some (n * 16 + d) ]
+
+-- The number that the first four digits write.
+abbrev pub hex : List ℕ → Option ℕ
+hex (a ∷ b ∷ c ∷ d ∷ _) = next_digit (next_digit (next_digit (digit a) b) c) d
+hex _ = None
+
+-- A character in UTF-8, as section 3 of RFC 3629 has it.
+abbrev pub utf8 : ℕ → List ℕ
+utf8 n = cond (ltb n 128) [ n ] (
+    cond (ltb n 2048) [ 192 + n / 64, 128 + n % 64 ] (
+      cond (ltb n 65536) [ 224 + n / 4096, 128 + n / 64 % 64, 128 + n % 64 ]
+        [ 240 + n / 262144, 128 + n / 4096 % 64, 128 + n / 64 % 64, 128 + n % 64 ]))
+
+-- D800 to DBFF, and DC00 to DFFF. Two of them together stand for one character.
+abbrev pub is_high : ℕ → Bool
+is_high n = leb 55296 n && ltb n 56320
+
+abbrev pub is_low : ℕ → Bool
+is_low n = leb 56320 n && ltb n 57344
+
+-- The second half, with its own `\u`.
+abbrev pub second : ℕ → List ℕ → Option (List ℕ × ℕ)
+second high (a ∷ b ∷ rest) =
+    cond (eqb a 92 && eqb b 117)
+      (elim (hex rest) [
+        | None ↦ None
+        | Some low ↦
+            cond (is_low low) (Some (utf8 (65536 + (high - 55296) * 1024 + (low - 56320)), 12)) None
+      ])
+      None
+second _ _ = None
+
+-- What follows `\u`.
+abbrev pub unicode : List ℕ → Option (List ℕ × ℕ)
+unicode rest = elim (hex rest) [
+  | None ↦ None
+  | Some n ↦ cond (is_low n) None (cond (is_high n) (second n (drop 4 rest)) (Some (utf8 n, 6)))
+]
+
+abbrev pub escape : List ℕ → Option (List ℕ × ℕ)
+escape [] = None
+escape (c ∷ rest) =
+    cond (eqb c 117) (unicode rest) (elim (short c) [ None ↦ None | Some b ↦ Some ([ b ], 2) ])
+
+-- ---- Strings
+
+-- The first byte or escape: what it stands for, and how many bytes it has.
+abbrev pub item : List ℕ → Option (List ℕ × ℕ)
+item [] = None
+item (b ∷ rest) =
+    cond (ltb b 32) None (cond (eqb b 34) None (cond (eqb b 92) (escape rest) (Some ([ b ], 1))))
+
+-- An item in front of the others.
+abbrev pub before : List ℕ → ℕ → Option (List ℕ × ℕ) → Option (List ℕ × ℕ)
+before _ _ None = None
+before text size (Some (more, others)) = Some (text ++ more, size + others)
+
+abbrev pub is_quote : List ℕ → Bool
+is_quote [] = false
+is_quote (b ∷ _) = eqb b 34
+
+-- What stands before the first quote that isn't escaped, and how many bytes it has. `most` is only there
+-- because a definition has to end: each item has a byte at least, so more than the length is enough.
+abbrev pub string_within : (most : ℕ) → List ℕ → Option (List ℕ × ℕ)
+string_within zero _ = None
+string_within (suc most) text = cond (is_quote text) (Some ([], 0)) (elim (item text) [
+  | None ↦ None
+  | Some (one, size) ↦ before one size (string_within most (drop size text))
+])
+
+abbrev pub string : List ℕ → Option (List ℕ × ℕ)
+string text = string_within (suc (length text)) text
+
+-- ---- Writing
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (48 + n) (87 + n)
+
+-- The shortest escape, only where there has to be one.
+abbrev pub escaped_byte : ℕ → List ℕ
+escaped_byte b = cond (eqb b 34) [ 92, 34 ] (
+    cond (eqb b 92) [ 92, 92 ] (
+      cond (leb 32 b) [ b ] (
+        cond (eqb b 8) [ 92, 98 ] (
+          cond (eqb b 12) [ 92, 102 ] (
+            cond (eqb b 10) [ 92, 110 ] (
+              cond (eqb b 13) [ 92, 114 ] (
+                cond (eqb b 9) [ 92, 116 ]
+                  [ 92, 117, 48, 48, hex_digit (b / 16), hex_digit (b % 16) ])))))))
+
+abbrev pub escaped : List ℕ → List ℕ
+escaped [] = []
+escaped (b ∷ rest) = escaped_byte b ++ escaped rest
+
+-- ---- For the contracts of functions that aren't public
+
+-- The code gives an array and how much of it counts.
+abbrev pub cut : Option (List ℕ × ℕ × ℕ) → Option (List ℕ × ℕ)
+cut None = None
+cut (Some (text, size, used)) = Some (take size text, used)

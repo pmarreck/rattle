@@ -1,0 +1,176 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `order` is a total order, and a version is equal only to itself. So a list of versions has one
+-- sorted form, and it doesn't matter in which order they came.
+
+from Rattle.core.specs.Lemmas.Traits.Cmp use
+    bool_total, equals_itself, list_total, nat_total, text_total, then_total, total_on
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_cmp
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, IsTotalOrder, Less, Ordering, and_then, bool_cmp, list_cmp, nat_cmp, text_cmp
+from Rattle.versions.specs use
+    Version, if_number, is_empty, is_number, longer, name_order, names, names_order, order, value,
+    version
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, length, not, refl, true, ℕ, ◌++◌, ◌+◌, ◌∷◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+name-total : IsTotalOrder name_order
+name-total = then_total (total_on (λ a. not (is_number a)) bool_total) (
+    then_total (total_on (if_number value) nat_total)
+      (then_total (total_on (if_number length) nat_total) text_total))
+
+names-total : IsTotalOrder names_order
+names-total = total_on names (list_total name-total)
+
+pub order-total : IsTotalOrder order
+order-total =
+    then_total
+      (then_total
+        (then_total
+          (then_total
+            (then_total (total_on (λ v. v.major) nat_total) (total_on (λ v. v.minor) nat_total))
+            (total_on (λ v. v.patch) nat_total))
+          (total_on (λ v. is_empty v.pre) bool_total))
+        (total_on (λ v. v.pre) names-total))
+      (total_on (λ v. v.build) names-total)
+
+-- ---- Only the same is equal
+
+both-equal : (r s : Ordering) → and_then r s ≡ Equal → (r ≡ Equal) × (s ≡ Equal)
+both-equal Less _ e = absurd (grind only e)
+both-equal Equal _ e = (refl, e)
+both-equal Greater _ e = absurd (grind only e)
+
+same-number : (x y : ℕ) → nat_cmp x y ≡ Equal → x ≡ y
+same-number x y e = grind only e
+
+same-text : (a b : List ℕ) → text_cmp a b ≡ Equal → a ≡ b
+same-text a b e = same_if_list_cmp nat_cmp a b e same-number
+
+same-name : (a b : List ℕ) → name_order a b ≡ Equal → a ≡ b
+same-name a b e =
+    let (_, rest) =
+      both-equal (bool_cmp (not (is_number a)) (not (is_number b)))
+        (and_then (nat_cmp (if_number value a) (if_number value b))
+          (and_then (nat_cmp (if_number length a) (if_number length b)) (text_cmp a b)))
+        e in
+    let (_, rest') =
+      both-equal (nat_cmp (if_number value a) (if_number value b))
+        (and_then (nat_cmp (if_number length a) (if_number length b)) (text_cmp a b)) rest in
+    same-text a b
+      (both-equal (nat_cmp (if_number length a) (if_number length b)) (text_cmp a b) rest').1
+
+-- The text that has these names.
+abbrev joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (name ∷ []) = name
+joined (name ∷ next ∷ rest) = name ++ (46 ∷ joined (next ∷ rest))
+
+joined-longer : (b : ℕ) (name : List ℕ) (rest : List (List ℕ))
+    → joined (longer b (name ∷ rest)) ≡ b ∷ joined (name ∷ rest)
+joined-longer _ _ [] = refl
+joined-longer _ _ (_ ∷ _) = refl
+
+-- There is always a first name.
+pub some-name :
+    (text : List ℕ) → (name : List ℕ) × (rest : List (List ℕ)) × (names text ≡ name ∷ rest)
+some-name [] = ([], [], refl)
+some-name (b ∷ rest) = by-dot (eqb b 46) (names rest)
+  where
+    by-dot : (is_dot : Bool) (more : List (List ℕ))
+        → (name : List ℕ) × (after : List (List ℕ)) × (cond is_dot ([] ∷ more) (longer b more)
+            ≡ name ∷ after)
+    by-dot true more = ([], more, refl)
+    by-dot false [] = ([ b ], [], refl)
+    by-dot false (name ∷ after) = (b ∷ name, after, refl)
+
+joined-names : (text : List ℕ) → joined (names text) ≡ text
+joined-names [] = refl
+joined-names (b ∷ rest) =
+    let (name, after, is) = some-name rest in
+    let back : joined (name ∷ after) ≡ rest = sym (ap joined is) ∙ joined-names rest in
+    ap (λ it. joined (cond (eqb b 46) ([] ∷ it) (longer b it))) is
+    ∙ by-dot name after (eqb b 46) refl
+    ∙ ap (λ it. b ∷ it) back
+  where
+    by-dot : (name : List ℕ) (after : List (List ℕ)) (is_dot : Bool)
+        → eqb b 46 ≡ is_dot
+        → joined (cond is_dot ([] ∷ name ∷ after) (longer b (name ∷ after)))
+          ≡ b ∷ joined (name ∷ after)
+    by-dot name after true dot =
+        let is : 46 ≡ b = grind only dot in ap (λ x. x ∷ joined (name ∷ after)) is
+    by-dot name after false _ = joined-longer b name after
+
+same-names : (a b : List ℕ) → names_order a b ≡ Equal → a ≡ b
+same-names a b e =
+    sym (joined-names a)
+    ∙ ap joined (same_if_list_cmp name_order (names a) (names b) e same-name)
+    ∙ joined-names b
+
+pub order-same : (v w : Version) → order v w ≡ Equal → v ≡ w
+order-same v w e =
+    let major = nat_cmp v.major w.major in
+    let minor = nat_cmp v.minor w.minor in
+    let patch = nat_cmp v.patch w.patch in
+    let release = bool_cmp (is_empty v.pre) (is_empty w.pre) in
+    let pre = names_order v.pre w.pre in
+    let build = names_order v.build w.build in
+    let five = and_then (and_then (and_then (and_then major minor) patch) release) pre in
+    let (e5, build-same) = both-equal five build e in
+    let (e4, pre-same) =
+      both-equal (and_then (and_then (and_then major minor) patch) release) pre e5 in
+    let (e3, _) = both-equal (and_then (and_then major minor) patch) release e4 in
+    let (e2, patch-same) = both-equal (and_then major minor) patch e3 in
+    let (major-same, minor-same) = both-equal major minor e2 in
+    λ i.
+      version (same-number v.major w.major major-same i) (same-number v.minor w.minor minor-same i)
+        (same-number v.patch w.patch patch-same i) (same-names v.pre w.pre pre-same i)
+        (same-names v.build w.build build-same i)
+
+pub order-itself : (v : Version) → order v v ≡ Equal
+order-itself v = equals_itself order-total v
+
+-- ---- The examples in section 11 of the standard: 1.0.0-alpha < 1.0.0-alpha.1 < 1.0.0-alpha.beta
+-- < 1.0.0-beta < 1.0.0-beta.2 < 1.0.0-beta.11 < 1.0.0-rc.1 < 1.0.0, and 2.1.0 < 2.1.1.
+
+one : List ℕ → Version
+one pre = version 1 0 0 pre []
+
+abbrev alpha : List ℕ
+alpha = [ 97, 108, 112, 104, 97 ]
+
+abbrev beta : List ℕ
+beta = [ 98, 101, 116, 97 ]
+
+example-1 : order (one alpha) (one (alpha ++ [ 46, 49 ])) ≡ Less
+unfolding one
+example-1 = refl
+
+example-2 : order (one (alpha ++ [ 46, 49 ])) (one (alpha ++ (46 ∷ beta))) ≡ Less
+unfolding one
+example-2 = refl
+
+example-3 : order (one (alpha ++ (46 ∷ beta))) (one beta) ≡ Less
+unfolding one
+example-3 = refl
+
+example-4 : order (one beta) (one (beta ++ [ 46, 50 ])) ≡ Less
+unfolding one
+example-4 = refl
+
+example-5 : order (one (beta ++ [ 46, 50 ])) (one (beta ++ [ 46, 49, 49 ])) ≡ Less
+unfolding one
+example-5 = refl
+
+example-6 : order (one (beta ++ [ 46, 49, 49 ])) (one [ 114, 99, 46, 49 ]) ≡ Less
+unfolding one
+example-6 = refl
+
+example-7 : order (one [ 114, 99, 46, 49 ]) (one []) ≡ Less
+unfolding one
+example-7 = refl
+
+example-8 : order (version 2 1 0 [] []) (version 2 1 1 [] []) ≡ Less
+example-8 = refl

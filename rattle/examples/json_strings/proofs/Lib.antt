@@ -1,0 +1,17 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Append
+pub mod Strings
+pub mod Answers
+pub from Answers use
+    read-read-loop-used-init, read-read-loop-used-preserved, read-read-returns-clause-some,
+    read-read-returns-else-item-clause-none, read-read-returns-then-used-len-clause-none,
+    write-write-loop-i-preserved, write-write-returns-clause-some
+pub from Append use
+    append-append-loop-i-init, append-append-loop-i-preserved, append-append-returns-clause-some
+from Rattle.core.specs.Lemmas.Auto use with_elements
+
+pub ruleset default_tactic = (with_elements)

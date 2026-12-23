@@ -1,0 +1,14 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads and writes the strings of JSON, with proofs. `specs/` follows section 7 of RFC 8259.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod append;
+mod read;
+mod write;
+
+pub use read::read;
+pub use write::write;

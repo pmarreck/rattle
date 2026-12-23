@@ -1,0 +1,311 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The first name of a text, and the order of numbers by their digits.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, Less, Ordering, and_then, bool_cmp, list_cmp, nat_cmp, text_cmp
+from Rattle.versions.specs use
+    has_zero, is_digit, is_number, longer, name_order, names, others, value
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, not, refl, take,
+    true, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.Bits use two-pow-pos
+from native.Decide use dec_lt
+from native.List use get_elem?, get_or
+from native.Nat use mul-le-mul_right
+from std.Path use ap, sym, ◌∙◌
+
+pub first-name : (text : List ℕ) (n : ℕ)
+    → ((i : ℕ) → i < n → get_or text i 0 ≢ 46)
+    → n ≤ length text
+    → (length text ≤ n) ⊎ (get_elem? text n ≡ Some 46)
+    → names text ≡ take n text ∷ others (drop n text)
+first-name [] zero _ _ _ = refl
+first-name [] (suc n) _ low _ = absurd (omega only low)
+first-name (b ∷ rest) zero _ _ (inl long) = absurd (omega only long)
+first-name (b ∷ rest) zero _ _ (inr is) = grind only is
+first-name (b ∷ rest) (suc n) none low (inl long) = grind only (none 0,
+    first-name rest n (λ i below. none (suc i) (omega only below)) (omega only low)
+      (inl (omega only long)))
+first-name (b ∷ rest) (suc n) none low (inr is) = grind only (none 0,
+    first-name rest n (λ i below. none (suc i) (omega only below)) (omega only low) (inr is))
+
+pub others-next :
+    (n : ℕ) (text : List ℕ) → n < length text → others (drop n text) ≡ names (drop (n + 1) text)
+others-next n [] low = absurd (omega only low)
+others-next zero (_ ∷ _) _ = refl
+others-next (suc n) (b ∷ rest) low =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    others-next n rest (omega only low) ∙ ap (λ m. names (drop m (b ∷ rest))) (sym more)
+
+others-none : (n : ℕ) (text : List ℕ) → n ≡ length text → others (drop n text) ≡ []
+others-none zero [] _ = refl
+others-none (suc _) [] all = absurd (omega only all)
+others-none zero (_ ∷ _) all = absurd (omega only all)
+others-none (suc n) (_ ∷ rest) all = others-none n rest (omega only all)
+
+mod _ (cmp : List ℕ → List ℕ → Ordering) where
+  shorter : (text : List ℕ) → list_cmp cmp [] (names text) ≡ Less
+  shorter [] = refl
+  shorter (b ∷ rest) = by_dot (eqb b 46) (names rest)
+    where
+      by_dot : (is_dot : Bool) (more : List (List ℕ))
+          → list_cmp cmp [] (cond is_dot ([] ∷ more) (longer b more)) ≡ Less
+      by_dot true _ = refl
+      by_dot false [] = refl
+      by_dot false (_ ∷ _) = refl
+
+  longer-one : (text : List ℕ) → list_cmp cmp (names text) [] ≡ Greater
+  longer-one [] = refl
+  longer-one (b ∷ rest) = by_dot (eqb b 46) (names rest)
+    where
+      by_dot : (is_dot : Bool) (more : List (List ℕ))
+          → list_cmp cmp (cond is_dot ([] ∷ more) (longer b more)) [] ≡ Greater
+      by_dot true _ = refl
+      by_dot false [] = refl
+      by_dot false (_ ∷ _) = refl
+
+  pub go-on : (xs ys o p : List (List ℕ)) (x y : List ℕ)
+      → xs ≡ x ∷ o
+      → ys ≡ y ∷ p
+      → list_cmp cmp xs ys ≡ and_then (cmp x y) (list_cmp cmp o p)
+  go-on _ _ _ _ _ _ one two = λ i. list_cmp cmp (one i) (two i)
+
+  -- What two texts come to after a first name of `i` and `j` bytes, which are equal.
+  pub both-end : (a b : List ℕ) (i j : ℕ)
+      → i ≡ length a
+      → j ≡ length b
+      → list_cmp cmp (others (drop i a)) (others (drop j b)) ≡ Equal
+  both-end a b i j one two k = list_cmp cmp (others-none i a one k) (others-none j b two k)
+
+  pub one-ends : (a b : List ℕ) (i j : ℕ)
+      → i ≡ length a
+      → j < length b
+      → list_cmp cmp (others (drop i a)) (others (drop j b)) ≡ Less
+  one-ends a b i j one two =
+      (λ k. list_cmp cmp (others-none i a one k) (others-next j b two k)) ∙ shorter (drop (j + 1) b)
+
+  pub other-ends : (a b : List ℕ) (i j : ℕ)
+      → i < length a
+      → j ≡ length b
+      → list_cmp cmp (others (drop i a)) (others (drop j b)) ≡ Greater
+  other-ends a b i j one two =
+      (λ k. list_cmp cmp (others-next i a one k) (others-none j b two k))
+      ∙ longer-one (drop (i + 1) a)
+
+  pub both-go-on : (a b : List ℕ) (i j : ℕ)
+      → i < length a
+      → j < length b
+      → list_cmp cmp (others (drop i a)) (others (drop j b))
+        ≡ list_cmp cmp (names (drop (i + 1) a)) (names (drop (j + 1) b))
+  both-go-on a b i j one two k = list_cmp cmp (others-next i a one k) (others-next j b two k)
+
+-- ---- Numbers
+
+nat-less : {x y : ℕ} → x < y → nat_cmp x y ≡ Less
+nat-less less = grind only less
+
+nat-greater : {x y : ℕ} → y < x → nat_cmp x y ≡ Greater
+nat-greater more = grind only more
+
+nat-equal : {x y : ℕ} → y ≤ x → x ≤ y → nat_cmp x y ≡ Equal
+nat-equal one other = grind only (one, other)
+
+power-next : (n : ℕ) → 10 ^ suc n ≡ 10 * 10 ^ n
+power-next n = omega
+
+power-pos : (n : ℕ) → 0 < 10 ^ n
+power-pos zero = omega
+power-pos (suc n) = omega (power-next n, power-pos n)
+
+power-grows : (m n : ℕ) → 10 ^ m ≤ 10 ^ (m + n)
+power-grows m zero = omega
+power-grows m (suc n) =
+    let more : m + suc n ≡ suc (m + n) = omega in
+    omega (power-next (m + n), power-grows m n, ap (λ k. 10 ^ k) more)
+
+is-digit : (b : ℕ) → is_digit b ≡ true → (48 ≤ b) × (b ≤ 57)
+is-digit b is = (grind only is, grind only is)
+
+first-digit : (b : ℕ) (rest : List ℕ)
+    → is_number (b ∷ rest) ≡ true
+    → (48 ≤ b) × (b ≤ 57) × (is_number rest ≡ true)
+first-digit b rest is = let (low, high) = is-digit b (grind only is) in (low, high, grind only is)
+
+value-below : (x : List ℕ) → is_number x ≡ true → value x < 10 ^ length x
+value-below [] _ = omega
+value-below (b ∷ rest) is =
+    let (low, high, others) = first-digit b rest is in
+    let most : (b - 48) * 10 ^ length rest ≤ 9 * 10 ^ length rest =
+      mul-le-mul_right (10 ^ length rest) (omega only (low, high)) in
+    omega only (most, value-below rest others, power-next (length rest))
+
+value-above : (b : ℕ) (rest : List ℕ)
+    → is_number (b ∷ rest) ≡ true
+    → eqb b 48 ≡ false
+    → 10 ^ length rest ≤ value (b ∷ rest)
+value-above b rest is not_zero =
+    let (low, _, _) = first-digit b rest is in
+    let some : 1 * 10 ^ length rest ≤ (b - 48) * 10 ^ length rest =
+      mul-le-mul_right (10 ^ length rest) (grind only (low, not_zero)) in
+    omega only some
+
+-- The first digit decides, as all others together come to less than one more of it.
+less-first : (b c : ℕ) (x y : List ℕ)
+    → is_number (b ∷ x) ≡ true
+    → is_number (c ∷ y) ≡ true
+    → length x ≡ length y
+    → b < c
+    → value (b ∷ x) < value (c ∷ y)
+less-first b c x y one two same less =
+    let (low, _, rest) = first-digit b x one in
+    let size : 10 ^ length x ≡ 10 ^ length y = ap (λ k. 10 ^ k) same in
+    let more : (b - 48 + 1) * 10 ^ length x ≤ (c - 48) * 10 ^ length x =
+      mul-le-mul_right (10 ^ length x) (omega only (low, less)) in
+    let moved : (c - 48) * 10 ^ length x ≡ (c - 48) * 10 ^ length y = ap (λ k. (c - 48) * k) size in
+    omega only (value-below x rest, more, moved)
+
+-- For numbers with as many digits, the order of the bytes is that of the values.
+pub same-length : (x y : List ℕ)
+    → is_number x ≡ true
+    → is_number y ≡ true
+    → length x ≡ length y
+    → text_cmp x y ≡ nat_cmp (value x) (value y)
+same-length [] [] _ _ _ = refl
+same-length [] (_ ∷ _) _ _ same = absurd (omega only same)
+same-length (_ ∷ _) [] _ _ same = absurd (omega only same)
+same-length (b ∷ x) (c ∷ y) one two same = elim (dec_lt b c) [
+  | yes less ↦
+      ap (λ it. and_then it (text_cmp x y)) (nat-less less)
+      ∙ sym (nat-less (less-first b c x y one two (omega only same) less))
+  | no not_less ↦ elim (dec_lt c b) [
+    | yes more ↦
+        ap (λ it. and_then it (text_cmp x y)) (nat-greater more)
+        ∙ sym (nat-greater (less-first c b y x two one (omega only same) more))
+    | no not_more ↦
+        let equal : b ≡ c = omega only (not_less, not_more) in
+        let (_, _, others-x) = first-digit b x one in
+        let (_, _, others-y) = first-digit c y two in
+        let rest = same-length x y others-x others-y (omega only same) in
+        let long : length x ≡ length y = omega only same in
+        let size : (b - 48) * 10 ^ length x ≡ (c - 48) * 10 ^ length y =
+          λ i. (equal i - 48) * 10 ^ long i in
+        let digits : nat_cmp b c ≡ Equal =
+          nat-equal {x = b} {y = c} (omega only equal) (omega only equal) in
+        ap (λ it. and_then it (text_cmp x y)) digits
+        ∙ rest
+        ∙ shifted (value x) (value y) ((b - 48) * 10 ^ length x)
+        ∙ ap (λ k. nat_cmp ((b - 48) * 10 ^ length x + value x) (k + value y)) size
+  ]
+]
+  where
+    shifted : (m n k : ℕ) → nat_cmp m n ≡ nat_cmp (k + m) (k + n)
+    shifted m n k = grind
+
+-- With no zeros in front, the number with more digits is larger.
+longer-is-larger : (x y : List ℕ)
+    → is_number x ≡ true
+    → is_number y ≡ true
+    → has_zero y ≡ false
+    → length x < length y
+    → value x < value y
+longer-is-larger x [] _ _ _ less = absurd (omega only less)
+longer-is-larger x (c ∷ y) one two none less =
+    let gap : length x + (length y - length x) ≡ length y = omega only less in
+    let grown = power-grows (length x) (length y - length x) in
+    let same : 10 ^ (length x + (length y - length x)) ≡ 10 ^ length y = ap (λ k. 10 ^ k) gap in
+    omega only (value-below x one, value-above c y two none, grown, same)
+
+pub by-digits : (x y : List ℕ)
+    → is_number x ≡ true
+    → is_number y ≡ true
+    → has_zero x ≡ false
+    → has_zero y ≡ false
+    → and_then (nat_cmp (length x) (length y)) (text_cmp x y) ≡ nat_cmp (value x) (value y)
+by-digits x y one two no-x no-y = elim (dec_lt (length x) (length y)) [
+  | yes less ↦
+      ap (λ it. and_then it (text_cmp x y)) (nat-less less)
+      ∙ sym (nat-less (longer-is-larger x y one two no-y less))
+  | no not_less ↦ elim (dec_lt (length y) (length x)) [
+    | yes more ↦
+        ap (λ it. and_then it (text_cmp x y)) (nat-greater more)
+        ∙ sym (nat-greater (longer-is-larger y x two one no-x more))
+    | no not_more ↦
+        let is : nat_cmp (length x) (length y) ≡ Equal =
+          nat-equal {x = length x} {y = length y} (omega only not_less) (omega only not_more) in
+        ap (λ it. and_then it (text_cmp x y)) is
+        ∙ same-length x y one two (omega only (not_less, not_more))
+  ]
+]
+
+-- Two numbers of the same value and length are the same text, so their bytes decide nothing more.
+pub no-more : (a b : List ℕ)
+    → is_number a ≡ true
+    → is_number b ≡ true
+    → and_then
+        (nat_cmp (value a) (value b))
+        (and_then (nat_cmp (length a) (length b)) (text_cmp a b))
+      ≡ and_then (nat_cmp (value a) (value b)) (nat_cmp (length a) (length b))
+no-more a b one two = elim (dec_lt (length a) (length b)) [
+  | yes less ↦
+      let is : nat_cmp (length a) (length b) ≡ Less = nat-less less in
+      ap (λ it. and_then (nat_cmp (value a) (value b)) (and_then it (text_cmp a b))) is
+      ∙ sym (ap (and_then (nat_cmp (value a) (value b))) is)
+  | no not_less ↦ elim (dec_lt (length b) (length a)) [
+    | yes more ↦
+        let is : nat_cmp (length a) (length b) ≡ Greater = nat-greater more in
+        ap (λ it. and_then (nat_cmp (value a) (value b)) (and_then it (text_cmp a b))) is
+        ∙ sym (ap (and_then (nat_cmp (value a) (value b))) is)
+    | no not_more ↦
+        let is : nat_cmp (length a) (length b) ≡ Equal =
+          nat-equal {x = length a} {y = length b} (omega only not_less) (omega only not_more) in
+        let bytes = same-length a b one two (omega only (not_less, not_more)) in
+        ap (λ it. and_then (nat_cmp (value a) (value b)) (and_then it (text_cmp a b))) is
+        ∙ ap (and_then (nat_cmp (value a) (value b))) bytes
+        ∙ twice (nat_cmp (value a) (value b))
+        ∙ sym (ap (and_then (nat_cmp (value a) (value b))) is)
+  ]
+]
+  where
+    twice : (it : Ordering) → and_then it it ≡ and_then it Equal
+    twice Less = refl
+    twice Equal = refl
+    twice Greater = refl
+
+-- What `name_order` comes to once it is known which of the two are numbers.
+abbrev pub by-kind : (p q : Bool) → List ℕ → List ℕ → Ordering
+by-kind p q a b = and_then (bool_cmp (not p) (not q)) (
+    and_then (nat_cmp (cond p (value a) 0) (cond q (value b) 0))
+      (and_then (nat_cmp (cond p (length a) 0) (cond q (length b) 0)) (text_cmp a b)))
+
+pub of-kinds : (a b : List ℕ) (p q : Bool)
+    → is_number a ≡ p
+    → is_number b ≡ q
+    → name_order a b ≡ by-kind p q a b
+of-kinds a b _ _ one two = λ i. by-kind (one i) (two i) a b
+
+-- ---- Without the zeros in front
+
+pub skip-zero : (n : ℕ) (text : List ℕ)
+    → get_elem? text n ≡ Some 48
+    → is_number (drop n text) ≡ true
+    → (is_number (drop (n + 1) text) ≡ true) × (value (drop (n + 1) text) ≡ value (drop n text))
+skip-zero n [] is _ = absurd (grind only is)
+skip-zero zero (b ∷ rest) is one = (grind only one, grind only is)
+skip-zero (suc n) (b ∷ rest) is one =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    let (left, right) = skip-zero n rest is one in
+    (ap (λ m. is_number (drop m (b ∷ rest))) more ∙ left,
+      ap (λ m. value (drop m (b ∷ rest))) more ∙ right)
+
+pub no-zero : (n : ℕ) (text : List ℕ)
+    → (length text ≤ n) ⊎ ((x : ℕ) × (get_elem? text n ≡ Some x) × (x ≢ 48))
+    → has_zero (drop n text) ≡ false
+no-zero zero [] _ = refl
+no-zero (suc _) [] _ = refl
+no-zero zero (_ ∷ _) (inl low) = absurd (omega only low)
+no-zero zero (_ ∷ _) (inr (x, is, not)) = grind only (is, not)
+no-zero (suc n) (_ ∷ rest) (inl low) = no-zero n rest (inl (omega only low))
+no-zero (suc n) (_ ∷ rest) (inr found) = no-zero n rest (inr found)

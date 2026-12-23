@@ -1,0 +1,22 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/// Writes `text` after the first `at` bytes, and gives where it ends.
+pub(crate) fn append(text: &[u8], out: &mut [u8], at: usize) -> Option<usize>
+    requires { at ≤ length out.old }
+    ensures some {
+        (n : ℕ) → result ≡ Some n
+          → (n ≡ at + length text.now) × (n ≤ length out.old) × (take n out.new ≡ take at out.old ++ text.now)
+    }
+    ensures none { result ≡ None → length out.old < at + length text.now }
+{
+    if out.len() - at < text.len() {
+        return None;
+    }
+    let mut i = 0;
+    while i < text.len() {
+        out[at + i] = text[i];
+        i += 1;
+    }
+    Some(at + text.len())
+}

@@ -1,0 +1,89 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Which names come first.
+
+use core::cmp::Ordering;
+
+/// Name by name. If all are equal so far, the shorter list comes first.
+pub(crate) fn names(a: &[u8], b: &[u8]) -> Ordering
+    ensures { result ≡ specs.names_order a.now b.now }
+{
+    let (mut a, mut b) = (a, b);
+    loop {
+        let (i, j) = (first(a), first(b));
+        let order = name(&a[..i], &b[..j]);
+        if order != Ordering::Equal {
+            return order;
+        }
+        if i == a.len() {
+            return if j == b.len() {
+                Ordering::Equal
+            } else {
+                Ordering::Less
+            };
+        }
+        if j == b.len() {
+            return Ordering::Greater;
+        }
+        a = &a[i + 1..];
+        b = &b[j + 1..];
+    }
+}
+
+/// How long the first name is.
+pub(crate) fn first(text: &[u8]) -> usize
+    ensures inside { result ≤ length text.now }
+    ensures parts { specs.names text.now ≡ take result text.now ∷ specs.others (drop result text.now) }
+{
+    let mut n = 0;
+    while n < text.len() && text[n] != b'.' {
+        n += 1;
+    }
+    n
+}
+
+/// Numbers go by value, and before any other name. Only build metadata has zeros in front, where
+/// fewer of them come first.
+fn name(a: &[u8], b: &[u8]) -> Ordering
+    ensures { result ≡ specs.name_order a.now b.now }
+{
+    match (is_number(a), is_number(b)) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a.cmp(b),
+        (true, true) => {
+            let (x, y) = (significant(a), significant(b));
+            // With no zeros in front, more digits make a larger number.
+            x.len()
+                .cmp(&y.len())
+                .then(x.cmp(y))
+                .then(a.len().cmp(&b.len()))
+        }
+    }
+}
+
+pub(crate) fn is_number(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_number name.now }
+{
+    for &digit in name {
+        if digit < b'0' || digit > b'9' {
+            return false;
+        }
+    }
+    true
+}
+
+/// A number without the zeros in front, and so nothing for 0.
+fn significant(number: &[u8]) -> &[u8]
+    requires { specs.is_number number.now ≡ true }
+    ensures number { specs.is_number result.now ≡ true }
+    ensures value { specs.value result.now ≡ specs.value number.now }
+    ensures none { specs.has_zero result.now ≡ false }
+{
+    let mut n = 0;
+    while n < number.len() && number[n] == b'0' {
+        n += 1;
+    }
+    &number[n..]
+}

@@ -1,0 +1,48 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads, writes and compares exact versions, with proofs. `specs/` follows Semantic Versioning 2.0.0.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod order;
+mod read;
+mod write;
+
+pub use read::read;
+pub use write::write;
+use core::cmp::Ordering;
+use core::marker::Model;
+
+/// A version. `pre` is what follows the `-`, and `build` what follows the `+`, or nothing.
+#[derive(Clone, Copy)]
+pub struct Version<'a> {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: &'a [u8],
+    pub build: &'a [u8],
+}
+
+impl<'a> Model for Version<'a> {
+    ghost Value = { specs.Version };
+    ghost Version = { λ major minor patch pre build. specs.version major minor patch pre.now build.now };
+}
+
+/// Which comes first. `proofs/Order.antt` shows that this is a total order, and that only a version
+/// is equal to itself.
+pub fn compare(a: Version, b: Version) -> Ordering
+    ensures { result ≡ specs.order a b }
+{
+    let numbers = a
+        .major
+        .cmp(&b.major)
+        .then(a.minor.cmp(&b.minor))
+        .then(a.patch.cmp(&b.patch));
+    // A release comes after its pre-releases.
+    let release = a.pre.is_empty().cmp(&b.pre.is_empty());
+    let pre = order::names(a.pre, b.pre);
+    let build = order::names(a.build, b.build);
+    numbers.then(release).then(pre).then(build)
+}

@@ -1,0 +1,86 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The order of versions, after section 11 of Semantic Versioning 2.0.0. A text is a list of bytes.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Traits.Cmp use Ordering, and_then, bool_cmp, list_cmp, nat_cmp, text_cmp
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, leb, length, not, true, ℕ, ◌&&◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌∷◌
+
+pub record Version : Type 0 where
+  pub major : ℕ
+  pub minor : ℕ
+  pub patch : ℕ
+  pub pre : List ℕ
+  pub build : List ℕ
+
+abbrev pub version : ℕ → ℕ → ℕ → List ℕ → List ℕ → Version
+version major minor patch pre build = record {
+  major = major;
+  minor = minor;
+  patch = patch;
+  pre = pre;
+  build = build;
+}
+
+-- A text is names with a `.` between them, which is 46.
+abbrev pub longer : ℕ → List (List ℕ) → List (List ℕ)
+longer b [] = [ [ b ] ]
+longer b (name ∷ rest) = (b ∷ name) ∷ rest
+
+abbrev pub names : List ℕ → List (List ℕ)
+names [] = [ [] ]
+names (b ∷ rest) = cond (eqb b 46) ([] ∷ names rest) (longer b (names rest))
+
+-- The names after the first, if the text goes on with its `.`.
+abbrev pub others : List ℕ → List (List ℕ)
+others [] = []
+others (_ ∷ rest) = names rest
+
+-- `0` is 48, and `9` is 57.
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub is_number : List ℕ → Bool
+is_number [] = true
+is_number (b ∷ rest) = is_digit b && is_number rest
+
+abbrev pub value : List ℕ → ℕ
+value [] = 0
+value (b ∷ rest) = (b - 48) * 10 ^ length rest + value rest
+
+abbrev pub has_zero : List ℕ → Bool
+has_zero [] = false
+has_zero (b ∷ _) = eqb b 48
+
+-- Numbers come before other names, and go by their value. If that is the same, the one with fewer
+-- zeros in front comes first, which the standard leaves open. Other names go by their bytes.
+abbrev pub if_number : (List ℕ → ℕ) → List ℕ → ℕ
+if_number of name = cond (is_number name) (of name) 0
+
+abbrev pub name_order : List ℕ → List ℕ → Ordering
+name_order a b = and_then (bool_cmp (not (is_number a)) (not (is_number b))) (
+    and_then (nat_cmp (if_number value a) (if_number value b))
+      (and_then (nat_cmp (if_number length a) (if_number length b)) (text_cmp a b)))
+
+-- Name by name. If all are equal so far, the shorter list comes first.
+abbrev pub names_order : List ℕ → List ℕ → Ordering
+names_order a b = list_cmp name_order (names a) (names b)
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- By the three numbers. Then a version with no pre-release comes last, and others go by its names.
+-- The standard gives build metadata no order. Here its names decide last.
+abbrev pub order : Version → Version → Ordering
+order v w =
+    and_then
+      (and_then
+        (and_then
+          (and_then (and_then (nat_cmp v.major w.major) (nat_cmp v.minor w.minor))
+            (nat_cmp v.patch w.patch))
+          (bool_cmp (is_empty v.pre) (is_empty w.pre)))
+        (names_order v.pre w.pre))
+      (names_order v.build w.build)

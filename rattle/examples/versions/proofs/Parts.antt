@@ -1,0 +1,207 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A text has at most one way to be read as a version, one part after the other.
+
+from Rattle.versions.crate.proofs.Order use some-name
+from Rattle.versions.crate.proofs.Pieces use cut, number-once
+from Rattle.versions.specs use
+    Begins_names, Begins_number, Version, Writes, Writes_number, all_are, are_all_names,
+    are_letters, are_names, ends, in_names, is_digit, is_empty, is_letter, is_name, longer, marked,
+    names, starts, version
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, not, refl, true, ℕ, ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Names have only their own bytes and dots
+
+abbrev all-letters : List (List ℕ) → Bool
+all-letters [] = true
+all-letters (name ∷ rest) = are_letters name && all-letters rest
+
+names-letters :
+    (is_pre : Bool) (all : List (List ℕ)) → are_all_names is_pre all ≡ true → all-letters all ≡ true
+names-letters _ [] _ = refl
+names-letters is_pre ([] ∷ _) e = absurd (grind only e)
+names-letters is_pre ((b ∷ name) ∷ rest) e =
+    let more = names-letters is_pre rest (grind only e) in grind only (e, more)
+
+letters-in-names : (text : List ℕ) → all-letters (names text) ≡ true → all_are in_names text ≡ true
+letters-in-names [] _ = refl
+letters-in-names (b ∷ rest) e =
+    let (name, after, is) = some-name rest in
+    by-dot name after (eqb b 46) refl
+      (ap (λ it. all-letters (cond (eqb b 46) ([] ∷ it) (longer b it))) (sym is) ∙ e)
+      λ good. letters-in-names rest (ap all-letters is ∙ good)
+  where
+    by-dot : (name : List ℕ) (after : List (List ℕ)) (is_dot : Bool)
+        → eqb b 46 ≡ is_dot
+        → all-letters (cond is_dot ([] ∷ name ∷ after) (longer b (name ∷ after))) ≡ true
+        → (all-letters (name ∷ after) ≡ true → all_are in_names rest ≡ true)
+        → all_are in_names (b ∷ rest) ≡ true
+    by-dot name after true dot all go = let more = go all in grind only (dot, more)
+    by-dot name after false _ all go = let more = go (grind only all) in grind only (all, more)
+
+pub names-in-names : (is_pre : Bool) (text : List ℕ)
+    → are_all_names is_pre (names text) ≡ true
+    → all_are in_names text ≡ true
+names-in-names is_pre text e = letters-in-names text (names-letters is_pre (names text) e)
+
+-- ---- Names after a mark
+
+-- One part with a mark in front.
+pub begins-names : (mark : ℕ) (is_pre : Bool) (found rest : List ℕ)
+    → are_all_names is_pre (names found) ≡ true
+    → starts in_names rest ≡ false
+    → Begins_names mark is_pre found (mark ∷ found ++ rest) rest
+begins-names _ is_pre [] _ e _ = absurd (grind only e)
+begins-names _ _ (_ ∷ _) _ e end = (e, refl, ap not end)
+
+-- What a text with the mark in front has to be.
+pub after-mark : (mark : ℕ) (is_pre : Bool) (found after rest : List ℕ)
+    → Begins_names mark is_pre found (mark ∷ after) rest
+    → (are_all_names is_pre (names found) ≡ true)
+      × (after ≡ found ++ rest)
+      × (starts in_names rest ≡ false)
+after-mark mark _ [] after rest (_, is, end) =
+    let bad : not (eqb mark mark) ≡ true = ap (λ it. not (starts (eqb mark) it)) is ∙ end in
+    absurd (grind only bad)
+after-mark _ _ (_ ∷ _) _ _ (good, is, end) = (good, cc only is, grind only end)
+
+pub names-once : (mark : ℕ) (is_pre : Bool) (a b text s t : List ℕ)
+    → Begins_names mark is_pre a text s
+    → Begins_names mark is_pre b text t
+    → (a ≡ b) × (s ≡ t)
+names-once _ _ [] [] _ _ _ (_, is-a, _) (_, is-b, _) = (refl, sym is-a ∙ is-b)
+names-once mark _ [] (c ∷ b) _ s t (_, is-a, end) (_, is-b, _) =
+    let bad : not (eqb mark mark) ≡ true =
+      ap (λ it. not (starts (eqb mark) it)) (sym is-b ∙ is-a) ∙ end in
+    absurd (grind only bad)
+names-once mark _ (c ∷ a) [] _ s t (_, is-a, _) (_, is-b, end) =
+    let bad : not (eqb mark mark) ≡ true =
+      ap (λ it. not (starts (eqb mark) it)) (sym is-a ∙ is-b) ∙ end in
+    absurd (grind only bad)
+names-once mark is_pre (c ∷ a) (d ∷ b) _ s t (good-a, is-a, end-a) (good-b, is-b, end-b) =
+    let same : mark ∷ (c ∷ a) ++ s ≡ mark ∷ (d ∷ b) ++ t = sym is-a ∙ is-b in
+    cut in_names (c ∷ a) (d ∷ b) s t (names-in-names is_pre (c ∷ a) good-a)
+      (names-in-names is_pre (d ∷ b) good-b) (grind only end-a) (grind only end-b) (cc only same)
+
+-- ---- The whole text
+
+nothing-more : (a : List ℕ) → a ++ [] ≡ a
+nothing-more [] = refl
+nothing-more (x ∷ a) = ap (λ it. x ∷ it) (nothing-more a)
+
+no-digit : (pre build : List ℕ) → starts is_digit (marked 45 pre ++ marked 43 build) ≡ false
+no-digit [] [] = refl
+no-digit [] (_ ∷ _) = refl
+no-digit (_ ∷ _) _ = refl
+
+pre-ends : (pre build : List ℕ) → ends 45 pre (marked 43 build) ≡ true
+pre-ends [] [] = refl
+pre-ends [] (_ ∷ _) = refl
+pre-ends (_ ∷ _) [] = refl
+pre-ends (_ ∷ _) (_ ∷ _) = refl
+
+build-ends : (build : List ℕ) → ends 43 build [] ≡ true
+build-ends [] = refl
+build-ends (_ ∷ _) = refl
+
+-- The same as `Writes`, but as the code meets it.
+pub record Chain (v : Version) (text : List ℕ) : Type 0 where
+  pub one : List ℕ
+  pub two : List ℕ
+  pub three : List ℕ
+  pub four : List ℕ
+  pub major : Begins_number v.major text (46 ∷ one)
+  pub minor : Begins_number v.minor one (46 ∷ two)
+  pub patch : Begins_number v.patch two three
+  pub pre : Begins_names 45 true v.pre three four
+  pub build : Begins_names 43 false v.build four []
+
+pub chain : (v : Version) (text : List ℕ) → Writes v text → Chain v text
+chain v text it = record {
+  one = it.minor ++ (46 ∷ it.patch ++ (marked 45 v.pre ++ marked 43 v.build));
+  two = it.patch ++ (marked 45 v.pre ++ marked 43 v.build);
+  three = marked 45 v.pre ++ marked 43 v.build;
+  four = marked 43 v.build;
+  major = (it.major, it.is_major, it.is_all, refl);
+  minor = (it.minor, it.is_minor, refl, refl);
+  patch = (it.patch, it.is_patch, refl, no-digit v.pre v.build);
+  pre = (it.is_pre, refl, pre-ends v.pre v.build);
+  build = (it.is_build, sym (nothing-more (marked 43 v.build)), build-ends v.build);
+}
+
+pub unchain : (v : Version) (text : List ℕ) → Chain v text → Writes v text
+unchain v text it =
+    let (major, is-major, all, _) = it.major in
+    let (minor, is-minor, one, _) = it.minor in
+    let (patch, is-patch, two, _) = it.patch in
+    let (is-pre, three, _) = it.pre in
+    let (is-build, four, _) = it.build in
+    record {
+      major = major;
+      minor = minor;
+      patch = patch;
+      is_major = is-major;
+      is_minor = is-minor;
+      is_patch = is-patch;
+      is_pre = is-pre;
+      is_build = is-build;
+      is_all =
+          all
+          ∙ ap (λ it. major ++ (46 ∷ it)) one
+          ∙ ap (λ it. major ++ (46 ∷ minor ++ (46 ∷ it))) two
+          ∙ ap (λ it. major ++ (46 ∷ minor ++ (46 ∷ patch ++ it))) three
+          ∙ ap (λ it. major ++ (46 ∷ minor ++ (46 ∷ patch ++ (marked 45 v.pre ++ it))))
+              (four ∙ nothing-more (marked 43 v.build));
+    }
+
+-- ---- What was read is what is there
+
+-- A number and a dot.
+after-dot : (m n : ℕ) (text r s : List ℕ)
+    → Begins_number m text (46 ∷ r)
+    → Begins_number n text (46 ∷ s)
+    → s ≡ r
+after-dot m n text r s ours theirs =
+    let (_, same) = number-once m n text (46 ∷ r) (46 ∷ s) ours theirs in cc only same
+
+pub minor-there : {v : Version} {text : List ℕ} (it : Chain v text) (m : ℕ) (one : List ℕ)
+    → Begins_number m text (46 ∷ one)
+    → Begins_number v.minor one (46 ∷ it.two)
+minor-there {v} {text} it m one ours =
+    subst (λ here. Begins_number v.minor here (46 ∷ it.two))
+      (after-dot m v.major text one it.one ours it.major) it.minor
+
+pub patch-there : {v : Version} {text : List ℕ} (it : Chain v text) (m n : ℕ) (one two : List ℕ)
+    → Begins_number m text (46 ∷ one)
+    → Begins_number n one (46 ∷ two)
+    → Begins_number v.patch two it.three
+patch-there {v} it m n one two ours ours' =
+    subst (λ here. Begins_number v.patch here it.three)
+      (after-dot n v.minor one two it.two ours' (minor-there it m one ours)) it.patch
+
+pub pre-there :
+    {v : Version} {text : List ℕ} (it : Chain v text) (m n p : ℕ) (one two three : List ℕ)
+    → Begins_number m text (46 ∷ one)
+    → Begins_number n one (46 ∷ two)
+    → Begins_number p two three
+    → Begins_names 45 true v.pre three it.four
+pre-there {v} it m n p one two three ours ours' ours'' =
+    let (_, same) =
+      number-once p v.patch two three it.three ours'' (patch-there it m n one two ours ours') in
+    subst (λ here. Begins_names 45 true v.pre here it.four) (sym same) it.pre
+
+pub build-there :
+    {v : Version} {text : List ℕ} (it : Chain v text) (m n p : ℕ) (pre one two three four : List ℕ)
+    → Begins_number m text (46 ∷ one)
+    → Begins_number n one (46 ∷ two)
+    → Begins_number p two three
+    → Begins_names 45 true pre three four
+    → Begins_names 43 false v.build four []
+build-there {v} it m n p pre one two three four ours ours' ours'' ours-pre =
+    let (_, same) =
+      names-once 45 true pre v.pre three four it.four ours-pre
+        (pre-there it m n p one two three ours ours' ours'') in
+    subst (λ here. Begins_names 43 false v.build here []) (sym same) it.build

@@ -1,0 +1,169 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! From what stands between two quotes to the text that it means.
+
+use crate::append::append;
+
+/// Reads up to the first quote that isn't escaped. It puts the text in `out`, and gives the text's size
+/// and where that quote is. `None` if there is no such quote, if something before it isn't allowed, or if
+/// `out` has no room. There always is if it is as long as `text`.
+///
+/// The text isn't always valid UTF-8, as `text` may not be.
+pub fn read(text: &[u8], out: &mut [u8]) -> Option<(usize, usize)>
+    ensures some {
+        (size used : ℕ) → result ≡ Some (size, used)
+          → (size ≤ length out.old) × (used < length text.now)
+            × (specs.string text.now ≡ Some (take size out.new, used))
+    }
+    ensures none { result ≡ None → length text.now ≤ length out.old → specs.string text.now ≡ None }
+{
+    let mut size = 0;
+    let mut used = 0;
+    while used < text.len() && text[used] != b'"' {
+        let Some((bytes, n, more)) = item(&text[used..]) else {
+            return None;
+        };
+        let Some(end) = append(&bytes[..n], out, size) else {
+            return None;
+        };
+        size = end;
+        used += more;
+    }
+    if used == text.len() {
+        return None;
+    }
+    Some((size, used))
+}
+
+/// The first byte or escape: what it stands for, of which only the first bytes count, their number, and
+/// how many bytes it has here.
+fn item(text: &[u8]) -> Option<([u8; 4], usize, usize)>
+    ensures is { specs.cut result ≡ specs.item text.now }
+    ensures size { (bytes : _) (size used : ℕ) → result ≡ Some (bytes, size, used) → size ≤ 4 }
+{
+    if text.len() == 0 || text[0] < 0x20 || text[0] == b'"' {
+        return None;
+    }
+    if text[0] != b'\\' {
+        return Some(([text[0], 0, 0, 0], 1, 1));
+    }
+    escape(&text[1..])
+}
+
+/// The same for what follows a backslash. It counts that too.
+fn escape(text: &[u8]) -> Option<([u8; 4], usize, usize)>
+    ensures is { specs.cut result ≡ specs.escape text.now }
+    ensures size { (bytes : _) (size used : ℕ) → result ≡ Some (bytes, size, used) → size ≤ 4 }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    if text[0] == b'u' {
+        return unicode(&text[1..]);
+    }
+    let Some(b) = short(text[0]) else { return None };
+    Some(([b, 0, 0, 0], 1, 2))
+}
+
+fn short(c: u8) -> Option<u8>
+    ensures { result ≡ specs.short c }
+{
+    match c {
+        b'"' => Some(b'"'),
+        b'\\' => Some(b'\\'),
+        b'/' => Some(b'/'),
+        b'b' => Some(8),
+        b'f' => Some(12),
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        _ => None,
+    }
+}
+
+/// The same for what follows `\u`.
+fn unicode(text: &[u8]) -> Option<([u8; 4], usize, usize)>
+    ensures is { specs.cut result ≡ specs.unicode text.now }
+    ensures size { (bytes : _) (size used : ℕ) → result ≡ Some (bytes, size, used) → size ≤ 4 }
+{
+    let Some(n) = hex(text) else { return None };
+    if 0xdc00 <= n && n < 0xe000 {
+        return None;
+    }
+    if 0xd800 <= n && n < 0xdc00 {
+        return second(n, &text[4..]);
+    }
+    let (bytes, size) = utf8(n);
+    Some((bytes, size, 6))
+}
+
+/// The same for the second half of a pair.
+fn second(high: u32, text: &[u8]) -> Option<([u8; 4], usize, usize)>
+    requires { (55296 ≤ high) × (high < 56320) }
+    ensures is { specs.cut result ≡ specs.second high text.now }
+    ensures size { (bytes : _) (size used : ℕ) → result ≡ Some (bytes, size, used) → size ≤ 4 }
+{
+    if text.len() < 2 || text[0] != b'\\' || text[1] != b'u' {
+        return None;
+    }
+    let Some(low) = hex(&text[2..]) else {
+        return None;
+    };
+    if low < 0xdc00 || 0xe000 <= low {
+        return None;
+    }
+    let (bytes, size) = utf8(0x10000 + (high - 0xd800) * 1024 + (low - 0xdc00));
+    Some((bytes, size, 12))
+}
+
+/// The number that four digits write.
+fn hex(text: &[u8]) -> Option<u32>
+    ensures is { result ≡ specs.hex text.now }
+    ensures small { (n : ℕ) → result ≡ Some n → n < 65536 }
+{
+    if text.len() < 4 {
+        return None;
+    }
+    let Some(a) = digit(text[0]) else { return None };
+    let Some(b) = digit(text[1]) else { return None };
+    let Some(c) = digit(text[2]) else { return None };
+    let Some(d) = digit(text[3]) else { return None };
+    Some(((a * 16 + b) * 16 + c) * 16 + d)
+}
+
+fn digit(c: u8) -> Option<u32>
+    ensures is { result ≡ specs.digit c }
+    ensures small { (n : ℕ) → result ≡ Some n → n < 16 }
+{
+    if b'0' <= c && c <= b'9' {
+        return Some((c - b'0') as u32);
+    }
+    if b'A' <= c && c <= b'F' {
+        return Some((c - 55) as u32);
+    }
+    if b'a' <= c && c <= b'f' {
+        return Some((c - 87) as u32);
+    }
+    None
+}
+
+/// A character's bytes, and their number.
+fn utf8(n: u32) -> ([u8; 4], usize)
+    requires { n < 1114112 }
+    ensures is { take result.1 result.0 ≡ specs.utf8 n }
+    ensures size { result.1 ≤ 4 }
+{
+    let last = 0x80 + (n % 64) as u8;
+    let third = 0x80 + (n / 64 % 64) as u8;
+    let second = 0x80 + (n / 4096 % 64) as u8;
+    if n < 0x80 {
+        ([n as u8, 0, 0, 0], 1)
+    } else if n < 0x800 {
+        ([0xc0 + (n / 64) as u8, last, 0, 0], 2)
+    } else if n < 0x10000 {
+        ([0xe0 + (n / 4096) as u8, third, last, 0], 3)
+    } else {
+        ([0xf0 + (n / 262144) as u8, second, third, last], 4)
+    }
+}

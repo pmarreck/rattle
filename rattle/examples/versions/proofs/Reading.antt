@@ -1,0 +1,235 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for the functions that read names, and for `read`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+from Rattle.versions.crate.needs use
+    read-are_all_names-loop-text-preserved-goal, read-letters-loop-n-preserved-goal,
+    read-letters-returns-clause-end-goal, read-marked-returns-clause-some-goal,
+    read-marked-returns-then-not-are_all_names-clause-none-goal, read-read-returns-clause-some-goal,
+    read-read-returns-else-dotted-2-clause-none-goal,
+    read-read-returns-else-dotted-clause-none-goal,
+    read-read-returns-else-marked-2-clause-none-goal,
+    read-read-returns-else-marked-clause-none-goal, read-read-returns-else-number-clause-none-goal,
+    read-read-returns-then-len-gt0-clause-none-goal
+from Rattle.versions.crate.proofs.Parts use
+    after-mark, begins-names, build-there, chain, minor-there, names-in-names, names-once,
+    patch-there, pre-there, unchain
+from Rattle.versions.crate.proofs.Pieces use cut, ended, number-once, one-more, rejoined
+from Rattle.versions.crate.proofs.Texts use others-next
+from Rattle.versions.specs use
+    Begins_names, Begins_number, Writes, all_are, are_all_names, in_names, is_name, names, others,
+    starts, version
+from RattleGenerated.Prelude use
+    List, Some, [], drop, false, inl, inr, length, refl, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌^◌,
+    ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub read-letters-loop-n-preserved {𝓁} : read-letters-loop-n-preserved-goal {𝓁}
+read-letters-loop-n-preserved known =
+    let text = known.args.text.now in
+    let x = known.element-text.value in
+    let (_, all) = known.loop-n.invariant in
+    let good : in_names x ≡ true = elim known.after-if-is_letter.branch [
+      | inl way ↦ grind only (known.is_letter.ensures.value, way.if-is_letter.is)
+      | inr way ↦ grind only way.if-text-eq46.is
+    ] in
+    (omega only (known.n.is, known.if-n-len.is, known.len.ensures.value),
+      ap (λ m. all_are in_names (take m text)) known.n.is
+        ∙ one-more in_names text known.loop-n.n x all known.element-text.is good)
+
+pub read-letters-returns-clause-end {𝓁} : read-letters-returns-clause-end-goal {𝓁}
+read-letters-returns-clause-end known =
+    ended in_names known.args.text.now known.loop-n.n (elim known.not-then-n-len.branch [
+      | inl way ↦ inl (omega only (way.if-n-len.is, known.len.ensures.value))
+      | inr way ↦ inr (way.element-text.value, way.element-text.is,
+          grind only (way.is_letter.ensures.value, way.if-is_letter.is, way.if-text-eq46.is))
+    ])
+
+pub read-are_all_names-loop-text-preserved {𝓁} : read-are_all_names-loop-text-preserved-goal {𝓁}
+read-are_all_names-loop-text-preserved known =
+    let text = known.loop-text.text.now in
+    let size = known.first-size.result in
+    let is_pre = known.args.is_pre in
+    let parts = known.first-size.ensures in
+    let good : is_name is_pre (take size text) ≡ true =
+      ap (is_name is_pre) (sym known.index.ensures.value)
+      ∙ sym known.is_name.ensures.value
+      ∙ known.if-not-is_name.is in
+    let goes-on : others (drop size text) ≡ names (drop (size + 1) text) =
+      others-next size text
+        (omega only (parts.inside, known.if-size-len.is, known.len.ensures.value)) in
+    ap (λ it. are_all_names is_pre (names it)) known.index-text.ensures.value
+    ∙ ap (are_all_names is_pre) (sym goes-on)
+    ∙ ap (λ it. it && are_all_names is_pre (others (drop size text))) (sym good)
+    ∙ ap (are_all_names is_pre) (sym parts.parts)
+    ∙ known.loop-text.invariant
+
+-- A text that isn't empty is its first byte and what follows it.
+with-first :
+    (text : List ℕ) (x mark : ℕ) → get_elem? text 0 ≡ Some x → x ≡ mark → text ≡ mark ∷ drop 1 text
+with-first [] _ _ is _ = absurd (grind only is)
+with-first (b ∷ rest) x mark is same =
+    let first : b ≡ mark = grind only (is, same) in ap (λ it. it ∷ rest) first
+
+pub read-marked-returns-then-not-are_all_names-clause-none {𝓁} :
+    read-marked-returns-then-not-are_all_names-clause-none-goal {𝓁}
+read-marked-returns-then-not-are_all_names-clause-none known _ found rest begins =
+    let text = known.args.text.now in
+    let mark = known.args.mark in
+    let is_pre = known.args.is_pre in
+    let after = known.index-after.result.now in
+    let size = known.letters-size.result in
+    let ours = known.letters-size.ensures in
+    let is : text ≡ mark ∷ after =
+      with-first text known.element-text.value mark known.element-text.is known.if-text-mark.is
+      ∙ ap (λ it. mark ∷ it) (sym known.index-after.ensures.value) in
+    let begins' : Begins_names mark is_pre found (mark ∷ after) rest =
+      subst (λ it. Begins_names mark is_pre found it rest) is begins in
+    let (good, all, end) = after-mark mark is_pre found after rest begins' in
+    let (same, _) =
+      cut in_names found (take size after) rest (drop size after) (names-in-names is_pre found good)
+        ours.letters end ours.end (sym all ∙ sym (rejoined size after)) in
+    let bad : are_all_names is_pre (names found) ≡ false =
+      ap (λ it. are_all_names is_pre (names it)) (same ∙ sym known.index-found.ensures.value)
+      ∙ sym known.are_all_names.ensures.value
+      ∙ known.if-not-are_all_names.is in
+    absurd (grind only (good, bad))
+
+pub read-marked-returns-clause-some {𝓁} : read-marked-returns-clause-some-goal {𝓁}
+read-marked-returns-clause-some known found rest e =
+    let text = known.args.text.now in
+    let mark = known.args.mark in
+    let is_pre = known.args.is_pre in
+    let after = known.index-after.result.now in
+    let size = known.letters-size.result in
+    let ours = known.letters-size.ensures in
+    let is-found : known.index-found.result ≡ found = cc only e in
+    let is-rest : known.index-2.result ≡ rest = cc only e in
+    let found-is : take size after ≡ found.now =
+      sym known.index-found.ensures.value ∙ ap (λ it. it.now) is-found in
+    let rest-is : drop size after ≡ rest.now =
+      sym known.index-2.ensures.value ∙ ap (λ it. it.now) is-rest in
+    let is : mark ∷ found.now ++ rest.now ≡ text =
+      ap (λ it. mark ∷ it)
+        ((λ i. sym found-is i ++ sym rest-is i)
+          ∙ rejoined size after
+          ∙ known.index-after.ensures.value)
+      ∙ sym (
+          with-first text known.element-text.value mark known.element-text.is
+            known.if-text-mark.is) in
+    let good : are_all_names is_pre (names found.now) ≡ true =
+      ap (λ it. are_all_names is_pre (names it.now)) (sym is-found)
+      ∙ sym known.are_all_names.ensures.value
+      ∙ known.if-not-are_all_names.is in
+    subst (λ it. Begins_names mark is_pre found.now it rest.now) is
+      (begins-names mark is_pre found.now rest.now good
+        (ap (starts in_names) (sym rest-is) ∙ ours.end))
+
+no-length : (text : List ℕ) → length text ≤ 0 → text ≡ []
+no-length [] _ = refl
+no-length (_ ∷ _) low = absurd (omega only low)
+
+-- ---- `read` itself. Each time, what was read so far is what any version there would have.
+
+pub read-read-returns-else-dotted-clause-none {𝓁} :
+    read-read-returns-else-dotted-clause-none-goal {𝓁}
+read-read-returns-else-dotted-clause-none known _ v fits writes =
+    let it = chain v known.args.text.now writes in
+    known.dotted-major.ensures.none known.in-None.is v.major it.one fits.0 it.major
+
+pub read-read-returns-else-dotted-2-clause-none {𝓁} :
+    read-read-returns-else-dotted-2-clause-none-goal {𝓁}
+read-read-returns-else-dotted-2-clause-none known _ v fits writes =
+    let it = chain v known.args.text.now writes in
+    let (m, one) = known.in-Some.field-0 in
+    let ours = known.dotted-major.ensures.some m one known.in-Some.is in
+    known.dotted-minor.ensures.none known.in-None-dotted.is v.minor it.two fits.1
+      (minor-there it m one.now ours)
+
+pub read-read-returns-else-number-clause-none {𝓁} :
+    read-read-returns-else-number-clause-none-goal {𝓁}
+read-read-returns-else-number-clause-none known _ v fits writes =
+    let it = chain v known.args.text.now writes in
+    let (m, one) = known.in-Some.field-0 in
+    let (n, two) = known.in-Some-dotted.field-0 in
+    let ours = known.dotted-major.ensures.some m one known.in-Some.is in
+    let ours' = known.dotted-minor.ensures.some n two known.in-Some-dotted.is in
+    known.number-patch.ensures.none known.in-None-number.is v.patch it.three fits.2
+      (patch-there it m n one.now two.now ours ours')
+
+pub read-read-returns-else-marked-clause-none {𝓁} :
+    read-read-returns-else-marked-clause-none-goal {𝓁}
+read-read-returns-else-marked-clause-none known _ v fits writes =
+    let it = chain v known.args.text.now writes in
+    let (m, one) = known.in-Some.field-0 in
+    let (n, two) = known.in-Some-dotted.field-0 in
+    let (p, three) = known.in-Some-number.field-0 in
+    let ours = known.dotted-major.ensures.some m one known.in-Some.is in
+    let ours' = known.dotted-minor.ensures.some n two known.in-Some-dotted.is in
+    let ours'' = known.number-patch.ensures.some p three known.in-Some-number.is in
+    known.marked-pre.ensures.none known.in-None-marked.is v.pre it.four
+      (pre-there it m n p one.now two.now three.now ours ours' ours'')
+
+pub read-read-returns-else-marked-2-clause-none {𝓁} :
+    read-read-returns-else-marked-2-clause-none-goal {𝓁}
+read-read-returns-else-marked-2-clause-none known _ v fits writes =
+    let it = chain v known.args.text.now writes in
+    let (m, one) = known.in-Some.field-0 in
+    let (n, two) = known.in-Some-dotted.field-0 in
+    let (p, three) = known.in-Some-number.field-0 in
+    let (pre, four) = known.in-Some-marked.field-0 in
+    let ours = known.dotted-major.ensures.some m one known.in-Some.is in
+    let ours' = known.dotted-minor.ensures.some n two known.in-Some-dotted.is in
+    let ours'' = known.number-patch.ensures.some p three known.in-Some-number.is in
+    let ours-pre = known.marked-pre.ensures.some pre four known.in-Some-marked.is in
+    known.marked-build.ensures.none known.in-None-marked-2.is v.build []
+      (build-there it m n p pre.now one.now two.now three.now four.now ours ours' ours'' ours-pre)
+
+pub read-read-returns-then-len-gt0-clause-none {𝓁} :
+    read-read-returns-then-len-gt0-clause-none-goal {𝓁}
+read-read-returns-then-len-gt0-clause-none known _ v fits writes =
+    let it = chain v known.args.text.now writes in
+    let (m, one) = known.in-Some.field-0 in
+    let (n, two) = known.in-Some-dotted.field-0 in
+    let (p, three) = known.in-Some-number.field-0 in
+    let (pre, four) = known.in-Some-marked.field-0 in
+    let (build, five) = known.in-Some-marked-2.field-0 in
+    let ours = known.dotted-major.ensures.some m one known.in-Some.is in
+    let ours' = known.dotted-minor.ensures.some n two known.in-Some-dotted.is in
+    let ours'' = known.number-patch.ensures.some p three known.in-Some-number.is in
+    let ours-pre = known.marked-pre.ensures.some pre four known.in-Some-marked.is in
+    let ours-build = known.marked-build.ensures.some build five known.in-Some-marked-2.is in
+    let theirs =
+      build-there it m n p pre.now one.now two.now three.now four.now ours ours' ours'' ours-pre in
+    let (_, none) = names-once 43 false build.now v.build four.now five.now [] ours-build theirs in
+    omega only (ap length none, known.len.ensures.value, known.if-len-gt0.is)
+
+pub read-read-returns-clause-some {𝓁} : read-read-returns-clause-some-goal {𝓁}
+read-read-returns-clause-some known v e =
+    let text = known.args.text.now in
+    let (m, one) = known.in-Some.field-0 in
+    let (n, two) = known.in-Some-dotted.field-0 in
+    let (p, three) = known.in-Some-number.field-0 in
+    let (pre, four) = known.in-Some-marked.field-0 in
+    let (build, five) = known.in-Some-marked-2.field-0 in
+    let none : five.now ≡ [] =
+      no-length five.now (omega only (known.len.ensures.value, known.if-len-gt0.is)) in
+    let is-v : version m n p pre.now build.now ≡ v = cc only e in
+    subst (λ it. Writes it text) is-v
+      (unchain (version m n p pre.now build.now) text (record {
+        one = one.now;
+        two = two.now;
+        three = three.now;
+        four = four.now;
+        major = known.dotted-major.ensures.some m one known.in-Some.is;
+        minor = known.dotted-minor.ensures.some n two known.in-Some-dotted.is;
+        patch = known.number-patch.ensures.some p three known.in-Some-number.is;
+        pre = known.marked-pre.ensures.some pre four known.in-Some-marked.is;
+        build =
+            subst (Begins_names 43 false build.now four.now) none
+              (known.marked-build.ensures.some build five known.in-Some-marked-2.is);
+      }))

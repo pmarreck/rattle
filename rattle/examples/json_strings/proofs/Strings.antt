@@ -1,0 +1,276 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One item after the other, and what was written reads back as the same text: `read-back`.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.json_strings.specs use
+    before, digit, escape, escaped, escaped_byte, hex, hex_digit, is_high, is_low, is_quote, item,
+    second, short, string, string_within, unicode, utf8
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], drop, eqb, false, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, length-drop
+from std.Path use ap, sym, ◌∙◌
+
+joined-text : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined-text [] _ _ = refl
+joined-text (x ∷ a) b c = ap (λ it. x ∷ it) (joined-text a b c)
+
+long : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+long [] _ = omega
+long (_ ∷ a) b = let rest = long a b in omega only rest
+
+pub after : (a b : List ℕ) → drop (length a) (a ++ b) ≡ b
+after [] [] = refl
+after [] (_ ∷ _) = refl
+after (_ ∷ a) b = after a b
+
+pub drop-at :
+    (n x : ℕ) (text : List ℕ) → get_elem? text n ≡ Some x → drop n text ≡ x ∷ drop (n + 1) text
+drop-at _ _ [] is = absurd (grind only is)
+drop-at zero x (b ∷ []) is = let same : b ≡ x = grind only is in ap (λ it. it ∷ []) same
+drop-at zero x (b ∷ c ∷ rest) is = let same : b ≡ x = grind only is in ap (λ it. it ∷ c ∷ rest) same
+drop-at (suc n) x (b ∷ rest) is =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    drop-at n x rest (grind only is) ∙ ap (λ m. x ∷ drop m (b ∷ rest)) (sym more)
+
+pub drop-more : (n k : ℕ) (text : List ℕ) → drop k (drop n text) ≡ drop (n + k) text
+drop-more zero k text =
+    ap (λ it. drop k it) (none text) ∙ ap (λ m. drop m text) (sym (zero-first k))
+  where
+    none : (it : List ℕ) → drop 0 it ≡ it
+    none [] = refl
+    none (_ ∷ _) = refl
+
+    zero-first : (m : ℕ) → 0 + m ≡ m
+    zero-first m = omega
+drop-more (suc n) k [] = none k ∙ ap (λ m. drop {A = ℕ} m []) more
+  where
+    none : (m : ℕ) → drop {A = ℕ} m [] ≡ []
+    none zero = refl
+    none (suc _) = refl
+
+    more : suc (n + k) ≡ suc n + k
+    more = omega
+drop-more (suc n) k (b ∷ rest) =
+    let more : suc n + k ≡ suc (n + k) = omega in
+    drop-more n k rest ∙ ap (λ m. drop m (b ∷ rest)) (sym more)
+
+pub before-before : (a b : List ℕ) (m n : ℕ) (it : Option (List ℕ × ℕ))
+    → before a m (before b n it) ≡ before (a ++ b) (m + n) it
+before-before _ _ _ _ None = refl
+before-before a b m n (Some (text, size)) =
+    let sum : m + (n + size) ≡ (m + n) + size = omega in
+    λ i. Some (sym (joined-text a b text) i, sum i)
+
+-- Each item has a byte at least, all of them are there, and it means no more bytes than it has.
+
+utf8-size : (n : ℕ) → length (utf8 n) ≤ 4
+utf8-size n = grind
+
+four : (text : List ℕ) (n : ℕ) → hex text ≡ Some n → 4 ≤ length text
+four [] _ is = absurd (grind only is)
+four (_ ∷ []) _ is = absurd (grind only is)
+four (_ ∷ _ ∷ []) _ is = absurd (grind only is)
+four (_ ∷ _ ∷ _ ∷ []) _ is = absurd (grind only is)
+four (_ ∷ _ ∷ _ ∷ _ ∷ _) _ _ = omega
+
+second-size : (high : ℕ) (text one : List ℕ) (size : ℕ)
+    → second high text ≡ Some (one, size)
+    → (size ≡ 12) × (length one ≤ 4) × (6 ≤ length text)
+second-size _ [] _ _ is = absurd (grind only is)
+second-size _ (_ ∷ []) _ _ is = absurd (grind only is)
+second-size high (a ∷ b ∷ rest) one size is = by (hex rest) refl
+  where
+    by : (low : Option ℕ)
+        → hex rest ≡ low
+        → (size ≡ 12) × (length one ≤ 4) × (6 ≤ length (a ∷ b ∷ rest))
+    by None none = absurd (grind only (is, none))
+    by (Some low) some =
+        let enough = four rest low some in
+        let small = utf8-size (65536 + (high - 55296) * 1024 + (low - 56320)) in
+        grind only (is, some, enough, small)
+
+unicode-size : (text one : List ℕ) (size : ℕ)
+    → unicode text ≡ Some (one, size)
+    → (0 < size) × (length one ≤ size) × (size ≤ length text + 2)
+unicode-size text one size is = by (hex text) refl
+  where
+    by : (it : Option ℕ)
+        → hex text ≡ it
+        → (0 < size) × (length one ≤ size) × (size ≤ length text + 2)
+    by None none = absurd (grind only (is, none))
+    by (Some n) some = halves (is_low n) (is_high n) refl refl
+      where
+        enough : 4 ≤ length text
+        enough = four text n some
+
+        halves : (low high : Bool)
+            → is_low n ≡ low
+            → is_high n ≡ high
+            → (0 < size) × (length one ≤ size) × (size ≤ length text + 2)
+        halves true _ low _ = absurd (grind only (is, some, low))
+        halves false true low high =
+            let both : second n (drop 4 text) ≡ Some (one, size) =
+              grind only (is, some, low, high) in
+            let (long-is, few, more) = second-size n (drop 4 text) one size both in
+            let left = length-drop 4 text in
+            (omega only long-is, omega only (long-is, few), omega only (long-is, more, left))
+        halves false false low high =
+            let whole : ◌≡◌ {A = Option (List ℕ × ℕ)} (Some (utf8 n, 6)) (Some (one, size)) =
+              grind only (is, some, low, high) in
+            let small = utf8-size n in grind only (whole, small, enough)
+
+escape-size : (text one : List ℕ) (size : ℕ)
+    → escape text ≡ Some (one, size)
+    → (0 < size) × (length one ≤ size) × (size ≤ length text + 1)
+escape-size [] _ _ is = absurd (grind only is)
+escape-size (c ∷ rest) one size is = by (eqb c 117) refl
+  where
+    by : (is_u : Bool)
+        → eqb c 117 ≡ is_u
+        → (0 < size) × (length one ≤ size) × (size ≤ length (c ∷ rest) + 1)
+    by true u =
+        let (some, few, all) = unicode-size rest one size (grind only (is, u)) in
+        (some, few, omega only all)
+    by false u = one-letter (short c) refl
+      where
+        one-letter : (it : Option ℕ)
+            → short c ≡ it
+            → (0 < size) × (length one ≤ size) × (size ≤ length (c ∷ rest) + 1)
+        one-letter None none = absurd (grind only (is, u, none))
+        one-letter (Some b) some = grind only (is, u, some)
+
+pub item-size : (text one : List ℕ) (size : ℕ)
+    → item text ≡ Some (one, size)
+    → (0 < size) × (length one ≤ size) × (size ≤ length text)
+item-size [] _ _ is = absurd (grind only is)
+item-size (b ∷ rest) one size is = by (eqb b 92) refl
+  where
+    by : (it : Bool) → eqb b 92 ≡ it → (0 < size) × (length one ≤ size) × (size ≤ length (b ∷ rest))
+    by true slash =
+        let same : b ≡ 92 = grind only slash in
+        let (some, few, all) = escape-size rest one size (grind only (is, same)) in
+        (some, few, omega only all)
+    by false other = grind only (is, other)
+
+pub next-item : (most size : ℕ) (text one : List ℕ)
+    → is_quote text ≡ false
+    → item text ≡ Some (one, size)
+    → string_within (suc most) text ≡ before one size (string_within most (drop size text))
+next-item most size text one other is = grind only (other, is)
+
+pub no-item : (most : ℕ) (text : List ℕ)
+    → is_quote text ≡ false
+    → item text ≡ None
+    → string_within most text ≡ None
+no-item zero _ _ _ = refl
+no-item (suc most) text other is = grind only (other, is)
+
+-- One step of the loop in `read`: `here` is the text so far, and `there` the text after the next item.
+pub advance : (text here there one : List ℕ) (used more most : ℕ)
+    → length text < used + most
+    → string text ≡ before here used (string_within most (drop used text))
+    → is_quote (drop used text) ≡ false
+    → item (drop used text) ≡ Some (one, more)
+    → used + more ≤ length text
+    → there ≡ here ++ one
+    → (left : ℕ) × (length text < (used + more) + left)
+      × (string text ≡ before there (used + more) (string_within left (drop (used + more) text)))
+advance text here there one used more zero low _ _ _ inside _ = absurd (omega only (low, inside))
+advance text here there one used more (suc most) low so-far other is inside joined =
+    let (some, _, _) = item-size (drop used text) one more is in
+    let rest = string_within most (drop more (drop used text)) in
+    (most, omega only (low, some),
+      so-far
+        ∙ ap (before here used) (next-item most more (drop used text) one other is)
+        ∙ before-before here one used more rest
+        ∙ λ i.
+            before (sym joined i) (used + more) (string_within most (drop-more used more text i)))
+
+-- ---- What was written
+
+digit-back : (n : ℕ) → n < 16 → digit (hex_digit n) ≡ Some n
+digit-back n low = grind only low
+
+written-item :
+    (b : ℕ) (rest : List ℕ) → item (escaped_byte b ++ rest) ≡ Some ([ b ], length (escaped_byte b))
+written-item b rest =
+    let high : b < 32 → digit (hex_digit (b / 16)) ≡ Some (b / 16) =
+      λ low. digit-back (b / 16) (omega only low) in
+    let low = digit-back (b % 16) omega in grind only (high, low)
+
+no-quote : (b : ℕ) (rest : List ℕ) → is_quote (escaped_byte b ++ rest) ≡ false
+no-quote b rest = grind
+
+some-bytes : (b : ℕ) → 0 < length (escaped_byte b)
+some-bytes b = grind
+
+within : (most : ℕ) (text rest : List ℕ)
+    → length (escaped text) < most
+    → string_within most (escaped text ++ (34 ∷ rest)) ≡ Some (text, length (escaped text))
+within zero _ _ low = absurd (omega only low)
+within (suc _) [] _ _ = refl
+within (suc most) (b ∷ text) rest low =
+    let one = escaped_byte b in
+    let others = escaped text ++ (34 ∷ rest) in
+    let size : length (one ++ escaped text) ≡ length one + length (escaped text) =
+      long one (escaped text) in
+    let enough : length (escaped text) < most = omega only (low, size, some-bytes b) in
+    ap (string_within (suc most)) (joined-text one (escaped text) (34 ∷ rest))
+    ∙ next-item most (length one) (one ++ others) [ b ] (no-quote b others) (written-item b others)
+    ∙ ap (λ it. before [ b ] (length one) (string_within most it)) (after one others)
+    ∙ ap (before [ b ] (length one)) (within most text rest enough)
+    ∙ ap (λ n. Some (b ∷ text, n)) (sym size)
+
+-- `write` puts 34, `escaped text` and 34 in its buffer, and `read` starts after the first of these. So it
+-- gives the text again, and stops at the last, whatever follows.
+pub read-back :
+    (text rest : List ℕ) → string (escaped text ++ (34 ∷ rest)) ≡ Some (text, length (escaped text))
+read-back text rest =
+    within (suc (length (escaped text ++ (34 ∷ rest)))) text rest
+      (omega only (long (escaped text) (34 ∷ rest)))
+
+-- ---- Examples. Each text ends with its quote.
+
+-- `\ud83d\ude00` is one character, U+1F600, of four bytes.
+example-1 :
+    string [ 92, 117, 100, 56, 51, 100, 92, 117, 68, 69, 48, 48, 34, 97 ]
+    ≡ Some ([ 240, 159, 152, 128 ], 12)
+example-1 = refl
+
+-- `\u00e9` has two bytes, `\u20ac` three, and `\u0041` one.
+example-2 :
+    string [ 92, 117, 48, 48, 101, 57, 92, 117, 50, 48, 97, 99, 92, 117, 48, 48, 52, 49, 34 ]
+    ≡ Some ([ 195, 169, 226, 130, 172, 65 ], 18)
+example-2 = refl
+
+-- `a\/\"\n`
+example-3 : string [ 97, 92, 47, 92, 34, 92, 110, 34 ] ≡ Some ([ 97, 47, 34, 10 ], 7)
+example-3 = refl
+
+-- Refused: half a pair, the second half alone, a line that ends, `\x`, three digits, and no quote at the end.
+wrong-1 : string [ 92, 117, 100, 56, 51, 100, 34 ] ≡ None
+wrong-1 = refl
+
+wrong-2 : string [ 92, 117, 100, 101, 48, 48, 34 ] ≡ None
+wrong-2 = refl
+
+wrong-3 : string [ 97, 10, 34 ] ≡ None
+wrong-3 = refl
+
+wrong-4 : string [ 92, 120, 34 ] ≡ None
+wrong-4 = refl
+
+wrong-5 : string [ 92, 117, 48, 48, 49, 34, 34 ] ≡ None
+wrong-5 = refl
+
+wrong-6 : string [ 97 ] ≡ None
+wrong-6 = refl
+
+-- `"`, U+0000, U+001F and `é` when written.
+written :
+    escaped [ 34, 0, 31, 195, 169 ]
+    ≡ [ 92, 34, 92, 117, 48, 48, 48, 48, 92, 117, 48, 48, 49, 102, 195, 169 ]
+written = refl

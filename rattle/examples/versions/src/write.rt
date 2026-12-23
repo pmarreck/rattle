@@ -1,0 +1,109 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! From a version to its text, one part after the other.
+
+use crate::Version;
+
+/// Writes `v` at the start of `out`, and gives the size of the text, or `None` if there is no room for
+/// it. There always is with 64 bytes more than `pre` and `build` have.
+///
+/// It is the text of a version only if `pre` and `build` have valid names, as those from `read` do.
+pub fn write(v: Version, out: &mut [u8]) -> Option<usize>
+    ensures some {
+        (n : ℕ) → result ≡ Some n → specs.are_names true v.pre ≡ true → specs.are_names false v.build ≡ true
+          → (n ≤ length out.new) × specs.Writes v (take n out.new)
+    }
+    ensures none { result ≡ None → length out.old < 64 + length v.pre + length v.build }
+{
+    let Some(n) = number(v.major, out, 0) else {
+        return None;
+    };
+    let Some(n) = append(b".", out, n) else {
+        return None;
+    };
+    let Some(n) = number(v.minor, out, n) else {
+        return None;
+    };
+    let Some(n) = append(b".", out, n) else {
+        return None;
+    };
+    let Some(n) = number(v.patch, out, n) else {
+        return None;
+    };
+    let Some(n) = marked(b'-', v.pre, out, n) else {
+        return None;
+    };
+    marked(b'+', v.build, out, n)
+}
+
+/// Writes `text` after the first `at` bytes, and gives where it ends.
+fn append(text: &[u8], out: &mut [u8], at: usize) -> Option<usize>
+    requires { at ≤ length out.old }
+    ensures some {
+        (n : ℕ) → result ≡ Some n
+          → (n ≡ at + length text.now) × (n ≤ length out.old) × (take n out.new ≡ take at out.old ++ text.now)
+    }
+    ensures none { result ≡ None → length out.old < at + length text.now }
+{
+    if out.len() - at < text.len() {
+        return None;
+    }
+    let mut i = 0;
+    while i < text.len() {
+        out[at + i] = text[i];
+        i += 1;
+    }
+    Some(at + text.len())
+}
+
+/// The same with a mark in front, or nothing if there is no text.
+fn marked(mark: u8, text: &[u8], out: &mut [u8], at: usize) -> Option<usize>
+    requires { at ≤ length out.old }
+    ensures some {
+        (n : ℕ) → result ≡ Some n
+          → (n ≤ at + 1 + length text.now) × (n ≤ length out.old)
+            × (take n out.new ≡ take at out.old ++ specs.marked mark text.now)
+    }
+    ensures none { result ≡ None → length out.old < at + 1 + length text.now }
+{
+    if text.len() == 0 {
+        return Some(at);
+    }
+    let Some(n) = append(&[mark], out, at) else {
+        return None;
+    };
+    append(text, out, n)
+}
+
+/// The same with a number.
+fn number(n: u64, out: &mut [u8], at: usize) -> Option<usize>
+    requires { at ≤ length out.old }
+    ensures some {
+        (m : ℕ) → result ≡ Some m
+          → (m ≤ at + 20) × (m ≤ length out.old)
+            × (digits : List ℕ) × specs.Writes_number n digits × (take m out.new ≡ take at out.old ++ digits)
+    }
+    ensures none { result ≡ None → length out.old < at + 20 }
+{
+    let (digits, start) = decimal(n);
+    append(&digits[start..], out, at)
+}
+
+/// The digits of a number are those from the second result on. 20 are enough for 64 bits.
+fn decimal(n: u64) -> ([u8; 20], usize)
+    ensures inside { result.1 ≤ 20 }
+    ensures digits { specs.Writes_number n (drop result.1 result.0) }
+{
+    let mut digits = [0; 20];
+    let mut i = 20;
+    let mut left = n;
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            return (digits, i);
+        }
+    }
+}

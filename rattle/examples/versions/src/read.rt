@@ -1,0 +1,183 @@
+// Copyright 2026 Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! From text to a version, one part after the other.
+
+use crate::Version;
+use crate::order::{first, is_number};
+
+/// The version that is written as `text`, or `None` if there is none. Nothing may stand around it, not
+/// even a space or a `v`.
+pub fn read(text: &[u8]) -> Option<Version>
+    ensures some { (v : specs.Version) → result ≡ Some v → specs.Writes v text.now }
+    ensures none { result ≡ None → (v : specs.Version) → specs.Fits v → ¬ (specs.Writes v text.now) }
+{
+    let Some((major, rest)) = dotted(text) else {
+        return None;
+    };
+    let Some((minor, rest)) = dotted(rest) else {
+        return None;
+    };
+    let Some((patch, rest)) = number(rest) else {
+        return None;
+    };
+    let Some((pre, rest)) = marked(rest, b'-', true) else {
+        return None;
+    };
+    let Some((build, rest)) = marked(rest, b'+', false) else {
+        return None;
+    };
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(Version {
+        major,
+        minor,
+        patch,
+        pre,
+        build,
+    })
+}
+
+/// A number with a `.` after it, and what follows.
+fn dotted(text: &[u8]) -> Option<(u64, &[u8])>
+    ensures some {
+        (n : ℕ) (rest : _) → result ≡ Some (n, rest) → specs.Begins_number n text.now (46 ∷ rest.now)
+    }
+    ensures none {
+        result ≡ None → (n : ℕ) (rest : List ℕ) → n < 2 ^ 64 → ¬ (specs.Begins_number n text.now (46 ∷ rest))
+    }
+{
+    let Some((n, rest)) = number(text) else {
+        return None;
+    };
+    if rest.len() == 0 || rest[0] != b'.' {
+        return None;
+    }
+    Some((n, &rest[1..]))
+}
+
+/// A number, and what follows.
+fn number(text: &[u8]) -> Option<(u64, &[u8])>
+    ensures some { (n : ℕ) (rest : _) → result ≡ Some (n, rest) → specs.Begins_number n text.now rest.now }
+    ensures none {
+        result ≡ None → (n : ℕ) (rest : List ℕ) → n < 2 ^ 64 → ¬ (specs.Begins_number n text.now rest)
+    }
+{
+    let size = digits(text);
+    let found = &text[..size];
+    if !is_plain(found) {
+        return None;
+    }
+    let Some(n) = value(found) else { return None };
+    Some((n, &text[size..]))
+}
+
+/// How many digits the text begins with.
+fn digits(text: &[u8]) -> usize
+    ensures inside { result ≤ length text.now }
+    ensures digits { specs.is_number (take result text.now) ≡ true }
+    ensures end { specs.starts specs.is_digit (drop result text.now) ≡ false }
+{
+    let mut n = 0;
+    while n < text.len() && b'0' <= text[n] && text[n] <= b'9' {
+        n += 1;
+    }
+    n
+}
+
+/// Whether these are digits with no zero in front.
+fn is_plain(name: &[u8]) -> bool
+    ensures { result ≡ specs.is_plain name.now }
+{
+    name.len() > 0 && is_number(name) && (name.len() == 1 || name[0] != b'0')
+}
+
+/// The value of some digits, if it has at most 64 bits.
+fn value(digits: &[u8]) -> Option<u64>
+    requires { specs.is_number digits.now ≡ true }
+    ensures some { (n : ℕ) → result ≡ Some n → n ≡ specs.value digits.now }
+    ensures none { result ≡ None → 2 ^ 64 ≤ specs.value digits.now }
+{
+    let mut n: u64 = 0;
+    for &digit in digits {
+        let Some(tens) = n.checked_mul(10) else {
+            return None;
+        };
+        let Some(more) = tens.checked_add((digit - b'0') as u64) else {
+            return None;
+        };
+        n = more;
+    }
+    Some(n)
+}
+
+/// The names after `mark`, and what follows. If the text doesn't begin with `mark`, there are none.
+fn marked(text: &[u8], mark: u8, is_pre: bool) -> Option<(&[u8], &[u8])>
+    ensures some {
+        (found rest : _) → result ≡ Some (found, rest)
+          → specs.Begins_names mark is_pre found.now text.now rest.now
+    }
+    ensures none {
+        result ≡ None → (found rest : List ℕ) → ¬ (specs.Begins_names mark is_pre found text.now rest)
+    }
+{
+    if text.len() == 0 || text[0] != mark {
+        return Some((&text[..0], text));
+    }
+    let after = &text[1..];
+    let size = letters(after);
+    let found = &after[..size];
+    if !are_all_names(found, is_pre) {
+        return None;
+    }
+    Some((found, &after[size..]))
+}
+
+/// How many letters, digits, `-` and `.` the text begins with.
+fn letters(text: &[u8]) -> usize
+    ensures inside { result ≤ length text.now }
+    ensures letters { specs.all_are specs.in_names (take result text.now) ≡ true }
+    ensures end { specs.starts specs.in_names (drop result text.now) ≡ false }
+{
+    let mut n = 0;
+    while n < text.len() && (is_letter(text[n]) || text[n] == b'.') {
+        n += 1;
+    }
+    n
+}
+
+fn is_letter(b: u8) -> bool
+    ensures { result ≡ specs.is_letter b }
+{
+    b'0' <= b && b <= b'9' || b'A' <= b && b <= b'Z' || b'a' <= b && b <= b'z' || b == b'-'
+}
+
+/// Whether each name is one that may stand there. There is always at least one name, which may be
+/// empty, and an empty one may not.
+fn are_all_names(text: &[u8], is_pre: bool) -> bool
+    ensures { result ≡ specs.are_all_names is_pre (specs.names text.now) }
+{
+    let mut text = text;
+    loop {
+        let size = first(text);
+        if !is_name(&text[..size], is_pre) {
+            return false;
+        }
+        if size == text.len() {
+            return true;
+        }
+        text = &text[size + 1..];
+    }
+}
+
+fn is_name(name: &[u8], is_pre: bool) -> bool
+    ensures { result ≡ specs.is_name is_pre name.now }
+{
+    for &b in name {
+        if !is_letter(b) {
+            return false;
+        }
+    }
+    name.len() > 0 && !(is_pre && is_number(name) && !is_plain(name))
+}

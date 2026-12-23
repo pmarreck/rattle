@@ -1,0 +1,87 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What was written reads back as the same version: `read-again`.
+
+from Rattle.versions.crate.proofs.Parts use
+    build-there, chain, minor-there, names-once, patch-there, pre-there
+from Rattle.versions.crate.proofs.Pieces use number-once
+from Rattle.versions.specs use Fits, Version, Writes, are_names, is_plain, version
+from RattleGenerated.Prelude use List, None, Option, Some, [], false, refl, true, ℕ, ◌∷◌, ◌≡◌
+from std.Path use ap, sym, ◌∙◌
+
+-- A text is how only one version is written.
+pub only-one : (v w : Version) (text : List ℕ) → Writes v text → Writes w text → v ≡ w
+only-one v w text writes-v writes-w =
+    let a = chain v text writes-v in
+    let b = chain w text writes-w in
+    let (major, _) = number-once v.major w.major text (46 ∷ a.one) (46 ∷ b.one) a.major b.major in
+    let (minor, _) =
+      number-once v.minor w.minor a.one (46 ∷ a.two) (46 ∷ b.two) a.minor
+        (minor-there b v.major a.one a.major) in
+    let (patch, _) =
+      number-once v.patch w.patch a.two a.three b.three a.patch
+        (patch-there b v.major v.minor a.one a.two a.major a.minor) in
+    let (pre, _) =
+      names-once 45 true v.pre w.pre a.three a.four b.four a.pre
+        (pre-there b v.major v.minor v.patch a.one a.two a.three a.major a.minor a.patch) in
+    let (build, _) = names-once 43 false v.build w.build a.four [] [] a.build (
+      build-there b v.major v.minor v.patch v.pre a.one a.two a.three a.four a.major a.minor a.patch
+        a.pre) in
+    λ i. version (major i) (minor i) (patch i) (pre i) (build i)
+
+-- `some` and `none` are what `read` promises about its result. `write` promises `Writes v text`.
+pub read-again :
+    (v : Version) (text : List ℕ) (result : Option Version)
+    (some : (w : Version) → result ≡ Some w → Writes w text)
+    (none : result ≡ None → (w : Version) → Fits w → ¬ (Writes w text))
+    → Fits v
+    → Writes v text
+    → result ≡ Some v
+read-again v text None _ none fits writes = absurd (none refl v fits writes)
+read-again v text (Some w) some _ _ writes = ap Some (only-one w v text (some w refl) writes)
+
+-- ---- Examples
+
+-- 1.20.3-rc.1+007
+example :
+    Writes
+      (version 1 20 3 [ 114, 99, 46, 49 ] [ 48, 48, 55 ])
+      [ 49, 46, 50, 48, 46, 51, 45, 114, 99, 46, 49, 43, 48, 48, 55 ]
+example = record {
+  major = [ 49 ];
+  minor = [ 50, 48 ];
+  patch = [ 51 ];
+  is_major = (refl, refl);
+  is_minor = (refl, refl);
+  is_patch = (refl, refl);
+  is_pre = refl;
+  is_build = refl;
+  is_all = refl;
+}
+
+-- 0 is a number, and 01 and nothing aren't.
+zero-is-plain : is_plain [ 48 ] ≡ true
+zero-is-plain = refl
+
+zero-in-front : is_plain [ 48, 49 ] ≡ false
+zero-in-front = refl
+
+nothing-is-plain : is_plain [] ≡ false
+nothing-is-plain = refl
+
+-- `a.01` is only for build metadata, and `a.` and `a_` for neither. `a.0b` is no number.
+names-1 : are_names true [ 97, 46, 48, 49 ] ≡ false
+names-1 = refl
+
+names-2 : are_names false [ 97, 46, 48, 49 ] ≡ true
+names-2 = refl
+
+names-3 : are_names false [ 97, 46 ] ≡ false
+names-3 = refl
+
+names-4 : are_names false [ 97, 95 ] ≡ false
+names-4 = refl
+
+names-5 : are_names true [ 97, 46, 48, 98 ] ≡ true
+names-5 = refl

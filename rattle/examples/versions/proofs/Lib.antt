@@ -1,0 +1,36 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Texts
+pub mod Names
+pub mod Order
+pub mod Pieces
+pub mod Numbers
+pub mod Parts
+pub mod Reading
+pub mod Writing
+pub mod Again
+pub from Names use
+    order-first-returns-clause-parts, order-name-returns, order-names-loop-order-preserved,
+    order-names-returns-then-i-len, order-names-returns-then-j-len,
+    order-significant-loop-n-preserved, order-significant-returns-clause-none
+pub from Numbers use
+    read-digits-loop-n-preserved, read-digits-returns-clause-end,
+    read-dotted-returns-else-number-clause-none, read-dotted-returns-then-rest-ne46-clause-none,
+    read-number-returns-clause-some, read-number-returns-else-value-clause-none
+from Rattle.core.specs.Lemmas.Auto use with_elements
+pub from Reading use
+    read-are_all_names-loop-text-preserved, read-letters-loop-n-preserved,
+    read-letters-returns-clause-end, read-marked-returns-clause-some,
+    read-marked-returns-then-not-are_all_names-clause-none, read-read-returns-clause-some,
+    read-read-returns-else-dotted-2-clause-none, read-read-returns-else-dotted-clause-none,
+    read-read-returns-else-marked-2-clause-none, read-read-returns-else-marked-clause-none,
+    read-read-returns-else-number-clause-none, read-read-returns-then-len-gt0-clause-none
+pub from Writing use
+    write-append-loop-i-init, write-append-loop-i-preserved, write-append-returns-clause-some,
+    write-decimal-returns-then-left-eq0-clause-digits, write-marked-returns-clause-some,
+    write-marked-returns-then-len-eq0-clause-some, write-write-returns-clause-some
+
+pub ruleset default_tactic = (with_elements)

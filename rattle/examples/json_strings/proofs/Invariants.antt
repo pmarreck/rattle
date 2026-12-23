@@ -1,0 +1,41 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.json_strings.crate.given use append-append-given, read-read-given, write-write-given
+use Rattle.json_strings.specs as spec
+from RattleGenerated.Prelude use drop, length, take, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+abbrev pub append-append {𝓁} : append-append-given {𝓁, _}
+append-append = record {
+  loop-i = λ now.
+      (now.i ≤ length now.text.now)
+      × (take (now.at + now.i) now.out.old
+          ≡ take now.at now.args.out.old ++ take now.i now.text.now);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+-- What was read, in front of what the rest means.
+abbrev pub read-read {𝓁} : read-read-given {𝓁, _}
+read-read = record {
+  loop-used = λ now.
+      (now.used ≤ length now.text.now)
+      × (now.size ≤ now.used)
+      × (now.size ≤ length now.args.out.old)
+      × (most : ℕ) × (length now.text.now < now.used + most)
+      × (spec.string now.text.now
+          ≡ spec.before (take now.size now.out.old) now.used
+              (spec.string_within most (drop now.used now.text.now)));
+  loop-used-measure = λ now. length now.text - now.used;
+}
+
+abbrev pub write-write {𝓁} : write-write-given {𝓁, _}
+write-write = record {
+  loop-i = λ now.
+      (now.i ≤ length now.text.now)
+      × (now.n ≤ length now.args.out.old)
+      × (now.n ≤ 6 * now.i + 1)
+      × (take now.n now.out.old ≡ 34 ∷ spec.escaped (take now.i now.text.now));
+  loop-i-measure = λ now. length now.text - now.i;
+}

@@ -1,0 +1,40 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the parts of `read` say: how one piece of a text ends and the next begins. Only the contracts
+-- of its helpers use it.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.versions.specs.Order use is_digit, is_empty, names
+from Rattle.versions.specs.Text use Writes_number, are_names, is_letter, marked
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, eqb, false, not, true, ℕ, ◌&&◌, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌
+
+abbrev pub starts : (ℕ → Bool) → List ℕ → Bool
+starts _ [] = false
+starts test (b ∷ _) = test b
+
+abbrev pub all_are : (ℕ → Bool) → List ℕ → Bool
+all_are _ [] = true
+all_are test (b ∷ rest) = test b && all_are test rest
+
+abbrev pub in_names : ℕ → Bool
+in_names b = is_letter b || eqb b 46
+
+-- The text begins with `n`, and `rest` follows, which has no digit in front.
+abbrev pub Begins_number : ℕ → List ℕ → List ℕ → Type 0
+Begins_number n text rest =
+    (digits : List ℕ) × Writes_number n digits
+    × (text ≡ digits ++ rest)
+    × (starts is_digit rest ≡ false)
+
+-- The text begins with the mark and these names, or with neither, and `rest` follows.
+abbrev pub ends : ℕ → List ℕ → List ℕ → Bool
+ends mark text rest =
+    cond (is_empty text) (not (starts (eqb mark) rest)) (not (starts in_names rest))
+
+abbrev pub Begins_names : (mark : ℕ) (is_pre : Bool) → List ℕ → List ℕ → List ℕ → Type 0
+Begins_names mark is_pre found text rest =
+    (are_names is_pre found ≡ true)
+    × (text ≡ marked mark found ++ rest)
+    × (ends mark found rest ≡ true)

@@ -1,0 +1,197 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for the loops over a text, and for comparing two names.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Names ⦃this_target : ThisTarget⦄ where
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, Less, Ordering, and_then, is_eq, list_cmp, nat_cmp, ordering_cmp
+from Rattle.versions.crate.needs use
+    order-first-returns-clause-parts-goal, order-name-returns-goal,
+    order-names-loop-order-preserved-goal, order-names-returns-then-i-len-goal,
+    order-names-returns-then-j-len-goal, order-significant-loop-n-preserved-goal,
+    order-significant-returns-clause-none-goal
+from Rattle.versions.crate.proofs.Texts use
+    both-end, both-go-on, by-digits, first-name, go-on, no-more, no-zero, of-kinds, one-ends,
+    other-ends, skip-zero
+from Rattle.versions.specs use is_number, name_order, names, names_order, others, value
+from RattleGenerated.Prelude use
+    List, Some, drop, false, inl, inr, length, refl, take, true, ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌,
+    ◌⊎◌
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+
+pub order-first-returns-clause-parts {𝓁} : order-first-returns-clause-parts-goal {𝓁}
+order-first-returns-clause-parts known =
+    let text = known.args.text.now in
+    let (low, none) = known.loop-n.invariant in
+    first-name text known.loop-n.n none low (elim known.not-then-n-len.branch [
+      | inl way ↦ inl (omega only (way.if-n-len.is, known.len.ensures.value))
+      | inr way ↦ inr (grind only (way.element-text.is, way.if-text-ne46.is))
+    ])
+
+pub order-name-returns {𝓁} : order-name-returns-goal {𝓁}
+order-name-returns known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let kinds = of-kinds a b in
+    elim known.if.branch [
+      | inl one ↦
+          let is-a = sym known.is_number.ensures.value ∙ one.if.is in
+          elim one.if-then.branch [
+            | inl two ↦
+                let is-b = sym known.is_number-2.ensures.value ∙ two.if-then.is in
+                let x = two.significant.result.now in
+                let y = two.significant-then.result.now in
+                let xs = two.significant.ensures in
+                let ys = two.significant-then.ensures in
+                let first : two.cmp.result ≡ nat_cmp (length x) (length y) =
+                  two.cmp.ensures.value ∙ λ i.
+                  nat_cmp (two.len.ensures.value i) (two.len-then.ensures.value i) in
+                let last : two.cmp-then-2.result ≡ nat_cmp (length a) (length b) =
+                  two.cmp-then-2.ensures.value ∙ λ i.
+                  nat_cmp (two.len-then-2.ensures.value i) (two.len-then-3.ensures.value i) in
+                let digits : two.then.result ≡ nat_cmp (value a) (value b) =
+                  two.then.ensures.value
+                  ∙ (λ i. and_then (first i) (two.cmp-then.ensures.value i))
+                  ∙ by-digits x y xs.number ys.number xs.none ys.none
+                  ∙ λ i. nat_cmp (xs.value i) (ys.value i) in
+                one.value-is
+                ∙ two.value-is
+                ∙ two.then-then.ensures.value
+                ∙ (λ i. and_then (digits i) (last i))
+                ∙ sym (no-more a b is-a is-b)
+                ∙ sym (kinds true true is-a is-b)
+            | inr two ↦
+                one.value-is
+                ∙ two.value-is
+                ∙ sym (kinds true false is-a (sym known.is_number-2.ensures.value ∙ two.if-then.is))
+          ]
+      | inr one ↦
+          let is-a = sym known.is_number.ensures.value ∙ one.if.is in
+          elim one.if-else.branch [
+            | inl two ↦
+                one.value-is
+                ∙ two.value-is
+                ∙ sym (kinds false true is-a (sym known.is_number-2.ensures.value ∙ two.if-else.is))
+            | inr two ↦
+                one.value-is
+                ∙ two.value-is
+                ∙ two.cmp-else.ensures.value
+                ∙ sym
+                    (kinds false false is-a (sym known.is_number-2.ensures.value ∙ two.if-else.is))
+          ]
+    ]
+
+pub order-significant-loop-n-preserved {𝓁} : order-significant-loop-n-preserved-goal {𝓁}
+order-significant-loop-n-preserved known =
+    let text = known.args.number.now in
+    let (_, one, same) = known.loop-n.invariant in
+    let zero-there : get_elem? text known.loop-n.n ≡ Some 48 =
+      known.element-number.is ∙ ap Some known.if-number-eq48.is in
+    let next = known.n.is in
+    let (left, right) = skip-zero known.loop-n.n text zero-there one in
+    (omega only (next, known.if-n-len.is, known.len.ensures.value),
+      ap (λ m. is_number (drop m text)) next ∙ left,
+      ap (λ m. value (drop m text)) next ∙ right ∙ same)
+
+pub order-significant-returns-clause-none {𝓁} : order-significant-returns-clause-none-goal {𝓁}
+order-significant-returns-clause-none known =
+    let text = known.args.number.now in
+    let rest = no-zero known.loop-n.n text (elim known.not-then-n-len.branch [
+      | inl way ↦ inl (omega only (way.if-n-len.is, known.len.ensures.value))
+      | inr way ↦ inr (way.element-number.value, way.element-number.is, way.if-number-eq48.is)
+    ]) in
+    grind_qf only (rest, known.index.ensures.value)
+
+equal-so-far : (it : Ordering) → is_eq (ordering_cmp it Equal) ≡ true → it ≡ Equal
+equal-so-far Less e = absurd (grind only e)
+equal-so-far Equal _ = refl
+equal-so-far Greater e = absurd (grind only e)
+
+-- If the first names are equal, the others decide.
+first-equal : (a b : List ℕ) (i j : ℕ)
+    → names a ≡ take i a ∷ others (drop i a)
+    → names b ≡ take j b ∷ others (drop j b)
+    → name_order (take i a) (take j b) ≡ Equal
+    → names_order a b ≡ list_cmp name_order (others (drop i a)) (others (drop j b))
+first-equal a b i j one two same =
+    go-on name_order (names a) (names b) (others (drop i a)) (others (drop j b)) (take i a)
+      (take j b) one two
+    ∙ ap (λ it. and_then it (list_cmp name_order (others (drop i a)) (others (drop j b)))) same
+
+pub order-names-returns-then-i-len {𝓁} : order-names-returns-then-i-len-goal {𝓁}
+order-names-returns-then-i-len known =
+    let a = known.loop-order.a.now in
+    let b = known.loop-order.b.now in
+    let i = known.first.result in
+    let j = known.first-2.result in
+    let two = known.first-2.ensures in
+    let equal =
+      equal-so-far known.name-order.result (sym known.eq.ensures.value ∙ known.if-not-eq.is) in
+    let same : name_order (take i a) (take j b) ≡ Equal =
+      (λ k. name_order (sym known.index.ensures.value k) (sym known.index-2.ensures.value k))
+      ∙ sym known.name-order.ensures.value
+      ∙ equal in
+    let rest = first-equal a b i j known.first.ensures.parts two.parts same in
+    let ended : i ≡ length a = known.if-i-len.is ∙ known.len.ensures.value in
+    elim known.if-j-len.branch [
+      | inl way ↦
+          way.value-is
+          ∙ sym (
+              both-end name_order a b i j ended
+                (way.if-j-len.is ∙ known.len-then-i-len.ensures.value))
+          ∙ sym rest
+          ∙ known.loop-order.invariant
+      | inr way ↦
+          way.value-is
+          ∙ sym (
+              one-ends name_order a b i j ended
+                (omega only (two.inside, way.if-j-len.is, known.len-then-i-len.ensures.value)))
+          ∙ sym rest
+          ∙ known.loop-order.invariant
+    ]
+
+pub order-names-returns-then-j-len {𝓁} : order-names-returns-then-j-len-goal {𝓁}
+order-names-returns-then-j-len known =
+    let a = known.loop-order.a.now in
+    let b = known.loop-order.b.now in
+    let i = known.first.result in
+    let j = known.first-2.result in
+    let one = known.first.ensures in
+    let equal =
+      equal-so-far known.name-order.result (sym known.eq.ensures.value ∙ known.if-not-eq.is) in
+    let same : name_order (take i a) (take j b) ≡ Equal =
+      (λ k. name_order (sym known.index.ensures.value k) (sym known.index-2.ensures.value k))
+      ∙ sym known.name-order.ensures.value
+      ∙ equal in
+    sym (
+      other-ends name_order a b i j
+        (omega only (one.inside, known.if-i-len.is, known.len.ensures.value))
+        (known.if-j-len-2.is ∙ known.len-2.ensures.value))
+    ∙ sym (first-equal a b i j one.parts known.first-2.ensures.parts same)
+    ∙ known.loop-order.invariant
+
+pub order-names-loop-order-preserved {𝓁} : order-names-loop-order-preserved-goal {𝓁}
+order-names-loop-order-preserved known =
+    let a = known.loop-order.a.now in
+    let b = known.loop-order.b.now in
+    let i = known.first.result in
+    let j = known.first-2.result in
+    let one = known.first.ensures in
+    let two = known.first-2.ensures in
+    let equal =
+      equal-so-far known.name-order.result (sym known.eq.ensures.value ∙ known.if-not-eq.is) in
+    let same : name_order (take i a) (take j b) ≡ Equal =
+      (λ k. name_order (sym known.index.ensures.value k) (sym known.index-2.ensures.value k))
+      ∙ sym known.name-order.ensures.value
+      ∙ equal in
+    (λ k. names_order (known.index-a.ensures.value k) (known.index-b.ensures.value k))
+    ∙ sym (
+        both-go-on name_order a b i j
+          (omega only (one.inside, known.if-i-len.is, known.len.ensures.value))
+          (omega only (two.inside, known.if-j-len-2.is, known.len-2.ensures.value)))
+    ∙ sym (first-equal a b i j one.parts two.parts same)
+    ∙ known.loop-order.invariant

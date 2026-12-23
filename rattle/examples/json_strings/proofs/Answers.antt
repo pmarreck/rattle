@@ -1,0 +1,190 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for `read` and `write`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+from Rattle.json_strings.crate.needs use
+    read-read-loop-used-init-goal, read-read-loop-used-preserved-goal,
+    read-read-returns-clause-some-goal, read-read-returns-else-item-clause-none-goal,
+    read-read-returns-then-used-len-clause-none-goal, write-write-loop-i-preserved-goal,
+    write-write-returns-clause-some-goal
+from Rattle.json_strings.crate.proofs.Append use
+    joined-text, nothing-more, take-all, take-none, take-one-more
+from Rattle.json_strings.crate.proofs.Strings use advance, drop-at, item-size, no-item
+from Rattle.json_strings.specs use
+    before, cut, escaped, escaped_byte, is_quote, item, string, string_within
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌++◌,
+    ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, length-drop, length-take
+from std.Path use ap, sym, ◌∙◌
+
+nothing-before : (it : Option (List ℕ × ℕ)) → it ≡ before [] 0 it
+nothing-before None = refl
+nothing-before (Some (text, size)) =
+    let same : size ≡ 0 + size = omega in ap (λ n. Some (text, n)) same
+
+drop-none : (text : List ℕ) → drop 0 text ≡ text
+drop-none [] = refl
+drop-none (_ ∷ _) = refl
+
+drop-all : (n : ℕ) (text : List ℕ) → length text ≤ n → drop n text ≡ []
+drop-all zero [] _ = refl
+drop-all (suc _) [] _ = refl
+drop-all zero (_ ∷ _) low = absurd (omega only low)
+drop-all (suc n) (_ ∷ rest) low = drop-all n rest (omega only low)
+
+pub read-read-loop-used-init {𝓁} : read-read-loop-used-init-goal {𝓁}
+read-read-loop-used-init known =
+    let text = known.args.text.now in
+    let most = suc (length text) in
+    (omega, omega, omega, most, omega,
+      nothing-before (string text) ∙ λ i.
+        before (sym (take-none known.args.out.old) i) 0
+          (string_within most (sym (drop-none text) i)))
+
+-- Where we stand is no quote.
+goes-on : (n x : ℕ) (text : List ℕ)
+    → get_elem? text n ≡ Some x
+    → ¬ (x ≡ 34)
+    → is_quote (drop n text) ≡ false
+goes-on n x text is other =
+    let no : eqb x 34 ≡ false = grind only other in ap is_quote (drop-at n x text is) ∙ no
+
+pub read-read-returns-else-item-clause-none {𝓁} : read-read-returns-else-item-clause-none-goal {𝓁}
+read-read-returns-else-item-clause-none known _ _ =
+    let text = known.args.text.now in
+    let used = known.loop-used.used in
+    let (_, _, _, most, _, so-far) = known.loop-used.invariant in
+    let none : item (drop used text) ≡ None =
+      ap item (sym known.index.ensures.value)
+      ∙ sym known.item-bytes.ensures.is
+      ∙ ap cut known.in-None.is in
+    so-far
+    ∙ ap (before (take known.loop-used.size known.loop-used.out) used) (
+        no-item most (drop used text)
+          (goes-on used known.element-text.value text known.element-text.is known.if-text-ne34.is)
+          none)
+
+pub read-read-loop-used-preserved {𝓁} : read-read-loop-used-preserved-goal {𝓁}
+read-read-loop-used-preserved known =
+    let text = known.args.text.now in
+    let used = known.loop-used.used in
+    let size = known.loop-used.size in
+    let (bytes, n, more) = known.in-Some.field-0 in
+    let end = known.in-Some-append.field-0 in
+    let (low, fits, _, most, enough, so-far) = known.loop-used.invariant in
+    let one = take n bytes in
+    let is : item (drop used text) ≡ Some (one, more) =
+      ap item (sym known.index.ensures.value)
+      ∙ sym known.item-bytes.ensures.is
+      ∙ ap cut known.in-Some.is in
+    let (_, few, all) = item-size (drop used text) one more is in
+    let left = length-drop used text in
+    let (is-end, inside, copied) = known.append-end.ensures.some end known.in-Some-append.is in
+    let here = known.index-then-text-ne34.ensures.value in
+    let is-end' : end ≡ size + length one = is-end ∙ ap (λ it. size + length it) here in
+    let next = known.used.is in
+    let within : used + more ≤ length text = omega only (all, left, low) in
+    let (most', enough', so-far') =
+      advance text (take size known.loop-used.out) (take end known.borrow-append.new) one used more
+        most enough so-far
+        (goes-on used known.element-text.value text known.element-text.is known.if-text-ne34.is) is
+        within (copied ∙ ap (λ it. take size known.loop-used.out ++ it) here) in
+    (omega only (next, within), omega only (next, is-end', few, fits),
+      omega only (inside, known.loop-used.out-keeps_length), most', omega only (next, enough'),
+      so-far' ∙ λ i.
+        before (take end known.borrow-append.new) (sym next i)
+          (string_within most' (drop (sym next i) text)))
+
+pub read-read-returns-then-used-len-clause-none {𝓁} :
+    read-read-returns-then-used-len-clause-none-goal {𝓁}
+read-read-returns-then-used-len-clause-none known _ _ =
+    let text = known.args.text.now in
+    let used = known.loop-used.used in
+    let (_, _, _, most, _, so-far) = known.loop-used.invariant in
+    let none =
+      drop-all used text (omega only (known.if-used-len-2.is, known.len-2.ensures.value)) in
+    so-far
+    ∙ ap (before (take known.loop-used.size known.loop-used.out) used)
+        (ap (string_within most) none ∙ no-item most [] refl refl)
+
+-- At a quote, nothing more comes.
+at-quote : (most : ℕ) (text : List ℕ)
+    → 0 < most
+    → is_quote text ≡ true
+    → string_within most text ≡ Some ([], 0)
+at-quote zero _ low _ = absurd (omega only low)
+at-quote (suc most) text _ is = grind only is
+
+pub read-read-returns-clause-some {𝓁} : read-read-returns-clause-some-goal {𝓁}
+read-read-returns-clause-some known size' used' e =
+    let text = known.args.text.now in
+    let used = known.loop-used.used in
+    let size = known.loop-used.size in
+    let out = known.loop-used.out in
+    let (low, _, room, most, enough, so-far) = known.loop-used.invariant in
+    let is-size : size ≡ size' = cc only e in
+    let is-used : used ≡ used' = cc only e in
+    let inside : used < length text =
+      omega only (low, known.if-used-len-2.is, known.len-2.ensures.value) in
+    let quote : is_quote (drop used text) ≡ true = elim known.not-then-used-len.branch [
+      | inl way ↦ absurd (omega only (way.if-used-len.is, known.len.ensures.value, inside))
+      | inr way ↦
+          let yes : eqb way.element-text.value 34 ≡ true = grind only way.if-text-ne34.is in
+          ap is_quote (drop-at used way.element-text.value text way.element-text.is) ∙ yes
+    ] in
+    let sum : used + 0 ≡ used = omega in
+    (omega only (is-size, room), omega only (is-used, inside),
+      so-far
+        ∙ ap (before (take size out) used)
+            (at-quote most (drop used text) (omega only (enough, inside)) quote)
+        ∙ (λ i. Some (nothing-more (take size out) i, sum i))
+        ∙ λ i. Some (take (is-size i) (sym known.end-out i), is-used i))
+
+-- ---- `write`
+
+escaped-more : (a b : List ℕ) → escaped (a ++ b) ≡ escaped a ++ escaped b
+escaped-more [] _ = refl
+escaped-more (x ∷ a) b =
+    ap (λ it. escaped_byte x ++ it) (escaped-more a b)
+    ∙ sym (joined-text (escaped_byte x) (escaped a) (escaped b))
+
+pub write-write-loop-i-preserved {𝓁} : write-write-loop-i-preserved-goal {𝓁}
+write-write-loop-i-preserved known =
+    let text = known.args.text.now in
+    let i = known.loop-i.i in
+    let x = known.element-text.value in
+    let end = known.in-Some-append.field-0 in
+    let (_, _, few, so-far) = known.loop-i.invariant in
+    let (bytes, size) = known.escaped-bytes.result in
+    let (is-end, inside, copied) = known.append-end.ensures.some end known.in-Some-append.is in
+    let one : known.index.result.now ≡ escaped_byte x =
+      known.index.ensures.value ∙ known.escaped-bytes.ensures.is in
+    let short : length known.index.result.now ≤ 6 = omega only (ap length known.index.ensures.value,
+      length-take size bytes, known.escaped-bytes.ensures.size) in
+    (omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+      omega only (inside, known.loop-i.out-keeps_length, known.borrow-append.length),
+      omega only (is-end, short, few, known.i.is),
+      copied
+        ∙ (λ k. so-far k ++ one k)
+        ∙ ap (λ it. 34 ∷ escaped (take i text) ++ it) (sym (nothing-more (escaped_byte x)))
+        ∙ ap (λ it. 34 ∷ it) (sym (escaped-more (take i text) [ x ]))
+        ∙ ap (λ it. 34 ∷ escaped it)
+            (sym (take-one-more i x text known.element-text.is)
+              ∙ ap (λ m. take m text) (sym known.i.is)))
+
+pub write-write-returns-clause-some {𝓁} : write-write-returns-clause-some-goal {𝓁}
+write-write-returns-clause-some known n e =
+    let text = known.args.text.now in
+    let i = known.loop-i.i in
+    let (_, _, _, so-far) = known.loop-i.invariant in
+    let (_, inside, copied) = known.append.ensures.some n e in
+    let all = take-all i text (omega only (known.loop-i-test.is, known.len.ensures.value)) in
+    (omega only (inside, known.loop-i.out-keeps_length, known.borrow-append.length),
+      ap (take n) known.end-out
+        ∙ copied
+        ∙ ap (λ it. it ++ [ 34 ]) (so-far ∙ ap (λ it. 34 ∷ escaped it) all))

@@ -1,0 +1,97 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.versions.crate.given use
+    order-first-given, order-is_number-given, order-names-given, order-significant-given,
+    read-are_all_names-given, read-digits-given, read-is_name-given, read-letters-given,
+    read-value-given, write-append-given, write-decimal-given
+use Rattle.versions.specs as spec
+from RattleGenerated.Prelude use
+    drop, length, take, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+
+abbrev pub order-names {𝓁} : order-names-given {𝓁, _}
+order-names = record {
+  loop-order =
+      λ now. spec.names_order now.a.now now.b.now ≡ spec.names_order now.args.a.now now.args.b.now;
+  loop-order-measure = λ now. length now.a;
+}
+
+abbrev pub order-first {𝓁} : order-first-given {𝓁, _}
+order-first = record {
+  loop-n =
+      λ now. (now.n ≤ length now.text.now) × ((i : ℕ) → i < now.n → get_or now.text.now i 0 ≢ 46);
+  loop-n-measure = λ now. length now.text - now.n;
+}
+
+abbrev pub order-is_number {𝓁} : order-is_number-given {𝓁, _}
+order-is_number = record {
+  loop-digit = λ now. spec.is_number now.digit-iterator ≡ spec.is_number now.name.now;
+}
+
+abbrev pub order-significant {𝓁} : order-significant-given {𝓁, _}
+order-significant = record {
+  loop-n = λ now.
+      (now.n ≤ length now.number.now)
+      × (spec.is_number (drop now.n now.number.now) ≡ true)
+      × (spec.value (drop now.n now.number.now) ≡ spec.value now.number.now);
+  loop-n-measure = λ now. length now.number - now.n;
+}
+
+abbrev pub read-digits {𝓁} : read-digits-given {𝓁, _}
+read-digits = record {
+  loop-n = λ now.
+      (now.n ≤ length now.text.now) × (spec.all_are spec.is_digit (take now.n now.text.now) ≡ true);
+  loop-n-measure = λ now. length now.text - now.n;
+}
+
+abbrev pub read-value {𝓁} : read-value-given {𝓁, _}
+read-value = record {
+  loop-digit = λ now.
+      (spec.is_number now.digit-iterator ≡ true)
+      × (now.n * 10 ^ length now.digit-iterator + spec.value now.digit-iterator
+          ≡ spec.value now.digits.now);
+}
+
+abbrev pub read-letters {𝓁} : read-letters-given {𝓁, _}
+read-letters = record {
+  loop-n = λ now.
+      (now.n ≤ length now.text.now) × (spec.all_are spec.in_names (take now.n now.text.now) ≡ true);
+  loop-n-measure = λ now. length now.text - now.n;
+}
+
+abbrev pub read-are_all_names {𝓁} : read-are_all_names-given {𝓁, _}
+read-are_all_names = record {
+  loop-text = λ now.
+      spec.are_all_names now.is_pre (spec.names now.text.now)
+      ≡ spec.are_all_names now.is_pre (spec.names now.args.text.now);
+  loop-text-measure = λ now. length now.text;
+}
+
+abbrev pub read-is_name {𝓁} : read-is_name-given {𝓁, _}
+read-is_name = record {
+  loop-b = λ now. spec.are_letters now.b-iterator ≡ spec.are_letters now.name.now;
+}
+
+abbrev pub write-append {𝓁} : write-append-given {𝓁, _}
+write-append = record {
+  loop-i = λ now.
+      (now.i ≤ length now.text.now)
+      × (take (now.at + now.i) now.out.old
+          ≡ take now.at now.args.out.old ++ take now.i now.text.now);
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+-- What is left has fewer digits than there is room for, and only at the start can it be 0.
+abbrev pub write-decimal {𝓁} : write-decimal-given {𝓁, _}
+write-decimal = record {
+  loop-left = λ now.
+      (now.i ≤ 20)
+      × (now.left < 10 ^ now.i)
+      × ((now.i ≡ 20) ⊎ (0 < now.left))
+      × (spec.is_number (drop now.i now.digits) ≡ true)
+      × (now.left * 10 ^ (20 - now.i) + spec.value (drop now.i now.digits) ≡ now.n);
+  loop-left-measure = λ now. now.i;
+}

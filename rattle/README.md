@@ -80,7 +80,7 @@ The `rattle` executable checks these proofs itself, and it is not verified since
 | `library/` | `core`, `alloc`, `std` and the allocators, with their proofs |
 | `logic/` | The semantics of MIR and the program logic, as AnTT libraries |
 | `bootstrap/`, `reference/` | The backend and front end, written in AnTT, that bootstrap the compiler |
-| `examples/` | Larger verified programs, such as [a compiler](examples/exprc/README.md), [zlib](examples/zlib/README.md) and [a ray tracer](examples/ray_tracer/README.md) |
+| `examples/` | Larger verified programs, such as [a compiler](examples/exprc/README.md), [zlib](examples/zlib/README.md) and [a ray tracer](examples/ray_tracer/README.md), and small libraries for [SHA-256](examples/sha256/README.md), [versions](examples/versions/README.md) and [JSON strings](examples/json_strings/README.md) |
 | `tests/` | Compiler tests and [smaller verified programs](tests/programs/README.md) |
 | `docs/` | The guide, the threat model, and references for [macros](docs/MACROS.md) and handwritten proofs |
 | `tools/` | [The formatter](tools/format/README.md), [a tracer](tools/tracer/README.md) and other utilities |

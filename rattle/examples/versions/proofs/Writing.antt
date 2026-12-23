@@ -1,0 +1,265 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for the functions that write a version.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ThisTarget
+mod Writing ⦃this_target : ThisTarget⦄ where
+from Rattle.versions.crate.needs use
+    write-append-loop-i-init-goal, write-append-loop-i-preserved-goal,
+    write-append-returns-clause-some-goal, write-decimal-returns-then-left-eq0-clause-digits-goal,
+    write-marked-returns-clause-some-goal, write-marked-returns-then-len-eq0-clause-some-goal,
+    write-write-returns-clause-some-goal
+from Rattle.versions.specs use
+    Writes, are_names, is_digit, is_number, is_plain, marked, value, version
+from RattleGenerated.Prelude use
+    List, Some, [], drop, false, inl, inr, length, refl, take, true, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, length-drop, set
+from native.Nat use mod-eq_of_lt
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub joined-text : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined-text [] _ _ = refl
+joined-text (x ∷ a) b c = ap (λ it. x ∷ it) (joined-text a b c)
+
+nothing-more : (a : List ℕ) → a ++ [] ≡ a
+nothing-more [] = refl
+nothing-more (x ∷ a) = ap (λ it. x ∷ it) (nothing-more a)
+
+take-none : (text : List ℕ) → take 0 text ≡ []
+take-none [] = refl
+take-none (_ ∷ _) = refl
+
+take-all : (n : ℕ) (text : List ℕ) → length text ≤ n → take n text ≡ text
+take-all zero [] _ = refl
+take-all (suc _) [] _ = refl
+take-all zero (_ ∷ _) low = absurd (omega only low)
+take-all (suc n) (b ∷ rest) low = ap (λ it. b ∷ it) (take-all n rest (omega only low))
+
+-- What a text begins with after a byte was replaced.
+take-replaced :
+    (n x : ℕ) (text : List ℕ) → n < length text → take (n + 1) (set text n x) ≡ take n text ++ [ x ]
+take-replaced n _ [] low = absurd (omega only low)
+take-replaced zero x (_ ∷ rest) _ = ap (λ it. x ∷ it) (take-none rest)
+take-replaced (suc n) x (b ∷ rest) low =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    ap (λ m. take m (b ∷ set rest n x)) more
+    ∙ ap (λ it. b ∷ it) (take-replaced n x rest (omega only low))
+
+take-one-more :
+    (n x : ℕ) (text : List ℕ) → get_elem? text n ≡ Some x → take (n + 1) text ≡ take n text ++ [ x ]
+take-one-more _ _ [] is = absurd (grind only is)
+take-one-more zero x (b ∷ rest) is =
+    let same : b ≡ x = grind only is in λ i. same i ∷ take-none rest i
+take-one-more (suc n) x (b ∷ rest) is =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    ap (λ m. take m (b ∷ rest)) more ∙ ap (λ it. b ∷ it) (take-one-more n x rest (grind only is))
+
+pub write-append-loop-i-init {𝓁} : write-append-loop-i-init-goal {𝓁}
+write-append-loop-i-init known =
+    let text = known.args.text.now in
+    let out = known.args.out.old in
+    let at = known.args.at in
+    let same : at + 0 ≡ at = omega in
+    (omega,
+      ap (λ m. take m out) same
+        ∙ sym (nothing-more (take at out))
+        ∙ ap (λ it. take at out ++ it) (sym (take-none text)))
+
+pub write-append-loop-i-preserved {𝓁} : write-append-loop-i-preserved-goal {𝓁}
+write-append-loop-i-preserved known =
+    let text = known.args.text.now in
+    let before = known.args.out.old in
+    let out = known.loop-i.out in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let x = known.element-text.value in
+    let (_, so-far) = known.loop-i.invariant in
+    let next : at + known.i.result ≡ (at + i) + 1 = omega only known.i.is in
+    let inside : at + i < length out = omega only (known.loop-i.out-keeps_length,
+      known.loop-i-test.is, known.len-3.ensures.value, known.if-len-len.is, known.len.ensures.value,
+      known.len-2.ensures.value, known.requires) in
+    (omega only (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+      ap (λ m. take m (set out (at + i) x)) next
+        ∙ take-replaced (at + i) x out inside
+        ∙ ap (λ it. it ++ [ x ]) so-far
+        ∙ joined-text (take at before) (take i text) [ x ]
+        ∙ ap (λ it. take at before ++ it)
+            (sym (take-one-more i x text known.element-text.is)
+              ∙ ap (λ m. take m text) (sym known.i.is)))
+
+pub write-append-returns-clause-some {𝓁} : write-append-returns-clause-some-goal {𝓁}
+write-append-returns-clause-some known n e =
+    let text = known.args.text.now in
+    let before = known.args.out.old in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let (low, so-far) = known.loop-i.invariant in
+    let is-n : at + known.len-4.result ≡ n = cc only e in
+    let all : length text ≤ i = omega only (known.loop-i-test.is, known.len-3.ensures.value) in
+    let is-n' : n ≡ at + length text = omega only (is-n, known.len-4.ensures.value) in
+    let is-i : n ≡ at + i = omega only (is-n', all, low) in
+    (is-n',
+      omega only (is-n', known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value,
+        known.requires),
+      (λ k. take (is-i k) (known.end-out k))
+        ∙ so-far
+        ∙ ap (λ it. take at before ++ it) (take-all i text all))
+
+marked-none : (mark : ℕ) (text : List ℕ) → length text ≡ 0 → [] ≡ marked mark text
+marked-none _ [] _ = refl
+marked-none _ (_ ∷ _) none = absurd (omega only none)
+
+marked-some : (mark : ℕ) (text : List ℕ) → ¬ (length text ≡ 0) → mark ∷ text ≡ marked mark text
+marked-some _ [] some = absurd (some refl)
+marked-some _ (_ ∷ _) _ = refl
+
+pub write-marked-returns-then-len-eq0-clause-some {𝓁} :
+    write-marked-returns-then-len-eq0-clause-some-goal {𝓁}
+write-marked-returns-then-len-eq0-clause-some known n e =
+    let before = known.args.out.old in
+    let at = known.args.at in
+    let is-n : n ≡ at = cc only e in
+    let none : length known.args.text.now ≡ 0 =
+      omega only (known.len.ensures.value, known.if-len-eq0.is) in
+    (omega only is-n, omega only (is-n, known.requires),
+      (λ k. take (is-n k) (known.end-out k))
+        ∙ sym (nothing-more (take at before))
+        ∙ ap (λ it. take at before ++ it) (marked-none known.args.mark known.args.text.now none))
+
+pub write-marked-returns-clause-some {𝓁} : write-marked-returns-clause-some-goal {𝓁}
+write-marked-returns-clause-some known n e =
+    let text = known.args.text.now in
+    let mark = known.args.mark in
+    let before = known.args.out.old in
+    let at = known.args.at in
+    let m = known.in-Some.field-0 in
+    let (is-m, _, one) = known.append-n.ensures.some m known.in-Some.is in
+    let (is-n, inside, two) = known.append.ensures.some n e in
+    let some : ¬ (length text ≡ 0) = λ none. known.if-len-eq0.is (known.len.ensures.value ∙ none) in
+    (omega only (is-m, is-n), omega only (inside, known.borrow-append.length),
+      ap (take n) known.end-out
+        ∙ two
+        ∙ ap (λ it. it ++ text) one
+        ∙ joined-text (take at before) [ mark ] text
+        ∙ ap (λ it. take at before ++ it) (marked-some mark text some))
+
+-- ---- The digits of a number, the last one first
+
+drop-replaced :
+    (n x : ℕ) (text : List ℕ) → n < length text → drop n (set text n x) ≡ x ∷ drop (n + 1) text
+drop-replaced n _ [] low = absurd (omega only low)
+drop-replaced zero _ (_ ∷ []) _ = refl
+drop-replaced zero _ (_ ∷ _ ∷ _) _ = refl
+drop-replaced (suc n) x (b ∷ rest) low =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    drop-replaced n x rest (omega only low) ∙ ap (λ m. x ∷ drop m (b ∷ rest)) (sym more)
+
+plain-with : (d : ℕ) (rest : List ℕ)
+    → is_digit d ≡ true
+    → is_number rest ≡ true
+    → (length rest ≡ 0) ⊎ (d ≢ 48)
+    → is_plain (d ∷ rest) ≡ true
+plain-with _ [] digit _ _ = digit
+plain-with _ (_ ∷ _) _ _ (inl none) = absurd (omega only none)
+plain-with d (c ∷ rest) digit all (inr first) = grind only (digit, all, first)
+
+some-room : (i left : ℕ) → left < 10 ^ i → (i ≡ 20) ⊎ (0 < left) → 0 < i
+some-room zero _ _ (inl first) = absurd (omega only first)
+some-room zero _ room (inr more) = absurd (omega only (room, more))
+some-room (suc _) _ _ _ = omega
+
+pub write-decimal-returns-then-left-eq0-clause-digits {𝓁} :
+    write-decimal-returns-then-left-eq0-clause-digits-goal {𝓁}
+write-decimal-returns-then-left-eq0-clause-digits known =
+    let digits = known.loop-left.digits in
+    let before = known.loop-left.i in
+    let left = known.loop-left.left in
+    let i = known.i.result in
+    let (low, room, not-zero, all, total) = known.loop-left.invariant in
+    let size : length digits ≡ 20 = known.ranges-loop-left.digits-length in
+    let some : 0 < before = some-room before left room not-zero in
+    let next : i + 1 ≡ before = omega only (known.i.is, some) in
+    let small : left < 10 = omega only (known.left.is, known.if-left-eq0.is) in
+    let last : left % 10 ≡ left = mod-eq_of_lt small in
+    let rest = drop before digits in
+    let is : drop i (set digits i (48 + left % 10)) ≡ (48 + left) ∷ rest =
+      drop-replaced i (48 + left % 10) digits (omega only (size, low, next)) ∙ λ k.
+      (48 + last k) ∷ drop (next k) digits in
+    let long : length rest ≡ 20 - before =
+      length-drop before digits ∙ ap (λ it. it - before) size in
+    let digit : is_digit (48 + left) ≡ true = grind only small in
+    let plain = plain-with (48 + left) rest digit all (elim not-zero [
+      | inl first ↦ inl (omega only (long, first))
+      | inr more ↦ inr (omega only more)
+    ]) in
+    let same : 48 + left - 48 ≡ left = omega in
+    let is-value : value ((48 + left) ∷ rest) ≡ known.args.n =
+      (λ k. same k * 10 ^ long k + value rest) ∙ total in
+    (ap is_plain is ∙ plain, ap value is ∙ is-value)
+
+-- ---- The whole version
+
+in-order : (a b c d e : List ℕ)
+    → ((((((a ++ [ 46 ]) ++ b) ++ [ 46 ]) ++ c) ++ d) ++ e) ≡ a ++ (46 ∷ b ++ (46 ∷ c ++ (d ++ e)))
+in-order a b c d e =
+    joined-text ((((a ++ [ 46 ]) ++ b) ++ [ 46 ]) ++ c) d e
+    ∙ joined-text (((a ++ [ 46 ]) ++ b) ++ [ 46 ]) c (d ++ e)
+    ∙ joined-text ((a ++ [ 46 ]) ++ b) [ 46 ] (c ++ (d ++ e))
+    ∙ joined-text (a ++ [ 46 ]) b (46 ∷ c ++ (d ++ e))
+    ∙ joined-text a [ 46 ] (b ++ (46 ∷ c ++ (d ++ e)))
+
+pub write-write-returns-clause-some {𝓁} : write-write-returns-clause-some-goal {𝓁}
+write-write-returns-clause-some known n e good-pre good-build =
+    let v = known.fields_of-v in
+    let is-v : known.args.v ≡ version v.major v.minor v.patch v.pre.now v.build.now = v.is in
+    let (_, _, major, is-major, one) =
+      known.number-n.ensures.some known.in-Some.field-0 known.in-Some.is in
+    let (_, _, two) =
+      known.append-n.ensures.some known.in-Some-append.field-0 known.in-Some-append.is in
+    let (_, _, minor, is-minor, three) =
+      known.number-n-2.ensures.some known.in-Some-number.field-0 known.in-Some-number.is in
+    let (_, _, four) =
+      known.append-n-2.ensures.some known.in-Some-append-2.field-0 known.in-Some-append-2.is in
+    let (_, _, patch, is-patch, five) =
+      known.number-n-3.ensures.some known.in-Some-number-2.field-0 known.in-Some-number-2.is in
+    let (_, _, six) =
+      known.marked-n.ensures.some known.in-Some-marked.field-0 known.in-Some-marked.is in
+    let (_, inside, seven) = known.marked.ensures.some n e in
+    let pre = marked 45 v.pre.now in
+    let build = marked 43 v.build.now in
+    let all : take n known.args.out.new ≡ major ++ (46 ∷ minor ++ (46 ∷ patch ++ (pre ++ build))) =
+      ap (take n) known.end-out
+      ∙ seven
+      ∙ ap (λ it. it ++ build)
+          (six
+            ∙ ap (λ it. it ++ pre)
+                (five
+                  ∙ ap (λ it. it ++ patch)
+                      (four
+                        ∙ ap (λ it. it ++ [ 46 ])
+                            (three
+                              ∙ ap (λ it. it ++ minor)
+                                  (two
+                                    ∙ ap (λ it. it ++ [ 46 ])
+                                        (one
+                                          ∙ ap (λ it. it ++ major)
+                                              (take-none known.args.out.old)))))))
+      ∙ in-order major minor patch pre build in
+    let written : Writes (version v.major v.minor v.patch v.pre.now v.build.now)
+        (take n known.args.out.new) =
+      record {
+        major = major;
+        minor = minor;
+        patch = patch;
+        is_major = is-major;
+        is_minor = is-minor;
+        is_patch = is-patch;
+        is_pre = ap (λ it. are_names true it.pre) (sym is-v) ∙ good-pre;
+        is_build = ap (λ it. are_names false it.build) (sym is-v) ∙ good-build;
+        is_all = all;
+      } in
+    (omega only (inside, known.borrow-marked-2.length, ap length known.end-out),
+      subst (λ it. Writes it (take n known.args.out.new)) (sym is-v) written)

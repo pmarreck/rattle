@@ -1,0 +1,103 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The answers for `append`. They are those of `versions_core`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ThisTarget
+mod Append ⦃this_target : ThisTarget⦄ where
+from Rattle.json_strings.crate.needs use
+    append-append-loop-i-init-goal, append-append-loop-i-preserved-goal,
+    append-append-returns-clause-some-goal
+from RattleGenerated.Prelude use
+    List, Some, [], length, refl, take, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, set
+from std.Path use ap, sym, ◌∙◌
+
+pub joined-text : (a b c : List ℕ) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+joined-text [] _ _ = refl
+joined-text (x ∷ a) b c = ap (λ it. x ∷ it) (joined-text a b c)
+
+pub nothing-more : (a : List ℕ) → a ++ [] ≡ a
+nothing-more [] = refl
+nothing-more (x ∷ a) = ap (λ it. x ∷ it) (nothing-more a)
+
+pub take-none : (text : List ℕ) → take 0 text ≡ []
+take-none [] = refl
+take-none (_ ∷ _) = refl
+
+pub take-all : (n : ℕ) (text : List ℕ) → length text ≤ n → take n text ≡ text
+take-all zero [] _ = refl
+take-all (suc _) [] _ = refl
+take-all zero (_ ∷ _) low = absurd (omega only low)
+take-all (suc n) (b ∷ rest) low = ap (λ it. b ∷ it) (take-all n rest (omega only low))
+
+-- What a text begins with after a byte was replaced.
+take-replaced :
+    (n x : ℕ) (text : List ℕ) → n < length text → take (n + 1) (set text n x) ≡ take n text ++ [ x ]
+take-replaced n _ [] low = absurd (omega only low)
+take-replaced zero x (_ ∷ rest) _ = ap (λ it. x ∷ it) (take-none rest)
+take-replaced (suc n) x (b ∷ rest) low =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    ap (λ m. take m (b ∷ set rest n x)) more
+    ∙ ap (λ it. b ∷ it) (take-replaced n x rest (omega only low))
+
+pub take-one-more :
+    (n x : ℕ) (text : List ℕ) → get_elem? text n ≡ Some x → take (n + 1) text ≡ take n text ++ [ x ]
+take-one-more _ _ [] is = absurd (grind only is)
+take-one-more zero x (b ∷ rest) is =
+    let same : b ≡ x = grind only is in λ i. same i ∷ take-none rest i
+take-one-more (suc n) x (b ∷ rest) is =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    ap (λ m. take m (b ∷ rest)) more ∙ ap (λ it. b ∷ it) (take-one-more n x rest (grind only is))
+
+pub append-append-loop-i-init {𝓁} : append-append-loop-i-init-goal {𝓁}
+append-append-loop-i-init known =
+    let text = known.args.text.now in
+    let out = known.args.out.old in
+    let at = known.args.at in
+    let same : at + 0 ≡ at = omega in
+    (omega,
+      ap (λ m. take m out) same
+        ∙ sym (nothing-more (take at out))
+        ∙ ap (λ it. take at out ++ it) (sym (take-none text)))
+
+pub append-append-loop-i-preserved {𝓁} : append-append-loop-i-preserved-goal {𝓁}
+append-append-loop-i-preserved known =
+    let text = known.args.text.now in
+    let before = known.args.out.old in
+    let out = known.loop-i.out in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let x = known.element-text.value in
+    let (_, so-far) = known.loop-i.invariant in
+    let next : at + known.i.result ≡ (at + i) + 1 = omega only known.i.is in
+    let inside : at + i < length out = omega only (known.loop-i.out-keeps_length,
+      known.loop-i-test.is, known.len-3.ensures.value, known.if-len-len.is, known.len.ensures.value,
+      known.len-2.ensures.value, known.requires) in
+    (omega only (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+      ap (λ m. take m (set out (at + i) x)) next
+        ∙ take-replaced (at + i) x out inside
+        ∙ ap (λ it. it ++ [ x ]) so-far
+        ∙ joined-text (take at before) (take i text) [ x ]
+        ∙ ap (λ it. take at before ++ it)
+            (sym (take-one-more i x text known.element-text.is)
+              ∙ ap (λ m. take m text) (sym known.i.is)))
+
+pub append-append-returns-clause-some {𝓁} : append-append-returns-clause-some-goal {𝓁}
+append-append-returns-clause-some known n e =
+    let text = known.args.text.now in
+    let before = known.args.out.old in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let (low, so-far) = known.loop-i.invariant in
+    let is-n : at + known.len-4.result ≡ n = cc only e in
+    let all : length text ≤ i = omega only (known.loop-i-test.is, known.len-3.ensures.value) in
+    let is-n' : n ≡ at + length text = omega only (is-n, known.len-4.ensures.value) in
+    let is-i : n ≡ at + i = omega only (is-n', all, low) in
+    (is-n',
+      omega only (is-n', known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value,
+        known.requires),
+      (λ k. take (is-i k) (known.end-out k))
+        ∙ so-far
+        ∙ ap (λ it. take at before ++ it) (take-all i text all))

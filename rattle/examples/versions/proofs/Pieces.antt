@@ -1,0 +1,104 @@
+-- Copyright 2026 Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where a piece of a text ends.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.versions.specs use
+    Begins_names, Begins_number, all_are, are_all_names, are_letters, are_names, ends, has_zero,
+    in_names, is_digit, is_empty, is_letter, is_name, is_number, is_plain, longer, marked, names,
+    starts, value
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, not, refl, take,
+    true, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+
+pub number-digits : (text : List ℕ) → is_number text ≡ all_are is_digit text
+number-digits [] = refl
+number-digits (b ∷ rest) = ap (λ it. is_digit b && it) (number-digits rest)
+
+-- One more byte of the same kind.
+pub one-more : (test : ℕ → Bool) (text : List ℕ) (n x : ℕ)
+    → all_are test (take n text) ≡ true
+    → get_elem? text n ≡ Some x
+    → test x ≡ true
+    → all_are test (take (n + 1) text) ≡ true
+one-more _ [] _ _ _ is _ = absurd (grind only is)
+one-more test (b ∷ rest) zero x _ is good =
+    let same : b ≡ x = grind only is in ap (λ it. test it && true) same ∙ ap (λ it. it && true) good
+one-more test (b ∷ rest) (suc n) x all is good =
+    let more : suc n + 1 ≡ suc (n + 1) = omega in
+    let next = one-more test rest n x (grind only all) is good in
+    ap (λ m. all_are test (take m (b ∷ rest))) more ∙ grind only (all, next)
+
+pub ended : (test : ℕ → Bool) (text : List ℕ) (n : ℕ)
+    → (length text ≤ n) ⊎ ((x : ℕ) × (get_elem? text n ≡ Some x) × (test x ≡ false))
+    → starts test (drop n text) ≡ false
+ended _ [] zero _ = refl
+ended _ [] (suc _) _ = refl
+ended _ (_ ∷ _) zero (inl low) = absurd (omega only low)
+ended test (b ∷ _) zero (inr (x, is, bad)) = let same : b ≡ x = grind only is in ap test same ∙ bad
+ended test (_ ∷ rest) (suc n) (inl low) = ended test rest n (inl (omega only low))
+ended test (_ ∷ rest) (suc n) (inr found) = ended test rest n (inr found)
+
+-- If all bytes of `x` and `y` are of one kind, and the next ones aren't, both are the same piece.
+pub cut : (test : ℕ → Bool) (x y s t : List ℕ)
+    → all_are test x ≡ true
+    → all_are test y ≡ true
+    → starts test s ≡ false
+    → starts test t ≡ false
+    → x ++ s ≡ y ++ t
+    → (x ≡ y) × (s ≡ t)
+cut _ [] [] _ _ _ _ _ _ same = (refl, same)
+cut test [] (c ∷ y) s t _ all end _ same =
+    let good : test c ≡ true = grind only all in
+    let bad : starts test (c ∷ (y ++ t)) ≡ false = sym (ap (starts test) same) ∙ end in
+    absurd (grind only (good, bad))
+cut test (b ∷ x) [] s t all _ _ end same =
+    let good : test b ≡ true = grind only all in
+    let bad : starts test (b ∷ (x ++ s)) ≡ false = ap (starts test) same ∙ end in
+    absurd (grind only (good, bad))
+cut test (b ∷ x) (c ∷ y) s t one two end-s end-t same =
+    let first : b ≡ c = cc only same in
+    let rest : x ++ s ≡ y ++ t = cc only same in
+    let (left, right) = cut test x y s t (grind only one) (grind only two) end-s end-t rest in
+    (λ i. first i ∷ left i, right)
+
+pub rejoined : (n : ℕ) (text : List ℕ) → take n text ++ drop n text ≡ text
+rejoined zero [] = refl
+rejoined (suc _) [] = refl
+rejoined zero (_ ∷ _) = refl
+rejoined (suc n) (b ∷ rest) = ap (λ it. b ∷ it) (rejoined n rest)
+
+pub plain-number : (text : List ℕ) → is_plain text ≡ true → is_number text ≡ true
+plain-number [] e = refl
+plain-number (_ ∷ []) e = grind only e
+plain-number (_ ∷ _ ∷ _) e = grind only e
+
+pub plain-digits : (text : List ℕ) → is_plain text ≡ true → all_are is_digit text ≡ true
+plain-digits text e = sym (number-digits text) ∙ plain-number text e
+
+-- A text begins with only one number.
+pub number-once : (m n : ℕ) (text s t : List ℕ)
+    → Begins_number m text s
+    → Begins_number n text t
+    → (m ≡ n) × (s ≡ t)
+number-once _ _ _ s t (x, (plain-x, value-x), is-x, end-x) (y, (plain-y, value-y), is-y, end-y) =
+    let (same, rest) =
+      cut is_digit x y s t (plain-digits x plain-x) (plain-digits y plain-y) end-x end-y
+        (sym is-x ∙ is-y) in
+    (sym value-x ∙ ap value same ∙ value-y, rest)
+
+-- The digits that a text begins with are those of its number.
+pub these-digits : (n size : ℕ) (text rest : List ℕ)
+    → is_number (take size text) ≡ true
+    → starts is_digit (drop size text) ≡ false
+    → Begins_number n text rest
+    → (is_plain (take size text) ≡ true) × (value (take size text) ≡ n)
+these-digits n size text rest all end (x, (plain, value-x), is, end-x) =
+    let (same, _) =
+      cut is_digit x (take size text) rest (drop size text) (plain-digits x plain)
+        (sym (number-digits (take size text)) ∙ all) end-x end
+        (sym is ∙ sym (rejoined size text)) in
+    (ap is_plain (sym same) ∙ plain, ap value (sym same) ∙ value-x)
