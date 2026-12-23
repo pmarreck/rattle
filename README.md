@@ -1,6 +1,6 @@
 # Rattle
 
-[![Mechatron Prime CI](https://img.shields.io/endpoint?url=https%3A%2F%2Fthelio-nixos.tail66c90.ts.net%2Fbadges%2Frattle.json&style=for-the-badge)](https://thelio-nixos.tail66c90.ts.net/mechatron-prime/)
+[![Mechatron Prime CI](https://img.shields.io/endpoint?url=https%3A%2F%2Fthelio-nixos.tail66c90.ts.net%2Fbadges%2Frattle.json&style=for-the-badge)](https://thelio-nixos.tail66c90.ts.net/mechatron-prime/) [![Show & Tell + Live antt.wasm](https://img.shields.io/badge/Show_%26_Tell-Live_antt.wasm_Playground-ffc600?style=for-the-badge&labelColor=0d1b2a)](https://pmarreck.github.io/rattle/)
 
 ## Goals of this fork
 

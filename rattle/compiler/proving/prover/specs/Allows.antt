@@ -12,6 +12,7 @@ from std.List use List, [], ◌∷◌
 abbrev pub allowances : List (String × Allowance)
 allowances = [
   ("", allocations),
+  ("bounded::CostBreakdown::impl-Drop::drop", fallible_allocations),
   ("closures::Made::impl-Drop::drop", fallible_allocations),
   ("closures::inferred::Uses::impl-Drop::drop", fallible_allocations),
   ("closures::state", unrestricted),
@@ -135,6 +136,8 @@ allowances = [
   ("theorem::imported::imports_of", unrestricted),
   ("theorem::starts::add_starts", unrestricted),
   ("theorem::state_crate", unrestricted),
+  ("theorem::weak::Weak::impl-Drop::drop", fallible_allocations),
+  ("theorem::weak::find_weak", unrestricted),
   ("verdict::Verdict::impl-Drop::drop", fallible_allocations),
   ("verdict::add_interfaces", unrestricted),
   ("verdict::add_typing", unrestricted),

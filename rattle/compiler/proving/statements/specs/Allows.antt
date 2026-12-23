@@ -131,6 +131,8 @@ allowances = [
   ("stating::LawKind::impl-Clone::clone", no_more),
   ("stating::LawKind::impl-PartialEq::eq", no_more),
   ("stating::Located::impl-Clone::clone", no_more),
+  ("stating::Weakness::impl-Drop::drop", fallible_allocations),
+  ("stating::Weakness::impl-PartialEq::eq", no_more),
   ("stating::Written::impl-Drop::drop", no_more),
   ("stating::parts::state_all", unrestricted),
   ("stating::parts::state_each", unrestricted),

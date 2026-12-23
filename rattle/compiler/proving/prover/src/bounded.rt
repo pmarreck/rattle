@@ -68,6 +68,12 @@ struct Layout {
     align: u64,
 }
 
+#[derive(Clone, Copy)]
+enum LayoutArg {
+    Type(Layout),
+    Const(u64),
+}
+
 /// Checks that every bounded function in `own` declares at least a `cost steps` (or plain `cost`) clause.
 #[never_panics]
 pub(crate) fn check_headers(
@@ -142,21 +148,151 @@ pub(crate) fn check_headers(
     }
 }
 
+/// Structured cost-bound diagnostic metadata emitted alongside AnTT cost obligations so failed
+/// `#![bounded]` proofs report declared vs computed MIR bounds, per-callee symbolic contributions,
+/// and AnTT's synthesized counterexample.
+#[derive(Drop)]
+pub(crate) struct CostBreakdown {
+    pub(crate) check_name: String,
+    pub(crate) contract_symbol: String,
+    pub(crate) fn_name: String,
+    pub(crate) location: Location,
+    pub(crate) dim: &'static str,
+    pub(crate) declared: String,
+    pub(crate) own_frame: u64,
+    pub(crate) paths: Vec<String>,
+    pub(crate) callees: Vec<(String, usize, String)>,
+}
+
+/// Rewords AnTT rejections of `<fn>-cost-<dim>-ok` obligations into structured diagnostics with
+/// per-callee symbolic cost breakdowns while preserving AnTT's synthesized counterexamples.
+#[never_panics]
+pub(crate) fn explain(errors: Vec<Error>, breakdowns: &[CostBreakdown]) -> Vec<Error> {
+    if breakdowns.is_empty() {
+        return errors;
+    }
+    let mut explained = Vec::new();
+    for error in errors {
+        if let Error::Antt(antt::Error::Rejected { location, message }) = &error
+            && let Some(info) = find_breakdown(*location, message.as_str(), breakdowns)
+        {
+            explained.push(Error::NoRule(
+                info.location,
+                format_cost_failure(info, message.as_str()),
+            ));
+        } else {
+            explained.push(error);
+        }
+    }
+    explained
+}
+
+#[never_panics]
+fn find_breakdown<'a>(
+    error_loc: Location,
+    message: &str,
+    breakdowns: &'a [CostBreakdown],
+) -> Option<&'a CostBreakdown> {
+    for info in breakdowns {
+        let quoted = format!("`{}`", info.check_name);
+        let dotted = format!(".{}", info.check_name);
+        if message.contains(quoted.as_str()) || message.contains(dotted.as_str()) {
+            return Some(info);
+        }
+    }
+    // `grind_qf` failures on `<fn>-cost-<dim>-ok` often cite the contract symbol
+    // `Rattle.<crate>.crate.contracts.<fn>-cost-<dim>` at the function's location.
+    for info in breakdowns {
+        if error_loc == info.location && has_contract_symbol(message, info.contract_symbol.as_str())
+        {
+            return Some(info);
+        }
+    }
+    None
+}
+
+#[never_panics]
+fn has_contract_symbol(message: &str, symbol: &str) -> bool {
+    let needle = format!(".{symbol}");
+    let bytes = message.as_bytes();
+    let nbytes = needle.as_bytes();
+    if nbytes.is_empty() || bytes.len() < nbytes.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    let limit = bytes.len() - nbytes.len();
+    while i <= limit {
+        if bytes.get(i..i + nbytes.len()) == Some(nbytes) {
+            let after = bytes.get(i + nbytes.len()).copied();
+            let boundary = match after {
+                None => true,
+                Some(b) => matches!(b, b' ' | b'\n' | b'\r' | b'\t' | b')' | b'`' | b'.' | b','),
+            };
+            if boundary {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+#[never_panics]
+fn format_cost_failure(info: &CostBreakdown, antt_message: &str) -> String {
+    let mut out = format!(
+        "cost bound violated for `{}` (`cost {}`)\ndeclared `cost {}`: {}",
+        info.fn_name, info.dim, info.dim, info.declared
+    );
+    if !info.paths.is_empty() {
+        out.push_str(&format!("\ncomputed MIR {}: ", info.dim));
+        for (idx, path) in info.paths.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(" | ");
+            }
+            out.push_str(path.as_str());
+        }
+    }
+    if info.dim == "space" {
+        out.push_str(&format!("\nown frame size: {} bytes", info.own_frame));
+    }
+    if !info.callees.is_empty() {
+        out.push_str("\nper-callee breakdown:");
+        for (callee, count, wording) in &info.callees {
+            out.push_str(&format!(
+                "\n  - `{callee}` ({count}x): declared `{}` = {wording}",
+                info.dim
+            ));
+        }
+    }
+    out.push_str("\nantt refusal / counterexample:");
+    for line in antt_message.lines() {
+        out.push_str(&format!("\n  {line}"));
+    }
+    out
+}
+
 /// Validates every bounded function's MIR body and emits AnTT soundness obligations
-/// (`Rattle.<krate>.crate.cost_checks`) proving `actual_mir_cost ≤ declared_cost`.
+/// (`Rattle.<krate>.crate.cost_checks`) proving `actual_mir_cost ≤ declared_cost`, plus
+/// structured per-callee diagnostic metadata for failed bounds.
 pub(crate) fn check_crate(
     krate: &str,
     plan: &Plan<'_>,
     headers: &Headers,
     items: ClosedItems<'_>,
     whole: &Unit,
-) -> Result<Option<Module>, Vec<Error>>
+    only_ids: Option<&BTreeSet<ItemId>>,
+) -> Result<Option<(Module, Vec<CostBreakdown>)>, Vec<Error>>
     panics_only_if { AnttMayPanic }
 {
     let mut bounded_ids = BTreeSet::new();
     let mut fn_by_id: BTreeMap<ItemId, (&codegen::Named<mir::PackedFunction>, &Summary)> =
         BTreeMap::new();
     for func in whole.functions() {
+        if let Some(allowed) = only_ids
+            && !allowed.contains(&func.id())
+        {
+            continue;
+        }
         if let Some(summary) = headers.summaries.find(func.id())
             && summary.has_cost()
         {
@@ -168,6 +304,11 @@ pub(crate) fn check_crate(
     let mut errors = Vec::new();
     // Fail closed if any local function with a `cost` clause and a body is absent from `whole`.
     for (id, loc) in &headers.locations {
+        if let Some(allowed) = only_ids
+            && !allowed.contains(id)
+        {
+            continue;
+        }
         if bounded_ids.contains(id) {
             continue;
         }
@@ -222,6 +363,7 @@ pub(crate) fn check_crate(
     checks.use_module(Library::PrivateContracts.path(krate));
 
     let mut const_lemmas: BTreeSet<(ItemId, u8)> = BTreeSet::new();
+    let mut breakdowns: Vec<CostBreakdown> = Vec::new();
     let mut emitted_any = false;
 
     for (&id, &(named_fn, summary)) in &fn_by_id {
@@ -383,9 +525,42 @@ pub(crate) fn check_crate(
                 }
             };
             let check_name = format!("{}-cost-{}-ok", antt_name(named_fn.name()), dim.field());
+            let contract_symbol = if is_plain_cost {
+                format!("{}-cost", antt_name(named_fn.name()))
+            } else {
+                format!("{}-{}", antt_name(named_fn.name()), dim.part())
+            };
             let body = all_binders.lambdas(ob_proof);
             checks.set_signature(plan.signature_of(id));
             checks.define(&check_name, ty, body, Some(loc));
+
+            let declared_text = declared_cost_text(summary, is_plain_cost, dim);
+            let mut formatted_paths = Vec::with_capacity(paths.len());
+            for path in paths {
+                formatted_paths.push(format_cost_term(
+                    path,
+                    this_call_local,
+                    param_base,
+                    &summary.parameters,
+                ));
+            }
+            let callee_rows = callee_breakdown_rows(
+                direct_edges.get(&id).map_or(&[], |v| v.as_slice()),
+                dim,
+                headers,
+                items,
+            );
+            breakdowns.push(CostBreakdown {
+                check_name,
+                contract_symbol,
+                fn_name: String::from(named_fn.name().as_str()),
+                location: loc,
+                dim: dim.field(),
+                declared: declared_text,
+                own_frame,
+                paths: formatted_paths,
+                callees: callee_rows,
+            });
             emitted_any = true;
         }
     }
@@ -394,9 +569,123 @@ pub(crate) fn check_crate(
         return Err(errors);
     }
     if emitted_any {
-        Ok(Some(checks))
+        Ok(Some((checks, breakdowns)))
     } else {
         Ok(None)
+    }
+}
+
+#[never_panics]
+fn declared_cost_text(summary: &Summary, is_plain_cost: bool, dim: Dim) -> String {
+    if is_plain_cost {
+        if let Some(w) = summary.cost_wording("cost") {
+            return String::from(w.text.as_str());
+        }
+    } else if let Some(w) = summary.cost_wording(dim.part()) {
+        return String::from(w.text.as_str());
+    }
+    String::from("<declared>")
+}
+
+#[never_panics]
+fn callee_breakdown_rows(
+    raw_callees: &[ItemId],
+    dim: Dim,
+    headers: &Headers,
+    items: ClosedItems<'_>,
+) -> Vec<(String, usize, String)> {
+    let mut counts: BTreeMap<ItemId, usize> = BTreeMap::new();
+    for &cid in raw_callees {
+        let cur = counts.get(&cid).copied().unwrap_or(0);
+        counts.insert(cid, cur.saturating_add(1));
+    }
+    let mut rows = Vec::new();
+    for (cid, count) in counts {
+        let name = items.find(cid).map_or("?", |it| it.path().as_str());
+        let wording = match headers.summaries.find(cid) {
+            Some(s) => {
+                let is_plain = s.has_cost_part("cost");
+                declared_cost_text(s, is_plain, dim)
+            }
+            None => String::from("<unknown>"),
+        };
+        rows.push((String::from(name), count, wording));
+    }
+    rows
+}
+
+#[never_panics]
+fn format_cost_term(
+    term: &Term,
+    this_call_local: usize,
+    param_base: usize,
+    param_names: &[Name],
+) -> String {
+    match term {
+        Term::Number(n) => format!("{n}"),
+        Term::WideNumber(n) => format!("{n}"),
+        Term::Local(idx) => {
+            if let Some(rel) = idx.checked_sub(param_base)
+                && let Some(name) = param_names.get(rel)
+            {
+                String::from(name.as_str())
+            } else {
+                format!("arg{idx}")
+            }
+        }
+        Term::Project(base, field) => format!(
+            "{}.{}",
+            format_cost_term(base, this_call_local, param_base, param_names),
+            field.as_str()
+        ),
+        Term::Global(_, name) => String::from(name.as_str()),
+        Term::Apply(f, b) => {
+            if let Term::Apply(op, a) = f.as_ref()
+                && let Term::Global(_, op_name) = op.as_ref()
+            {
+                if op_name.as_str() == "◌+◌" {
+                    return format!(
+                        "({} + {})",
+                        format_cost_term(a, this_call_local, param_base, param_names),
+                        format_cost_term(b, this_call_local, param_base, param_names)
+                    );
+                }
+                if op_name.as_str() == "max" {
+                    return format!(
+                        "max({}, {})",
+                        format_cost_term(a, this_call_local, param_base, param_names),
+                        format_cost_term(b, this_call_local, param_base, param_names)
+                    );
+                }
+            }
+            let mut args: Vec<&Term> = Vec::new();
+            let mut head = term;
+            while let Term::Apply(inner_f, inner_arg) = head {
+                args.push(inner_arg.as_ref());
+                head = inner_f.as_ref();
+            }
+            args.reverse();
+            let head_str = format_cost_term(head, this_call_local, param_base, param_names);
+            let mut shown_args = Vec::new();
+            for arg in args {
+                let skip = matches!(arg, Term::Local(idx) if *idx == this_call_local)
+                    || matches!(arg, Term::Global(_, n) if n.as_str() == "no_ghosts");
+                if !skip {
+                    shown_args.push(format_cost_term(
+                        arg,
+                        this_call_local,
+                        param_base,
+                        param_names,
+                    ));
+                }
+            }
+            if shown_args.is_empty() {
+                head_str
+            } else {
+                format!("{head_str}({})", shown_args.join(", "))
+            }
+        }
+        _ => String::from("<expr>"),
     }
 }
 
@@ -1116,16 +1405,37 @@ fn frame_bytes(mir_fn: &Function<'_>, whole: &Unit) -> Result<u64, &'static str>
 
 #[never_panics]
 fn ty_layout(ty: Ty, generics: &Generics<'_>, whole: &Unit) -> Result<Layout, &'static str> {
-    ty_layout_depth(ty, generics, whole, 0)
+    ty_layout_depth(ty, generics, &[], whole, 0)
+}
+
+#[never_panics]
+fn resolve_const_term(
+    idx: u32,
+    generics: &Generics<'_>,
+    subst: &[LayoutArg],
+) -> Result<u64, &'static str> {
+    if idx < generics.parameter_count {
+        return match subst.get(idx as usize).copied() {
+            Some(LayoutArg::Const(n)) => Ok(n),
+            _ => Err("cannot determine static const value of generic parameter"),
+        };
+    }
+    let rel = (idx - generics.parameter_count) as usize;
+    match mir_term_at(&generics.terms, rel) {
+        Some(MirTerm::Const(n)) => Ok(n),
+        _ => Err("cannot determine static length of non-constant array or SIMD term"),
+    }
 }
 
 /// Computes exact aligned `(size, align)` including generic `parameter_count` offset (Opus C1),
-/// field padding, `#[repr(align(N))]`, and implicit enum discriminants (Opus C3), with checked
+/// field padding, `#[repr(align(N))]`, concrete tuples/arrays (`MirTerm::Array`,
+/// `MirTerm::Named` with concrete args), and implicit enum discriminants (Opus C3), with checked
 /// arithmetic throughout (Opus C4).
 #[never_panics]
 fn ty_layout_depth(
     ty: Ty,
     generics: &Generics<'_>,
+    subst: &[LayoutArg],
     whole: &Unit,
     depth: u32,
 ) -> Result<Layout, &'static str> {
@@ -1147,18 +1457,41 @@ fn ty_layout_depth(
             Ok(Layout { size: 8, align: 8 })
         }
         Ty::Term(idx) => {
-            let Some(rel) = idx.checked_sub(generics.parameter_count) else {
-                return Err("cannot determine static byte size of generic type parameter");
-            };
-            let Some(term) = mir_term_at(&generics.terms, rel as usize) else {
+            if idx < generics.parameter_count {
+                return match subst.get(idx as usize).copied() {
+                    Some(LayoutArg::Type(layout)) => Ok(layout),
+                    _ => Err("cannot determine static byte size of generic type parameter"),
+                };
+            }
+            let rel = (idx - generics.parameter_count) as usize;
+            let Some(term) = mir_term_at(&generics.terms, rel) else {
                 return Err("type term index out of range");
             };
             match term {
                 MirTerm::Type(inner) | MirTerm::MaybeUninit(inner) => {
-                    ty_layout_depth(inner, generics, whole, depth.saturating_add(1))
+                    ty_layout_depth(inner, generics, subst, whole, depth.saturating_add(1))
                 }
                 MirTerm::FixedArray(elem, len) => {
-                    let elem_l = ty_layout_depth(elem, generics, whole, depth.saturating_add(1))?;
+                    let elem_l =
+                        ty_layout_depth(elem, generics, subst, whole, depth.saturating_add(1))?;
+                    let stride = align_up(elem_l.size, elem_l.align)?;
+                    let size = stride
+                        .checked_mul(len)
+                        .ok_or("array byte size overflows u64")?;
+                    Ok(Layout {
+                        size,
+                        align: elem_l.align,
+                    })
+                }
+                MirTerm::Array(elem_idx, len_idx) => {
+                    let len = resolve_const_term(len_idx, generics, subst)?;
+                    let elem_l = ty_layout_depth(
+                        Ty::Term(elem_idx),
+                        generics,
+                        subst,
+                        whole,
+                        depth.saturating_add(1),
+                    )?;
                     let stride = align_up(elem_l.size, elem_l.align)?;
                     let size = stride
                         .checked_mul(len)
@@ -1169,7 +1502,8 @@ fn ty_layout_depth(
                     })
                 }
                 MirTerm::FixedSimd(lane, count) => {
-                    let lane_l = ty_layout_depth(lane, generics, whole, depth.saturating_add(1))?;
+                    let lane_l =
+                        ty_layout_depth(lane, generics, subst, whole, depth.saturating_add(1))?;
                     let size = lane_l
                         .size
                         .checked_mul(count as u64)
@@ -1177,14 +1511,70 @@ fn ty_layout_depth(
                     let align = next_pow2(size)?.max(lane_l.align);
                     Ok(Layout { size, align })
                 }
-                MirTerm::Named(id, args) if args.len() == 0 => {
+                MirTerm::Simd(lane_idx, count_idx) => {
+                    let count = resolve_const_term(count_idx, generics, subst)?;
+                    let lane_l = ty_layout_depth(
+                        Ty::Term(lane_idx),
+                        generics,
+                        subst,
+                        whole,
+                        depth.saturating_add(1),
+                    )?;
+                    let size = lane_l
+                        .size
+                        .checked_mul(count)
+                        .ok_or("SIMD byte size overflows u64")?;
+                    let align = next_pow2(size)?.max(lane_l.align);
+                    Ok(Layout { size, align })
+                }
+                MirTerm::Named(id, args) => {
+                    let arg_count = args.len();
+                    let mut child_subst: Vec<LayoutArg> = Vec::with_capacity(arg_count);
+                    let mut arg_iter = args;
+                    while let Some(arg_idx) = arg_iter.next() {
+                        if let Ok(c) = resolve_const_term(arg_idx, generics, subst) {
+                            child_subst.push(LayoutArg::Const(c));
+                        } else {
+                            let l = ty_layout_depth(
+                                Ty::Term(arg_idx),
+                                generics,
+                                subst,
+                                whole,
+                                depth.saturating_add(1),
+                            )?;
+                            child_subst.push(LayoutArg::Type(l));
+                        }
+                    }
+                    // Built-in concrete tuples `(T0, T1, ...)` are laid out directly from their
+                    // concrete type arguments so cross-crate tuple returns/locals work seamlessly.
+                    if id == statements::tuple_id(arg_count) {
+                        let mut offset: u64 = 0;
+                        let mut total_align: u64 = 1;
+                        for arg in &child_subst {
+                            let LayoutArg::Type(fl) = *arg else {
+                                return Err("unexpected non-type argument in tuple layout");
+                            };
+                            offset = align_up(offset, fl.align)?;
+                            offset = offset
+                                .checked_add(fl.size)
+                                .ok_or("tuple field size overflows u64")?;
+                            if fl.align > total_align {
+                                total_align = fl.align;
+                            }
+                        }
+                        let final_size = align_up(offset, total_align)?;
+                        return Ok(Layout {
+                            size: final_size,
+                            align: total_align,
+                        });
+                    }
                     let Some(decl) = whole.declaration(id) else {
                         return Err("cannot determine static byte size of external aggregate type");
                     };
                     let Declaration::Type(def) = decl.item().get() else {
                         return Err("non-type declaration in space bound");
                     };
-                    if def.generics.parameter_count != 0 {
+                    if def.generics.parameter_count as usize != child_subst.len() {
                         return Err("cannot determine static byte size of generic aggregate type");
                     }
                     let variant_count = def.variants.len();
@@ -1208,6 +1598,7 @@ fn ty_layout_depth(
                             let fl = ty_layout_depth(
                                 fty,
                                 &def.generics,
+                                child_subst.as_slice(),
                                 whole,
                                 depth.saturating_add(1),
                             )?;
@@ -1232,7 +1623,7 @@ fn ty_layout_depth(
                         align: total_align,
                     })
                 }
-                _ => Err("cannot determine static byte size of generic or unsized type"),
+                _ => Err("cannot determine static byte size of unsized or witness type"),
             }
         }
     }

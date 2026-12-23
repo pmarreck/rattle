@@ -8,6 +8,7 @@ ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 use super::assembly::{Assembly, Code};
 use super::claims::Claims;
 use super::{notes, parametric, remove_missing, sizes};
+use crate::bounded::CostBreakdown;
 use crate::constants::{cells, shapes};
 use crate::contracts::owed::Debts;
 use crate::generated::answers::Answers;
@@ -37,6 +38,7 @@ pub(super) fn check_and_assemble(
     owed: &Debts,
     claims: &Claims,
     assembly: &Assembly,
+    cost_breakdowns: &[CostBreakdown],
     below: &Interfaces,
     answers: &mut Answers,
     is_trial: bool,
@@ -47,6 +49,7 @@ pub(super) fn check_and_assemble(
     let checked = match prover.check_on(project, pool) {
         Ok(it) => it,
         Err(errors) => {
+            let errors = crate::bounded::explain(errors, cost_breakdowns);
             let errors = crate::contracts::tactics::explain(errors, source);
             let errors = crate::contracts::unkept::explain(errors);
             let errors = crate::target::explain(errors, source);

@@ -1,0 +1,61 @@
+# Pure-Nix GitHub Pages deployment for the Rattle Show-and-Tell Elm devlog & live antt.wasm playground.
+# Copyright 2026 Peter Marreck / Mecha LLC
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Deploy Show-and-Tell GitHub Page
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "site/**"
+      - "nix/site.nix"
+      - "nix/wasm.nix"
+      - "antt/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Verify Elm checks and build static site with real antt.wasm
+        run: |
+          nix build -L .#checks.x86_64-linux.site-elm
+          nix build -L .#site -o site-dist
+          # Materialize symlinks (wasm/antt*.wasm.gz) so the Pages artifact is self-contained.
+          mkdir -p site-artifact
+          cp -rL site-dist/. site-artifact/
+          touch site-artifact/.nojekyll
+          ls -lh site-artifact site-artifact/assets site-artifact/wasm
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site-artifact
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

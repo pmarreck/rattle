@@ -574,4 +574,114 @@ fn main() -> u8
 }
 '
 
+# 19 (Dogfood Bug #2). Concrete fixed-size arrays `[u8; 4]` and concrete generic aggregates work in `#![bounded]`.
+accept_crate "concrete_fixed_arrays_and_generic_aggregates" '
+#![bounded]
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+fn ret_pair(b: u8) -> Pair<u8, u64>
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    Pair { first: b, second: 42 }
+}
+fn ret_array(b: u8) -> [u8; 4]
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    [b, b, b, b]
+}
+fn main() -> u8
+    cost steps { 150 }
+    cost mem_bytes { 5 }
+    cost space { 268 }
+{
+    let Pair { first, second } = ret_pair(5);
+    let a = ret_array(first);
+    if a[0] == 5 && second == 42 { 0 } else { 1 }
+}
+'
+
+# 20 (Dogfood Bug #1). `--trial --only helper` works on multi-function `#![bounded]` crates.
+cat > "$work/main.rt" <<'END'
+#![bounded]
+fn helper(x: u64) -> u64
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    x ^ 1
+}
+fn other(x: u64) -> u64
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    x ^ 2
+}
+fn main() -> u8
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    if helper(1) == 0 && other(2) == 0 { 0 } else { 1 }
+}
+END
+step_app contracts
+step_app theorem --contracts "$work/contracts" --trial --only helper
+echo "PASS bounded positive: trial_only_filtering"
+
+# 21 (UX diagnostics). Failed cost bound prints structured declared vs computed MIR breakdown,
+# per-callee contributions (`(2x)`), and AnTT counterexample/refusal.
+cat > "$work/main.rt" <<'END'
+#![bounded]
+fn h(n: u64) -> u64
+    cost steps { n + 12 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    n
+}
+fn f(n: u64) -> u64
+    cost steps { n + 50 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let a = h(n);
+    let b = h(n);
+    if a == b { a } else { 0 }
+}
+fn main() -> u8
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = f(1);
+    0
+}
+END
+step_app contracts
+if ! fails step_app theorem --contracts "$work/contracts"; then
+  echo "FAIL bounded diagnostic: expected f to fail cost steps"
+  exit 1
+fi
+for needle in \
+  "cost bound violated for \`app::f\` (\`cost steps\`)" \
+  "declared \`cost steps\`: n + 50" \
+  "computed MIR steps:" \
+  "per-callee breakdown:" \
+  "(2x): declared \`steps\` = n + 12" \
+  "antt refusal / counterexample:"; do
+  if ! grep -qF -- "$needle" "$work/errors"; then
+    echo "FAIL bounded diagnostic: missing expected text: $needle"
+    cat "$work/errors"
+    exit 1
+  fi
+done
+echo "PASS bounded diagnostic: structured_per_callee_cost_breakdown"
+
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"
