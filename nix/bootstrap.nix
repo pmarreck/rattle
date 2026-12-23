@@ -36,10 +36,15 @@ let
     dontConfigure = true;
     dontStrip = true;
     preferLocalBuild = true;
-    JOBS = "2";
-    CARGO_BUILD_JOBS = "2";
     CARGO_NET_OFFLINE = "true";
     preBuild = ''
+      req_cores="''${NIX_BUILD_CORES:-2}"
+      if [[ "$req_cores" -le 0 ]]; then req_cores=$(nproc); fi
+      max_cores=$(nproc)
+      if [[ "$req_cores" -gt "$max_cores" ]]; then req_cores=$max_cores; fi
+      fit=$(awk '/^MemAvailable/ { print ($2 < 2.5e6 ? 1 : int($2 / 2.5e6)) }' /proc/meminfo 2>/dev/null || echo "$req_cores")
+      export JOBS=$(( req_cores < fit ? req_cores : fit ))
+      export CARGO_BUILD_JOBS="$req_cores"
       export HOME="$TMPDIR/home" CARGO_HOME="$TMPDIR/cargo-home"
       mkdir -p "$HOME" "$CARGO_HOME"
       cat > "$CARGO_HOME/config.toml" <<CONFIG
@@ -48,7 +53,7 @@ let
       [source.vendored]
       directory = "${vendor}"
       [build]
-      jobs = 2
+      jobs = $CARGO_BUILD_JOBS
       CONFIG
       cd rattle
       patchShebangs bootstrap bazel
@@ -76,10 +81,10 @@ let
       export PATH=${antt}/bin:$PATH
       mkdir -p build/stage${toString number}
       generate_sources
-      # compile starts an unbounded list of background object jobs. Wait for
-      # each before the next crate, preserving the exit status and interfaces.
+      # Bound background object/body jobs to $JOBS (dynamically sized from NIX_BUILD_CORES
+      # and MemAvailable) while preserving crate exit status and interface ordering.
       substituteInPlace bootstrap/steps.sh \
-        --replace-fail 'jobs+=($!)' 'wait "$!"' \
+        --replace-fail 'jobs+=($!)' 'jobs+=($!); [ ''${#jobs[@]} -lt "$JOBS" ] || { wait "''${jobs[0]}"; jobs=("''${jobs[@]:1}"); }' \
         --replace-fail '$(nproc)' '"$JOBS"'
       source bootstrap/steps.sh
       export ANTT_CACHE_DIR=$PWD/build/proof-cache

@@ -23,7 +23,8 @@ pin_seed() {
   nix-store --realise "$path" --add-root "$PWD/.nix-out/seed" --indirect >/dev/null
 }
 build_compiler() {
-  nix build --no-update-lock-file --max-jobs 1 --cores 2 -L -o .nix-out/rattle ".#$1"
+  local cores=${RATTLE_CORES:-24}
+  nix build --no-update-lock-file --max-jobs 4 --cores "$cores" -L -o .nix-out/rattle ".#$1"
 }
 if [[ $mode != --reference ]]; then
   if pin_seed; then

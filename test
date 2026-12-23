@@ -17,7 +17,8 @@ if [[ -n $system ]]; then
 fi
 [[ $(uname -sm) == 'Linux x86_64' ]] && grep -qw avx2 /proc/cpuinfo ||
   { echo 'Requires x86-64 Linux with AVX2' >&2; exit 1; }
-nix build --no-update-lock-file --max-jobs 1 --cores 2 -L \
+cores=${RATTLE_CORES:-24}
+nix build --no-update-lock-file --max-jobs 4 --cores "$cores" -L \
   .#checks.x86_64-linux.test .#suite .#growth .#dev-policy -o .nix-out/check || exit 1
 # Mutable fixtures run on the checkout. The isolated checks above use immutable inputs.
 .nix-out/check-2/bin/growth && .nix-out/check-3/bin/policy || exit 1
