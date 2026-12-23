@@ -25,12 +25,12 @@ use base::{ItemId, ItemPath, Name};
 use codegen::Unit;
 use goals::Plan;
 use mir::{
-    Declaration, Element, Entry, Function, FunctionRef, Generics, Intrinsic, Operand, Place,
-    Rvalue, Statement, Term as MirTerm, Ty, VectorOp,
+    BinaryOp, Declaration, Element, Entry, Function, FunctionRef, Generics, Intrinsic, Mode,
+    Operand, Place, Rvalue, Statement, Term as MirTerm, Ty, VectorOp,
 };
 use statements::{Library, Located, Marks, Named, Summaries, Summary, cost_binders, logic};
 use std::collections::{BTreeMap, BTreeSet};
-use types::{ClosedItems, KindRef, OwnerRef};
+use types::{ClosedItems, Head, HeadRef, KindRef, LangItem, OwnerRef, Scalar};
 
 const MAX_BRANCH_PATHS: usize = 32;
 const MAX_TERM_NODES: usize = 256;
@@ -345,13 +345,13 @@ pub(crate) fn check_crate(
         direct_edges.insert(id, callees);
     }
 
-    let cyclic = find_cycles(&bounded_ids, &direct_edges);
-    for id in &cyclic {
+    let (self_recursive, mutual_cyclic) = classify_cycles(&bounded_ids, &direct_edges);
+    for id in &mutual_cyclic {
         let loc = location_of(headers, *id);
         let name = fn_by_id.get(id).map_or("?", |(f, _)| f.name().as_str());
         errors.push(Error::NoRule(
             loc,
-            format!("bounded function `{name}` is recursive without a proved step bound"),
+            format!("bounded function `{name}` is mutually recursive without a proved step bound"),
         ));
     }
     if !errors.is_empty() {
@@ -423,31 +423,63 @@ pub(crate) fn check_crate(
         let slot_count = slot_binders.len();
         let this_call_local = slot_count.saturating_add(1);
         let param_base = slot_count.saturating_add(2);
-        let mutated = find_mutated_locals(mir_fn.body.clone());
+        let (reassigned, addr_taken) = scan_local_writes(mir_fn.body.clone());
+        let mut mutated = reassigned.clone();
+        for &a in &addr_taken {
+            mutated.insert(a);
+        }
         let param_tys = collect_tys(mir_fn.parameters.copy());
         let var_tys = collect_tys(mir_fn.variables.copy());
+        let param_kinds = collect_param_kinds(fn_ref);
+        let is_self_rec = self_recursive.contains(&id);
 
         let mut const_checks = Vec::new();
         let ctx = FnCtx {
+            id,
             name: named_fn.name().as_str(),
             loc,
             mir_fn: &mir_fn,
             param_tys: &param_tys,
+            param_kinds: &param_kinds,
             var_tys: &var_tys,
             dims: &dims,
             this_call_local,
             param_base,
             mutated: &mutated,
+            reassigned: &reassigned,
+            addr_taken: &addr_taken,
             headers,
             items,
             whole,
         };
 
-        let cost = match analyze_body(&ctx, mir_fn.body.clone(), &mut const_checks) {
-            Ok(it) => it,
-            Err(err) => {
-                errors.push(err);
-                continue;
+        let cost = if is_self_rec {
+            match analyze_self_recursive(&ctx, mir_fn.body.clone(), &mut const_checks) {
+                Ok(it) => it,
+                Err(err) => {
+                    errors.push(err);
+                    continue;
+                }
+            }
+        } else {
+            let mut env = initial_env(&ctx);
+            let outer_frames: Vec<bool> = Vec::new();
+            let outer_counters: Vec<u32> = Vec::new();
+            let rec_ctx = RecCtx::none();
+            match analyze_body(
+                &ctx,
+                mir_fn.body.clone(),
+                &mut env,
+                &outer_frames,
+                &outer_counters,
+                rec_ctx,
+                &mut const_checks,
+            ) {
+                Ok((it, _)) => it,
+                Err(err) => {
+                    errors.push(err);
+                    continue;
+                }
             }
         };
 
@@ -469,7 +501,7 @@ pub(crate) fn check_crate(
             continue;
         }
 
-        let own_frame = match frame_bytes(&mir_fn, whole) {
+        let own_frame = match frame_bytes(&mir_fn, items, whole) {
             Ok(bytes) => bytes,
             Err(msg) => {
                 errors.push(Error::NoRule(
@@ -538,7 +570,7 @@ pub(crate) fn check_crate(
             let mut formatted_paths = Vec::with_capacity(paths.len());
             for path in paths {
                 formatted_paths.push(format_cost_term(
-                    path,
+                    &path.term,
                     this_call_local,
                     param_base,
                     &summary.parameters,
@@ -650,6 +682,20 @@ fn format_cost_term(
                         format_cost_term(b, this_call_local, param_base, param_names)
                     );
                 }
+                if op_name.as_str() == "◌*◌" {
+                    return format!(
+                        "({} * {})",
+                        format_cost_term(a, this_call_local, param_base, param_names),
+                        format_cost_term(b, this_call_local, param_base, param_names)
+                    );
+                }
+                if op_name.as_str() == "◌-◌" {
+                    return format!(
+                        "({} - {})",
+                        format_cost_term(a, this_call_local, param_base, param_names),
+                        format_cost_term(b, this_call_local, param_base, param_names)
+                    );
+                }
                 if op_name.as_str() == "max" {
                     return format!(
                         "max({}, {})",
@@ -697,17 +743,118 @@ struct ConstCheckReq {
     caller_loc: Location,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParamKind {
+    Unsigned,
+    RefSlice,
+    MutSlice,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CmpKind {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Not,
+    Once,
+    Unknown,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValOrigin {
+    Const(u64),
+    Param(usize),
+    SliceParam(usize, bool),
+    SliceLen(usize, bool),
+    NextUp(u32, u64),
+    NextDown(u32, u64),
+    ParamCmp(usize, CmpKind, u64),
+}
+
+#[derive(Clone, Copy)]
+struct RecCtx {
+    param: Option<usize>,
+    min_bound: u64,
+}
+
+impl RecCtx {
+    #[never_panics]
+    fn none() -> Self {
+        RecCtx {
+            param: None,
+            min_bound: 0,
+        }
+    }
+
+    #[never_panics]
+    fn for_param(param: usize) -> Self {
+        RecCtx {
+            param: Some(param),
+            min_bound: 0,
+        }
+    }
+
+    #[never_panics]
+    fn raise_min(self, bound: u64) -> Self {
+        RecCtx {
+            param: self.param,
+            min_bound: self.min_bound.max(bound),
+        }
+    }
+}
+
+#[derive(Drop)]
+struct GuardedTerm {
+    guards: Vec<Term>,
+    term: Term,
+}
+
+#[derive(Drop)]
+struct StepFrame {
+    is_loop: bool,
+    exits: Option<Step>,
+}
+
+#[derive(Drop)]
+struct LoopHeader<'a> {
+    counter: u32,
+    dir: Direction,
+    limit: Term,
+    limit_local: Option<u32>,
+    header_cost: CostPaths,
+    on_true: mir::Body<'a>,
+    on_false: mir::Body<'a>,
+}
+
 #[derive(Clone, Copy)]
 struct FnCtx<'a> {
+    id: ItemId,
     name: &'a str,
     loc: Location,
     mir_fn: &'a Function<'a>,
     param_tys: &'a [Ty],
+    param_kinds: &'a [ParamKind],
     var_tys: &'a [Ty],
     dims: &'a [Dim],
     this_call_local: usize,
     param_base: usize,
     mutated: &'a BTreeSet<u32>,
+    reassigned: &'a BTreeSet<u32>,
+    addr_taken: &'a BTreeSet<u32>,
     headers: &'a Headers,
     items: ClosedItems<'a>,
     whole: &'a Unit,
@@ -727,18 +874,404 @@ impl<'a> FnCtx<'a> {
 
 #[derive(Drop)]
 struct CostPaths {
-    steps: Vec<Term>,
-    mem_bytes: Vec<Term>,
-    space: Vec<Term>,
+    steps: Vec<GuardedTerm>,
+    mem_bytes: Vec<GuardedTerm>,
+    space: Vec<GuardedTerm>,
 }
 
 impl CostPaths {
     #[never_panics]
     fn zero() -> Self {
         CostPaths {
-            steps: vec![Term::Number(0)],
-            mem_bytes: vec![Term::Number(0)],
-            space: vec![Term::Number(0)],
+            steps: vec![plain_term(Term::Number(0))],
+            mem_bytes: vec![plain_term(Term::Number(0))],
+            space: vec![plain_term(Term::Number(0))],
+        }
+    }
+
+    #[never_panics]
+    fn empty() -> Self {
+        CostPaths {
+            steps: Vec::new(),
+            mem_bytes: Vec::new(),
+            space: Vec::new(),
+        }
+    }
+
+    #[never_panics]
+    fn is_empty(&self) -> bool {
+        self.steps.is_empty() && self.mem_bytes.is_empty() && self.space.is_empty()
+    }
+}
+
+#[never_panics]
+fn plain_term(term: Term) -> GuardedTerm {
+    GuardedTerm {
+        guards: Vec::new(),
+        term,
+    }
+}
+
+#[never_panics]
+fn collect_param_kinds(fn_ref: types::FunctionRef<'_>) -> Vec<ParamKind> {
+    let mut out = Vec::new();
+    for ty in fn_ref.signature().parameters() {
+        let kind = match ty.head_ref() {
+            HeadRef::Named(data) => match data.item().lang() {
+                Some(LangItem::RefSlice) => ParamKind::RefSlice,
+                Some(LangItem::MutSlice) => ParamKind::MutSlice,
+                _ => ParamKind::Other,
+            },
+            HeadRef::Plain(Head::Scalar(Scalar::Int(
+                types::IntTy::U8
+                | types::IntTy::U16
+                | types::IntTy::U32
+                | types::IntTy::U64
+                | types::IntTy::U128
+                | types::IntTy::Usize,
+            ))) => ParamKind::Unsigned,
+            _ => ParamKind::Other,
+        };
+        out.push(kind);
+    }
+    out
+}
+
+#[never_panics]
+fn initial_env(ctx: &FnCtx<'_>) -> BTreeMap<u32, ValOrigin> {
+    let mut env = BTreeMap::new();
+    for (idx, &kind) in ctx.param_kinds.iter().enumerate() {
+        let Ok(local) = u32::try_from(idx) else {
+            continue;
+        };
+        if ctx.reassigned.contains(&local) || ctx.addr_taken.contains(&local) {
+            continue;
+        }
+        match kind {
+            ParamKind::Unsigned => {
+                env.insert(local, ValOrigin::Param(idx));
+            }
+            ParamKind::RefSlice => {
+                env.insert(local, ValOrigin::SliceParam(idx, false));
+            }
+            ParamKind::MutSlice => {
+                env.insert(local, ValOrigin::SliceParam(idx, true));
+            }
+            ParamKind::Other => {}
+        }
+    }
+    env
+}
+
+#[never_panics]
+fn origin_to_nat_term(ctx: &FnCtx<'_>, origin: ValOrigin) -> Option<Term> {
+    match origin {
+        ValOrigin::Const(n) => Some(Term::Number(n)),
+        ValOrigin::Param(p) => Some(Term::Local(ctx.param_base.saturating_add(p))),
+        ValOrigin::SliceLen(p, is_mut) => {
+            let slice_term = Term::Local(ctx.param_base.saturating_add(p));
+            let field = if is_mut { "old" } else { "now" };
+            Some(list_length(Term::project(slice_term, field)))
+        }
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn operand_to_nat_term(
+    ctx: &FnCtx<'_>,
+    env: &BTreeMap<u32, ValOrigin>,
+    op: Operand,
+) -> Option<(Term, Option<u32>)> {
+    match op {
+        Operand::Constant(ty, v) if is_unsigned_nat(ty) => Some((Term::Number(v), None)),
+        Operand::Copy(local) => {
+            if ctx.addr_taken.contains(&local) {
+                return None;
+            }
+            let origin = env.get(&local).copied()?;
+            let term = origin_to_nat_term(ctx, origin)?;
+            Some((term, Some(local)))
+        }
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn invalidate_local(env: &mut BTreeMap<u32, ValOrigin>, dst: u32) {
+    env.remove(&dst);
+    let mut stale = Vec::new();
+    for (&k, &v) in env.iter() {
+        if matches!(v, ValOrigin::NextUp(base, _) | ValOrigin::NextDown(base, _) if base == dst) {
+            stale.push(k);
+        }
+    }
+    for k in stale {
+        env.remove(&k);
+    }
+}
+
+#[never_panics]
+fn intersect_env(
+    a: &BTreeMap<u32, ValOrigin>,
+    b: &BTreeMap<u32, ValOrigin>,
+) -> BTreeMap<u32, ValOrigin> {
+    let mut out = BTreeMap::new();
+    for (&k, &va) in a.iter() {
+        if b.get(&k).copied() == Some(va) {
+            out.insert(k, va);
+        }
+    }
+    out
+}
+
+#[never_panics]
+fn flip_cmp(kind: CmpKind) -> CmpKind {
+    match kind {
+        CmpKind::Eq => CmpKind::Eq,
+        CmpKind::Ne => CmpKind::Ne,
+        CmpKind::Lt => CmpKind::Gt,
+        CmpKind::Le => CmpKind::Ge,
+        CmpKind::Gt => CmpKind::Lt,
+        CmpKind::Ge => CmpKind::Le,
+    }
+}
+
+#[never_panics]
+fn cmp_kind_of(op: BinaryOp) -> Option<CmpKind> {
+    match op {
+        BinaryOp::Eq => Some(CmpKind::Eq),
+        BinaryOp::Ne => Some(CmpKind::Ne),
+        BinaryOp::Lt => Some(CmpKind::Lt),
+        BinaryOp::Le => Some(CmpKind::Le),
+        BinaryOp::Gt => Some(CmpKind::Gt),
+        BinaryOp::Ge => Some(CmpKind::Ge),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn eval_rvalue_origin(
+    ctx: &FnCtx<'_>,
+    env: &BTreeMap<u32, ValOrigin>,
+    rvalue: &Rvalue<'_>,
+) -> Option<ValOrigin> {
+    match rvalue {
+        Rvalue::Operand(Operand::Constant(ty, v)) if is_unsigned_nat(*ty) => {
+            Some(ValOrigin::Const(*v))
+        }
+        Rvalue::Operand(Operand::Copy(src)) => env.get(src).copied(),
+        Rvalue::Extract(Operand::Copy(src), 0, 1) => match env.get(src).copied() {
+            Some(ValOrigin::SliceParam(p, is_mut)) => Some(ValOrigin::SliceLen(p, is_mut)),
+            _ => None,
+        },
+        Rvalue::Binary(BinaryOp::Add(mode), ty, lhs, rhs) if is_unsigned_nat(*ty) => {
+            let pair = match (*lhs, *rhs) {
+                (Operand::Copy(src), Operand::Constant(cty, k)) if cty == *ty => Some((src, k)),
+                (Operand::Constant(cty, k), Operand::Copy(src)) if cty == *ty => Some((src, k)),
+                _ => None,
+            };
+            let (src, k) = pair?;
+            let ok = (*mode == Mode::Strict && k >= 1) || (*mode == Mode::Wrapping && k == 1);
+            if ok {
+                Some(ValOrigin::NextUp(src, k))
+            } else {
+                None
+            }
+        }
+        Rvalue::Binary(BinaryOp::Sub(mode), ty, Operand::Copy(src), Operand::Constant(cty, k))
+            if is_unsigned_nat(*ty) && *cty == *ty =>
+        {
+            let ok = (*mode == Mode::Strict && *k >= 1) || (*mode == Mode::Wrapping && *k == 1);
+            if ok {
+                Some(ValOrigin::NextDown(*src, *k))
+            } else {
+                None
+            }
+        }
+        Rvalue::Binary(op, ty, lhs, rhs) if is_unsigned_nat(*ty) => {
+            let kind = cmp_kind_of(*op)?;
+            match (*lhs, *rhs) {
+                (Operand::Copy(l), Operand::Constant(cty, k)) if cty == *ty => {
+                    if let Some(ValOrigin::Param(p)) = env.get(&l).copied()
+                        && let Ok(pl) = u32::try_from(p)
+                        && !ctx.mutated.contains(&pl)
+                    {
+                        Some(ValOrigin::ParamCmp(p, kind, k))
+                    } else {
+                        None
+                    }
+                }
+                (Operand::Constant(cty, k), Operand::Copy(r)) if cty == *ty => {
+                    if let Some(ValOrigin::Param(p)) = env.get(&r).copied()
+                        && let Ok(pl) = u32::try_from(p)
+                        && !ctx.mutated.contains(&pl)
+                    {
+                        Some(ValOrigin::ParamCmp(p, flip_cmp(kind), k))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn eval_call_origin(
+    ctx: &FnCtx<'_>,
+    env: &BTreeMap<u32, ValOrigin>,
+    callee: &FunctionRef<'_>,
+    args: &[Operand],
+) -> Option<ValOrigin> {
+    let FunctionRef::Function(callee_id, _) = *callee else {
+        return None;
+    };
+    let callee_item = ctx.items.find(callee_id)?;
+    if is_slice_len_call(callee_item) {
+        if let Some(Operand::Copy(src)) = args.first().copied()
+            && let Some(ValOrigin::SliceParam(p, is_mut)) = env.get(&src).copied()
+        {
+            return Some(ValOrigin::SliceLen(p, is_mut));
+        }
+    }
+    if is_deref_slice_call(callee_item) {
+        if let Some(Operand::Copy(src)) = args.first().copied()
+            && let Some(ValOrigin::SliceParam(p, is_mut)) = env.get(&src).copied()
+        {
+            return Some(ValOrigin::SliceParam(p, is_mut));
+        }
+    }
+    if is_wrapping_add_call(callee_item) {
+        if let (Some(Operand::Copy(src)), Some(Operand::Constant(ty, 1))) =
+            (args.first().copied(), args.get(1).copied())
+            && is_unsigned_nat(ty)
+        {
+            return Some(ValOrigin::NextUp(src, 1));
+        }
+    }
+    if is_wrapping_sub_call(callee_item) {
+        if let (Some(Operand::Copy(src)), Some(Operand::Constant(ty, 1))) =
+            (args.first().copied(), args.get(1).copied())
+            && is_unsigned_nat(ty)
+        {
+            return Some(ValOrigin::NextDown(src, 1));
+        }
+    }
+    None
+}
+
+#[never_panics]
+fn analyze_self_recursive(
+    ctx: &FnCtx<'_>,
+    body: mir::Body<'_>,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<CostPaths, Error> {
+    let mut last_err: Option<Error> = None;
+    for (p, &kind) in ctx.param_kinds.iter().enumerate() {
+        let Ok(pl) = u32::try_from(p) else {
+            continue;
+        };
+        if kind != ParamKind::Unsigned || ctx.mutated.contains(&pl) {
+            continue;
+        }
+        let mut trial_checks = Vec::new();
+        let mut env = initial_env(ctx);
+        let outer_frames: Vec<bool> = Vec::new();
+        let outer_counters: Vec<u32> = Vec::new();
+        let rec = RecCtx::for_param(p);
+        match analyze_body(
+            ctx,
+            body.clone(),
+            &mut env,
+            &outer_frames,
+            &outer_counters,
+            rec,
+            &mut trial_checks,
+        ) {
+            Ok((cost, _)) => {
+                const_checks.extend(trial_checks);
+                return Ok(cost);
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    match last_err {
+        Some(err) => Err(err),
+        None => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` is recursive without a proved decreasing bound",
+                ctx.name
+            ),
+        )),
+    }
+}
+
+#[never_panics]
+fn branch_guard_terms(
+    ctx: &FnCtx<'_>,
+    p: usize,
+    kind: CmpKind,
+    k: u64,
+) -> ((Option<Term>, u64), (Option<Term>, u64)) {
+    let pv = Term::Local(ctx.param_base.saturating_add(p));
+    match kind {
+        CmpKind::Eq => {
+            let then_g = Some(path_eq(pv, Term::Number(k)));
+            let else_g = if k == 0 {
+                let pv2 = Term::Local(ctx.param_base.saturating_add(p));
+                (Some(nat_le(Term::Number(1), pv2)), 1)
+            } else {
+                (None, 0)
+            };
+            ((then_g, k), else_g)
+        }
+        CmpKind::Ne => {
+            let then_g = if k == 0 {
+                (Some(nat_le(Term::Number(1), pv)), 1)
+            } else {
+                (None, 0)
+            };
+            let pv2 = Term::Local(ctx.param_base.saturating_add(p));
+            let else_g = (Some(path_eq(pv2, Term::Number(k))), k);
+            (then_g, else_g)
+        }
+        CmpKind::Lt => {
+            let then_g = (Some(nat_lt(pv, Term::Number(k))), 0);
+            let pv2 = Term::Local(ctx.param_base.saturating_add(p));
+            let else_g = (Some(nat_le(Term::Number(k), pv2)), k);
+            (then_g, else_g)
+        }
+        CmpKind::Le => {
+            let then_g = (Some(nat_le(pv, Term::Number(k))), 0);
+            let else_g = match k.checked_add(1) {
+                Some(k1) => {
+                    let pv2 = Term::Local(ctx.param_base.saturating_add(p));
+                    (Some(nat_le(Term::Number(k1), pv2)), k1)
+                }
+                None => (None, 0),
+            };
+            (then_g, else_g)
+        }
+        CmpKind::Gt => {
+            let then_g = match k.checked_add(1) {
+                Some(k1) => (Some(nat_le(Term::Number(k1), pv)), k1),
+                None => (None, 0),
+            };
+            let pv2 = Term::Local(ctx.param_base.saturating_add(p));
+            let else_g = (Some(nat_le(pv2, Term::Number(k))), 0);
+            (then_g, else_g)
+        }
+        CmpKind::Ge => {
+            let then_g = (Some(nat_le(Term::Number(k), pv)), k);
+            let pv2 = Term::Local(ctx.param_base.saturating_add(p));
+            let else_g = (Some(nat_lt(pv2, Term::Number(k))), 0);
+            (then_g, else_g)
         }
     }
 }
@@ -747,48 +1280,191 @@ impl CostPaths {
 fn analyze_body(
     ctx: &FnCtx<'_>,
     mut body: mir::Body<'_>,
+    env: &mut BTreeMap<u32, ValOrigin>,
+    outer_frames: &[bool],
+    outer_counters: &[u32],
+    mut rec: RecCtx,
     const_checks: &mut Vec<ConstCheckReq>,
-) -> Result<CostPaths, Error> {
-    let mut acc = CostPaths::zero();
+) -> Result<(CostPaths, bool), Error> {
+    let mut live = CostPaths::zero();
+    let mut exited = CostPaths::empty();
+    let mut falls_through = true;
+
     while let Some(stmt) = body.next() {
-        let step_cost = analyze_stmt(ctx, stmt, const_checks)?;
-        acc.steps = seq_add(ctx.loc, &acc.steps, &step_cost.steps)?;
-        acc.mem_bytes = seq_add(ctx.loc, &acc.mem_bytes, &step_cost.mem_bytes)?;
-        acc.space = branch_max(ctx.loc, &acc.space, &step_cost.space)?;
+        if !falls_through {
+            // Still validate unreachable loops/calls fail-closed.
+            let mut dead_env = env.clone();
+            let _ = analyze_stmt(
+                ctx,
+                stmt,
+                &mut dead_env,
+                outer_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            continue;
+        }
+        match stmt {
+            Statement::Cond(test, then_b, else_b) => {
+                let cmp_guard = match test {
+                    Operand::Copy(tloc) => match env.get(&tloc).copied() {
+                        Some(ValOrigin::ParamCmp(p, kind, k)) if rec.param == Some(p) => {
+                            Some(branch_guard_terms(ctx, p, kind, k))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let ((then_guard, then_min), (else_guard, else_min)) = match cmp_guard {
+                    Some(pair) => pair,
+                    None => ((None, 0), (None, 0)),
+                };
+                let mut then_env = env.clone();
+                let then_rec = rec.raise_min(then_min);
+                let (mut t_cost, t_falls) = analyze_body(
+                    ctx,
+                    then_b,
+                    &mut then_env,
+                    outer_frames,
+                    outer_counters,
+                    then_rec,
+                    const_checks,
+                )?;
+                t_cost.steps = add_const_to_paths(ctx.loc, &t_cost.steps, 1)?;
+                if let Some(g) = then_guard {
+                    t_cost = attach_guard(ctx.loc, t_cost, &g)?;
+                }
+
+                let mut else_env = env.clone();
+                let else_rec = rec.raise_min(else_min);
+                let (mut e_cost, e_falls) = analyze_body(
+                    ctx,
+                    else_b,
+                    &mut else_env,
+                    outer_frames,
+                    outer_counters,
+                    else_rec,
+                    const_checks,
+                )?;
+                e_cost.steps = add_const_to_paths(ctx.loc, &e_cost.steps, 1)?;
+                if let Some(g) = else_guard {
+                    e_cost = attach_guard(ctx.loc, e_cost, &g)?;
+                }
+
+                let t_full = seq_cost(ctx.loc, &live, &t_cost)?;
+                let e_full = seq_cost(ctx.loc, &live, &e_cost)?;
+
+                match (t_falls, e_falls) {
+                    (true, true) => {
+                        live = join_cost(ctx.loc, &t_full, &e_full)?;
+                        *env = intersect_env(&then_env, &else_env);
+                    }
+                    (true, false) => {
+                        exited = join_cost_opt(ctx.loc, exited, e_full)?;
+                        live = t_full;
+                        *env = then_env;
+                        rec = then_rec;
+                    }
+                    (false, true) => {
+                        exited = join_cost_opt(ctx.loc, exited, t_full)?;
+                        live = e_full;
+                        *env = else_env;
+                        rec = else_rec;
+                    }
+                    (false, false) => {
+                        let both = join_cost(ctx.loc, &t_full, &e_full)?;
+                        exited = join_cost_opt(ctx.loc, exited, both)?;
+                        live = CostPaths::empty();
+                        falls_through = false;
+                    }
+                }
+            }
+            other => {
+                let (step_cost, stmt_falls) = analyze_stmt(
+                    ctx,
+                    other,
+                    env,
+                    outer_frames,
+                    outer_counters,
+                    rec,
+                    const_checks,
+                )?;
+                let next_cost = seq_cost(ctx.loc, &live, &step_cost)?;
+                if stmt_falls {
+                    live = next_cost;
+                } else {
+                    exited = join_cost_opt(ctx.loc, exited, next_cost)?;
+                    live = CostPaths::empty();
+                    falls_through = false;
+                }
+            }
+        }
     }
-    Ok(acc)
+
+    let final_cost = if !falls_through {
+        if exited.is_empty() {
+            CostPaths::zero()
+        } else {
+            exited
+        }
+    } else if exited.is_empty() {
+        live
+    } else {
+        join_cost(ctx.loc, &exited, &live)?
+    };
+    Ok((final_cost, falls_through))
 }
 
 #[never_panics]
 fn analyze_stmt(
     ctx: &FnCtx<'_>,
     stmt: Statement<'_>,
+    env: &mut BTreeMap<u32, ValOrigin>,
+    outer_frames: &[bool],
+    outer_counters: &[u32],
+    rec: RecCtx,
     const_checks: &mut Vec<ConstCheckReq>,
-) -> Result<CostPaths, Error> {
+) -> Result<(CostPaths, bool), Error> {
     match stmt {
         Statement::Assign(dst, rvalue) => {
             let (steps, mem) = rvalue_cost(ctx, dst, &rvalue)?;
-            Ok(CostPaths {
-                steps: vec![Term::Number(steps)],
-                mem_bytes: vec![Term::Number(mem)],
-                space: vec![Term::Number(0)],
-            })
+            let origin = eval_rvalue_origin(ctx, env, &rvalue);
+            invalidate_local(env, dst);
+            if let Some(o) = origin {
+                env.insert(dst, o);
+            }
+            Ok((
+                CostPaths {
+                    steps: vec![plain_term(Term::Number(steps))],
+                    mem_bytes: vec![plain_term(Term::Number(mem))],
+                    space: vec![plain_term(Term::Number(0))],
+                },
+                true,
+            ))
         }
         Statement::Store(place, _) => {
             let bytes = place_bytes(ctx, &place)?;
-            Ok(CostPaths {
-                steps: vec![Term::Number(bytes.max(1))],
-                mem_bytes: vec![Term::Number(bytes)],
-                space: vec![Term::Number(0)],
-            })
+            Ok((
+                CostPaths {
+                    steps: vec![plain_term(Term::Number(bytes.max(1)))],
+                    mem_bytes: vec![plain_term(Term::Number(bytes))],
+                    space: vec![plain_term(Term::Number(0))],
+                },
+                true,
+            ))
         }
         Statement::Vector(dst, op) => {
             let (steps, mem) = vector_cost(ctx, dst, &op)?;
-            Ok(CostPaths {
-                steps: vec![Term::Number(steps)],
-                mem_bytes: vec![Term::Number(mem)],
-                space: vec![Term::Number(0)],
-            })
+            invalidate_local(env, dst);
+            Ok((
+                CostPaths {
+                    steps: vec![plain_term(Term::Number(steps))],
+                    mem_bytes: vec![plain_term(Term::Number(mem))],
+                    space: vec![plain_term(Term::Number(0))],
+                },
+                true,
+            ))
         }
         Statement::Bulk(..) => Err(Error::NoRule(
             ctx.loc,
@@ -806,22 +1482,33 @@ fn analyze_stmt(
         )),
         Statement::Return(op) => {
             let bytes = operand_bytes(ctx, &op)?;
-            Ok(CostPaths {
-                steps: vec![Term::Number(copy_steps(bytes))],
-                mem_bytes: vec![Term::Number(0)],
-                space: vec![Term::Number(0)],
-            })
+            Ok((
+                CostPaths {
+                    steps: vec![plain_term(Term::Number(copy_steps(bytes)))],
+                    mem_bytes: vec![plain_term(Term::Number(0))],
+                    space: vec![plain_term(Term::Number(0))],
+                },
+                false,
+            ))
         }
-        Statement::Exit(_)
-        | Statement::Label(_)
-        | Statement::Abort(_)
-        | Statement::Unreachable => Ok(CostPaths {
-            steps: vec![Term::Number(1)],
-            mem_bytes: vec![Term::Number(0)],
-            space: vec![Term::Number(0)],
-        }),
-        Statement::WithStorage(_, ty, inner) => {
-            let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.whole).map_err(|msg| {
+        Statement::Exit(_) | Statement::Abort(_) | Statement::Unreachable => Ok((
+            CostPaths {
+                steps: vec![plain_term(Term::Number(1))],
+                mem_bytes: vec![plain_term(Term::Number(0))],
+                space: vec![plain_term(Term::Number(0))],
+            },
+            false,
+        )),
+        Statement::Label(_) => Ok((
+            CostPaths {
+                steps: vec![plain_term(Term::Number(1))],
+                mem_bytes: vec![plain_term(Term::Number(0))],
+                space: vec![plain_term(Term::Number(0))],
+            },
+            true,
+        )),
+        Statement::WithStorage(dst, ty, inner) => {
+            let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.whole).map_err(|msg| {
                 Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
             })?;
             // Include worst-case alignment padding (`align - 1`) since preceding stack offset is
@@ -838,12 +1525,24 @@ fn analyze_stmt(
                         ),
                     )
                 })?;
-            let inner_cost = analyze_body(ctx, inner, const_checks)?;
-            Ok(CostPaths {
-                steps: add_const_to_paths(ctx.loc, &inner_cost.steps, 1)?,
-                mem_bytes: inner_cost.mem_bytes,
-                space: add_const_to_paths(ctx.loc, &inner_cost.space, aligned_space)?,
-            })
+            invalidate_local(env, dst);
+            let (inner_cost, falls) = analyze_body(
+                ctx,
+                inner,
+                env,
+                outer_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            Ok((
+                CostPaths {
+                    steps: add_const_to_paths(ctx.loc, &inner_cost.steps, 1)?,
+                    mem_bytes: inner_cost.mem_bytes,
+                    space: add_const_to_paths(ctx.loc, &inner_cost.space, aligned_space)?,
+                },
+                falls,
+            ))
         }
         Statement::WithWitness(..) => Err(Error::NoRule(
             ctx.loc,
@@ -853,35 +1552,1056 @@ fn analyze_stmt(
             ),
         )),
         Statement::Cond(_, then_b, else_b) => {
-            let t = analyze_body(ctx, then_b, const_checks)?;
-            let e = analyze_body(ctx, else_b, const_checks)?;
-            Ok(CostPaths {
-                steps: add_const_to_paths(ctx.loc, &branch_max(ctx.loc, &t.steps, &e.steps)?, 1)?,
-                mem_bytes: branch_max(ctx.loc, &t.mem_bytes, &e.mem_bytes)?,
-                space: branch_max(ctx.loc, &t.space, &e.space)?,
-            })
+            let mut t_env = env.clone();
+            let mut e_env = env.clone();
+            let (t, t_f) = analyze_body(
+                ctx,
+                then_b,
+                &mut t_env,
+                outer_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            let (e, e_f) = analyze_body(
+                ctx,
+                else_b,
+                &mut e_env,
+                outer_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            *env = intersect_env(&t_env, &e_env);
+            let joined = join_cost(ctx.loc, &t, &e)?;
+            Ok((
+                CostPaths {
+                    steps: add_const_to_paths(ctx.loc, &joined.steps, 1)?,
+                    mem_bytes: joined.mem_bytes,
+                    space: joined.space,
+                },
+                t_f || e_f,
+            ))
         }
         Statement::Switch(_, mut arms, default) => {
-            let mut best = analyze_body(ctx, default, const_checks)?;
+            let mut def_env = env.clone();
+            let (mut best, mut any_falls) = analyze_body(
+                ctx,
+                default,
+                &mut def_env,
+                outer_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            let mut out_env = def_env;
             while let Some(arm) = arms.next() {
-                let arm_cost = analyze_body(ctx, arm.body, const_checks)?;
-                best.steps = branch_max(ctx.loc, &best.steps, &arm_cost.steps)?;
-                best.mem_bytes = branch_max(ctx.loc, &best.mem_bytes, &arm_cost.mem_bytes)?;
-                best.space = branch_max(ctx.loc, &best.space, &arm_cost.space)?;
+                let mut arm_env = env.clone();
+                let (arm_cost, arm_falls) = analyze_body(
+                    ctx,
+                    arm.body,
+                    &mut arm_env,
+                    outer_frames,
+                    outer_counters,
+                    rec,
+                    const_checks,
+                )?;
+                best = join_cost(ctx.loc, &best, &arm_cost)?;
+                any_falls = any_falls || arm_falls;
+                out_env = intersect_env(&out_env, &arm_env);
             }
+            *env = out_env;
             best.steps = add_const_to_paths(ctx.loc, &best.steps, 1)?;
-            Ok(best)
+            Ok((best, any_falls))
         }
-        Statement::Block(inner) => analyze_body(ctx, inner, const_checks),
-        Statement::Loop(_) => Err(Error::NoRule(
+        Statement::Block(inner) => {
+            let mut inner_frames = outer_frames.to_vec();
+            inner_frames.push(false);
+            let inner_has_exit = body_has_exit_depth(inner.clone(), 0);
+            let mut inner_assigned = BTreeSet::new();
+            collect_assigned_locals(inner.clone(), &mut inner_assigned);
+            let (cost, inner_falls) = analyze_body(
+                ctx,
+                inner,
+                env,
+                &inner_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            if inner_has_exit {
+                for &loc in &inner_assigned {
+                    invalidate_local(env, loc);
+                }
+            }
+            Ok((cost, inner_falls || inner_has_exit))
+        }
+        Statement::Loop(inner) => {
+            let cost = analyze_loop(
+                ctx,
+                inner,
+                env,
+                outer_frames,
+                outer_counters,
+                rec,
+                const_checks,
+            )?;
+            Ok((cost, false))
+        }
+        Statement::Call(dst, callee, args) => {
+            let mut arg_list = Vec::new();
+            let mut iter = args;
+            while let Some(op) = iter.next() {
+                arg_list.push(op);
+            }
+            let origin = eval_call_origin(ctx, env, &callee, &arg_list);
+            let cost = analyze_call(ctx, dst, callee, &arg_list, env, rec, const_checks)?;
+            invalidate_local(env, dst);
+            if let Some(o) = origin {
+                env.insert(dst, o);
+            }
+            Ok((cost, true))
+        }
+    }
+}
+
+#[never_panics]
+fn analyze_loop(
+    ctx: &FnCtx<'_>,
+    loop_body: mir::Body<'_>,
+    env: &mut BTreeMap<u32, ValOrigin>,
+    outer_frames: &[bool],
+    outer_counters: &[u32],
+    rec: RecCtx,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<CostPaths, Error> {
+    let mut assigned = BTreeSet::new();
+    collect_assigned_locals(loop_body.clone(), &mut assigned);
+    for &outer_c in outer_counters {
+        if assigned.contains(&outer_c) {
+            return Err(Error::NoRule(
+                ctx.loc,
+                format!(
+                    "bounded function `{}` contains a nested loop that mutates an enclosing loop counter",
+                    ctx.name
+                ),
+            ));
+        }
+    }
+
+    let pre_loop_env = env.clone();
+    // Invalidate every local assigned inside the loop before analyzing loop iterations.
+    for &loc in &assigned {
+        invalidate_local(env, loc);
+    }
+
+    let hdr = extract_loop_header(
+        ctx,
+        loop_body.clone(),
+        &pre_loop_env,
+        env,
+        &assigned,
+        outer_counters,
+        rec,
+        const_checks,
+    )?;
+
+    if ctx.addr_taken.contains(&hdr.counter) {
+        return Err(Error::NoRule(
             ctx.loc,
             format!(
-                "bounded function `{}` contains a loop; loop cost bounds are not yet proved by the MIR frontend checker",
+                "bounded function `{}` takes the address of its loop counter; cannot certify loop bound",
                 ctx.name
             ),
-        )),
-        Statement::Call(dst, callee, args) => analyze_call(ctx, dst, callee, args, const_checks),
+        ));
     }
+    if let Some(lim_loc) = hdr.limit_local
+        && (assigned.contains(&lim_loc) || ctx.addr_taken.contains(&lim_loc))
+    {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` mutates or aliases its loop upper bound inside the loop",
+                ctx.name
+            ),
+        ));
+    }
+
+    // Verify `on_false` unconditionally exits the loop (never falls through back to top, never targets an outer loop).
+    if !always_exits_current_loop(hdr.on_false.clone(), outer_frames, 0) {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` contains a loop whose exit branch can fall through or continue an enclosing loop",
+                ctx.name
+            ),
+        ));
+    }
+
+    // Verify strict counter progress on EVERY back-edge of `on_true`.
+    let mut step_frames = vec![StepFrame {
+        is_loop: true,
+        exits: None,
+    }];
+    let mut prog_env = env.clone();
+    let end_step = check_loop_progress(
+        ctx,
+        hdr.on_true.clone(),
+        hdr.counter,
+        hdr.dir,
+        &mut prog_env,
+        &mut step_frames,
+        outer_frames,
+        Step::Not,
+    )?;
+    if let Some(s) = end_step
+        && s != Step::Once
+    {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` contains a loop that does not strictly advance its counter on every path",
+                ctx.name
+            ),
+        ));
+    }
+
+    // Compute exact worst-case single-iteration body cost `B` and exit cost `E`.
+    let mut inner_frames = outer_frames.to_vec();
+    inner_frames.push(true);
+    let mut inner_counters = outer_counters.to_vec();
+    inner_counters.push(hdr.counter);
+    if let Some(lim_loc) = hdr.limit_local {
+        inner_counters.push(lim_loc);
+    }
+
+    let mut body_env = env.clone();
+    let (body_cost, _) = analyze_body(
+        ctx,
+        hdr.on_true,
+        &mut body_env,
+        &inner_frames,
+        &inner_counters,
+        rec,
+        const_checks,
+    )?;
+    let mut exit_env = env.clone();
+    let (exit_cost, _) = analyze_body(
+        ctx,
+        hdr.on_false,
+        &mut exit_env,
+        &inner_frames,
+        &inner_counters,
+        rec,
+        const_checks,
+    )?;
+
+    // Exact Cost Monoid for counted loop with trip bound `L`:
+    //   steps     = L * (H.steps + B.steps) + H.steps + E.steps
+    //   mem_bytes = L * (H.mem_bytes + B.mem_bytes) + H.mem_bytes + E.mem_bytes
+    //   space     = max(H.space, max(B.space, E.space))
+    let h_steps = fold_max_raw(ctx.loc, &hdr.header_cost.steps)?;
+    let b_steps = fold_max_raw(ctx.loc, &body_cost.steps)?;
+    let e_steps = fold_max_raw(ctx.loc, &exit_cost.steps)?;
+    let iter_steps = nat_add(clone_term(ctx.loc, &h_steps)?, b_steps);
+    let total_steps = nat_add(
+        nat_mul(clone_term(ctx.loc, &hdr.limit)?, iter_steps),
+        nat_add(h_steps, e_steps),
+    );
+    if term_nodes(&total_steps) > MAX_TERM_NODES {
+        return Err(Error::NoRule(
+            ctx.loc,
+            String::from(
+                "loop cost term exceeded static complexity limit; split into smaller bounded helpers",
+            ),
+        ));
+    }
+
+    let h_mem = fold_max_raw(ctx.loc, &hdr.header_cost.mem_bytes)?;
+    let b_mem = fold_max_raw(ctx.loc, &body_cost.mem_bytes)?;
+    let e_mem = fold_max_raw(ctx.loc, &exit_cost.mem_bytes)?;
+    let iter_mem = nat_add(clone_term(ctx.loc, &h_mem)?, b_mem);
+    let total_mem = nat_add(nat_mul(hdr.limit, iter_mem), nat_add(h_mem, e_mem));
+
+    let h_space = fold_max_raw(ctx.loc, &hdr.header_cost.space)?;
+    let b_space = fold_max_raw(ctx.loc, &body_cost.space)?;
+    let e_space = fold_max_raw(ctx.loc, &exit_cost.space)?;
+    let total_space = nat_max(h_space, nat_max(b_space, e_space));
+
+    Ok(CostPaths {
+        steps: vec![plain_term(total_steps)],
+        mem_bytes: vec![plain_term(total_mem)],
+        space: vec![plain_term(total_space)],
+    })
+}
+
+#[never_panics]
+fn extract_loop_header<'a>(
+    ctx: &FnCtx<'_>,
+    mut body: mir::Body<'a>,
+    pre_loop_env: &BTreeMap<u32, ValOrigin>,
+    loop_env: &BTreeMap<u32, ValOrigin>,
+    loop_assigned: &BTreeSet<u32>,
+    outer_counters: &[u32],
+    rec: RecCtx,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<LoopHeader<'a>, Error> {
+    let mut hdr_env = loop_env.clone();
+    let mut hdr_cost = CostPaths::zero();
+    let mut cmp_of: BTreeMap<u32, (BinaryOp, Ty, Operand, Operand)> = BTreeMap::new();
+
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Cond(Operand::Copy(test_local), on_true, on_false) => {
+                if body.next().is_some() {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` contains a loop with statements after its header condition",
+                            ctx.name
+                        ),
+                    ));
+                }
+                let Some((op, ty, lhs, rhs)) = cmp_of.get(&test_local).copied() else {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` contains a loop without a certified counting header (`while i < limit` or `while i > 0`)",
+                            ctx.name
+                        ),
+                    ));
+                };
+                if !is_unsigned_nat(ty) {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` contains a loop whose counter is not an unsigned integer",
+                            ctx.name
+                        ),
+                    ));
+                }
+                hdr_cost.steps = add_const_to_paths(ctx.loc, &hdr_cost.steps, 1)?;
+
+                // Count-up: `counter < limit` or `limit > counter`
+                let up_pair = match op {
+                    BinaryOp::Lt => match lhs {
+                        Operand::Copy(c) => Some((c, rhs)),
+                        _ => None,
+                    },
+                    BinaryOp::Gt => match rhs {
+                        Operand::Copy(c) => Some((c, lhs)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((counter, limit_op)) = up_pair
+                    && !outer_counters.contains(&counter)
+                    && let Some((limit_term, limit_local)) =
+                        operand_to_nat_term(ctx, &hdr_env, limit_op)
+                {
+                    if limit_local != Some(counter) {
+                        return Ok(LoopHeader {
+                            counter,
+                            dir: Direction::Up,
+                            limit: limit_term,
+                            limit_local,
+                            header_cost: hdr_cost,
+                            on_true,
+                            on_false,
+                        });
+                    }
+                }
+
+                // Count-down: `counter > 0`, `counter != 0`, or `0 < counter`
+                let down_counter = match (op, lhs, rhs) {
+                    (BinaryOp::Gt | BinaryOp::Ne, Operand::Copy(c), Operand::Constant(cty, 0))
+                        if cty == ty =>
+                    {
+                        Some(c)
+                    }
+                    (BinaryOp::Lt | BinaryOp::Ne, Operand::Constant(cty, 0), Operand::Copy(c))
+                        if cty == ty =>
+                    {
+                        Some(c)
+                    }
+                    _ => None,
+                };
+                if let Some(counter) = down_counter
+                    && !outer_counters.contains(&counter)
+                    && let Some(init_origin) = pre_loop_env.get(&counter).copied()
+                    && let Some(limit_term) = origin_to_nat_term(ctx, init_origin)
+                {
+                    return Ok(LoopHeader {
+                        counter,
+                        dir: Direction::Down,
+                        limit: limit_term,
+                        limit_local: None,
+                        header_cost: hdr_cost,
+                        on_true,
+                        on_false,
+                    });
+                }
+
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` contains a loop whose header bound could not be certified statically",
+                        ctx.name
+                    ),
+                ));
+            }
+            Statement::Assign(dst, rvalue) => {
+                if let Rvalue::Binary(op, ty, lhs, rhs) = &rvalue
+                    && matches!(
+                        *op,
+                        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Ne
+                    )
+                {
+                    cmp_of.insert(dst, (*op, *ty, *lhs, *rhs));
+                } else {
+                    cmp_of.remove(&dst);
+                }
+                let (steps, mem) = rvalue_cost(ctx, dst, &rvalue)?;
+                let origin = eval_rvalue_origin(ctx, &hdr_env, &rvalue);
+                invalidate_local(&mut hdr_env, dst);
+                if let Some(o) = origin {
+                    hdr_env.insert(dst, o);
+                }
+                let step_c = CostPaths {
+                    steps: vec![plain_term(Term::Number(steps))],
+                    mem_bytes: vec![plain_term(Term::Number(mem))],
+                    space: vec![plain_term(Term::Number(0))],
+                };
+                hdr_cost = seq_cost(ctx.loc, &hdr_cost, &step_c)?;
+            }
+            Statement::Call(dst, callee, args) => {
+                cmp_of.remove(&dst);
+                let mut arg_list = Vec::new();
+                let mut iter = args;
+                while let Some(op) = iter.next() {
+                    arg_list.push(op);
+                }
+                // Allow side-effect-free slice length / deref calls in the header (`while i < bytes.len()`).
+                let is_hdr_slice_op = matches!(
+                    callee,
+                    FunctionRef::Function(cid, _)
+                        if ctx.items.find(cid).is_some_and(|it| is_slice_len_call(it) || is_deref_slice_call(it))
+                );
+                if !is_hdr_slice_op {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` contains a loop with an uncertified call in its header",
+                            ctx.name
+                        ),
+                    ));
+                }
+                let origin = eval_call_origin(ctx, &hdr_env, &callee, &arg_list);
+                // If this was `bytes.len()` on a non-mutated slice parameter, remember that `dst`
+                // holds a pure slice length even though `dst` is assigned in the loop header!
+                let call_c = analyze_call(ctx, dst, callee, &arg_list, &hdr_env, rec, const_checks)?;
+                invalidate_local(&mut hdr_env, dst);
+                if let Some(o) = origin {
+                    // Only safe if the slice parameter itself is never assigned in the loop.
+                    let slice_ok = match o {
+                        ValOrigin::SliceLen(p, _) | ValOrigin::SliceParam(p, _) => {
+                            if let Ok(pl) = u32::try_from(p) {
+                                !loop_assigned.contains(&pl)
+                            } else {
+                                false
+                            }
+                        }
+                        _ => true,
+                    };
+                    if slice_ok {
+                        hdr_env.insert(dst, o);
+                    }
+                }
+                hdr_cost = seq_cost(ctx.loc, &hdr_cost, &call_c)?;
+            }
+            _ => {
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` contains a loop without a certified counting header",
+                        ctx.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    Err(Error::NoRule(
+        ctx.loc,
+        format!(
+            "bounded function `{}` contains a loop without a certified counting header",
+            ctx.name
+        ),
+    ))
+}
+
+#[never_panics]
+fn join_step(a: Option<Step>, b: Option<Step>) -> Option<Step> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x == y { x } else { Step::Unknown }),
+        (None, y) => y,
+        (x, None) => x,
+    }
+}
+
+#[never_panics]
+fn check_loop_progress(
+    ctx: &FnCtx<'_>,
+    mut body: mir::Body<'_>,
+    counter: u32,
+    dir: Direction,
+    env: &mut BTreeMap<u32, ValOrigin>,
+    frames: &mut Vec<StepFrame>,
+    outer_frames: &[bool],
+    init_step: Step,
+) -> Result<Option<Step>, Error> {
+    let mut cur: Option<Step> = Some(init_step);
+    while let Some(stmt) = body.next() {
+        let Some(step) = cur else {
+            continue;
+        };
+        match stmt {
+            Statement::Assign(dst, rvalue) => {
+                let origin = eval_rvalue_origin(ctx, env, &rvalue);
+                let next_step = if dst == counter {
+                    let valid = match (dir, origin) {
+                        (Direction::Up, Some(ValOrigin::NextUp(src, _))) if src == counter => {
+                            step == Step::Not
+                        }
+                        (Direction::Down, Some(ValOrigin::NextDown(src, _))) if src == counter => {
+                            step == Step::Not
+                        }
+                        _ => false,
+                    };
+                    if valid { Step::Once } else { Step::Unknown }
+                } else {
+                    step
+                };
+                invalidate_local(env, dst);
+                if let Some(o) = origin {
+                    env.insert(dst, o);
+                }
+                cur = Some(next_step);
+            }
+            Statement::Call(dst, callee, args) => {
+                let mut arg_list = Vec::new();
+                let mut iter = args;
+                while let Some(op) = iter.next() {
+                    arg_list.push(op);
+                }
+                let origin = eval_call_origin(ctx, env, &callee, &arg_list);
+                let next_step = if dst == counter {
+                    let valid = match (dir, origin) {
+                        (Direction::Up, Some(ValOrigin::NextUp(src, _))) if src == counter => {
+                            step == Step::Not
+                        }
+                        (Direction::Down, Some(ValOrigin::NextDown(src, _))) if src == counter => {
+                            step == Step::Not
+                        }
+                        _ => false,
+                    };
+                    if valid { Step::Once } else { Step::Unknown }
+                } else {
+                    step
+                };
+                invalidate_local(env, dst);
+                if let Some(o) = origin {
+                    env.insert(dst, o);
+                }
+                cur = Some(next_step);
+            }
+            Statement::Vector(dst, _)
+            | Statement::Bulk(dst, _, _)
+            | Statement::ReadConstant(dst, _, _, _) => {
+                let next_step = if dst == counter { Step::Unknown } else { step };
+                invalidate_local(env, dst);
+                cur = Some(next_step);
+            }
+            Statement::WithStorage(dst, _, inner) => {
+                let next_step = if dst == counter { Step::Unknown } else { step };
+                invalidate_local(env, dst);
+                cur = check_loop_progress(
+                    ctx,
+                    inner,
+                    counter,
+                    dir,
+                    env,
+                    frames,
+                    outer_frames,
+                    next_step,
+                )?;
+            }
+            Statement::Cond(_, then_b, else_b) => {
+                let mut t_env = env.clone();
+                let mut e_env = env.clone();
+                let ts = check_loop_progress(
+                    ctx,
+                    then_b,
+                    counter,
+                    dir,
+                    &mut t_env,
+                    frames,
+                    outer_frames,
+                    step,
+                )?;
+                let es = check_loop_progress(
+                    ctx,
+                    else_b,
+                    counter,
+                    dir,
+                    &mut e_env,
+                    frames,
+                    outer_frames,
+                    step,
+                )?;
+                *env = intersect_env(&t_env, &e_env);
+                cur = join_step(ts, es);
+            }
+            Statement::Switch(_, mut arms, default) => {
+                let mut def_env = env.clone();
+                let mut joined = check_loop_progress(
+                    ctx,
+                    default,
+                    counter,
+                    dir,
+                    &mut def_env,
+                    frames,
+                    outer_frames,
+                    step,
+                )?;
+                let mut out_env = def_env;
+                while let Some(arm) = arms.next() {
+                    let mut arm_env = env.clone();
+                    let s = check_loop_progress(
+                        ctx,
+                        arm.body,
+                        counter,
+                        dir,
+                        &mut arm_env,
+                        frames,
+                        outer_frames,
+                        step,
+                    )?;
+                    joined = join_step(joined, s);
+                    out_env = intersect_env(&out_env, &arm_env);
+                }
+                *env = out_env;
+                cur = joined;
+            }
+            Statement::Block(inner) => {
+                frames.push(StepFrame {
+                    is_loop: false,
+                    exits: None,
+                });
+                let end = check_loop_progress(
+                    ctx,
+                    inner,
+                    counter,
+                    dir,
+                    env,
+                    frames,
+                    outer_frames,
+                    step,
+                )?;
+                let Some(popped) = frames.pop() else {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        String::from("internal loop frame underflow"),
+                    ));
+                };
+                cur = join_step(end, popped.exits);
+            }
+            Statement::Loop(inner) => {
+                // Inner loop cannot modify `counter` (checked in `analyze_loop`), and must not
+                // jump back to our loop (`continue 'outer`).
+                let mut inner_assigned = BTreeSet::new();
+                collect_assigned_locals(inner.clone(), &mut inner_assigned);
+                if inner_assigned.contains(&counter) {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` contains an inner loop that mutates an outer loop counter",
+                            ctx.name
+                        ),
+                    ));
+                }
+                if loop_targets_outer_loop(inner.clone(), frames.len(), outer_frames, 1) {
+                    return Err(Error::NoRule(
+                        ctx.loc,
+                        format!(
+                            "bounded function `{}` contains an inner loop with a labeled continue to an outer loop",
+                            ctx.name
+                        ),
+                    ));
+                }
+                for &loc in &inner_assigned {
+                    invalidate_local(env, loc);
+                }
+                cur = Some(step);
+            }
+            Statement::Exit(depth) => {
+                let d = depth as usize;
+                if d < frames.len() {
+                    let at = frames.len() - 1 - d;
+                    if let Some(frame) = frames.get_mut(at) {
+                        if frame.is_loop {
+                            if step != Step::Once {
+                                return Err(Error::NoRule(
+                                    ctx.loc,
+                                    format!(
+                                        "bounded function `{}` continues a loop without advancing its counter",
+                                        ctx.name
+                                    ),
+                                ));
+                            }
+                        } else {
+                            frame.exits = join_step(frame.exits, Some(step));
+                        }
+                    }
+                } else {
+                    let outer_d = d - frames.len();
+                    if outer_d >= outer_frames.len() {
+                        return Err(Error::NoRule(
+                            ctx.loc,
+                            format!(
+                                "bounded function `{}` has an out-of-range loop exit",
+                                ctx.name
+                            ),
+                        ));
+                    }
+                    let outer_at = outer_frames.len() - 1 - outer_d;
+                    if outer_frames.get(outer_at).copied().unwrap_or(true) {
+                        return Err(Error::NoRule(
+                            ctx.loc,
+                            format!(
+                                "bounded function `{}` contains a labeled continue to an enclosing loop",
+                                ctx.name
+                            ),
+                        ));
+                    }
+                }
+                cur = None;
+            }
+            Statement::Return(_) | Statement::Abort(_) | Statement::Unreachable => {
+                cur = None;
+            }
+            Statement::Store(..) | Statement::Label(_) | Statement::WithWitness(..) => {
+                cur = Some(step);
+            }
+        }
+    }
+    Ok(cur)
+}
+
+#[never_panics]
+fn always_exits_current_loop(
+    mut body: mir::Body<'_>,
+    outer_frames: &[bool],
+    inner_blocks: usize,
+) -> bool {
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Return(_) | Statement::Abort(_) | Statement::Unreachable => return true,
+            Statement::Exit(depth) => {
+                let d = depth as usize;
+                // Depth `inner_blocks` is the current `Loop` itself (must NOT continue!).
+                if d <= inner_blocks {
+                    return false;
+                }
+                let outer_d = d - inner_blocks - 1;
+                if outer_d >= outer_frames.len() {
+                    return false;
+                }
+                let at = outer_frames.len() - 1 - outer_d;
+                // Must exit to an enclosing `Block`, never an enclosing `Loop`.
+                return !outer_frames.get(at).copied().unwrap_or(true);
+            }
+            Statement::Cond(_, t, e) => {
+                if always_exits_current_loop(t, outer_frames, inner_blocks)
+                    && always_exits_current_loop(e, outer_frames, inner_blocks)
+                {
+                    return true;
+                }
+            }
+            Statement::Block(inner) => {
+                if always_exits_current_loop(inner, outer_frames, inner_blocks.saturating_add(1)) {
+                    return true;
+                }
+            }
+            Statement::WithStorage(_, _, inner) => {
+                if always_exits_current_loop(inner, outer_frames, inner_blocks) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[never_panics]
+fn loop_targets_outer_loop(
+    mut body: mir::Body<'_>,
+    cur_frames_len: usize,
+    outer_frames: &[bool],
+    extra_depth: usize,
+) -> bool {
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Exit(depth) => {
+                let d = depth as usize;
+                if d >= extra_depth {
+                    let rem = d - extra_depth;
+                    if rem < cur_frames_len {
+                        // Index 0 in `frames` is the current loop; `rem == cur_frames_len - 1` hits it!
+                        if rem + 1 == cur_frames_len {
+                            return true;
+                        }
+                    } else {
+                        let outer_d = rem - cur_frames_len;
+                        if outer_d < outer_frames.len() {
+                            let at = outer_frames.len() - 1 - outer_d;
+                            if outer_frames.get(at).copied().unwrap_or(true) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            Statement::Block(inner) | Statement::Loop(inner) => {
+                if loop_targets_outer_loop(
+                    inner,
+                    cur_frames_len,
+                    outer_frames,
+                    extra_depth.saturating_add(1),
+                ) {
+                    return true;
+                }
+            }
+            Statement::WithStorage(_, _, inner) | Statement::WithWitness(_, _, _, _, inner) => {
+                if loop_targets_outer_loop(inner, cur_frames_len, outer_frames, extra_depth) {
+                    return true;
+                }
+            }
+            Statement::Cond(_, t, e) => {
+                if loop_targets_outer_loop(t, cur_frames_len, outer_frames, extra_depth)
+                    || loop_targets_outer_loop(e, cur_frames_len, outer_frames, extra_depth)
+                {
+                    return true;
+                }
+            }
+            Statement::Switch(_, mut arms, default) => {
+                while let Some(arm) = arms.next() {
+                    if loop_targets_outer_loop(arm.body, cur_frames_len, outer_frames, extra_depth) {
+                        return true;
+                    }
+                }
+                if loop_targets_outer_loop(default, cur_frames_len, outer_frames, extra_depth) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[never_panics]
+fn body_has_exit_depth(mut body: mir::Body<'_>, target_depth: usize) -> bool {
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Exit(d) if d as usize == target_depth => return true,
+            Statement::Block(inner) | Statement::Loop(inner) => {
+                if body_has_exit_depth(inner, target_depth.saturating_add(1)) {
+                    return true;
+                }
+            }
+            Statement::WithStorage(_, _, inner) | Statement::WithWitness(_, _, _, _, inner) => {
+                if body_has_exit_depth(inner, target_depth) {
+                    return true;
+                }
+            }
+            Statement::Cond(_, t, e) => {
+                if body_has_exit_depth(t, target_depth) || body_has_exit_depth(e, target_depth) {
+                    return true;
+                }
+            }
+            Statement::Switch(_, mut arms, default) => {
+                while let Some(arm) = arms.next() {
+                    if body_has_exit_depth(arm.body, target_depth) {
+                        return true;
+                    }
+                }
+                if body_has_exit_depth(default, target_depth) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[never_panics]
+fn collect_assigned_locals(mut body: mir::Body<'_>, out: &mut BTreeSet<u32>) {
+    while let Some(stmt) = body.next() {
+        match stmt {
+            Statement::Assign(dst, _)
+            | Statement::Call(dst, _, _)
+            | Statement::Vector(dst, _)
+            | Statement::Bulk(dst, _, _)
+            | Statement::ReadConstant(dst, _, _, _) => {
+                out.insert(dst);
+            }
+            Statement::WithStorage(dst, _, inner) => {
+                out.insert(dst);
+                collect_assigned_locals(inner, out);
+            }
+            Statement::WithWitness(_, _, _, _, inner)
+            | Statement::Block(inner)
+            | Statement::Loop(inner) => collect_assigned_locals(inner, out),
+            Statement::Cond(_, t, e) => {
+                collect_assigned_locals(t, out);
+                collect_assigned_locals(e, out);
+            }
+            Statement::Switch(_, mut arms, default) => {
+                while let Some(arm) = arms.next() {
+                    collect_assigned_locals(arm.body, out);
+                }
+                collect_assigned_locals(default, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[never_panics]
+fn is_slice_impl_fn(item: types::ItemRef<'_>) -> Option<&'static str> {
+    if !item.path().as_str().starts_with("core::") {
+        return None;
+    }
+    let KindRef::Function(fn_ref) = item.kind() else {
+        return None;
+    };
+    let OwnerRef::Impl(owner) = fn_ref.owner() else {
+        return None;
+    };
+    if owner.trait_of().is_some() {
+        return None;
+    }
+    let HeadRef::Named(data) = owner.self_ty().head_ref() else {
+        return None;
+    };
+    if !matches!(
+        data.item().lang(),
+        Some(LangItem::RefSlice | LangItem::MutSlice)
+    ) {
+        return None;
+    }
+    match item.name() {
+        "len" => Some("len"),
+        "is_empty" => Some("is_empty"),
+        "as_ptr" => Some("as_ptr"),
+        "as_mut_ptr" => Some("as_mut_ptr"),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn is_slice_len_call(item: types::ItemRef<'_>) -> bool {
+    is_slice_impl_fn(item) == Some("len")
+}
+
+#[never_panics]
+fn is_deref_slice_call(item: types::ItemRef<'_>) -> bool {
+    matches!(item.lang(), Some(LangItem::DerefSlice | LangItem::DerefSliceMut))
+}
+
+#[never_panics]
+fn is_core_int_method(item: types::ItemRef<'_>) -> Option<&'static str> {
+    if !item.path().as_str().starts_with("core::") {
+        return None;
+    }
+    let KindRef::Function(fn_ref) = item.kind() else {
+        return None;
+    };
+    let OwnerRef::Impl(owner) = fn_ref.owner() else {
+        return None;
+    };
+    if owner.trait_of().is_some() {
+        return None;
+    }
+    if !matches!(owner.self_ty().head(), Head::Scalar(Scalar::Int(_))) {
+        return None;
+    }
+    match item.name() {
+        "wrapping_add" => Some("wrapping_add"),
+        "wrapping_sub" => Some("wrapping_sub"),
+        "wrapping_mul" => Some("wrapping_mul"),
+        "saturating_add" => Some("saturating_add"),
+        "saturating_sub" => Some("saturating_sub"),
+        "saturating_mul" => Some("saturating_mul"),
+        "checked_add" => Some("checked_add"),
+        "checked_sub" => Some("checked_sub"),
+        "checked_mul" => Some("checked_mul"),
+        "min" => Some("min"),
+        "max" => Some("max"),
+        "leading_zeros" => Some("leading_zeros"),
+        "trailing_zeros" => Some("trailing_zeros"),
+        "count_ones" => Some("count_ones"),
+        "rotate_left" => Some("rotate_left"),
+        "rotate_right" => Some("rotate_right"),
+        "swap_bytes" => Some("swap_bytes"),
+        "to_le_bytes" => Some("to_le_bytes"),
+        "to_be_bytes" => Some("to_be_bytes"),
+        "from_le_bytes" => Some("from_le_bytes"),
+        "from_be_bytes" => Some("from_be_bytes"),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn is_wrapping_add_call(item: types::ItemRef<'_>) -> bool {
+    item.lang() == Some(LangItem::WrappingAdd) || is_core_int_method(item) == Some("wrapping_add")
+}
+
+#[never_panics]
+fn is_wrapping_sub_call(item: types::ItemRef<'_>) -> bool {
+    item.lang() == Some(LangItem::WrappingSub) || is_core_int_method(item) == Some("wrapping_sub")
+}
+
+/// Audited O(1) `core` leaf primitives (no loops, no recursion, no heap allocation, fixed small
+/// stack frame). Returns `(steps, mem_bytes, space)`. Documented in `THREAT_MODEL_DETAILS.md`.
+#[never_panics]
+fn core_leaf_cost(item: types::ItemRef<'_>) -> Option<(u64, u64, u64)> {
+    match item.lang() {
+        Some(LangItem::SliceIndex | LangItem::SliceIndexMut) => return Some((8, 0, 48)),
+        Some(LangItem::CheckedIndex | LangItem::CheckedIndexMut) => return Some((12, 0, 48)),
+        Some(LangItem::DerefSlice | LangItem::DerefSliceMut) => return Some((4, 0, 32)),
+        Some(
+            LangItem::WrappingAdd
+            | LangItem::WrappingSub
+            | LangItem::OverflowingMul
+            | LangItem::LeadingZeros,
+        ) => return Some((4, 0, 32)),
+        Some(LangItem::DropForCopy | LangItem::DropForMut) => return Some((2, 0, 16)),
+        _ => {}
+    }
+    if item.path().as_str() == "core::slice::checked_index" {
+        return Some((12, 0, 48));
+    }
+    if is_slice_impl_fn(item).is_some() {
+        return Some((4, 0, 32));
+    }
+    if is_core_int_method(item).is_some() {
+        return Some((8, 0, 32));
+    }
+    None
 }
 
 #[never_panics]
@@ -889,7 +2609,9 @@ fn analyze_call(
     ctx: &FnCtx<'_>,
     dst: u32,
     callee: FunctionRef<'_>,
-    args: mir::List<'_, Operand>,
+    arg_list: &[Operand],
+    env: &BTreeMap<u32, ValOrigin>,
+    rec: RecCtx,
     const_checks: &mut Vec<ConstCheckReq>,
 ) -> Result<CostPaths, Error> {
     let FunctionRef::Function(callee_id, mut callee_generics) = callee else {
@@ -903,81 +2625,10 @@ fn analyze_call(
     };
     let callee_item = ctx.items.find(callee_id);
     let callee_name = callee_item.map_or("?", |it| it.path().as_str());
-    let Some(callee_summary) = ctx.headers.summaries.find(callee_id) else {
-        return Err(Error::NoRule(
-            ctx.loc,
-            format!(
-                "bounded function `{}` calls unbounded function `{callee_name}`, which has no `cost` clause",
-                ctx.name
-            ),
-        ));
-    };
-    if !callee_summary.has_cost() {
-        return Err(Error::NoRule(
-            ctx.loc,
-            format!(
-                "bounded function `{}` calls unbounded function `{callee_name}`, which has no `cost` clause",
-                ctx.name
-            ),
-        ));
-    }
-
-    let mut arg_list = Vec::new();
-    let mut iter = args;
-    while let Some(op) = iter.next() {
-        arg_list.push(op);
-    }
-
-    let callee_has_generics = callee_generics.next().is_some();
-    let steps_term = if ctx.dims.contains(&Dim::Steps) {
-        callee_dim_term(
-            ctx,
-            callee_id,
-            callee_item,
-            callee_name,
-            callee_summary,
-            callee_has_generics,
-            &arg_list,
-            Dim::Steps,
-            const_checks,
-        )?
-    } else {
-        Term::Number(0)
-    };
-    let mem_term = if ctx.dims.contains(&Dim::MemBytes) {
-        callee_dim_term(
-            ctx,
-            callee_id,
-            callee_item,
-            callee_name,
-            callee_summary,
-            callee_has_generics,
-            &arg_list,
-            Dim::MemBytes,
-            const_checks,
-        )?
-    } else {
-        Term::Number(0)
-    };
-    let space_term = if ctx.dims.contains(&Dim::Space) {
-        callee_dim_term(
-            ctx,
-            callee_id,
-            callee_item,
-            callee_name,
-            callee_summary,
-            callee_has_generics,
-            &arg_list,
-            Dim::Space,
-            const_checks,
-        )?
-    } else {
-        Term::Number(0)
-    };
 
     // Charge O(N) steps for large (> 8B) by-value arguments and return value copies (Opus Issue 1).
     let mut call_overhead: u64 = 1;
-    for op in &arg_list {
+    for op in arg_list {
         let bytes = operand_bytes(ctx, op)?;
         if bytes > 8 {
             call_overhead = call_overhead.checked_add(bytes).ok_or_else(|| {
@@ -998,10 +2649,102 @@ fn analyze_call(
         })?;
     }
 
+    let callee_summary = ctx.headers.summaries.find(callee_id);
+    if !callee_summary.is_some_and(|s| s.has_cost()) {
+        if let Some(it) = callee_item
+            && let Some((leaf_steps, leaf_mem, leaf_space)) = core_leaf_cost(it)
+        {
+            let total_steps = call_overhead.checked_add(leaf_steps).ok_or_else(|| {
+                Error::NoRule(
+                    ctx.loc,
+                    format!("bounded function `{}`: core leaf steps overflow u64", ctx.name),
+                )
+            })?;
+            return Ok(CostPaths {
+                steps: vec![plain_term(Term::Number(total_steps))],
+                mem_bytes: vec![plain_term(Term::Number(leaf_mem))],
+                space: vec![plain_term(Term::Number(leaf_space))],
+            });
+        }
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` calls unbounded function `{callee_name}`, which has no `cost` clause",
+                ctx.name
+            ),
+        ));
+    }
+    let Some(callee_summary) = callee_summary else {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` calls unbounded function `{callee_name}`, which has no `cost` clause",
+                ctx.name
+            ),
+        ));
+    };
+
+    let callee_has_generics = callee_generics.next().is_some();
+    let is_self_call = callee_id == ctx.id;
+    let steps_term = if ctx.dims.contains(&Dim::Steps) {
+        callee_dim_term(
+            ctx,
+            callee_id,
+            callee_item,
+            callee_name,
+            callee_summary,
+            callee_has_generics,
+            is_self_call,
+            arg_list,
+            env,
+            rec,
+            Dim::Steps,
+            const_checks,
+        )?
+    } else {
+        Term::Number(0)
+    };
+    let mem_term = if ctx.dims.contains(&Dim::MemBytes) {
+        callee_dim_term(
+            ctx,
+            callee_id,
+            callee_item,
+            callee_name,
+            callee_summary,
+            callee_has_generics,
+            is_self_call,
+            arg_list,
+            env,
+            rec,
+            Dim::MemBytes,
+            const_checks,
+        )?
+    } else {
+        Term::Number(0)
+    };
+    let space_term = if ctx.dims.contains(&Dim::Space) {
+        callee_dim_term(
+            ctx,
+            callee_id,
+            callee_item,
+            callee_name,
+            callee_summary,
+            callee_has_generics,
+            is_self_call,
+            arg_list,
+            env,
+            rec,
+            Dim::Space,
+            const_checks,
+        )?
+    } else {
+        Term::Number(0)
+    };
+
     Ok(CostPaths {
-        steps: vec![nat_add(Term::Number(call_overhead), steps_term)],
-        mem_bytes: vec![mem_term],
-        space: vec![space_term],
+        steps: vec![plain_term(nat_add(Term::Number(call_overhead), steps_term))],
+        mem_bytes: vec![plain_term(mem_term)],
+        space: vec![plain_term(space_term)],
     })
 }
 
@@ -1013,7 +2756,10 @@ fn callee_dim_term(
     callee_name: &str,
     callee_summary: &Summary,
     callee_has_generics: bool,
+    is_self_call: bool,
     args: &[Operand],
+    env: &BTreeMap<u32, ValOrigin>,
+    rec: RecCtx,
     dim: Dim,
     const_checks: &mut Vec<ConstCheckReq>,
 ) -> Result<Term, Error> {
@@ -1051,9 +2797,10 @@ fn callee_dim_term(
         ));
     };
 
-    // Constant fast path: only allowed for non-generic, zero-ghost callees, AND recorded in
-    // `const_checks` so AnTT checks `∀ args. callee-cost-dim args ≡ val` (Opus M2).
-    if !is_plain
+    // Constant fast path: only allowed for non-self, non-generic, zero-ghost callees, AND recorded
+    // in `const_checks` so AnTT checks `∀ args. callee-cost-dim args ≡ val` (Opus M2).
+    if !is_self_call
+        && !is_plain
         && let Some(wording) = callee_summary.cost_wording(dim.part())
         && let Some(val) = parse_decimal_u64(wording.text.as_str())
     {
@@ -1068,7 +2815,42 @@ fn callee_dim_term(
 
     let callee_param_types = callee_parameter_types(callee_item);
     let mut translated = Vec::new();
+    let mut decreased_rec_param = false;
     for (idx, op) in args.iter().enumerate() {
+        let is_rec_slot = is_self_call && rec.param == Some(idx);
+        if is_rec_slot {
+            let Operand::Copy(local) = *op else {
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` is recursive without a proved decreasing bound",
+                        ctx.name
+                    ),
+                ));
+            };
+            let Some(ValOrigin::NextDown(src, k)) = env.get(&local).copied() else {
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` is recursive without a proved decreasing bound",
+                        ctx.name
+                    ),
+                ));
+            };
+            if src as usize != idx || k == 0 || rec.min_bound < k {
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` is recursive without a proved decreasing bound",
+                        ctx.name
+                    ),
+                ));
+            }
+            let pv = Term::Local(ctx.param_base.saturating_add(idx));
+            translated.push(nat_sub(pv, Term::Number(k)));
+            decreased_rec_param = true;
+            continue;
+        }
         match op {
             Operand::Constant(ty, val) if is_unsigned_nat(*ty) => {
                 if !callee_param_types
@@ -1089,32 +2871,36 @@ fn callee_dim_term(
             Operand::Copy(local) => {
                 let param_count = ctx.param_tys.len();
                 let local_idx = *local as usize;
-                if local_idx >= param_count || ctx.mutated.contains(local) {
-                    return Err(Error::NoRule(
-                        ctx.loc,
-                        format!(
-                            "bounded function `{}` passes non-parameter or mutated local to parametric `cost {}` of `{callee_name}`",
-                            ctx.name,
-                            dim.field()
-                        ),
-                    ));
+                let callee_ty = callee_param_types.get(idx).copied();
+                if local_idx < param_count && !ctx.mutated.contains(local) {
+                    let caller_kind = ctx.param_kinds.get(local_idx).copied();
+                    let ok_unsigned = caller_kind == Some(ParamKind::Unsigned)
+                        && callee_ty.is_some_and(is_unsigned_nat_type);
+                    let ok_ref_slice = caller_kind == Some(ParamKind::RefSlice)
+                        && callee_ty.is_some_and(is_ref_slice_type);
+                    let ok_mut_slice = caller_kind == Some(ParamKind::MutSlice)
+                        && callee_ty.is_some_and(is_mut_slice_type);
+                    if ok_unsigned || ok_ref_slice || ok_mut_slice {
+                        translated.push(Term::Local(ctx.param_base.saturating_add(local_idx)));
+                        continue;
+                    }
                 }
-                let caller_ty = ctx.param_tys.get(local_idx).copied();
-                if !caller_ty.is_some_and(is_unsigned_nat)
-                    || !callee_param_types
-                        .get(idx)
-                        .is_some_and(|t| is_unsigned_nat_type(*t))
+                // Also allow passing a constant-valued or parameter-copy local from `env`.
+                if let Some(origin) = env.get(local).copied()
+                    && callee_ty.is_some_and(is_unsigned_nat_type)
+                    && let Some(term) = origin_to_nat_term(ctx, origin)
                 {
-                    return Err(Error::NoRule(
-                        ctx.loc,
-                        format!(
-                            "bounded function `{}` passes non-unsigned argument {idx} to parametric `cost {}` of `{callee_name}`",
-                            ctx.name,
-                            dim.field()
-                        ),
-                    ));
+                    translated.push(term);
+                    continue;
                 }
-                translated.push(Term::Local(ctx.param_base.saturating_add(local_idx)));
+                return Err(Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}` passes unsupported argument {idx} to parametric `cost {}` of `{callee_name}`",
+                        ctx.name,
+                        dim.field()
+                    ),
+                ));
             }
             _ => {
                 return Err(Error::NoRule(
@@ -1127,6 +2913,15 @@ fn callee_dim_term(
                 ));
             }
         }
+    }
+    if is_self_call && !decreased_rec_param {
+        return Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` is recursive without a proved decreasing bound",
+                ctx.name
+            ),
+        ));
     }
 
     let part = if is_plain { "cost" } else { dim.part() };
@@ -1205,7 +3000,7 @@ fn copy_steps(bytes: u64) -> u64 {
 #[never_panics]
 fn local_bytes(ctx: &FnCtx<'_>, local: u32) -> Result<u64, Error> {
     match ctx.local_ty(local) {
-        Some(ty) => Ok(ty_layout(ty, &ctx.mir_fn.generics, ctx.whole)
+        Some(ty) => Ok(ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
             .map_err(|msg| {
                 Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
             })?
@@ -1224,6 +3019,7 @@ fn operand_bytes(ctx: &FnCtx<'_>, op: &Operand) -> Result<u64, Error> {
         Operand::Constant(ty, _) | Operand::WideConstant(ty, _) => Ok(ty_layout(
             *ty,
             &ctx.mir_fn.generics,
+            ctx.items,
             ctx.whole,
         )
         .map_err(|msg| Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name)))?
@@ -1240,7 +3036,7 @@ fn rvalue_cost(ctx: &FnCtx<'_>, dst: u32, rvalue: &Rvalue<'_>) -> Result<(u64, u
             Ok((copy_steps(bytes), 0))
         }
         Rvalue::Construct(ty, _, _) => {
-            let size = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+            let size = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -1293,7 +3089,7 @@ fn intrinsic_cost(
 ) -> Result<(u64, u64), Error> {
     match intrinsic {
         Intrinsic::Repeat(ty) => {
-            let bytes = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+            let bytes = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -1318,7 +3114,7 @@ fn intrinsic_cost(
             ),
         )),
         Intrinsic::AtomicLoad(_, ty) | Intrinsic::AtomicStore(_, ty) => {
-            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -1328,7 +3124,7 @@ fn intrinsic_cost(
         Intrinsic::Swap(_, ty)
         | Intrinsic::CompareExchange(_, ty)
         | Intrinsic::Fetch(_, _, ty) => {
-            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.whole)
+            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -1358,7 +3154,7 @@ fn intrinsic_cost(
 
 #[never_panics]
 fn place_bytes(ctx: &FnCtx<'_>, place: &Place<'_>) -> Result<u64, Error> {
-    Ok(ty_layout(place.ty, &ctx.mir_fn.generics, ctx.whole)
+    Ok(ty_layout(place.ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
         .map_err(|msg| Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name)))?
         .size)
 }
@@ -1382,11 +3178,15 @@ fn vector_cost(ctx: &FnCtx<'_>, dst: u32, op: &VectorOp<'_>) -> Result<(u64, u64
 }
 
 #[never_panics]
-fn frame_bytes(mir_fn: &Function<'_>, whole: &Unit) -> Result<u64, &'static str> {
+fn frame_bytes(
+    mir_fn: &Function<'_>,
+    items: ClosedItems<'_>,
+    whole: &Unit,
+) -> Result<u64, &'static str> {
     let mut total: u64 = 0;
     let mut params = mir_fn.parameters.copy();
     while let Some(ty) = params.next() {
-        let layout = ty_layout(ty, &mir_fn.generics, whole)?;
+        let layout = ty_layout(ty, &mir_fn.generics, items, whole)?;
         total = align_up(total, layout.align)?;
         total = total
             .checked_add(layout.size)
@@ -1394,7 +3194,7 @@ fn frame_bytes(mir_fn: &Function<'_>, whole: &Unit) -> Result<u64, &'static str>
     }
     let mut vars = mir_fn.variables.copy();
     while let Some(ty) = vars.next() {
-        let layout = ty_layout(ty, &mir_fn.generics, whole)?;
+        let layout = ty_layout(ty, &mir_fn.generics, items, whole)?;
         total = align_up(total, layout.align)?;
         total = total
             .checked_add(layout.size)
@@ -1404,8 +3204,13 @@ fn frame_bytes(mir_fn: &Function<'_>, whole: &Unit) -> Result<u64, &'static str>
 }
 
 #[never_panics]
-fn ty_layout(ty: Ty, generics: &Generics<'_>, whole: &Unit) -> Result<Layout, &'static str> {
-    ty_layout_depth(ty, generics, &[], whole, 0)
+fn ty_layout(
+    ty: Ty,
+    generics: &Generics<'_>,
+    items: ClosedItems<'_>,
+    whole: &Unit,
+) -> Result<Layout, &'static str> {
+    ty_layout_depth(ty, generics, &[], items, whole, 0)
 }
 
 #[never_panics]
@@ -1429,13 +3234,14 @@ fn resolve_const_term(
 
 /// Computes exact aligned `(size, align)` including generic `parameter_count` offset (Opus C1),
 /// field padding, `#[repr(align(N))]`, concrete tuples/arrays (`MirTerm::Array`,
-/// `MirTerm::Named` with concrete args), and implicit enum discriminants (Opus C3), with checked
-/// arithmetic throughout (Opus C4).
+/// `MirTerm::Named` with concrete args), built-in core fat pointers (`RefSlice`/`MutSlice`/`RefStr`),
+/// and implicit enum discriminants (Opus C3), with checked arithmetic throughout (Opus C4).
 #[never_panics]
 fn ty_layout_depth(
     ty: Ty,
     generics: &Generics<'_>,
     subst: &[LayoutArg],
+    items: ClosedItems<'_>,
     whole: &Unit,
     depth: u32,
 ) -> Result<Layout, &'static str> {
@@ -1469,11 +3275,17 @@ fn ty_layout_depth(
             };
             match term {
                 MirTerm::Type(inner) | MirTerm::MaybeUninit(inner) => {
-                    ty_layout_depth(inner, generics, subst, whole, depth.saturating_add(1))
+                    ty_layout_depth(inner, generics, subst, items, whole, depth.saturating_add(1))
                 }
                 MirTerm::FixedArray(elem, len) => {
-                    let elem_l =
-                        ty_layout_depth(elem, generics, subst, whole, depth.saturating_add(1))?;
+                    let elem_l = ty_layout_depth(
+                        elem,
+                        generics,
+                        subst,
+                        items,
+                        whole,
+                        depth.saturating_add(1),
+                    )?;
                     let stride = align_up(elem_l.size, elem_l.align)?;
                     let size = stride
                         .checked_mul(len)
@@ -1489,6 +3301,7 @@ fn ty_layout_depth(
                         Ty::Term(elem_idx),
                         generics,
                         subst,
+                        items,
                         whole,
                         depth.saturating_add(1),
                     )?;
@@ -1502,8 +3315,14 @@ fn ty_layout_depth(
                     })
                 }
                 MirTerm::FixedSimd(lane, count) => {
-                    let lane_l =
-                        ty_layout_depth(lane, generics, subst, whole, depth.saturating_add(1))?;
+                    let lane_l = ty_layout_depth(
+                        lane,
+                        generics,
+                        subst,
+                        items,
+                        whole,
+                        depth.saturating_add(1),
+                    )?;
                     let size = lane_l
                         .size
                         .checked_mul(count as u64)
@@ -1517,6 +3336,7 @@ fn ty_layout_depth(
                         Ty::Term(lane_idx),
                         generics,
                         subst,
+                        items,
                         whole,
                         depth.saturating_add(1),
                     )?;
@@ -1528,6 +3348,18 @@ fn ty_layout_depth(
                     Ok(Layout { size, align })
                 }
                 MirTerm::Named(id, args) => {
+                    // Built-in core fat pointers and NonNull have fixed layout regardless of `T`.
+                    if let Some(named_item) = items.find(id) {
+                        match named_item.lang() {
+                            Some(LangItem::RefSlice | LangItem::MutSlice | LangItem::RefStr) => {
+                                return Ok(Layout { size: 16, align: 8 });
+                            }
+                            Some(LangItem::NonNull) => {
+                                return Ok(Layout { size: 8, align: 8 });
+                            }
+                            _ => {}
+                        }
+                    }
                     let arg_count = args.len();
                     let mut child_subst: Vec<LayoutArg> = Vec::with_capacity(arg_count);
                     let mut arg_iter = args;
@@ -1539,6 +3371,7 @@ fn ty_layout_depth(
                                 Ty::Term(arg_idx),
                                 generics,
                                 subst,
+                                items,
                                 whole,
                                 depth.saturating_add(1),
                             )?;
@@ -1599,6 +3432,7 @@ fn ty_layout_depth(
                                 fty,
                                 &def.generics,
                                 child_subst.as_slice(),
+                                items,
                                 whole,
                                 depth.saturating_add(1),
                             )?;
@@ -1725,10 +3559,24 @@ fn collect_tys(mut list: mir::List<'_, Ty>) -> Vec<Ty> {
 }
 
 #[never_panics]
-fn build_obligation(loc: Location, paths: &[Term], declared: &Term) -> Result<(Term, Term), Error> {
-    let mut claims = Vec::new();
+fn build_obligation(
+    loc: Location,
+    paths: &[GuardedTerm],
+    declared: &Term,
+) -> Result<(Term, Term), Error> {
+    let mut claims: Vec<(Term, Term)> = Vec::new();
     for path in paths {
-        claims.push(nat_le(clone_term(loc, path)?, clone_term(loc, declared)?));
+        let mut claim_ty = nat_le(clone_term(loc, &path.term)?, clone_term(loc, declared)?);
+        let mut claim_pr = grind_qf_tactic();
+        for guard in path.guards.iter().rev() {
+            claim_ty = Term::Pi(
+                Name::new("_"),
+                Box::new(clone_term(loc, guard)?),
+                Box::new(claim_ty),
+            );
+            claim_pr = Term::Lambda(Name::new("_"), Box::new(claim_pr));
+        }
+        claims.push((claim_ty, claim_pr));
     }
     match claims.len() {
         0 => Ok((
@@ -1738,15 +3586,15 @@ fn build_obligation(loc: Location, paths: &[Term], declared: &Term) -> Result<(T
         1 => {
             let only = claims
                 .pop()
-                .unwrap_or(nat_le(Term::Number(0), Term::Number(0)));
-            Ok((only, grind_qf_tactic()))
+                .unwrap_or((nat_le(Term::Number(0), Term::Number(0)), grind_qf_tactic()));
+            Ok(only)
         }
         _ => {
             let (mut ty_fields, mut pr_fields) = (Fields::Empty, Fields::Empty);
-            for (idx, claim) in claims.into_iter().enumerate().rev() {
+            for (idx, (claim_ty, claim_pr)) in claims.into_iter().enumerate().rev() {
                 let name = format!("path-{idx}");
-                ty_fields = Fields::cons(&name, claim, ty_fields);
-                pr_fields = Fields::cons(&name, grind_qf_tactic(), pr_fields);
+                ty_fields = Fields::cons(&name, claim_ty, ty_fields);
+                pr_fields = Fields::cons(&name, claim_pr, pr_fields);
             }
             Ok((
                 Term::RecordType(Box::new(ty_fields)),
@@ -1767,6 +3615,11 @@ fn nat_path() -> ItemPath {
 }
 
 #[never_panics]
+fn list_length(list: Term) -> Term {
+    Term::global(&ItemPath::root("native").child("List"), "length").apply(list)
+}
+
+#[never_panics]
 fn path_eq(lhs: Term, rhs: Term) -> Term {
     Term::global(&ItemPath::root("std").child("Path"), "◌≡◌")
         .apply(lhs)
@@ -1776,6 +3629,31 @@ fn path_eq(lhs: Term, rhs: Term) -> Term {
 #[never_panics]
 fn nat_le(lhs: Term, rhs: Term) -> Term {
     Term::global(&nat_path(), "◌≤◌").apply(lhs).apply(rhs)
+}
+
+#[never_panics]
+fn nat_lt(lhs: Term, rhs: Term) -> Term {
+    Term::global(&nat_path(), "◌<◌").apply(lhs).apply(rhs)
+}
+
+#[never_panics]
+fn nat_sub(lhs: Term, rhs: Term) -> Term {
+    Term::global(&nat_path(), "◌-◌").apply(lhs).apply(rhs)
+}
+
+/// Exact `ℕ` multiplication: folds small constants only when `u64::checked_mul` succeeds.
+#[never_panics]
+fn nat_mul(lhs: Term, rhs: Term) -> Term {
+    match (&lhs, &rhs) {
+        (Term::Number(0), _) | (_, Term::Number(0)) => Term::Number(0),
+        (Term::Number(1), _) => rhs,
+        (_, Term::Number(1)) => lhs,
+        (Term::Number(a), Term::Number(b)) => match a.checked_mul(*b) {
+            Some(prod) => Term::Number(prod),
+            None => Term::global(&nat_path(), "◌*◌").apply(lhs).apply(rhs),
+        },
+        _ => Term::global(&nat_path(), "◌*◌").apply(lhs).apply(rhs),
+    }
 }
 
 /// Exact `ℕ` addition: folds small constants only when `u64::checked_add` succeeds (including
@@ -1818,24 +3696,150 @@ fn nat_max(lhs: Term, rhs: Term) -> Term {
 }
 
 #[never_panics]
-fn add_const_to_paths(loc: Location, paths: &[Term], k: u64) -> Result<Vec<Term>, Error> {
-    if k == 0 {
-        return clone_terms(loc, paths);
+fn clone_guarded(loc: Location, g: &GuardedTerm) -> Result<GuardedTerm, Error> {
+    let mut guards = Vec::with_capacity(g.guards.len());
+    for item in &g.guards {
+        guards.push(clone_term(loc, item)?);
     }
-    let mut out = Vec::with_capacity(paths.len());
-    for p in paths {
-        out.push(nat_add(clone_term(loc, p)?, Term::Number(k)));
+    Ok(GuardedTerm {
+        guards,
+        term: clone_term(loc, &g.term)?,
+    })
+}
+
+#[never_panics]
+fn clone_guarded_list(loc: Location, terms: &[GuardedTerm]) -> Result<Vec<GuardedTerm>, Error> {
+    let mut out = Vec::with_capacity(terms.len());
+    for t in terms {
+        out.push(clone_guarded(loc, t)?);
     }
     Ok(out)
 }
 
 #[never_panics]
-fn seq_add(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Error> {
+fn attach_guard_list(
+    loc: Location,
+    paths: Vec<GuardedTerm>,
+    guard: &Term,
+) -> Result<Vec<GuardedTerm>, Error> {
+    let mut out = Vec::with_capacity(paths.len());
+    for mut p in paths {
+        p.guards.push(clone_term(loc, guard)?);
+        out.push(p);
+    }
+    Ok(out)
+}
+
+#[never_panics]
+fn attach_guard(loc: Location, cost: CostPaths, guard: &Term) -> Result<CostPaths, Error> {
+    Ok(CostPaths {
+        steps: attach_guard_list(loc, cost.steps, guard)?,
+        mem_bytes: attach_guard_list(loc, cost.mem_bytes, guard)?,
+        space: attach_guard_list(loc, cost.space, guard)?,
+    })
+}
+
+#[never_panics]
+fn seq_cost(loc: Location, lhs: &CostPaths, rhs: &CostPaths) -> Result<CostPaths, Error> {
+    Ok(CostPaths {
+        steps: seq_add(loc, &lhs.steps, &rhs.steps)?,
+        mem_bytes: seq_add(loc, &lhs.mem_bytes, &rhs.mem_bytes)?,
+        space: seq_space(loc, &lhs.space, &rhs.space)?,
+    })
+}
+
+#[never_panics]
+fn join_cost(loc: Location, lhs: &CostPaths, rhs: &CostPaths) -> Result<CostPaths, Error> {
+    Ok(CostPaths {
+        steps: branch_max(loc, &lhs.steps, &rhs.steps)?,
+        mem_bytes: branch_max(loc, &lhs.mem_bytes, &rhs.mem_bytes)?,
+        space: branch_max(loc, &lhs.space, &rhs.space)?,
+    })
+}
+
+#[never_panics]
+fn join_cost_opt(loc: Location, acc: CostPaths, more: CostPaths) -> Result<CostPaths, Error> {
+    if acc.is_empty() {
+        Ok(more)
+    } else if more.is_empty() {
+        Ok(acc)
+    } else {
+        join_cost(loc, &acc, &more)
+    }
+}
+
+#[never_panics]
+fn add_const_to_paths(
+    loc: Location,
+    paths: &[GuardedTerm],
+    k: u64,
+) -> Result<Vec<GuardedTerm>, Error> {
+    if k == 0 {
+        return clone_guarded_list(loc, paths);
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        let mut g = clone_guarded(loc, p)?;
+        g.term = nat_add(g.term, Term::Number(k));
+        out.push(g);
+    }
+    Ok(out)
+}
+
+#[never_panics]
+fn merge_guards(loc: Location, a: &[Term], b: &[Term]) -> Result<Vec<Term>, Error> {
+    let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
+    for g in a {
+        out.push(clone_term(loc, g)?);
+    }
+    for g in b {
+        out.push(clone_term(loc, g)?);
+    }
+    Ok(out)
+}
+
+#[never_panics]
+fn seq_space(
+    loc: Location,
+    lhs: &[GuardedTerm],
+    rhs: &[GuardedTerm],
+) -> Result<Vec<GuardedTerm>, Error> {
     let mut out = Vec::new();
     if lhs.len().saturating_mul(rhs.len()) <= MAX_BRANCH_PATHS {
         for a in lhs {
             for b in rhs {
-                let sum = nat_add(clone_term(loc, a)?, clone_term(loc, b)?);
+                let m = nat_max(clone_term(loc, &a.term)?, clone_term(loc, &b.term)?);
+                if term_nodes(&m) > MAX_TERM_NODES {
+                    return Err(Error::NoRule(
+                        loc,
+                        String::from(
+                            "cost term exceeded static complexity limit; split into smaller bounded helpers",
+                        ),
+                    ));
+                }
+                out.push(GuardedTerm {
+                    guards: merge_guards(loc, &a.guards, &b.guards)?,
+                    term: m,
+                });
+            }
+        }
+        return Ok(collapse_constants(out));
+    }
+    let folded = nat_max(fold_max_raw(loc, lhs)?, fold_max_raw(loc, rhs)?);
+    Ok(vec![plain_term(folded)])
+}
+
+#[never_panics]
+fn seq_add(
+    loc: Location,
+    lhs: &[GuardedTerm],
+    rhs: &[GuardedTerm],
+) -> Result<Vec<GuardedTerm>, Error> {
+    let mut out = Vec::new();
+    if lhs.len().saturating_mul(rhs.len()) <= MAX_BRANCH_PATHS {
+        for a in lhs {
+            for b in rhs {
+                let sum = nat_add(clone_term(loc, &a.term)?, clone_term(loc, &b.term)?);
                 if term_nodes(&sum) > MAX_TERM_NODES {
                     return Err(Error::NoRule(
                         loc,
@@ -1844,12 +3848,15 @@ fn seq_add(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Error
                         ),
                     ));
                 }
-                out.push(sum);
+                out.push(GuardedTerm {
+                    guards: merge_guards(loc, &a.guards, &b.guards)?,
+                    term: sum,
+                });
             }
         }
         return Ok(collapse_constants(out));
     }
-    let folded = nat_add(fold_max(loc, lhs)?, fold_max(loc, rhs)?);
+    let folded = nat_add(fold_max_raw(loc, lhs)?, fold_max_raw(loc, rhs)?);
     if term_nodes(&folded) > MAX_TERM_NODES {
         return Err(Error::NoRule(
             loc,
@@ -1858,19 +3865,23 @@ fn seq_add(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Error
             ),
         ));
     }
-    out.push(folded);
+    out.push(plain_term(folded));
     Ok(out)
 }
 
 #[never_panics]
-fn branch_max(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Error> {
-    let mut out = clone_terms(loc, lhs)?;
-    out.extend(clone_terms(loc, rhs)?);
+fn branch_max(
+    loc: Location,
+    lhs: &[GuardedTerm],
+    rhs: &[GuardedTerm],
+) -> Result<Vec<GuardedTerm>, Error> {
+    let mut out = clone_guarded_list(loc, lhs)?;
+    out.extend(clone_guarded_list(loc, rhs)?);
     let collapsed = collapse_constants(out);
     if collapsed.len() <= MAX_BRANCH_PATHS {
         Ok(collapsed)
     } else {
-        let folded = fold_max(loc, &collapsed)?;
+        let folded = fold_max_raw(loc, &collapsed)?;
         if term_nodes(&folded) > MAX_TERM_NODES {
             return Err(Error::NoRule(
                 loc,
@@ -1879,40 +3890,41 @@ fn branch_max(loc: Location, lhs: &[Term], rhs: &[Term]) -> Result<Vec<Term>, Er
                 ),
             ));
         }
-        Ok(vec![folded])
+        Ok(vec![plain_term(folded)])
     }
 }
 
 #[never_panics]
-fn collapse_constants(terms: Vec<Term>) -> Vec<Term> {
+fn collapse_constants(terms: Vec<GuardedTerm>) -> Vec<GuardedTerm> {
     let mut max_const: Option<u64> = None;
     let mut symbolic = Vec::new();
     for t in terms {
-        match t {
-            Term::Number(n) => {
-                max_const = Some(max_const.map_or(n, |cur| cur.max(n)));
-            }
-            other => symbolic.push(other),
+        if t.guards.is_empty()
+            && let Term::Number(n) = t.term
+        {
+            max_const = Some(max_const.map_or(n, |cur| cur.max(n)));
+        } else {
+            symbolic.push(t);
         }
     }
     if let Some(n) = max_const {
-        symbolic.push(Term::Number(n));
+        symbolic.push(plain_term(Term::Number(n)));
     }
     if symbolic.is_empty() {
-        symbolic.push(Term::Number(0));
+        symbolic.push(plain_term(Term::Number(0)));
     }
     symbolic
 }
 
 #[never_panics]
-fn fold_max(loc: Location, terms: &[Term]) -> Result<Term, Error> {
+fn fold_max_raw(loc: Location, terms: &[GuardedTerm]) -> Result<Term, Error> {
     let mut iter = terms.iter();
     let Some(first) = iter.next() else {
         return Ok(Term::Number(0));
     };
-    let mut acc = clone_term(loc, first)?;
+    let mut acc = clone_term(loc, &first.term)?;
     for t in iter {
-        acc = nat_max(acc, clone_term(loc, t)?);
+        acc = nat_max(acc, clone_term(loc, &t.term)?);
     }
     Ok(acc)
 }
@@ -1926,15 +3938,6 @@ fn term_nodes(term: &Term) -> usize {
         Term::Project(base, _) => 1usize.saturating_add(term_nodes(base)),
         _ => 1,
     }
-}
-
-#[never_panics]
-fn clone_terms(loc: Location, terms: &[Term]) -> Result<Vec<Term>, Error> {
-    let mut out = Vec::with_capacity(terms.len());
-    for t in terms {
-        out.push(clone_term(loc, t)?);
-    }
-    Ok(out)
 }
 
 /// Fail-closed clone for synthesized cost terms (Opus L2).
@@ -2011,10 +4014,15 @@ fn collect_direct_callees(mut body: mir::Body<'_>, out: &mut Vec<ItemId>) {
     }
 }
 
+/// Classifies call-graph cycles into pure direct self-recursion vs mutual recursion (length >= 2).
 #[never_panics]
-fn find_cycles(nodes: &BTreeSet<ItemId>, edges: &BTreeMap<ItemId, Vec<ItemId>>) -> Vec<ItemId> {
+fn classify_cycles(
+    nodes: &BTreeSet<ItemId>,
+    edges: &BTreeMap<ItemId, Vec<ItemId>>,
+) -> (BTreeSet<ItemId>, Vec<ItemId>) {
+    // First detect any cycle of length >= 2 by ignoring direct self-edges `u -> u`.
     let mut state: BTreeMap<ItemId, u8> = BTreeMap::new();
-    let mut cyclic = BTreeSet::new();
+    let mut mutual = BTreeSet::new();
     for &start in nodes {
         if state.get(&start).copied().unwrap_or(0) != 0 {
             continue;
@@ -2026,13 +4034,13 @@ fn find_cycles(nodes: &BTreeSet<ItemId>, edges: &BTreeMap<ItemId, Vec<ItemId>>) 
             match next {
                 Some(callee) => {
                     stack.push((node, idx.saturating_add(1)));
-                    if !nodes.contains(&callee) {
+                    if callee == node || !nodes.contains(&callee) {
                         continue;
                     }
                     let st = state.get(&callee).copied().unwrap_or(0);
                     if st == 1 {
-                        cyclic.insert(node);
-                        cyclic.insert(callee);
+                        mutual.insert(node);
+                        mutual.insert(callee);
                     } else if st == 0 {
                         state.insert(callee, 1);
                         stack.push((callee, 0));
@@ -2044,54 +4052,87 @@ fn find_cycles(nodes: &BTreeSet<ItemId>, edges: &BTreeMap<ItemId, Vec<ItemId>>) 
             }
         }
     }
-    cyclic.into_iter().collect()
+    let mut self_rec = BTreeSet::new();
+    for &node in nodes {
+        if mutual.contains(&node) {
+            continue;
+        }
+        if edges
+            .get(&node)
+            .is_some_and(|list| list.iter().any(|&c| c == node))
+        {
+            self_rec.insert(node);
+        }
+    }
+    (self_rec, mutual.into_iter().collect())
 }
 
 #[never_panics]
-fn find_mutated_locals(body: mir::Body<'_>) -> BTreeSet<u32> {
-    let mut mutated = BTreeSet::new();
-    scan_mutated(body, &mut mutated);
-    mutated
+fn scan_local_writes(body: mir::Body<'_>) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let mut reassigned = BTreeSet::new();
+    let mut addr_taken = BTreeSet::new();
+    scan_writes_body(body, &mut reassigned, &mut addr_taken);
+    (reassigned, addr_taken)
 }
 
 #[never_panics]
-fn scan_mutated(mut body: mir::Body<'_>, mutated: &mut BTreeSet<u32>) {
+fn scan_writes_body(
+    mut body: mir::Body<'_>,
+    reassigned: &mut BTreeSet<u32>,
+    addr_taken: &mut BTreeSet<u32>,
+) {
     while let Some(stmt) = body.next() {
         match stmt {
             Statement::Assign(dst, rvalue) => {
-                mutated.insert(dst);
+                reassigned.insert(dst);
                 if let Rvalue::AddressOf(place) = rvalue
                     && let Operand::Copy(local) = place.pointer
                 {
-                    mutated.insert(local);
+                    addr_taken.insert(local);
                 }
             }
             Statement::Call(dst, _, _)
             | Statement::Vector(dst, _)
             | Statement::Bulk(dst, _, _)
             | Statement::ReadConstant(dst, _, _, _) => {
-                mutated.insert(dst);
+                reassigned.insert(dst);
             }
             Statement::WithStorage(dst, _, inner) => {
-                mutated.insert(dst);
-                scan_mutated(inner, mutated);
+                reassigned.insert(dst);
+                scan_writes_body(inner, reassigned, addr_taken);
             }
             Statement::WithWitness(_, _, _, _, inner)
             | Statement::Block(inner)
-            | Statement::Loop(inner) => scan_mutated(inner, mutated),
+            | Statement::Loop(inner) => scan_writes_body(inner, reassigned, addr_taken),
             Statement::Cond(_, t, e) => {
-                scan_mutated(t, mutated);
-                scan_mutated(e, mutated);
+                scan_writes_body(t, reassigned, addr_taken);
+                scan_writes_body(e, reassigned, addr_taken);
             }
             Statement::Switch(_, mut arms, default) => {
                 while let Some(arm) = arms.next() {
-                    scan_mutated(arm.body, mutated);
+                    scan_writes_body(arm.body, reassigned, addr_taken);
                 }
-                scan_mutated(default, mutated);
+                scan_writes_body(default, reassigned, addr_taken);
             }
             _ => {}
         }
     }
+}
+
+#[never_panics]
+fn is_ref_slice_type(ty: types::TypeRef<'_>) -> bool {
+    matches!(
+        ty.head_ref(),
+        HeadRef::Named(data) if data.item().lang() == Some(LangItem::RefSlice)
+    )
+}
+
+#[never_panics]
+fn is_mut_slice_type(ty: types::TypeRef<'_>) -> bool {
+    matches!(
+        ty.head_ref(),
+        HeadRef::Named(data) if data.item().lang() == Some(LangItem::MutSlice)
+    )
 }
 
 #[never_panics]

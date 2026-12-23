@@ -397,3 +397,27 @@ A match guard that writes through a raw pointer can also change which arm runs.
 Every search has found something, so expect more. The earlier ones ran before the compiler's source took its present form. The compiler built from this source rebuilds its Rattle part byte for byte.
 
 In December 2026, AI agents then read nearly all of this tree, though not AnTT or the model of x86-64. Without foreign code, they found no verdict that is false of its MIR, and no miscompilation in a proved build's backend. They did find about 40 bugs in the front end, about ten in our support for foreign code, and over a dozen more ways for a contract to mislead. Some of those are still open, and this page doesn't list them all. Names that were crafted to share a hash also got verdicts for another claim than the source's, and a verdict now refuses such names.
+
+## Bounded and cost clauses
+
+Crate-level `#![bounded]` and function-level `cost { steps, mem_bytes, space }` clauses are checked by a trusted static MIR cost extractor in `compiler/proving/prover/src/bounded.rt`. The extractor derives symbolic AnTT upper-bound terms for MIR abstract steps, linear memory byte traffic (`mem_bytes`), and transient local/frame space (`space`), and emits AnTT proof obligations (`<= declared`) checked alongside the crate's theorem.
+
+### Certified counting loops and decreasing self-recursion
+
+- **Certified counting loops**: Admitted when an unsigned counter (`u8`/`u16`/`u32`/`u64`/`usize`) is initialized cleanly, never has its address taken (`&mut i` refused), compares strictly against a loop-invariant upper bound (constant, immutable parameter, or hoisted slice length `let n = bytes.len(); while i < n`) or counts down (`while i > 0`), strictly advances by `+ 1` / `- 1` on every back-edge path (conditional increments, resets, double-steps, and inner loops mutating outer counters are refused), and exits cleanly on the false branch. Loop costs compose as `L * (H + B) + H + E` for `steps` and `mem_bytes`, and `max(H, B, E)` for transient `space`.
+- **Decreasing direct self-recursion**: Admitted when an unsigned parameter `p` strictly decreases (`p - k`, `k >= 1`) under an explicit guard (`p != 0`, `p > 0`, `p >= k`, `0 < p`) on every recursive call; strong-induction obligations (`guards -> body_cost[declared(p - k)] <= declared(p)`) are discharged by AnTT (mutual recursion and non-decreasing recursion are refused).
+
+### Audited O(1) `core` leaf primitives
+
+Inside `#![bounded]` functions, the following pure O(1) `core` operations are recognized by lang item / exact `core::` path without requiring user-written `cost` clauses on `core`:
+
+| Category | Recognized `core` items | Charged MIR cost (`steps`, `mem_bytes`, `space`) |
+|---|---|---|
+| Slice metadata & deref | `RefSlice`/`MutSlice`: `len`, `is_empty`, `as_ptr`, `as_mut_ptr`; `LangItem::DerefSlice`, `LangItem::DerefSliceMut` | `(1, 0, 0)` |
+| Slice indexing | `RefSlice`/`MutSlice` `Index::index`, `IndexMut::index_mut`, `checked_index` | `(2, sizeof(elem), 0)` |
+| Scalar integer ops | `core::num` `wrapping_{add,sub,mul}`, `saturating_{add,sub,mul}`, `checked_{add,sub,mul}`, `min`, `max`, `{leading,trailing}_zeros`, `count_ones`, `rotate_{left,right}`, `swap_bytes`, `{to,from}_{le,be}_bytes` | `(1, 0, 0)` |
+| Trivial drops | `LangItem::DropForCopy`, `LangItem::DropForMut` | `(0, 0, 0)` |
+
+### Trust boundary
+
+The MIR cost extractor in `bounded.rt` is proved `#[never_panics]` as part of `//compiler/proving/prover:prover`, and its emitted arithmetic inequalities are checked by AnTT. However, MIR abstract `steps` are not yet formally proved equivalent to retired machine instructions or wall-clock time, and `space` is distinct from whole-process OS RSS. See [docs/VERIFICATION_MATRIX.md](../../docs/VERIFICATION_MATRIX.md) for the full refinement and trust-boundary table.

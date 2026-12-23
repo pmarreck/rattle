@@ -21,7 +21,7 @@ _CORE = ["//library/core:core_files"]
     for name, size, data in [
         ("advice", "large", _CORE),
         ("assembly", "large", []),
-        ("bounded", "medium", []),
+        ("bounded", "large", _CORE),
         ("claims", "large", _CORE),
         ("collisions", "medium", _CORE),
         ("contract_strength", "medium", []),

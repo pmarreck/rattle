@@ -252,8 +252,8 @@ fn main() -> u8
 }
 '
 
-# N8. Recursion inside bounded function is refused fail-closed.
-refuse_theorem "recursive_bounded_fn" "is recursive without a proved step bound" '
+# N8. Decreasing recursion with a lying constant step bound is refused by AnTT strong induction.
+refuse_theorem "recursive_bounded_fn" "cost bound violated for \`app::rec\` (\`cost steps\`)" '
 #![bounded]
 
 fn rec(n: u64) -> u64
@@ -275,7 +275,7 @@ fn main() -> u8
 }
 '
 
-# N9. Uncertified loop inside bounded function is refused fail-closed.
+# N9. Uncertified loop (infinite `loop {}`) inside bounded function is refused fail-closed.
 refuse_theorem "loop_in_bounded_fn" "contains a loop" '
 #![bounded]
 fn main() -> u8
@@ -283,11 +283,7 @@ fn main() -> u8
     cost mem_bytes { 0 }
     cost space { 256 }
 {
-    let mut i: u8 = 0;
-    while i < 5 {
-        i = i + 1;
-    }
-    i
+    loop {}
 }
 '
 
@@ -683,5 +679,302 @@ for needle in \
   fi
 done
 echo "PASS bounded diagnostic: structured_per_callee_cost_breakdown"
+
+# ---------------------------------------------------------------------------
+# Phase 3 (Codex P1-2): Certified counting loops, nested loops, decreasing
+# self-recursion, and audited O(1) `core` slice/integer leaf primitives.
+# ---------------------------------------------------------------------------
+
+cat > "$work/default_proofs.antt" <<'END'
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from native.List use lengths as default_tactic
+END
+
+accept_crate_with_tactic() {
+  local label="$1"
+  local src="$2"
+  printf '%s\n' "$src" > "$work/main.rt"
+  step_app contracts
+  step_app theorem --contracts "$work/contracts" --antt "Lib.antt=$work/default_proofs.antt"
+  echo "PASS bounded positive: $label"
+}
+
+refuse_theorem_with_tactic() {
+  local label="$1"
+  local expected="$2"
+  local src="$3"
+  printf '%s\n' "$src" > "$work/main.rt"
+  step_app contracts
+  if ! fails step_app theorem --contracts "$work/contracts" --antt "Lib.antt=$work/default_proofs.antt" || ! grep -qF -- "$expected" "$work/errors"; then
+    echo "FAIL bounded negative ($label): expected theorem error with: $expected"
+    cat "$work/errors" || true
+    exit 1
+  fi
+  echo "PASS bounded negative (theorem): $label"
+}
+
+# P22. Certified counting loops: exact constant N=27, parametric `while i < n`,
+#      countdown `while i > 0`, nested O(n * m) loop with O(1) space, and
+#      decreasing direct self-recursion `rec_xor(n - 1)`.
+accept_crate_with_tactic "certified_loops_nested_countdown_and_decreasing_rec" '
+#![bounded]
+
+fn sum_const_exact() -> u64
+    cost steps { 27 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    let mut i: u64 = 0;
+    let mut acc: u64 = 0;
+    while i < 5 {
+        acc = acc ^ i;
+        i = i + 1;
+    }
+    acc
+}
+
+fn sum_param(n: u64) -> u64
+    requires { n < 1000000 }
+    cost steps { 12 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    let mut i: u64 = 0;
+    let mut acc: u64 = 0;
+    while i < n {
+        acc = acc ^ i;
+        i = i + 1;
+    }
+    acc
+}
+
+fn countdown(n: u64) -> u64
+    cost steps { 12 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    let mut i: u64 = n;
+    let mut acc: u64 = 0;
+    while i > 0 {
+        acc = acc ^ i;
+        i = i - 1;
+    }
+    acc
+}
+
+fn nested(n: u64, m: u64) -> u64
+    requires { n < 1000 }
+    requires { m < 1000 }
+    cost steps { 20 * n * m + 30 * n + 40 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u64 = 0;
+    let mut acc: u64 = 0;
+    while i < n {
+        let mut j: u64 = 0;
+        while j < m {
+            acc = acc ^ (i + j);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    acc
+}
+
+fn rec_xor(n: u64) -> u64
+    cost steps { 20 * n + 20 }
+    cost mem_bytes { 0 }
+    cost space { 128 * n + 128 }
+{
+    if n == 0 {
+        0
+    } else {
+        n ^ rec_xor(n - 1)
+    }
+}
+
+fn main() -> u8
+    cost steps { 600 }
+    cost mem_bytes { 0 }
+    cost space { 1024 }
+{
+    if sum_const_exact() == 4 && sum_param(3) == 3 && countdown(3) == 0 && nested(2, 2) == 0 && rec_xor(3) == 0 { 0 } else { 1 }
+}
+'
+
+# N23. Tight N - 1 = 26 steps on certified loop `sum_const_exact` MUST fail!
+refuse_theorem_with_tactic "loop_tight_steps_n_minus_1_fails" "cost bound violated for \`app::sum_const_exact\` (\`cost steps\`)" '
+#![bounded]
+fn sum_const_exact() -> u64
+    cost steps { 26 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    let mut i: u64 = 0;
+    let mut acc: u64 = 0;
+    while i < 5 {
+        acc = acc ^ i;
+        i = i + 1;
+    }
+    acc
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } {
+    if sum_const_exact() == 4 { 0 } else { 1 }
+}
+'
+
+# N24. Conditional loop increment MUST be refused.
+refuse_theorem_with_tactic "loop_conditional_increment_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(flag: bool) -> u64 cost steps { 200 } cost mem_bytes { 0 } cost space { 128 } {
+    let mut i: u64 = 0;
+    while i < 5 { if flag { i = i + 1; } }
+    i
+}
+fn main() -> u8 cost steps { 300 } cost mem_bytes { 0 } cost space { 256 } { let _ = f(true); 0 }
+'
+
+# N25. Counter reset inside loop MUST be refused.
+refuse_theorem_with_tactic "loop_counter_reset_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(flag: bool) -> u64 cost steps { 200 } cost mem_bytes { 0 } cost space { 128 } {
+    let mut i: u64 = 0;
+    while i < 5 { if flag { i = 0; } i = i + 1; }
+    i
+}
+fn main() -> u8 cost steps { 300 } cost mem_bytes { 0 } cost space { 256 } { let _ = f(false); 0 }
+'
+
+# N26. Aliased counter (`&mut i`) MUST be refused.
+refuse_theorem_with_tactic "loop_aliased_counter_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn bump(p: &mut u64) cost steps { 16 } cost mem_bytes { 0 } cost space { 64 } { *p = 0; }
+fn f() -> u64 cost steps { 200 } cost mem_bytes { 0 } cost space { 128 } {
+    let mut i: u64 = 0;
+    while i < 5 { bump(&mut i); i = i + 1; }
+    i
+}
+fn main() -> u8 cost steps { 300 } cost mem_bytes { 0 } cost space { 256 } { let _ = f(); 0 }
+'
+
+# N27. Mutated loop upper bound MUST be refused.
+refuse_theorem_with_tactic "loop_mutated_limit_refused" "header bound could not be certified statically" '
+#![bounded]
+fn f(mut n: u64) -> u64 cost steps { 20 * n + 200 } cost mem_bytes { 0 } cost space { 128 } {
+    let mut i: u64 = 0;
+    while i < n { n = n + 1; i = i + 1; }
+    i
+}
+fn main() -> u8 cost steps { 400 } cost mem_bytes { 0 } cost space { 256 } { let _ = f(3); 0 }
+'
+
+# N28. Inner loop mutating outer counter MUST be refused.
+refuse_theorem_with_tactic "loop_inner_mutates_outer_counter_refused" "inner loop that mutates an outer loop counter" '
+#![bounded]
+fn f(n: u64) -> u64 requires { n < 100 } cost steps { 50 * n * n + 100 } cost mem_bytes { 0 } cost space { 256 } {
+    let mut i: u64 = 0;
+    while i < n {
+        let mut j: u64 = 0;
+        while j < n { i = 0; j = j + 1; }
+        i = i + 1;
+    }
+    i
+}
+fn main() -> u8 cost steps { 400 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3); 0 }
+'
+
+# N29. Signed integer loop counter MUST be refused.
+refuse_theorem_with_tactic "loop_signed_counter_refused" "counter is not an unsigned integer" '
+#![bounded]
+fn f() -> i64 cost steps { 200 } cost mem_bytes { 0 } cost space { 128 } {
+    let mut i: i64 = 0;
+    while i < 5 { i = i + 1; }
+    i
+}
+fn main() -> u8 cost steps { 300 } cost mem_bytes { 0 } cost space { 256 } { let _ = f(); 0 }
+'
+
+# N30. Non-decreasing direct recursion MUST be refused.
+refuse_theorem_with_tactic "rec_non_decreasing_refused" "is recursive without a proved decreasing bound" '
+#![bounded]
+fn rec_bad(n: u64) -> u64 cost steps { 20 * n + 20 } cost mem_bytes { 0 } cost space { 128 * n + 128 } {
+    if n == 0 { 0 } else { rec_bad(n) }
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = rec_bad(3); 0 }
+'
+
+# N31. Mutual recursion MUST be refused.
+refuse_theorem_with_tactic "rec_mutual_refused" "is mutually recursive without a proved step bound" '
+#![bounded]
+fn even(n: u64) -> u64 cost steps { 20 * n + 20 } cost mem_bytes { 0 } cost space { 128 * n + 128 } {
+    if n == 0 { 1 } else { odd(n - 1) }
+}
+fn odd(n: u64) -> u64 cost steps { 20 * n + 20 } cost mem_bytes { 0 } cost space { 128 * n + 128 } {
+    if n == 0 { 0 } else { even(n - 1) }
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = even(3); 0 }
+'
+
+# P23 + N32. Audited O(1) `core` slice/int leaves (`bytes.len()`, `bytes[i]`, `wrapping_add`):
+#            exact symbolic `mem_bytes = length bytes.now` passes, `mem_bytes = 0` fails!
+library=core
+core_dir=$(dirname "$0")/../../library/core
+step logic core "${libraries[@]}" --logic-hashes "$hashes"
+step interface core "$core_dir/src/lib.rt"
+step contracts core "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  "$core_dir/src/lib.rt" \
+  $(find -L "$core_dir/specs" -name '*.antt' -printf '--antt %P=%p\n') \
+  $(find -L "$core_dir/proofs" -path '*/proofs/Impls*.antt' -printf '--antt ../proofs/%P=%p\n')
+
+cat > "$work/core_proofs.antt" <<'END'
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+END
+
+cat > "$work/slice_ok.rt" <<'END'
+#![bounded]
+fn adler_like(bytes: &[u8]) -> u64
+    requires { length bytes.now < 1000000 }
+    cost steps { 40 * (length bytes.now) + 40 }
+    cost mem_bytes { length bytes.now }
+    cost space { 256 }
+{
+    let n = bytes.len();
+    let mut i: usize = 0;
+    let mut acc: u64 = 1;
+    while i < n {
+        acc = acc.wrapping_add(bytes[i] as u64);
+        i = i + 1;
+    }
+    acc
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { 0 }
+END
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/slice_ok.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/slice_ok.rt"
+"$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/slice_ok.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/slice_ok.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/slice_ok.rt"
+echo "PASS bounded positive: core_slice_adler_exact_mem_bytes"
+
+sed 's/cost mem_bytes { length bytes.now }/cost mem_bytes { 0 }/' "$work/slice_ok.rt" > "$work/slice_bad.rt"
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/slice_bad.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/slice_bad.rt"
+if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/slice_bad.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/slice_bad.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/slice_bad.rt" || \
+  ! grep -qF -- "cost bound violated for \`app::adler_like\` (\`cost mem_bytes\`)" "$work/errors"; then
+  echo "FAIL bounded negative (core_slice_adler_mem_bytes_0): expected mem_bytes violation"
+  cat "$work/errors" || true
+  exit 1
+fi
+echo "PASS bounded negative (theorem): core_slice_adler_mem_bytes_0"
 
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"
