@@ -1,0 +1,15 @@
+# Copyright 2026 Open Rattle Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Standalone core wasm32 Lean 4.33.1 reference model and kernel-checked test suite.
+name = "wasm"
+defaultTargets = ["Wasm", "WasmTest"]
+leanOptions = { autoImplicit = false }
+
+[[lean_lib]]
+name = "Wasm"
+globs = ["Wasm.*"]
+
+[[lean_lib]]
+name = "WasmTest"
+srcDir = "test"
+globs = ["WasmTest.+"]

@@ -1,0 +1,15 @@
+# Copyright 2026 Peter Marreck / Mecha LLC
+# SPDX-License-Identifier: AGPL-3.0-only
+# Standalone hardened AArch64 Lean 4.33.1 reference model and kernel-checked test suite.
+name = "arm64"
+defaultTargets = ["A64", "A64Test"]
+leanOptions = { autoImplicit = false }
+
+[[lean_lib]]
+name = "A64"
+globs = ["A64.*"]
+
+[[lean_lib]]
+name = "A64Test"
+srcDir = "test"
+globs = ["A64Test.+"]

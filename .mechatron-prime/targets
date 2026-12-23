@@ -14,3 +14,4 @@ checks.x86_64-linux.effects
 checks.x86_64-linux.schedules
 checks.x86_64-linux.codec
 checks.x86_64-linux.site-elm
+checks.x86_64-linux.lean-models

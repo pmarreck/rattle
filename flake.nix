@@ -30,6 +30,7 @@
       hardening = import ./nix/hardening.nix { inherit pkgs; antt = bootstrap.antt; };
       anttWasm = import ./nix/wasm.nix { inherit pkgs sources; };
       site = import ./nix/site.nix { inherit pkgs anttWasm; };
+      leanModels = import ./nix/lean-models.nix { inherit pkgs; inherit (experiments) lean; };
       restriction = import ./nix/restriction.nix { inherit pkgs sources bootstrap; };
       tools = with pkgs; [ bash coreutils diffutils gnugrep gnused gitMinimal jq lua profiler ];
       snapshot = pkgs.lib.fileset.toSource {
@@ -97,6 +98,7 @@
         inherit boundaries locks hardening arm64;
         antt-wasm = anttWasm.check;
         site-elm = site.check;
+        lean-models = leanModels;
         mir = restriction.check;
         native-byte-probe = nativeByte.probe;
         arm64-emit = arm64Emit.check;
@@ -110,6 +112,7 @@
           test -e ${nativeByte.probe}
           test -e ${arm64Emit.check}
           test -e ${x64Emit.check}
+          test -e ${leanModels}
           for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues units.checks)}; do
             test -e "$check"
           done
