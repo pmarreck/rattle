@@ -127,8 +127,8 @@ trap 'rm -rf -- "$work"' EXIT
 
 check_mut() {
   local label=$1 target=$2 sed_expr=$3
-  cp "$SIMD_ANTT" "$work/Simd.antt"
-  cp "$INST_RT" "$work/inst.rt"
+  install -m 644 "$SIMD_ANTT" "$work/Simd.antt"
+  install -m 644 "$INST_RT" "$work/inst.rt"
   if [[ "$target" == "simd" ]]; then
     sed -E "$sed_expr" "$SIMD_ANTT" >"$work/Simd.antt"
     if cmp -s "$SIMD_ANTT" "$work/Simd.antt"; then echo "Missing mutation $label" >&2; exit 1; fi
