@@ -208,6 +208,22 @@ check_simd_prog "$fixtures/simd_live_temp.rt" 2 0 1 193 3 3699
 check_simd_prog "$fixtures/simd_shared_header.rt" 0 1 2 321 4 3891
 check_simd_prog "$fixtures/simd_nonzero_start.rt" 73 1 1 196 6 381
 check_simd_prog "$fixtures/simd_zero_trip.rt" 77 1 1 193 3 338
+# P0-5: Full-buffer nonuniform oracle verifying ALL 4125 bytes (prefix+4109 active+suffix) & all 5 ops!
+check_prog "$fixtures/simd_full_oracle.rt" 0 3 build
+[[ $(field x64_simd_loops "$work/simd_full_oracle.x64.cert") == 5 &&
+   $(field x64_simd_fills "$work/simd_full_oracle.x64.cert") == 1 ]] || {
+  echo "Unexpected SIMD loop count on simd_full_oracle" >&2
+  cat "$work/simd_full_oracle.x64.cert" >&2
+  exit 1
+}
+"$x64_bin" linux --simd scalar <"$work/simd_full_oracle.mir" >"$work/simd_full_oracle.sc.s"
+llvm-mc -triple=x86_64-unknown-linux-musl -filetype=obj "$work/simd_full_oracle.sc.s" -o "$work/simd_full_oracle.sc.o"
+ld -static -nostdlib -e _start "$work/simd_full_oracle.sc.o" -o "$work/simd_full_oracle.sc"
+chmod +x "$work/simd_full_oracle.sc"
+sc_full_got=0
+"$work/simd_full_oracle.sc" || sc_full_got=$?
+[[ $sc_full_got == 0 ]] || { echo "simd_full_oracle scalar fallback returned $sc_full_got, expected 0" >&2; exit 1; }
+echo "Verified full-buffer 4125-byte nonuniform SIMD oracle (AVX2 == scalar == 0, 5 SIMD ops + sentinels + counters)"
 for op in cpuid xgetbv vpbroadcastb vmovdqu vpxor vpor vpand vpaddb vzeroupper; do
   grep -Fq "$op" "$work/simd_ops_300.x64.dis" || {
     echo "Expected AVX2 instruction $op in disassembled simd_ops_300 ELF" >&2
@@ -377,3 +393,26 @@ echo "Caught emitter mutation one_trip (undercounted buf_xor insts/mem_bytes)"
 
 build_mutant avx2_xor inst.rt 's/SimdOp::Xor => "vpxor"/SimdOp::Xor => "vpor"/'
 run_mutant_prog avx2_xor simd_xor_4109 109 117
+
+# P0-5 Control A: Zeroing all 4107 interior bytes preserves weak smoke exit=109 on simd_xor_4109,
+# while corrupting interior bytes of simd_full_oracle IMMEDIATELY fails with exit 31!
+sed 's/buf\[0\] \^ buf\[31\]/let mut z: usize = 1; while z < 4108 { buf[z] = 0; z = z.wrapping_add(1); } buf[0] ^ buf[31]/' \
+  "$fixtures/simd_xor_4109.rt" >"$work/xor_4109_zeroed.rt"
+check_prog "$work/xor_4109_zeroed.rt" 109 2 build
+sed 's/\/\/ Independent byte-by-byte/let mut z: usize = 8; while z < 4115 { buf[z] = 0; z = z.wrapping_add(1); } \/\/ Independent byte-by-byte/' \
+  "$fixtures/simd_full_oracle.rt" >"$work/full_oracle_zeroed.rt"
+check_prog "$work/full_oracle_zeroed.rt" 31 3 build
+echo "Verified P0-5 interior-zeroing control: weak smoke masked 4107 zeroed bytes (exit=109), full oracle caught it (exit=31)"
+
+# P0-5 Control B: Removing AVX2 OR (turning vpor into vmovdqa no-op) still passes weak simd_ops_300 (exit=20),
+# while simd_full_oracle IMMEDIATELY catches the missing OR (exit=31)!
+build_mutant avx2_drop_or inst.rt 's/SimdOp::Or => "vpor",/SimdOp::Or => "vmovdqa %ymm0, %ymm0 #",/'
+"$mutant_bin" linux <"$work/simd_ops_300.mir" >"$work/mut-avx2_drop_or/ops300.s"
+llvm-mc -triple=x86_64-unknown-linux-musl -filetype=obj "$work/mut-avx2_drop_or/ops300.s" -o "$work/mut-avx2_drop_or/ops300.o"
+ld -static -nostdlib -e _start "$work/mut-avx2_drop_or/ops300.o" -o "$work/mut-avx2_drop_or/ops300"
+chmod +x "$work/mut-avx2_drop_or/ops300"
+ops300_got=0
+"$work/mut-avx2_drop_or/ops300" || ops300_got=$?
+[[ $ops300_got == 20 ]] || { echo "Expected weak simd_ops_300 to mask dropped OR (exit 20), got $ops300_got" >&2; exit 1; }
+run_mutant_prog avx2_drop_or simd_full_oracle 0 31
+echo "Verified P0-5 missing-OR control: weak simd_ops_300 masked dropped OR (exit=20), full oracle caught it (exit=31)"

@@ -787,7 +787,16 @@ pub fn run(mode: &str, max_stack: u64, simd_mode: SimdMode, input: &[u8]) -> Res
         push_line(&mut out, format!("x64_peak_mem={entry_max}").as_str());
         push_line(&mut out, format!("x64_max_insts={}", total.insts).as_str());
         push_line(&mut out, format!("x64_avx2_max_insts={}", fast_total.insts).as_str());
+        let entry_model = if any_simd {
+            if simd_mode == SimdMode::Auto { "cold_cpuid_included" } else { "cold_scalar_stub_included" }
+        } else {
+            "direct_no_probe"
+        };
         push_line(&mut out, format!("x64_max_mem_bytes={}", total.mem_bytes).as_str());
+        push_line(&mut out, format!("x64_entry_model={entry_model}").as_str());
+        push_line(&mut out, format!("x64_entry_start_insts={start_insts}").as_str());
+        push_line(&mut out, "x64_external_calls=0");
+        push_line(&mut out, "x64_os_startup_excluded=true");
         push_line(&mut out, format!("x64_simd_mode={simd_mode_str}").as_str());
         push_line(&mut out, format!("x64_simd_loops={}", lowered.simd_loops).as_str());
         push_line(&mut out, format!("x64_simd_fills={}", lowered.simd_fills).as_str());

@@ -153,16 +153,20 @@ check_prog "$here/fixtures/simd_live_temp.rt" 2 2 build
 check_prog "$here/fixtures/simd_shared_header.rt" 0 2 build
 check_prog "$here/fixtures/simd_nonzero_start.rt" 73 2 build
 check_prog "$here/fixtures/simd_zero_trip.rt" 77 2 build
+check_prog "$here/fixtures/simd_full_oracle.rt" 0 3 build
+[[ $(field arm64_simd_loops "$work/simd_full_oracle.cert") == 5 &&
+   $(field arm64_simd_fills "$work/simd_full_oracle.cert") == 1 ]] ||
+  { echo 'Unexpected SIMD cert for simd_full_oracle' >&2; cat "$work/simd_full_oracle.cert" >&2; exit 1; }
 [[ $(field arm64_simd_loops "$work/simd_xor_4109.cert") == 2 &&
    $(field arm64_simd_fills "$work/simd_xor_4109.cert") == 1 &&
    $(field arm64_sme2_max_insts "$work/simd_xor_4109.cert") == 1493 &&
-   $(field arm64_neon_max_insts "$work/simd_xor_4109.cert") == 5359 &&
+   $(field arm64_neon_max_insts "$work/simd_xor_4109.cert") == 5362 &&
    $(field arm64_max_mem_bytes "$work/simd_xor_4109.cert") == 20555 ]] ||
   { echo 'Unexpected SME2/NEON cert for simd_xor_4109' >&2; cat "$work/simd_xor_4109.cert" >&2; exit 1; }
 [[ $(field arm64_simd_loops "$work/simd_ops_300.cert") == 5 &&
    $(field arm64_simd_fills "$work/simd_ops_300.cert") == 1 &&
    $(field arm64_sme2_max_insts "$work/simd_ops_300.cert") == 546 &&
-   $(field arm64_neon_max_insts "$work/simd_ops_300.cert") == 1514 &&
+   $(field arm64_neon_max_insts "$work/simd_ops_300.cert") == 1520 &&
    $(field arm64_max_mem_bytes "$work/simd_ops_300.cert") == 3008 ]] ||
   { echo 'Unexpected SME2/NEON cert for simd_ops_300' >&2; cat "$work/simd_ops_300.cert" >&2; exit 1; }
 [[ $(field arm64_simd_loops "$work/simd_live_temp.cert") == 0 &&
@@ -354,3 +358,12 @@ if llvm-objdump -d --mattr=+sme2 "$work/broken.o" | grep -Eq 'eor[[:space:]]+z0'
   exit 1
 fi
 echo 'Caught an emitter that mutates Apple SME2 eor into orr'
+
+# P0-3 negative control: restoring the old 8-inst dispatch undercount MUST fail the 5362 cert!
+mutant short-svl-undercount emit.rt 's/dispatch_ov = straight(code\.as_slice()\.split_at(entry_from)\.1)\.insts;/dispatch_ov = 8;/'
+"$broken" cert <"$work/simd_xor_4109.mir" >"$work/broken.cert"
+if [[ $(field arm64_neon_max_insts "$work/broken.cert") == 5362 ]]; then
+  echo 'Expected short-SVL dispatch undercount mutant to diverge from 5362' >&2
+  exit 1
+fi
+echo 'Caught an emitter that undercounts Darwin short-SVL fallback dispatch (8 vs 9 insts)'

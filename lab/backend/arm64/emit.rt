@@ -250,6 +250,7 @@ fn lower_simd_kernel(
     let sc_lbl = Label::SimdSc(rank, lbl);
     let done_lbl = Label::SimdDone(rank, lbl);
 
+    let entry_from = code.len();
     code.push(A64Inst::CmpReg(Reg::X10, Reg::X8));
     code.push(A64Inst::BCond(A64Cond::Hs, done_lbl));
 
@@ -261,6 +262,9 @@ fn lower_simd_kernel(
 
     // 1. Apple Silicon SME2 Streaming-SVE path (requires `svl >= 64` at runtime via `rdsvl`,
     //    falling back to NEON if `svl < 64` so `ceil(limit / 64)` is a sound upper bound, Opus M2).
+    //    Dispatch overhead is derived mechanically from `straight(code[entry_from..dispatch_end])`
+    //    (9 instructions on Darwin Auto because `LoadSme2Cap` expands to `adrp` + `ldr`; P0-3).
+    let mut dispatch_ov: u64 = straight(code.as_slice().split_at(entry_from).1).insts;
     let mut sme_cost_opt: Option<Cost> = None;
     if emit_sme2 {
         code.push(A64Inst::LoadSme2Cap(Reg::X11));
@@ -269,9 +273,13 @@ fn lower_simd_kernel(
         code.push(A64Inst::Movz(Reg::X6, 64));
         code.push(A64Inst::CmpReg(Reg::X11, Reg::X6));
         code.push(A64Inst::BCond(A64Cond::Lo, neon_lbl));
+        dispatch_ov = straight(code.as_slice().split_at(entry_from).1).insts;
+        let sme_prolog_from = code.len();
         code.push(A64Inst::SaveD8D15);
         code.push(A64Inst::SmstartSm);
         code.push(A64Inst::DupZ1W7);
+        let sme_prolog_insts = straight(code.as_slice().split_at(sme_prolog_from).1).insts;
+        let sme_loop_from = code.len();
         code.push(A64Inst::Mark(sme_lbl));
         code.push(A64Inst::WhileloP0X10X8);
         if op == SimdOp::Fill {
@@ -284,25 +292,30 @@ fn lower_simd_kernel(
         code.push(A64Inst::AddReg(Reg::X10, Reg::X10, Reg::X11));
         code.push(A64Inst::CmpReg(Reg::X10, Reg::X8));
         code.push(A64Inst::BCond(A64Cond::Lo, sme_lbl));
+        let sme_trip_insts = straight(code.as_slice().split_at(sme_loop_from).1).insts;
+        let sme_epilog_from = code.len();
         code.push(A64Inst::SmstopSm);
         code.push(A64Inst::RestoreD8D15);
         code.push(A64Inst::MovReg(Reg::X10, Reg::X8));
         code.push(A64Inst::B(done_lbl));
-        // Verified `svl >= 64`: at most ceil(limit / 64) predicated vector trips + 22 overhead insts.
+        let sme_epilog_insts = straight(code.as_slice().split_at(sme_epilog_from).1).insts;
+        // Verified `svl >= 64`: at most ceil(limit / 64) predicated vector trips + mechanically
+        // counted dispatch (9) + prolog (6) + epilog (7) = 22 overhead instructions.
         let sme_trips = (limit + 63) / 64;
-        let sme_trip_insts: u64 = if op == SimdOp::Fill { 5 } else { 7 };
-        let sme_insts = 2 + 6 + 14 + sme_trips * sme_trip_insts;
+        let sme_insts = dispatch_ov + sme_prolog_insts + sme_epilog_insts + sme_trips * sme_trip_insts;
         sme_cost_opt = Some(Cost { insts: sme_insts, mem_bytes: mem_total });
     }
 
     // 2. Standard ARM64 AdvSIMD / NEON path (16B chunks + scalar tail).
     let mut neon_cost_opt: Option<Cost> = None;
     if emit_neon {
+        let neon_prolog_from = code.len();
         code.push(A64Inst::Mark(neon_lbl));
         code.push(A64Inst::AddImm(Reg::X11, Reg::X10, 16));
         code.push(A64Inst::CmpReg(Reg::X11, Reg::X8));
         code.push(A64Inst::BCond(A64Cond::Hi, tail_lbl));
         code.push(A64Inst::DupV1W7);
+        let neon_prolog_insts = straight(code.as_slice().split_at(neon_prolog_from).1).insts;
         let vec_from = code.len();
         code.push(A64Inst::Mark(vec_lbl));
         if op == SimdOp::Fill {
@@ -318,9 +331,8 @@ fn lower_simd_kernel(
         code.push(A64Inst::BCond(A64Cond::Ls, vec_lbl));
         let vec_trip = straight(code.as_slice().split_at(vec_from).1);
         let sc_trip_insts: u64 = if op == SimdOp::Fill { 5 } else { 7 };
-        let dispatch_ov: u64 = if emit_sme2 { 8 } else { 2 };
         let neon_at = |chunks: u64, rem: u64| -> u64 {
-            dispatch_ov + 4 + chunks * vec_trip.insts + 2 + rem * sc_trip_insts
+            dispatch_ov + neon_prolog_insts + chunks * vec_trip.insts + 2 + rem * sc_trip_insts
         };
         let n_s0 = neon_at(limit / 16, limit % 16);
         // For arbitrary start index s in [0, limit] (Opus H1), take true max over s=0 and max tail (15).
@@ -777,6 +789,11 @@ pub fn run(mode: &str, max_stack: u64, simd_mode: SimdMode, input: &[u8]) -> Res
         push_line(&mut out, format!("arm64_neon_max_insts={}", neon_total.insts).as_str());
         push_line(&mut out, format!("arm64_sme2_max_insts={}", sme2_total.insts).as_str());
         push_line(&mut out, format!("arm64_max_mem_bytes={}", total.mem_bytes).as_str());
+        push_line(&mut out, format!("arm64_entry_model={}", if uses_sme2 { "warm_memoized" } else { "direct_no_probe" }).as_str());
+        push_line(&mut out, format!("arm64_warm_entry_insts={}", start.insts).as_str());
+        push_line(&mut out, format!("arm64_cold_entry_probe={}", if uses_sme2 { "sysctlbyname_unbounded_external" } else { "none" }).as_str());
+        push_line(&mut out, format!("arm64_cold_probe_wrapper_insts={}", if uses_sme2 { 16u64 } else { 0u64 }).as_str());
+        push_line(&mut out, format!("arm64_os_startup_excluded=true").as_str());
         push_line(&mut out, format!("arm64_simd_mode={simd_mode_str}").as_str());
         push_line(&mut out, format!("arm64_simd_loops={}", lowered.simd_loops).as_str());
         push_line(&mut out, format!("arm64_simd_fills={}", lowered.simd_fills).as_str());

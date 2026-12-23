@@ -46,10 +46,10 @@ while read -r src want _; do
   sme_bound=$("$emit_bin" cert <"$work/mir" | sed -n 's/^arm64_sme2_max_insts=//p')
   sed 's/_main\b/_program/' "$work/asm/$name.s" >"$work/asm/count-$name.s"
   echo "$name $bound $sme_bound" >>"$work/asm/bounds"
-done < <(cat "$here/fixtures/expected" "$here/fixtures/expected_mem" "$here/fixtures/expected_extra"; echo "$here/fixtures/simd_xor_4109.rt 109 2"; echo "$here/fixtures/simd_ops_300.rt 20 2"; echo "$here/fixtures/simd_live_temp.rt 2 2"; echo "$here/fixtures/simd_shared_header.rt 0 2"; echo "$here/fixtures/simd_nonzero_start.rt 73 2"; echo "$here/fixtures/simd_zero_trip.rt 77 2"; echo "$work/far.rt 42 1")
+done < <(cat "$here/fixtures/expected" "$here/fixtures/expected_mem" "$here/fixtures/expected_extra"; echo "$here/fixtures/simd_xor_4109.rt 109 2"; echo "$here/fixtures/simd_ops_300.rt 20 2"; echo "$here/fixtures/simd_live_temp.rt 2 2"; echo "$here/fixtures/simd_shared_header.rt 0 2"; echo "$here/fixtures/simd_nonzero_start.rt 73 2"; echo "$here/fixtures/simd_zero_trip.rt 77 2"; echo "$here/fixtures/simd_full_oracle.rt 0 3"; echo "$work/far.rt 42 1")
 
 # Verify NEON and scalar fallback paths also match expected exit codes on M4 Max.
-for src in "$here/fixtures/simd_xor_4109.rt" "$here/fixtures/simd_ops_300.rt"; do
+for src in "$here/fixtures/simd_xor_4109.rt" "$here/fixtures/simd_ops_300.rt" "$here/fixtures/simd_full_oracle.rt"; do
   name=$(basename "$src" .rt)
   want=$(sed -n "s/^$name //p" "$work/asm/expected")
   to_mir "$src"

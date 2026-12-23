@@ -1,0 +1,115 @@
+#![targets("x86_64-linux")]
+
+// Full-buffer nonuniform SIMD differential oracle (P0-5):
+//   * 4125-byte buffer: untouched 7-byte prefix [0..7), active 4109-byte region [7..4116)
+//     (non-multiple of 16B NEON, 32B AVX2, and 64B SME2), untouched 9-byte suffix [4116..4125).
+//   * Verifies ALL 5 SIMD operations (`fill`, `xor`, `or`, `and`, `add`) on nonuniform
+//     deterministic inputs where NO operation is a no-op (e.g., removing `or` changes >3000 bytes).
+//   * Verifies EVERY SINGLE ONE of the 4125 bytes (active + prefix + suffix sentinels) and
+//     every final loop counter (`i == 4116`), returning 0 iff 100% of bytes and counters match.
+fn check_fill(buf: &mut [u8; 4125]) -> u8 {
+    let mut k: usize = 0;
+    while k < 4125 {
+        let v: usize = k.wrapping_mul(37).wrapping_add(13);
+        buf[k] = (v & 255) as u8;
+        k = k.wrapping_add(1);
+    }
+
+    let mut i: usize = 7;
+    while i < 4116 {
+        buf[i] = 0x52;
+        i = i.wrapping_add(1);
+    }
+    if i != 4116 {
+        return 10;
+    }
+
+    let mut c: usize = 0;
+    while c < 4125 {
+        let orig: u8 = (c.wrapping_mul(37).wrapping_add(13) & 255) as u8;
+        let want: u8 = if c < 7 {
+            orig
+        } else if c < 4116 {
+            0x52
+        } else {
+            orig
+        };
+        if buf[c] != want {
+            return if c < 7 { 11 } else if c < 4116 { 12 } else { 13 };
+        }
+        c = c.wrapping_add(1);
+    }
+    0
+}
+
+fn check_pipeline(buf: &mut [u8; 4125], k_xor: u8, k_or: u8, k_and: u8, k_add: u8) -> u8 {
+    let mut k: usize = 0;
+    while k < 4125 {
+        let v: usize = k.wrapping_mul(73).wrapping_add(29);
+        buf[k] = (v & 255) as u8;
+        k = k.wrapping_add(1);
+    }
+
+    let mut i1: usize = 7;
+    while i1 < 4116 {
+        buf[i1] = buf[i1] ^ k_xor;
+        i1 = i1.wrapping_add(1);
+    }
+    if i1 != 4116 {
+        return 20;
+    }
+
+    let mut i2: usize = 7;
+    while i2 < 4116 {
+        buf[i2] = buf[i2] | k_or;
+        i2 = i2.wrapping_add(1);
+    }
+    if i2 != 4116 {
+        return 21;
+    }
+
+    let mut i3: usize = 7;
+    while i3 < 4116 {
+        buf[i3] = buf[i3] & k_and;
+        i3 = i3.wrapping_add(1);
+    }
+    if i3 != 4116 {
+        return 22;
+    }
+
+    let mut i4: usize = 7;
+    while i4 < 4116 {
+        buf[i4] = buf[i4].wrapping_add(k_add);
+        i4 = i4.wrapping_add(1);
+    }
+    if i4 != 4116 {
+        return 23;
+    }
+
+    // Independent byte-by-byte scalar reference verification over ALL 4125 bytes!
+    let mut c: usize = 0;
+    while c < 4125 {
+        let orig: u8 = (c.wrapping_mul(73).wrapping_add(29) & 255) as u8;
+        let want: u8 = if c < 7 {
+            orig
+        } else if c < 4116 {
+            (((orig ^ k_xor) | k_or) & k_and).wrapping_add(k_add)
+        } else {
+            orig
+        };
+        if buf[c] != want {
+            return if c < 7 { 30 } else if c < 4116 { 31 } else { 32 };
+        }
+        c = c.wrapping_add(1);
+    }
+    0
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 4125] = [0; 4125];
+    let r1 = check_fill(&mut buf);
+    if r1 != 0 {
+        return r1;
+    }
+    check_pipeline(&mut buf, 0x39, 0x14, 0xdf, 0x27)
+}
