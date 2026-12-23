@@ -125,8 +125,14 @@ bash "$OLDPWD/lab/backend/arm64/proofs/verify_words.sh" \
 refuse Simd '/^encode_ext_word ew_smstart_sm[[:space:]]*=/s/3573760895/4294967296/' ext_words_fit_32
 refuse Simd '/^sme2_selected plat mode caps =/s/leb 64 caps\.svl/ltb 0 caps.svl/' m4_max_4096_witness
 refuse Simd '/^         (cond caps\.has_sme2 9 5)/s/9 5/8 5/' dispatch_ok
-refuse Simd '/^         \[ ami_whilelo, ami_ld1b/s/ami_whilelo,/ami_whilelo, ami_nop,/' sme_trip_ok
+refuse Simd '/^         \[ ami_whilelo start width limit, ami_ld1b/s/ami_whilelo start width limit,/ami_whilelo start width limit, ami_nop,/' sme_trip_ok
 refuse Simd '/^         \[ ami_ldr_q0/s/ami_ldr_q0/ami_nop, ami_ldr_q0/' neon_trip_ok
+# Count-preserving register/predicate/streaming-mode semantic mutations (Opus P1-1)
+refuse Simd 's/ami_sme_alu (a64_op_alu op)/ami_nop/' sme_trip_mem
+refuse Simd 's/ami_neon_alu (a64_op_alu op)/ami_nop/' neon_trip_mem
+refuse Simd '/^         \[ ami_whilelo start width limit, ami_ld1b/s/ami_whilelo start width limit/ami_nop/' sme_trip_mem
+refuse Simd '/^      ami_smstart, ami_dup_z1 \]/s/ami_dup_z1/ami_nop/' sme_prolog_ok
+refuse Simd 's/ami_smstart, ami_dup_z1/ami_smstop, ami_dup_z1/; s/\[ ami_smstop, ami_ldp_d14_d15/[ ami_smstart, ami_ldp_d14_d15/' sme_prolog_ok
 refuse Simd '/^    (a64_simd_insts m4_max_caps 4096 ≡ 470)/s/470/469/' m4_max_4096_witness
 refuse Simd '/^exec_lse_add64 true  old delta =/s/delta % (2 \^ 64)/0/' a64_lse_dispatch_sound
 refuse Simd '/^exec_sha256su0_lane true  w0 w1 =/s/sha256_sigma0 w1/0/' a64_sha256_dispatch_sound

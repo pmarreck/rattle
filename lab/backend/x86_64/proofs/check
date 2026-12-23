@@ -91,10 +91,15 @@ refuse CrossArchMem '/^  pub same_locals_out :/s/frame (a64_loc i)/frame (a64_lo
 refuse CrossArchMem '/^    (xout\.mem (4096 + 15) ≡ 52)/s/52/53/' fill_and_xor_x64_vs_m4_exact
 refuse CrossArchMem '/^    (xout\.mem_bytes ≡ 48)/s/48/49/' fill_and_xor_x64_vs_m4_exact
 
-# x86-64 AVX2 & Cross-Architecture SIMD/SME2 equivalence (P0-4 stepped micro-insts)
+# x86-64 AVX2 & Cross-Architecture SIMD/SME2 equivalence (P0-4 & Opus P1-1 stepped micro-insts)
 refuse Simd '/^    eqb ((xcr0 \/ 2) % 4) 3 &&/s/3/1/' avx2_probe_witness
 refuse Simd '/^         \[ xi_vmovdqu_ld/s/xi_vmovdqu_ld/xi_nop, xi_vmovdqu_ld/' x64_avx2_trip_ok
 refuse Simd '/^         \[ xi_movzbl_ld/s/xi_movzbl_ld/xi_nop, xi_movzbl_ld/' x64_scalar_trip_ok
+# Count-preserving register & AVX state semantic mutations (Opus P1-1)
+refuse Simd 's/xi_avx2_alu (x64_op_alu op)/xi_nop/' x64_avx2_trip_mem
+refuse Simd 's/xi_sc_alu (x64_op_alu op)/xi_nop/' x64_scalar_trip_mem
+refuse Simd '/^      xi_lea_end, xi_cmp_32, xi_ja_tail, xi_vmovd, xi_vpbroadcastb \]/s/xi_vpbroadcastb/xi_nop/' x64_simd_sound
+refuse Simd '/^    \[ xi_vzeroupper, xi_tail_cmp, xi_tail_jae \]/s/xi_vzeroupper/xi_nop/' x64_simd_sound
 refuse Simd '/^    (x64_simd_insts true 4096 ≡ 909)/s/909/908/' x64_avx2_witness
 refuse CrossArchSimd '/^    (a64_simd_insts m4_max_caps 4109 ≡ 477)/s/477/476/' cross_arch_simd_4109_counts
 refuse Simd '/^x64_op_bytes (simd_xor_imm _)/s/= 2/= 3/' op_bytes_agree

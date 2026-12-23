@@ -4,25 +4,29 @@ from Rules.Cost use Cost, CostLe, cost_scope
 from Rules.Machine use ExecResult, exec_fault, exec_ok
 from Rules.MemLoop use ByteMem, OutsidePreserved, write_byte
 from Rules.Simd use
-    SimdCap, SimdOp, cap_neon, cap_scalar, cap_sme2, ceil_div_pos, dispatch_eq_scalar,
+    LaneFn, SimdCap, SimdOp, cap_neon, cap_scalar, cap_sme2, ceil_div_pos, dispatch_eq_scalar,
     dispatch_outside_preserved, eval_pred_chunk, eval_pred_chunks,
     eval_scalar_range, eval_simd_op, eval_vec_chunk,
-    eval_vec_chunks, pred_loop_eq_scalar, simd_add_imm, simd_and_imm, simd_fill,
-    simd_loop_eq_scalar, simd_or_imm, simd_xor_buf, simd_xor_imm
-from native.Bool use leb, ltb
+    eval_vec_chunks, pred_chunks_spec, pred_loop_eq_scalar, scalar_range_spec, simd_add_imm,
+    simd_and_imm, simd_fill, simd_loop_eq_scalar, simd_or_imm, simd_xor_buf, simd_xor_imm,
+    vec_chunks_spec
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
--- AArch64 SIMD & Extension Contract Model (P0-1, P0-2, P0-3, P0-4 closed):
---   * All 31 `A64ExtWord` encodings match `lab/backend/arm64/inst.rt` bijectively and are
---     independently disassembled via `llvm-mc -mattr=+sme2,+lse,+sha2` in `verify_words.sh`.
+-- AArch64 SIMD & Extension Contract Model (P0-1..P0-4 & Opus P1-1 closed):
+--   * All 31 `A64ExtWord` encodings match `lab/backend/arm64/inst.rt` bijectively (paired
+--     per-arm bijection) and are independently disassembled via `llvm-mc -mattr=+sme2,+lse,+sha2`.
 --   * Capability selection explicitly models platform (`Darwin`/`Linux`), requested SIMD mode
 --     (`Auto`/`Neon`/`Scalar`), and the exact runtime `rdsvl >= 64` threshold (`leb 64 caps.svl`).
 --   * Execution semantics (`step_a64_micro` / `run_a64_seq` / `run_a64_*_loop`) step ONE
---     lowered micro-instruction at a time (`insts + 1`), raising `peak_mem` on `stp d8..d15`
---     and accumulating `mem_bytes` on each load/store — deriving retired-instruction and memory
---     bounds inductively from actual execution transitions (zero tautological formula assignment).
+--     lowered micro-instruction at a time (`insts + 1`) over real register, predicate, and
+--     streaming-mode state (`w7`, `w8`, `w6`, `vec0`, `vec1`, `pred_base`, `pred_len`,
+--     `streaming`, `faulted`): loads populate `vec0`/`w8`, `dup` broadcasts `w7` into `vec1`,
+--     `whilelo` writes `pred_base`/`pred_len`, `smstart`/`smstop` toggle and guard `streaming`,
+--     ALU instructions combine `vec0`/`vec1` (or `w8`/`w6`), and stores write ONLY registers
+--     to memory (NEVER recomputing `SimdOp` from memory).
 
 pub data A64Platform : Type 0 where
   plat_darwin : A64Platform
@@ -225,8 +229,52 @@ select_a64_cap_for plat mode caps =
 abbrev pub select_a64_cap : A64Caps → SimdCap
 select_a64_cap caps = select_a64_cap_for plat_darwin mode_auto caps
 
+-- Pure lane-wise byte ALU operations (operate solely on registers, never memory!).
+pub data A64ByteAlu : Type 0 where
+  a64_alu_xor : A64ByteAlu
+  a64_alu_and : A64ByteAlu
+  a64_alu_or  : A64ByteAlu
+  a64_alu_add : A64ByteAlu
+
+abbrev pub eval_a64_alu : A64ByteAlu → ℕ → ℕ → ℕ
+eval_a64_alu a64_alu_xor x y = Nat.bit_xor (x % 256) (y % 256)
+eval_a64_alu a64_alu_and x y = Nat.bit_and (x % 256) (y % 256)
+eval_a64_alu a64_alu_or  x y = Nat.bit_or  (x % 256) (y % 256)
+eval_a64_alu a64_alu_add x y = (x + y) % 256
+
+pub data A64SecondSrc : Type 0 where
+  a64_no_second : A64SecondSrc
+  a64_second    : ByteMem → ℕ → A64SecondSrc
+
+abbrev pub a64_op_imm : SimdOp → ℕ
+a64_op_imm (simd_xor_imm k)   = k
+a64_op_imm (simd_and_imm k)   = k
+a64_op_imm (simd_or_imm k)    = k
+a64_op_imm (simd_add_imm k)   = k
+a64_op_imm (simd_fill v)      = v
+a64_op_imm (simd_xor_buf _ _) = 0
+
+abbrev pub a64_op_alu : SimdOp → A64ByteAlu
+a64_op_alu (simd_xor_imm _)   = a64_alu_xor
+a64_op_alu (simd_and_imm _)   = a64_alu_and
+a64_op_alu (simd_or_imm _)    = a64_alu_or
+a64_op_alu (simd_add_imm _)   = a64_alu_add
+a64_op_alu (simd_fill _)      = a64_alu_xor
+a64_op_alu (simd_xor_buf _ _) = a64_alu_xor
+
+abbrev pub a64_op_second : SimdOp → A64SecondSrc
+a64_op_second (simd_xor_buf src sbase) = a64_second src sbase
+a64_op_second (simd_xor_imm _)         = a64_no_second
+a64_op_second (simd_and_imm _)         = a64_no_second
+a64_op_second (simd_or_imm _)          = a64_no_second
+a64_op_second (simd_add_imm _)         = a64_no_second
+a64_op_second (simd_fill _)            = a64_no_second
+
 -- Stepped AArch64 SIMD micro-instructions: EVERY single instruction retires `+1`!
 -- `LoadSme2Cap` is explicitly expanded into its two architectural instructions (`adrp` + `ldr`).
+-- Stores (`ami_st1b`, `ami_str_q`, `ami_sc_strb`) NEVER take `SimdOp`: they write ONLY
+-- the vector/scalar registers (`vec0`/`vec1`, `w8`/`w7`) guarded by `pred_base`/`pred_len`
+-- and `streaming`.
 pub data A64MicroInst : Type 0 where
   ami_cmp_entry     : A64MicroInst
   ami_bhs_entry     : A64MicroInst
@@ -243,10 +291,10 @@ pub data A64MicroInst : Type 0 where
   ami_stp_d14_d15   : A64MicroInst
   ami_smstart       : A64MicroInst
   ami_dup_z1        : A64MicroInst
-  ami_whilelo       : A64MicroInst
-  ami_ld1b          : (count : ℕ) → A64MicroInst
-  ami_sme_alu       : A64MicroInst
-  ami_st1b          : (base start width limit : ℕ) → SimdOp → (count : ℕ) → A64MicroInst
+  ami_whilelo       : (start width limit : ℕ) → A64MicroInst
+  ami_ld1b          : (base : ℕ) → A64SecondSrc → (count : ℕ) → A64MicroInst
+  ami_sme_alu       : A64ByteAlu → A64MicroInst
+  ami_st1b          : (base : ℕ) → (from_z1 : Bool) → (count : ℕ) → A64MicroInst
   ami_add_idx       : A64MicroInst
   ami_cmp_loop      : A64MicroInst
   ami_blo_loop      : A64MicroInst
@@ -261,16 +309,16 @@ pub data A64MicroInst : Type 0 where
   ami_neon_cmp      : A64MicroInst
   ami_neon_bhi      : A64MicroInst
   ami_dup_v1        : A64MicroInst
-  ami_ldr_q0        : (count : ℕ) → A64MicroInst
-  ami_neon_alu      : A64MicroInst
-  ami_str_q         : (base start width : ℕ) → SimdOp → (count : ℕ) → A64MicroInst
+  ami_ldr_q0        : (base start : ℕ) → A64SecondSrc → (count : ℕ) → A64MicroInst
+  ami_neon_alu      : A64ByteAlu → A64MicroInst
+  ami_str_q         : (base start : ℕ) → (from_v1 : Bool) → (count : ℕ) → A64MicroInst
   ami_neon_bls      : A64MicroInst
   ami_tail_cmp      : A64MicroInst
   ami_tail_bhs      : A64MicroInst
   ami_sc_add_addr   : A64MicroInst
-  ami_sc_ldrb       : A64MicroInst
-  ami_sc_alu        : A64MicroInst
-  ami_sc_strb       : (base idx : ℕ) → SimdOp → A64MicroInst
+  ami_sc_ldrb       : (base idx : ℕ) → A64SecondSrc → A64MicroInst
+  ami_sc_alu        : A64ByteAlu → A64MicroInst
+  ami_sc_strb       : (base idx : ℕ) → (from_w7 : Bool) → A64MicroInst
   ami_nop           : A64MicroInst
 
 pub record A64SimdState : Type 0 where
@@ -278,32 +326,161 @@ pub record A64SimdState : Type 0 where
   pub insts     : ℕ
   pub mem_bytes : ℕ
   pub peak_mem  : ℕ
+  pub w7        : ℕ
+  pub w8        : ℕ
+  pub w6        : ℕ
+  pub vec0      : ℕ → ℕ
+  pub vec1      : ℕ → ℕ
+  pub pred_base : ℕ
+  pub pred_len  : ℕ
+  pub streaming : Bool
+  pub faulted   : Bool
+
+abbrev pub a64_init_simd_state : ByteMem → (imm : ℕ) → A64SimdState
+a64_init_simd_state m imm = record {
+  mem       = m;
+  insts     = 0;
+  mem_bytes = 0;
+  peak_mem  = 0;
+  w7        = imm;
+  w8        = 0;
+  w6        = 0;
+  vec0      = λ _. 0;
+  vec1      = λ _. 0;
+  pred_base = 0;
+  pred_len  = 0;
+  streaming = false;
+  faulted   = false;
+}
+
+-- Entry precondition: non-streaming, unfaulted, immediate operand loaded in `w7`.
+-- `vec0`, `vec1`, `pred_base`, `pred_len`, `w8`, `w6` are intentionally UNCONSTRAINED!
+abbrev pub A64SimdEntryOk : SimdOp → A64SimdState → Type 0
+A64SimdEntryOk op st =
+    (st.streaming ≡ false) × (st.faulted ≡ false) × (st.w7 ≡ a64_op_imm op)
+
+-- Active lanes processed in one predicated SME2 trip `[start, min(start + width, limit))`.
+abbrev pub active_lanes : (start width limit : ℕ) → ℕ
+active_lanes start width limit =
+    cond (ltb start limit)
+         (cond (leb (start + width) limit) width (limit - start))
+         0
+
+abbrev load_sec_pred : (ℕ → ℕ) → A64SecondSrc → (pbase plen : ℕ) → ℕ → ℕ
+load_sec_pred prev a64_no_second _ _ = prev
+load_sec_pred _ (a64_second src sbase) pbase plen =
+    λ l. cond (ltb l plen) (src (sbase + pbase + l) % 256) 0
+
+abbrev load_sec_vec16 : (ℕ → ℕ) → A64SecondSrc → (start : ℕ) → ℕ → ℕ
+load_sec_vec16 prev a64_no_second _ = prev
+load_sec_vec16 _ (a64_second src sbase) start =
+    λ l. src (sbase + start + l) % 256
+
+abbrev load_sec_scalar : (w7 : ℕ) → A64SecondSrc → (idx : ℕ) → ℕ
+load_sec_scalar w7 a64_no_second _ = w7 % 256
+load_sec_scalar _ (a64_second src sbase) idx = src (sbase + idx) % 256
 
 abbrev pub step_a64_micro : A64MicroInst → A64SimdState → A64SimdState
 step_a64_micro ami_stp_d8_d9 st =
     record st { insts = st.insts + 1; peak_mem = max st.peak_mem 64 }
-step_a64_micro (ami_ld1b cnt) st =
-    record st { insts = st.insts + 1; mem_bytes = st.mem_bytes + cnt }
-step_a64_micro (ami_st1b base start width limit op cnt) st =
+step_a64_micro ami_smstart st =
+    cond st.streaming
+         (record st { insts = st.insts + 1; faulted = true })
+         (record st {
+           insts = st.insts + 1; streaming = true;
+           vec0 = λ _. 0; vec1 = λ _. 0; pred_len = 0;
+         })
+step_a64_micro ami_smstop st =
+    cond st.streaming
+         (record st {
+           insts = st.insts + 1; streaming = false;
+           vec0 = λ _. 0; vec1 = λ _. 0; pred_len = 0;
+         })
+         (record st { insts = st.insts + 1; faulted = true })
+step_a64_micro ami_dup_z1 st =
+    cond st.streaming
+         (record st { insts = st.insts + 1; vec1 = λ _. st.w7 % 256 })
+         (record st { insts = st.insts + 1; faulted = true })
+step_a64_micro (ami_whilelo start width limit) st =
+    cond st.streaming
+         (record st {
+           insts = st.insts + 1;
+           pred_base = start;
+           pred_len = active_lanes start width limit;
+         })
+         (record st { insts = st.insts + 1; faulted = true })
+step_a64_micro (ami_ld1b base sec cnt) st =
+    cond st.streaming
+         (record st {
+           insts = st.insts + 1;
+           mem_bytes = st.mem_bytes + cnt;
+           vec0 = λ l. cond (ltb l st.pred_len) (st.mem (base + st.pred_base + l) % 256) 0;
+           vec1 = load_sec_pred st.vec1 sec st.pred_base st.pred_len;
+         })
+         (record st { insts = st.insts + 1; faulted = true })
+step_a64_micro (ami_sme_alu alu) st =
+    cond st.streaming
+         (record st {
+           insts = st.insts + 1;
+           vec0 = λ l. eval_a64_alu alu (st.vec0 l) (st.vec1 l);
+         })
+         (record st { insts = st.insts + 1; faulted = true })
+step_a64_micro (ami_st1b base from_z1 cnt) st =
+    cond st.streaming
+         (record st {
+           mem = λ a. cond (leb (base + st.pred_base) a && ltb a (base + st.pred_base + st.pred_len))
+                           ((cond from_z1 st.vec1 st.vec0) (a - (base + st.pred_base)) % 256)
+                           (st.mem a);
+           insts = st.insts + 1;
+           mem_bytes = st.mem_bytes + cnt;
+         })
+         (record st { insts = st.insts + 1; faulted = true })
+step_a64_micro ami_dup_v1 st =
+    cond st.streaming
+         (record st { insts = st.insts + 1; faulted = true })
+         (record st { insts = st.insts + 1; vec1 = λ _. st.w7 % 256 })
+step_a64_micro (ami_ldr_q0 base start sec cnt) st =
+    cond st.streaming
+         (record st { insts = st.insts + 1; faulted = true })
+         (record st {
+           insts = st.insts + 1;
+           mem_bytes = st.mem_bytes + cnt;
+           vec0 = λ l. st.mem (base + start + l) % 256;
+           vec1 = load_sec_vec16 st.vec1 sec start;
+         })
+step_a64_micro (ami_neon_alu alu) st =
+    cond st.streaming
+         (record st { insts = st.insts + 1; faulted = true })
+         (record st {
+           insts = st.insts + 1;
+           vec0 = λ l. eval_a64_alu alu (st.vec0 l) (st.vec1 l);
+         })
+step_a64_micro (ami_str_q base start from_v1 cnt) st =
+    cond st.streaming
+         (record st { insts = st.insts + 1; faulted = true })
+         (record st {
+           mem = λ a. cond (leb (base + start) a && ltb a (base + start + 16))
+                           ((cond from_v1 st.vec1 st.vec0) (a - (base + start)) % 256)
+                           (st.mem a);
+           insts = st.insts + 1;
+           mem_bytes = st.mem_bytes + cnt;
+         })
+step_a64_micro (ami_sc_ldrb base idx sec) st =
     record st {
-      mem       = eval_pred_chunk st.mem base start width limit (eval_simd_op op);
-      insts     = st.insts + 1;
-      mem_bytes = st.mem_bytes + cnt;
+      insts = st.insts + 1;
+      mem_bytes = st.mem_bytes + 1;
+      w8 = st.mem (base + idx) % 256;
+      w6 = load_sec_scalar st.w7 sec idx;
     }
-step_a64_micro (ami_ldr_q0 cnt) st =
-    record st { insts = st.insts + 1; mem_bytes = st.mem_bytes + cnt }
-step_a64_micro (ami_str_q base start width op cnt) st =
+step_a64_micro (ami_sc_alu alu) st =
     record st {
-      mem       = eval_vec_chunk st.mem base start width (eval_simd_op op);
-      insts     = st.insts + 1;
-      mem_bytes = st.mem_bytes + cnt;
+      insts = st.insts + 1;
+      w8 = eval_a64_alu alu st.w8 st.w6;
     }
-step_a64_micro ami_sc_ldrb st =
-    record st { insts = st.insts + 1; mem_bytes = st.mem_bytes + 1 }
-step_a64_micro (ami_sc_strb base idx op) st =
+step_a64_micro (ami_sc_strb base idx from_w7) st =
     record st {
-      mem       = write_byte st.mem (base + idx) (eval_simd_op op idx (st.mem (base + idx)));
-      insts     = st.insts + 1;
+      mem = write_byte st.mem (base + idx) (cond from_w7 st.w7 st.w8);
+      insts = st.insts + 1;
       mem_bytes = st.mem_bytes + 1;
     }
 step_a64_micro _ st =
@@ -344,36 +521,31 @@ abbrev pub a64_tail_guard : List A64MicroInst
 a64_tail_guard =
     [ ami_tail_cmp, ami_tail_bhs ]
 
--- Active lanes processed in one predicated SME2 trip `[start, min(start + width, limit))`.
-abbrev pub active_lanes : (start width limit : ℕ) → ℕ
-active_lanes start width limit =
-    cond (ltb start limit)
-         (cond (leb (start + width) limit) width (limit - start))
-         0
-
 -- Lowered per-trip instruction sequences matching `emit.rt` verbatim.
 abbrev pub a64_sme_trip_code : (base start width limit : ℕ) → SimdOp → List A64MicroInst
 a64_sme_trip_code base start width limit op =
     let lanes = active_lanes start width limit in
     cond (is_fill op)
-         [ ami_whilelo, ami_st1b base start width limit op lanes,
+         [ ami_whilelo start width limit, ami_st1b base true lanes,
            ami_add_idx, ami_cmp_loop, ami_blo_loop ]
-         [ ami_whilelo, ami_ld1b ((op_bytes op - 1) * lanes), ami_sme_alu,
-           ami_st1b base start width limit op lanes,
+         [ ami_whilelo start width limit, ami_ld1b base (a64_op_second op) ((op_bytes op - 1) * lanes),
+           ami_sme_alu (a64_op_alu op), ami_st1b base false lanes,
            ami_add_idx, ami_cmp_loop, ami_blo_loop ]
 
 abbrev pub a64_neon_trip_code : (base start : ℕ) → SimdOp → List A64MicroInst
 a64_neon_trip_code base start op =
     cond (is_fill op)
-         [ ami_str_q base start 16 op 16, ami_neon_add16, ami_neon_add16, ami_neon_cmp, ami_neon_bls ]
-         [ ami_ldr_q0 ((op_bytes op - 1) * 16), ami_neon_alu, ami_str_q base start 16 op 16,
+         [ ami_str_q base start true 16, ami_neon_add16, ami_neon_add16, ami_neon_cmp, ami_neon_bls ]
+         [ ami_ldr_q0 base start (a64_op_second op) ((op_bytes op - 1) * 16),
+           ami_neon_alu (a64_op_alu op), ami_str_q base start false 16,
            ami_neon_add16, ami_neon_add16, ami_neon_cmp, ami_neon_bls ]
 
 abbrev pub a64_scalar_trip_code : (base idx : ℕ) → SimdOp → List A64MicroInst
 a64_scalar_trip_code base idx op =
     cond (is_fill op)
-         [ ami_sc_add_addr, ami_sc_strb base idx op, ami_add_idx, ami_cmp_loop, ami_blo_loop ]
-         [ ami_sc_add_addr, ami_sc_ldrb, ami_sc_alu, ami_sc_strb base idx op,
+         [ ami_sc_add_addr, ami_sc_strb base idx true, ami_add_idx, ami_cmp_loop, ami_blo_loop ]
+         [ ami_sc_add_addr, ami_sc_ldrb base idx (a64_op_second op),
+           ami_sc_alu (a64_op_alu op), ami_sc_strb base idx false,
            ami_add_idx, ami_cmp_loop, ami_blo_loop ]
 
 -- Step-by-step loop execution over lowered micro-instructions.
@@ -465,21 +637,165 @@ a64_simd_cost caps len op = cost_scope (a64_simd_peak_mem caps) (record {
   peak_mem  = 0;
 })
 
--- Inductive lemmas connecting stepped micro-instruction loops to functional semantics & exact counts!
+-- Inductive lemmas connecting stepped micro-instruction loops (with real register,
+-- predicate, and streaming-mode data flow) to functional semantics & exact counts!
+
+abbrev A64Vec1Ready : SimdOp → (ℕ → ℕ) → Type 0
+A64Vec1Ready (simd_xor_imm k)   v1 = (l : ℕ) → v1 l ≡ k % 256
+A64Vec1Ready (simd_and_imm k)   v1 = (l : ℕ) → v1 l ≡ k % 256
+A64Vec1Ready (simd_or_imm k)    v1 = (l : ℕ) → v1 l ≡ k % 256
+A64Vec1Ready (simd_add_imm k)   v1 = (l : ℕ) → v1 l ≡ k % 256
+A64Vec1Ready (simd_fill v)      v1 = (l : ℕ) → v1 l ≡ v % 256
+A64Vec1Ready (simd_xor_buf _ _) _  = true ≡ true
+
+mod256_idem : (x : ℕ) → (x % 256) % 256 ≡ x % 256
+mod256_idem _ = grind_qf
+
+pred_chunks_cong : (m1 m2 : ByteMem) → ((a : ℕ) → m1 a ≡ m2 a) →
+    (base start steps width limit : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_pred_chunks m1 base start steps width limit f a ≡
+    eval_pred_chunks m2 base start steps width limit f a
+pred_chunks_cong m1 m2 hm base start steps width limit f a =
+    pred_chunks_spec m1 base start steps width limit f a
+    ∙ ap (λ x. cond (leb (base + start) a && ltb a (base + start + steps * width) && ltb a (base + limit))
+                    (f (a - base) x % 256) x) (hm a)
+    ∙ sym (pred_chunks_spec m2 base start steps width limit f a)
+
+vec_chunks_cong : (m1 m2 : ByteMem) → ((a : ℕ) → m1 a ≡ m2 a) →
+    (base start chunks width : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_vec_chunks m1 base start chunks width f a ≡
+    eval_vec_chunks m2 base start chunks width f a
+vec_chunks_cong m1 m2 hm base start chunks width f a =
+    vec_chunks_spec m1 base start chunks width f a
+    ∙ ap (λ x. cond (leb (base + start) a && ltb a (base + start + chunks * width))
+                    (f (a - base) x % 256) x) (hm a)
+    ∙ sym (vec_chunks_spec m2 base start chunks width f a)
+
+scalar_range_cong : (m1 m2 : ByteMem) → ((a : ℕ) → m1 a ≡ m2 a) →
+    (base start count : ℕ) (f : LaneFn) (a : ℕ) →
+    eval_scalar_range m1 base start count f a ≡
+    eval_scalar_range m2 base start count f a
+scalar_range_cong m1 m2 hm base start count f a =
+    scalar_range_spec m1 base start count f a
+    ∙ ap (λ x. cond (leb (base + start) a && ltb a (base + start + count))
+                    (f (a - base) x % 256) x) (hm a)
+    ∙ sym (scalar_range_spec m2 base start count f a)
+
+sme_trip_mem : (base start width limit : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ true →
+    A64Vec1Ready op st.vec1 →
+    (a : ℕ) →
+    (run_a64_seq (a64_sme_trip_code base start width limit op) st).mem a ≡
+    eval_pred_chunk st.mem base start width limit (eval_simd_op op) a
+unfolding run_a64_seq
+sme_trip_mem base start width limit op st hsm hv1 a =
+    rw hsm (go op hv1 (leb (base + start) a && ltb a (base + start + active_lanes start width limit)) refl)
+  where
+    lanes : ℕ
+    lanes = active_lanes start width limit
+    h_rng : (leb (base + start) a && ltb a (base + start + lanes)) ≡
+            (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit))
+    h_rng = grind_qf
+    go : (o : SimdOp) → A64Vec1Ready o st.vec1 →
+         (in_l : Bool) → (leb (base + start) a && ltb a (base + start + lanes)) ≡ in_l →
+         (run_a64_seq (a64_sme_trip_code base start width limit o) (record st { streaming = true })).mem a ≡
+         eval_pred_chunk st.mem base start width limit (eval_simd_op o) a
+    go (simd_fill v) hv false hin =
+        let ho : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            sym h_rng ∙ hin in
+        rw (hin, ho) refl
+    go (simd_fill v) hv true hin =
+        let hi : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ true =
+            sym h_rng ∙ hin in
+        let h1 = hv (a - (base + start)) in
+        rw (hin, hi, h1) refl
+    go (simd_xor_imm k) hv false hin =
+        let ho : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            sym h_rng ∙ hin in
+        rw (hin, ho) refl
+    go (simd_xor_imm k) hv true hin =
+        let hi : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ true =
+            sym h_rng ∙ hin in
+        let hlt : ltb (a - (base + start)) lanes ≡ true = grind_qf hin in
+        let ha  : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1  = hv (a - (base + start)) in
+        rw (hin, hi, hlt, ha, h1, mod256_idem (st.mem a), mod256_idem k) refl
+    go (simd_and_imm k) hv false hin =
+        let ho : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            sym h_rng ∙ hin in
+        rw (hin, ho) refl
+    go (simd_and_imm k) hv true hin =
+        let hi : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ true =
+            sym h_rng ∙ hin in
+        let hlt : ltb (a - (base + start)) lanes ≡ true = grind_qf hin in
+        let ha  : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1  = hv (a - (base + start)) in
+        rw (hin, hi, hlt, ha, h1, mod256_idem (st.mem a), mod256_idem k) refl
+    go (simd_or_imm k) hv false hin =
+        let ho : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            sym h_rng ∙ hin in
+        rw (hin, ho) refl
+    go (simd_or_imm k) hv true hin =
+        let hi : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ true =
+            sym h_rng ∙ hin in
+        let hlt : ltb (a - (base + start)) lanes ≡ true = grind_qf hin in
+        let ha  : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1  = hv (a - (base + start)) in
+        rw (hin, hi, hlt, ha, h1, mod256_idem (st.mem a), mod256_idem k) refl
+    go (simd_add_imm k) hv false hin =
+        let ho : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            sym h_rng ∙ hin in
+        rw (hin, ho) refl
+    go (simd_add_imm k) hv true hin =
+        let hi : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ true =
+            sym h_rng ∙ hin in
+        let hlt : ltb (a - (base + start)) lanes ≡ true = grind_qf hin in
+        let ha  : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1  = hv (a - (base + start)) in
+        rw (hin, hi, hlt, ha, h1) grind_qf
+    go (simd_xor_buf src sbase) _ false hin =
+        let ho : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ false =
+            sym h_rng ∙ hin in
+        rw (hin, ho) refl
+    go (simd_xor_buf src sbase) _ true hin =
+        let hi : (leb (base + start) a && ltb a (base + start + width) && ltb a (base + limit)) ≡ true =
+            sym h_rng ∙ hin in
+        let hlt : ltb (a - (base + start)) lanes ≡ true = grind_qf hin in
+        let ha  : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let hs  : sbase + start + (a - (base + start)) ≡ sbase + (a - base) = grind_qf hin in
+        rw (hin, hi, hlt, ha, hs, mod256_idem (st.mem a), mod256_idem (src (sbase + (a - base)))) refl
 
 sme_trip_ok : (base start width limit : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ true →
+    st.faulted ≡ false →
+    A64Vec1Ready op st.vec1 →
     let out = run_a64_seq (a64_sme_trip_code base start width limit op) st in
-    (out.mem ≡ eval_pred_chunk st.mem base start width limit (eval_simd_op op)) ×
+    ((a : ℕ) → out.mem a ≡ eval_pred_chunk st.mem base start width limit (eval_simd_op op) a) ×
     (out.insts ≡ st.insts + a64_trip_bound op) ×
     (out.mem_bytes ≡ st.mem_bytes + active_lanes start width limit * op_bytes op) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ true) ×
+    (out.faulted ≡ false) ×
+    A64Vec1Ready op out.vec1
 unfolding run_a64_seq
-sme_trip_ok _ _ _ _ (simd_fill _)      _ = (refl, omega, omega, refl)
-sme_trip_ok _ _ _ _ (simd_xor_imm _)   _ = (refl, omega, omega, refl)
-sme_trip_ok _ _ _ _ (simd_and_imm _)   _ = (refl, omega, omega, refl)
-sme_trip_ok _ _ _ _ (simd_or_imm _)    _ = (refl, omega, omega, refl)
-sme_trip_ok _ _ _ _ (simd_add_imm _)   _ = (refl, omega, omega, refl)
-sme_trip_ok _ _ _ _ (simd_xor_buf _ _) _ = (refl, omega, omega, refl)
+sme_trip_ok base start width limit (simd_fill v) st hsm hflt hv1 =
+    (sme_trip_mem base start width limit (simd_fill v) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm hv1)
+sme_trip_ok base start width limit (simd_xor_imm k) st hsm hflt hv1 =
+    (sme_trip_mem base start width limit (simd_xor_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm hv1)
+sme_trip_ok base start width limit (simd_and_imm k) st hsm hflt hv1 =
+    (sme_trip_mem base start width limit (simd_and_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm hv1)
+sme_trip_ok base start width limit (simd_or_imm k) st hsm hflt hv1 =
+    (sme_trip_mem base start width limit (simd_or_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm hv1)
+sme_trip_ok base start width limit (simd_add_imm k) st hsm hflt hv1 =
+    (sme_trip_mem base start width limit (simd_add_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm hv1)
+sme_trip_ok base start width limit (simd_xor_buf src sbase) st hsm hflt hv1 =
+    (sme_trip_mem base start width limit (simd_xor_buf src sbase) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, refl)
 
 -- Total active lanes across `steps` chunks of width `width` covering `limit` (`start + steps*width >= limit`).
 abbrev sum_active : (start steps width limit : ℕ) → ℕ
@@ -496,90 +812,215 @@ sum_active_exact start (suc s) width limit h =
     rw ih (grind_qf h)
 
 sme_loop_ok : (base start steps width limit : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ true →
+    st.faulted ≡ false →
+    A64Vec1Ready op st.vec1 →
     let out = run_a64_sme_loop base start steps width limit op st in
-    (out.mem ≡ eval_pred_chunks st.mem base start steps width limit (eval_simd_op op)) ×
+    ((a : ℕ) → out.mem a ≡ eval_pred_chunks st.mem base start steps width limit (eval_simd_op op) a) ×
     (out.insts ≡ st.insts + steps * a64_trip_bound op) ×
     (out.mem_bytes ≡ st.mem_bytes + sum_active start steps width limit * op_bytes op) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ true) ×
+    (out.faulted ≡ false)
 unfolding run_a64_sme_loop eval_pred_chunks
-sme_loop_ok _ _ zero _ _ _ _ = (refl, omega, omega, refl)
-sme_loop_ok base start (suc s) width limit op st =
-    let t = sme_trip_ok base start width limit op st in
+sme_loop_ok _ _ zero _ _ _ _ hsm hflt _ = (λ _. refl, omega, omega, refl, hsm, hflt)
+sme_loop_ok base start (suc s) width limit op st hsm hflt hv1 =
+    let t = sme_trip_ok base start width limit op st hsm hflt hv1 in
     let st1 = run_a64_seq (a64_sme_trip_code base start width limit op) st in
-    let ih = sme_loop_ok base (start + width) s width limit op st1 in
-    (ih.0 ∙ ap (λ m. eval_pred_chunks m base (start + width) s width limit (eval_simd_op op)) t.0,
+    let ih = sme_loop_ok base (start + width) s width limit op st1 t.4 t.5 t.6 in
+    (λ a. ih.0 a ∙ pred_chunks_cong st1.mem (eval_pred_chunk st.mem base start width limit (eval_simd_op op)) t.0 base (start + width) s width limit (eval_simd_op op) a,
      omega (ih.1, t.1),
      grind_qf (ih.2, t.2),
-     ih.3 ∙ t.3)
+     ih.3 ∙ t.3,
+     ih.4,
+     ih.5)
+
+neon_trip_mem : (base start : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ false →
+    A64Vec1Ready op st.vec1 →
+    (a : ℕ) →
+    (run_a64_seq (a64_neon_trip_code base start op) st).mem a ≡
+    eval_vec_chunk st.mem base start 16 (eval_simd_op op) a
+unfolding run_a64_seq
+neon_trip_mem base start op st hsm hv1 a =
+    rw hsm (go op hv1 (leb (base + start) a && ltb a (base + start + 16)) refl)
+  where
+    go : (o : SimdOp) → A64Vec1Ready o st.vec1 →
+         (in_l : Bool) → (leb (base + start) a && ltb a (base + start + 16)) ≡ in_l →
+         (run_a64_seq (a64_neon_trip_code base start o) (record st { streaming = false })).mem a ≡
+         eval_vec_chunk st.mem base start 16 (eval_simd_op o) a
+    go (simd_fill _) _ false hin = rw hin refl
+    go (simd_fill v) hv true hin =
+        let h1 = hv (a - (base + start)) in
+        rw (hin, h1) refl
+    go (simd_xor_imm _) _ false hin = rw hin refl
+    go (simd_xor_imm k) hv true hin =
+        let ha : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1 = hv (a - (base + start)) in
+        rw (hin, ha, h1, mod256_idem (st.mem a), mod256_idem k) refl
+    go (simd_and_imm _) _ false hin = rw hin refl
+    go (simd_and_imm k) hv true hin =
+        let ha : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1 = hv (a - (base + start)) in
+        rw (hin, ha, h1, mod256_idem (st.mem a), mod256_idem k) refl
+    go (simd_or_imm _) _ false hin = rw hin refl
+    go (simd_or_imm k) hv true hin =
+        let ha : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1 = hv (a - (base + start)) in
+        rw (hin, ha, h1, mod256_idem (st.mem a), mod256_idem k) refl
+    go (simd_add_imm _) _ false hin = rw hin refl
+    go (simd_add_imm k) hv true hin =
+        let ha : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let h1 = hv (a - (base + start)) in
+        rw (hin, ha, h1) grind_qf
+    go (simd_xor_buf _ _) _ false hin = rw hin refl
+    go (simd_xor_buf src sbase) _ true hin =
+        let ha : base + start + (a - (base + start)) ≡ a = grind_qf hin in
+        let hs : sbase + start + (a - (base + start)) ≡ sbase + (a - base) = grind_qf hin in
+        rw (hin, ha, hs, mod256_idem (st.mem a), mod256_idem (src (sbase + (a - base)))) refl
 
 neon_trip_ok : (base start : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ false →
+    st.faulted ≡ false →
+    A64Vec1Ready op st.vec1 →
     let out = run_a64_seq (a64_neon_trip_code base start op) st in
-    (out.mem ≡ eval_vec_chunk st.mem base start 16 (eval_simd_op op)) ×
+    ((a : ℕ) → out.mem a ≡ eval_vec_chunk st.mem base start 16 (eval_simd_op op) a) ×
     (out.insts ≡ st.insts + a64_trip_bound op) ×
     (out.mem_bytes ≡ st.mem_bytes + 16 * op_bytes op) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ false) ×
+    (out.faulted ≡ false) ×
+    (out.w7 ≡ st.w7) ×
+    A64Vec1Ready op out.vec1
 unfolding run_a64_seq
-neon_trip_ok _ _ (simd_fill _)      _ = (refl, omega, omega, refl)
-neon_trip_ok _ _ (simd_xor_imm _)   _ = (refl, omega, omega, refl)
-neon_trip_ok _ _ (simd_and_imm _)   _ = (refl, omega, omega, refl)
-neon_trip_ok _ _ (simd_or_imm _)    _ = (refl, omega, omega, refl)
-neon_trip_ok _ _ (simd_add_imm _)   _ = (refl, omega, omega, refl)
-neon_trip_ok _ _ (simd_xor_buf _ _) _ = (refl, omega, omega, refl)
+neon_trip_ok base start (simd_fill v) st hsm hflt hv1 =
+    (neon_trip_mem base start (simd_fill v) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm refl, rw hsm hv1)
+neon_trip_ok base start (simd_xor_imm k) st hsm hflt hv1 =
+    (neon_trip_mem base start (simd_xor_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm refl, rw hsm hv1)
+neon_trip_ok base start (simd_and_imm k) st hsm hflt hv1 =
+    (neon_trip_mem base start (simd_and_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm refl, rw hsm hv1)
+neon_trip_ok base start (simd_or_imm k) st hsm hflt hv1 =
+    (neon_trip_mem base start (simd_or_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm refl, rw hsm hv1)
+neon_trip_ok base start (simd_add_imm k) st hsm hflt hv1 =
+    (neon_trip_mem base start (simd_add_imm k) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm refl, rw hsm hv1)
+neon_trip_ok base start (simd_xor_buf src sbase) st hsm hflt hv1 =
+    (neon_trip_mem base start (simd_xor_buf src sbase) st hsm hv1,
+     rw hsm omega, rw hsm omega, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl, rw hsm refl, refl)
 
 neon_loop_ok : (base start chunks : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ false →
+    st.faulted ≡ false →
+    A64Vec1Ready op st.vec1 →
     let out = run_a64_neon_loop base start chunks op st in
-    (out.mem ≡ eval_vec_chunks st.mem base start chunks 16 (eval_simd_op op)) ×
+    ((a : ℕ) → out.mem a ≡ eval_vec_chunks st.mem base start chunks 16 (eval_simd_op op) a) ×
     (out.insts ≡ st.insts + chunks * a64_trip_bound op) ×
     (out.mem_bytes ≡ st.mem_bytes + chunks * 16 * op_bytes op) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ false) ×
+    (out.faulted ≡ false) ×
+    (out.w7 ≡ st.w7)
 unfolding run_a64_neon_loop eval_vec_chunks
-neon_loop_ok _ _ zero _ _ = (refl, omega, omega, refl)
-neon_loop_ok base start (suc c) op st =
-    let t = neon_trip_ok base start op st in
+neon_loop_ok _ _ zero _ _ hsm hflt _ = (λ _. refl, omega, omega, refl, hsm, hflt, refl)
+neon_loop_ok base start (suc c) op st hsm hflt hv1 =
+    let t = neon_trip_ok base start op st hsm hflt hv1 in
     let st1 = run_a64_seq (a64_neon_trip_code base start op) st in
-    let ih = neon_loop_ok base (start + 16) c op st1 in
-    (ih.0 ∙ ap (λ m. eval_vec_chunks m base (start + 16) c 16 (eval_simd_op op)) t.0,
+    let ih = neon_loop_ok base (start + 16) c op st1 t.4 t.5 t.7 in
+    (λ a. ih.0 a ∙ vec_chunks_cong st1.mem (eval_vec_chunk st.mem base start 16 (eval_simd_op op)) t.0 base (start + 16) c 16 (eval_simd_op op) a,
      omega (ih.1, t.1),
      grind_qf (ih.2, t.2),
-     ih.3 ∙ t.3)
+     ih.3 ∙ t.3,
+     ih.4,
+     ih.5,
+     ih.6 ∙ t.6)
+
+scalar_trip_mem : (base idx : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.w7 ≡ a64_op_imm op →
+    (a : ℕ) →
+    (run_a64_seq (a64_scalar_trip_code base idx op) st).mem a ≡
+    write_byte st.mem (base + idx) (eval_simd_op op idx (st.mem (base + idx))) a
+unfolding run_a64_seq
+scalar_trip_mem base idx (simd_fill v) st hw7 a = rw (hw7, mod256_idem v) refl
+scalar_trip_mem base idx (simd_xor_imm k) st hw7 a =
+    rw (hw7, mod256_idem (st.mem (base + idx)), mod256_idem k) refl
+scalar_trip_mem base idx (simd_and_imm k) st hw7 a =
+    rw (hw7, mod256_idem (st.mem (base + idx)), mod256_idem k) refl
+scalar_trip_mem base idx (simd_or_imm k) st hw7 a =
+    rw (hw7, mod256_idem (st.mem (base + idx)), mod256_idem k) refl
+scalar_trip_mem base idx (simd_add_imm k) st hw7 a =
+    rw hw7 (go (eqb a (base + idx)) refl)
+  where
+    go : (e : Bool) → eqb a (base + idx) ≡ e →
+        cond e (((st.mem (base + idx) % 256 + k % 256) % 256) % 256) (st.mem a) ≡
+        cond e (((st.mem (base + idx) + k) % 256) % 256) (st.mem a)
+    go false _ = refl
+    go true  _ = grind_qf
+scalar_trip_mem base idx (simd_xor_buf src sbase) st _ a =
+    rw (mod256_idem (st.mem (base + idx)), mod256_idem (src (sbase + idx))) refl
 
 scalar_trip_ok : (base idx : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ false →
+    st.faulted ≡ false →
+    st.w7 ≡ a64_op_imm op →
     let out = run_a64_seq (a64_scalar_trip_code base idx op) st in
-    (out.mem ≡ write_byte st.mem (base + idx) (eval_simd_op op idx (st.mem (base + idx)))) ×
+    ((a : ℕ) → out.mem a ≡ write_byte st.mem (base + idx) (eval_simd_op op idx (st.mem (base + idx))) a) ×
     (out.insts ≡ st.insts + a64_trip_bound op) ×
     (out.mem_bytes ≤ st.mem_bytes + op_bytes op) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ false) ×
+    (out.faulted ≡ false) ×
+    (out.w7 ≡ a64_op_imm op)
 unfolding run_a64_seq
-scalar_trip_ok _ _ (simd_fill _)      _ = (refl, omega, omega, refl)
-scalar_trip_ok _ _ (simd_xor_imm _)   _ = (refl, omega, omega, refl)
-scalar_trip_ok _ _ (simd_and_imm _)   _ = (refl, omega, omega, refl)
-scalar_trip_ok _ _ (simd_or_imm _)    _ = (refl, omega, omega, refl)
-scalar_trip_ok _ _ (simd_add_imm _)   _ = (refl, omega, omega, refl)
-scalar_trip_ok _ _ (simd_xor_buf _ _) _ = (refl, omega, omega, refl)
+scalar_trip_ok base idx (simd_fill v) st hsm hflt hw7 =
+    (scalar_trip_mem base idx (simd_fill v) st hw7, omega, omega, refl, hsm, hflt, hw7)
+scalar_trip_ok base idx (simd_xor_imm k) st hsm hflt hw7 =
+    (scalar_trip_mem base idx (simd_xor_imm k) st hw7, omega, omega, refl, hsm, hflt, hw7)
+scalar_trip_ok base idx (simd_and_imm k) st hsm hflt hw7 =
+    (scalar_trip_mem base idx (simd_and_imm k) st hw7, omega, omega, refl, hsm, hflt, hw7)
+scalar_trip_ok base idx (simd_or_imm k) st hsm hflt hw7 =
+    (scalar_trip_mem base idx (simd_or_imm k) st hw7, omega, omega, refl, hsm, hflt, hw7)
+scalar_trip_ok base idx (simd_add_imm k) st hsm hflt hw7 =
+    (scalar_trip_mem base idx (simd_add_imm k) st hw7, omega, omega, refl, hsm, hflt, hw7)
+scalar_trip_ok base idx (simd_xor_buf src sbase) st hsm hflt hw7 =
+    (scalar_trip_mem base idx (simd_xor_buf src sbase) st hw7, omega, omega, refl, hsm, hflt, hw7)
 
 scalar_loop_ok : (base start count : ℕ) (op : SimdOp) (st : A64SimdState) →
+    st.streaming ≡ false →
+    st.faulted ≡ false →
+    st.w7 ≡ a64_op_imm op →
     let out = run_a64_scalar_loop base start count op st in
-    (out.mem ≡ eval_scalar_range st.mem base start count (eval_simd_op op)) ×
+    ((a : ℕ) → out.mem a ≡ eval_scalar_range st.mem base start count (eval_simd_op op) a) ×
     (out.insts ≡ st.insts + count * a64_trip_bound op) ×
     (out.mem_bytes ≤ st.mem_bytes + count * op_bytes op) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ false) ×
+    (out.faulted ≡ false)
 unfolding run_a64_scalar_loop eval_scalar_range
-scalar_loop_ok _ _ zero _ _ = (refl, omega, omega, refl)
-scalar_loop_ok base start (suc k) op st =
-    let t = scalar_trip_ok base start op st in
+scalar_loop_ok _ _ zero _ _ hsm hflt _ = (λ _. refl, omega, omega, refl, hsm, hflt)
+scalar_loop_ok base start (suc k) op st hsm hflt hw7 =
+    let t = scalar_trip_ok base start op st hsm hflt hw7 in
     let st1 = run_a64_seq (a64_scalar_trip_code base start op) st in
-    let ih = scalar_loop_ok base (suc start) k op st1 in
-    (ih.0 ∙ ap (λ m. eval_scalar_range m base (suc start) k (eval_simd_op op)) t.0,
+    let ih = scalar_loop_ok base (suc start) k op st1 t.4 t.5 t.6 in
+    (λ a. ih.0 a ∙ scalar_range_cong st1.mem (write_byte st.mem (base + start) (eval_simd_op op start (st.mem (base + start)))) t.0 base (suc start) k (eval_simd_op op) a,
      omega (ih.1, t.1),
      grind_qf (ih.2, t.2),
-     ih.3 ∙ t.3)
+     ih.3 ∙ t.3,
+     ih.4,
+     ih.5)
 
 dispatch_ok : (plat : A64Platform) (mode : A64SimdMode) (caps : A64Caps) (st : A64SimdState) →
     let out = run_a64_seq (a64_dispatch_code plat mode caps) st in
     (out.mem ≡ st.mem) ×
     (out.insts ≡ st.insts + a64_dispatch_bound plat mode caps) ×
     (out.mem_bytes ≡ st.mem_bytes) ×
-    (out.peak_mem ≡ st.peak_mem)
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ st.streaming) ×
+    (out.faulted ≡ st.faulted) ×
+    (out.w7 ≡ st.w7)
 unfolding run_a64_seq
 dispatch_ok plat_darwin mode_auto caps st = go caps.has_sme2 refl
   where
@@ -589,17 +1030,78 @@ dispatch_ok plat_darwin mode_auto caps st = go caps.has_sme2 refl
             ami_rdsvl, ami_movz_64, ami_cmp_svl, ami_blo_svl ]
           [ ami_cmp_entry, ami_bhs_entry, ami_adrp_cap, ami_ldr_cap, ami_cbz_cap ]) st in
         (out.mem ≡ st.mem) × (out.insts ≡ st.insts + cond b 9 5) ×
-        (out.mem_bytes ≡ st.mem_bytes) × (out.peak_mem ≡ st.peak_mem)
-    go true  _ = (refl, omega, refl, refl)
-    go false _ = (refl, omega, refl, refl)
-dispatch_ok plat_darwin mode_neon   _ _ = (refl, omega, refl, refl)
-dispatch_ok plat_darwin mode_scalar _ _ = (refl, omega, refl, refl)
-dispatch_ok plat_linux  _           _ _ = (refl, omega, refl, refl)
+        (out.mem_bytes ≡ st.mem_bytes) × (out.peak_mem ≡ st.peak_mem) ×
+        (out.streaming ≡ st.streaming) × (out.faulted ≡ st.faulted) × (out.w7 ≡ st.w7)
+    go true  _ = (refl, omega, refl, refl, refl, refl, refl)
+    go false _ = (refl, omega, refl, refl, refl, refl, refl)
+dispatch_ok plat_darwin mode_neon   _ _ = (refl, omega, refl, refl, refl, refl, refl)
+dispatch_ok plat_darwin mode_scalar _ _ = (refl, omega, refl, refl, refl, refl, refl)
+dispatch_ok plat_linux  _           _ _ = (refl, omega, refl, refl, refl, refl, refl)
+
+mk_vec1_ready : (op : SimdOp) (w7 : ℕ) → w7 ≡ a64_op_imm op → A64Vec1Ready op (λ _. w7 % 256)
+mk_vec1_ready (simd_xor_imm _)   _ hw = λ _. ap (λ x. x % 256) hw
+mk_vec1_ready (simd_and_imm _)   _ hw = λ _. ap (λ x. x % 256) hw
+mk_vec1_ready (simd_or_imm _)    _ hw = λ _. ap (λ x. x % 256) hw
+mk_vec1_ready (simd_add_imm _)   _ hw = λ _. ap (λ x. x % 256) hw
+mk_vec1_ready (simd_fill _)      _ hw = λ _. ap (λ x. x % 256) hw
+mk_vec1_ready (simd_xor_buf _ _) _ _  = refl
+
+sme_prolog_ok : (op : SimdOp) (st : A64SimdState) →
+    A64SimdEntryOk op st →
+    let out = run_a64_seq a64_sme_prolog st in
+    (out.mem ≡ st.mem) ×
+    (out.insts ≡ st.insts + 6) ×
+    (out.mem_bytes ≡ st.mem_bytes) ×
+    (out.peak_mem ≡ max st.peak_mem 64) ×
+    (out.streaming ≡ true) ×
+    (out.faulted ≡ false) ×
+    A64Vec1Ready op out.vec1
+unfolding run_a64_seq
+sme_prolog_ok op st entry =
+    let hsm = entry.0 in
+    let hflt = entry.1 in
+    let hw7 = entry.2 in
+    (rw hsm refl, rw hsm omega, rw hsm refl, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl,
+     rw hsm (mk_vec1_ready op st.w7 hw7))
+
+sme_epilog_ok : (st : A64SimdState) →
+    st.streaming ≡ true →
+    st.faulted ≡ false →
+    let out = run_a64_seq a64_sme_epilog st in
+    (out.mem ≡ st.mem) ×
+    (out.insts ≡ st.insts + 7) ×
+    (out.mem_bytes ≡ st.mem_bytes) ×
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ false) ×
+    (out.faulted ≡ false)
+unfolding run_a64_seq
+sme_epilog_ok _ hsm hflt =
+    (rw hsm refl, rw hsm omega, rw hsm refl, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl)
+
+neon_prolog_ok : (op : SimdOp) (st : A64SimdState) →
+    A64SimdEntryOk op st →
+    let out = run_a64_seq a64_neon_prolog st in
+    (out.mem ≡ st.mem) ×
+    (out.insts ≡ st.insts + 4) ×
+    (out.mem_bytes ≡ st.mem_bytes) ×
+    (out.peak_mem ≡ st.peak_mem) ×
+    (out.streaming ≡ false) ×
+    (out.faulted ≡ false) ×
+    (out.w7 ≡ a64_op_imm op) ×
+    A64Vec1Ready op out.vec1
+unfolding run_a64_seq
+neon_prolog_ok op st entry =
+    let hsm = entry.0 in
+    let hflt = entry.1 in
+    let hw7 = entry.2 in
+    (rw hsm refl, rw hsm omega, rw hsm refl, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl,
+     rw hsm hw7, rw hsm (mk_vec1_ready op st.w7 hw7))
 
 pub record A64SimdOutcomeFor (plat : A64Platform) (mode : A64SimdMode) (caps : A64Caps)
     (base len : ℕ) (op : SimdOp) (st : A64SimdState) : Type 0 where
   pub out        : A64SimdState
   pub ran        : exec_a64_simd_for plat mode caps base len op st ≡ exec_ok out
+  pub clean_exit : (out.streaming ≡ false) × (out.faulted ≡ false)
   pub eq_scalar  : (a : ℕ) → out.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a
   pub outside    : OutsidePreserved st.mem out.mem base len
   pub insts_eq   : out.insts - st.insts ≡ a64_simd_insts_for plat mode caps op len
@@ -623,12 +1125,10 @@ trip_le_7 (simd_xor_buf _ _) = omega
 pub a64_simd_sound_for : (plat : A64Platform) (mode : A64SimdMode) (caps : A64Caps)
     (base len : ℕ) (op : SimdOp) (st : A64SimdState) →
     base + len < 2 ^ 64 →
+    A64SimdEntryOk op st →
     A64SimdOutcomeFor plat mode caps base len op st
 unfolding run_a64_seq
-a64_simd_sound_for plat mode caps base len op st h64 =
-    let h_ok : ltb (base + len) (2 ^ 64) ≡ true = grind_qf h64 in
-    let d_ok = dispatch_ok plat mode caps st in
-    let st_d = run_a64_seq (a64_dispatch_code plat mode caps) st in
+a64_simd_sound_for plat mode caps base len op st h64 entry =
     go (sme2_selected plat mode caps) refl (neon_selected mode caps) refl
   where
     h_ok : ltb (base + len) (2 ^ 64) ≡ true
@@ -638,8 +1138,13 @@ a64_simd_sound_for plat mode caps base len op st h64 =
     d_ok : (st_d.mem ≡ st.mem) ×
            (st_d.insts ≡ st.insts + a64_dispatch_bound plat mode caps) ×
            (st_d.mem_bytes ≡ st.mem_bytes) ×
-           (st_d.peak_mem ≡ st.peak_mem)
+           (st_d.peak_mem ≡ st.peak_mem) ×
+           (st_d.streaming ≡ st.streaming) ×
+           (st_d.faulted ≡ st.faulted) ×
+           (st_d.w7 ≡ st.w7)
     d_ok = dispatch_ok plat mode caps st
+    d_entry : A64SimdEntryOk op st_d
+    d_entry = (d_ok.4 ∙ entry.0, d_ok.5 ∙ entry.1, d_ok.6 ∙ entry.2)
     go : (use_sme : Bool) → sme2_selected plat mode caps ≡ use_sme →
          (use_neon : Bool) → neon_selected mode caps ≡ use_neon →
          A64SimdOutcomeFor plat mode caps base len op st
@@ -648,67 +1153,75 @@ a64_simd_sound_for plat mode caps base len op st h64 =
         let w = caps.svl - 1 in
         let hw : suc w ≡ caps.svl = omega h_svl_ge in
         let st_p = run_a64_seq a64_sme_prolog st_d in
+        let pok = sme_prolog_ok op st_d d_entry in
         let trips = ceil_div_pos len w in
         let st_l = run_a64_sme_loop base 0 trips caps.svl len op st_p in
+        let lok = sme_loop_ok base 0 trips caps.svl len op st_p pok.4 pok.5 pok.6 in
         let st_e = run_a64_seq a64_sme_epilog st_l in
-        let lok = sme_loop_ok base 0 trips caps.svl len op st_p in
+        let eok = sme_epilog_ok st_l lok.4 lok.5 in
         let h_cov : len ≤ 0 + trips * caps.svl = rw hw (grind_qf) in
         let h_act : sum_active 0 trips caps.svl len ≡ len =
             sum_active_exact 0 trips caps.svl len h_cov ∙ omega in
         let eq_sc : (a : ℕ) → st_e.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a =
-            λ a. ap (λ m. m a) (lok.0 ∙ ap (λ m. eval_pred_chunks m base 0 trips caps.svl len (eval_simd_op op)) d_ok.0)
+            λ a. ap (λ m. m a) eok.0
+                 ∙ lok.0 a
+                 ∙ ap (λ m. eval_pred_chunks m base 0 trips caps.svl len (eval_simd_op op) a) (pok.0 ∙ d_ok.0)
                  ∙ ap (λ v. eval_pred_chunks st.mem base 0 trips v len (eval_simd_op op) a) (sym hw)
                  ∙ pred_loop_eq_scalar st.mem base len w (eval_simd_op op) a in
         let out_p : OutsidePreserved st.mem st_e.mem base len =
             λ a hout. eq_sc a ∙ sym (dispatch_eq_scalar cap_scalar true st.mem base len (eval_simd_op op) a)
                       ∙ dispatch_outside_preserved cap_scalar true st.mem base len (eval_simd_op op) a hout in
         let hi : st_e.insts - st.insts ≡ a64_simd_insts_for plat mode caps op len =
-            rw hs (omega (d_ok.1, lok.1)) in
+            rw hs (omega (d_ok.1, pok.1, lok.1, eok.1)) in
         let hb : st_e.mem_bytes - st.mem_bytes ≤ len * op_bytes op =
-            grind_qf (d_ok.2, lok.2, h_act) in
+            grind_qf (d_ok.2, pok.2, lok.2, eok.2, h_act) in
         let hp : st_e.peak_mem ≡ max st.peak_mem (a64_simd_peak_mem_for plat mode caps) =
-            rw hs (lok.3 ∙ ap (λ p. max p 64) d_ok.3) in
+            rw hs (eok.3 ∙ lok.3 ∙ pok.3 ∙ ap (λ p. max p 64) d_ok.3) in
         record {
-          out = st_e; ran = rw (h_ok, hs) refl; eq_scalar = eq_sc; outside = out_p;
+          out = st_e; ran = rw (h_ok, hs) refl; clean_exit = (eok.4, eok.5);
+          eq_scalar = eq_sc; outside = out_p;
           insts_eq = hi; bytes_le = hb; peak_eq = hp;
           cost_le = (omega hi, hb, omega);
         }
     go false hs true hn =
         let st_p = run_a64_seq a64_neon_prolog st_d in
+        let pok = neon_prolog_ok op st_d d_entry in
         let chunks = len / 16 in
         let st_v = run_a64_neon_loop base 0 chunks op st_p in
+        let vok = neon_loop_ok base 0 chunks op st_p pok.4 pok.5 pok.7 in
         let st_g = run_a64_seq a64_tail_guard st_v in
         let st_f = run_a64_scalar_loop base (chunks * 16) (len % 16) op st_g in
-        let vok = neon_loop_ok base 0 chunks op st_p in
-        let sok = scalar_loop_ok base (chunks * 16) (len % 16) op st_g in
+        let sok = scalar_loop_ok base (chunks * 16) (len % 16) op st_g vok.4 vok.5 (vok.6 ∙ pok.6) in
         let eq_sc : (a : ℕ) → st_f.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a =
-            λ a. ap (λ m. m a)
-                   (sok.0
-                    ∙ ap (λ m. eval_scalar_range m base (chunks * 16) (len % 16) (eval_simd_op op))
-                        (vok.0 ∙ ap (λ m. eval_vec_chunks m base 0 chunks 16 (eval_simd_op op)) d_ok.0))
+            λ a. sok.0 a
+                 ∙ scalar_range_cong st_v.mem
+                     (eval_vec_chunks st.mem base 0 chunks 16 (eval_simd_op op))
+                     (λ x. vok.0 x ∙ ap (λ m. eval_vec_chunks m base 0 chunks 16 (eval_simd_op op) x) (pok.0 ∙ d_ok.0))
+                     base (chunks * 16) (len % 16) (eval_simd_op op) a
                  ∙ simd_loop_eq_scalar st.mem base len 15 (eval_simd_op op) a in
         let out_p : OutsidePreserved st.mem st_f.mem base len =
             λ a hout. eq_sc a ∙ sym (dispatch_eq_scalar cap_scalar true st.mem base len (eval_simd_op op) a)
                       ∙ dispatch_outside_preserved cap_scalar true st.mem base len (eval_simd_op op) a hout in
         let hi : st_f.insts - st.insts ≡ a64_simd_insts_for plat mode caps op len =
-            rw (hs, hn) (omega (d_ok.1, vok.1, sok.1)) in
+            rw (hs, hn) (omega (d_ok.1, pok.1, vok.1, sok.1)) in
         let h_dm : chunks * 16 + len % 16 ≡ len = grind_qf in
         let hb : st_f.mem_bytes - st.mem_bytes ≤ len * op_bytes op =
-            grind_qf (d_ok.2, vok.2, sok.2, h_dm) in
+            grind_qf (d_ok.2, pok.2, vok.2, sok.2, h_dm) in
         let hp : st_f.peak_mem ≡ max st.peak_mem (a64_simd_peak_mem_for plat mode caps) =
-            rw hs (sok.3 ∙ vok.3 ∙ d_ok.3 ∙ grind_qf) in
+            rw hs (sok.3 ∙ vok.3 ∙ pok.3 ∙ d_ok.3 ∙ grind_qf) in
         record {
-          out = st_f; ran = rw (h_ok, hs, hn) refl; eq_scalar = eq_sc; outside = out_p;
+          out = st_f; ran = rw (h_ok, hs, hn) refl; clean_exit = (sok.4, sok.5);
+          eq_scalar = eq_sc; outside = out_p;
           insts_eq = hi; bytes_le = hb; peak_eq = hp;
           cost_le = (omega hi, hb, omega);
         }
     go false hs false hn =
         let st_g = run_a64_seq a64_tail_guard st_d in
         let st_f = run_a64_scalar_loop base 0 len op st_g in
-        let sok = scalar_loop_ok base 0 len op st_g in
+        let sok = scalar_loop_ok base 0 len op st_g d_entry.0 d_entry.1 d_entry.2 in
         let eq_sc : (a : ℕ) → st_f.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a =
-            λ a. ap (λ m. m a)
-                   (sok.0 ∙ ap (λ m. eval_scalar_range m base 0 len (eval_simd_op op)) d_ok.0) in
+            λ a. sok.0 a
+                 ∙ ap (λ m. eval_scalar_range m base 0 len (eval_simd_op op) a) d_ok.0 in
         let out_p : OutsidePreserved st.mem st_f.mem base len =
             λ a hout. eq_sc a ∙ sym (dispatch_eq_scalar cap_scalar true st.mem base len (eval_simd_op op) a)
                       ∙ dispatch_outside_preserved cap_scalar true st.mem base len (eval_simd_op op) a hout in
@@ -719,13 +1232,15 @@ a64_simd_sound_for plat mode caps base len op st h64 =
         let hp : st_f.peak_mem ≡ max st.peak_mem (a64_simd_peak_mem_for plat mode caps) =
             rw hs (sok.3 ∙ d_ok.3 ∙ grind_qf) in
         record {
-          out = st_f; ran = rw (h_ok, hs, hn) refl; eq_scalar = eq_sc; outside = out_p;
+          out = st_f; ran = rw (h_ok, hs, hn) refl; clean_exit = (sok.4, sok.5);
+          eq_scalar = eq_sc; outside = out_p;
           insts_eq = hi; bytes_le = hb; peak_eq = hp;
           cost_le = (omega hi, hb, omega);
         }
 
 pub a64_simd_sound : (caps : A64Caps) (base len : ℕ) (op : SimdOp) (st : A64SimdState) →
     base + len < 2 ^ 64 →
+    A64SimdEntryOk op st →
     A64SimdOutcome caps base len op st
 a64_simd_sound caps = a64_simd_sound_for plat_darwin mode_auto caps
 
@@ -735,12 +1250,12 @@ a64_simd_sound caps = a64_simd_sound_for plat_darwin mode_auto caps
 pub a64_simd_cap_independent :
     (p1 p2 : A64Platform) (m1 m2 : A64SimdMode) (c1 c2 : A64Caps)
     (base len : ℕ) (op : SimdOp) (st : A64SimdState) →
-    (h64 : base + len < 2 ^ 64) → (a : ℕ) →
-    (a64_simd_sound_for p1 m1 c1 base len op st h64).out.mem a ≡
-    (a64_simd_sound_for p2 m2 c2 base len op st h64).out.mem a
-a64_simd_cap_independent p1 p2 m1 m2 c1 c2 base len op st h64 a =
-    (a64_simd_sound_for p1 m1 c1 base len op st h64).eq_scalar a
-    ∙ sym ((a64_simd_sound_for p2 m2 c2 base len op st h64).eq_scalar a)
+    (h64 : base + len < 2 ^ 64) → (entry : A64SimdEntryOk op st) → (a : ℕ) →
+    (a64_simd_sound_for p1 m1 c1 base len op st h64 entry).out.mem a ≡
+    (a64_simd_sound_for p2 m2 c2 base len op st h64 entry).out.mem a
+a64_simd_cap_independent p1 p2 m1 m2 c1 c2 base len op st h64 entry a =
+    (a64_simd_sound_for p1 m1 c1 base len op st h64 entry).eq_scalar a
+    ∙ sym ((a64_simd_sound_for p2 m2 c2 base len op st h64 entry).eq_scalar a)
 
 -- Concrete P0-2 & P0-3 witnesses matching Codex's exact counterexamples:
 --   * Short-SVL (`svl = 32 < 64`) selects NEON (NOT SME2!) with 9-inst dispatch:

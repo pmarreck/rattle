@@ -1,14 +1,14 @@
 from Arm64Codegen.Simd use
-    A64Caps, A64SimdOutcome, A64SimdState, a64_simd_insts, a64_simd_sound, armv8_base_caps,
-    m4_max_caps, op_bytes as a64_op_bytes, short_svl_32_caps
+    A64Caps, A64SimdEntryOk, A64SimdOutcome, A64SimdState, a64_init_simd_state, a64_simd_insts,
+    a64_simd_sound, armv8_base_caps, m4_max_caps, op_bytes as a64_op_bytes, short_svl_32_caps
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌
 from Rules.MemLoop use OutsidePreserved, SameBuf
 from Rules.Simd use
     SimdOp, cap_scalar, dispatch_cross_arch_same_buf, eval_simd_op, simd_add_imm, simd_and_imm,
     simd_fill, simd_or_imm, simd_xor_buf, simd_xor_imm
 from X64Codegen.Simd use
-    X64SimdOutcome, X64SimdState, x64_avx2_usable, x64_op_bytes, x64_simd_insts,
-    x64_simd_sound
+    X64SimdEntryOk, X64SimdOutcome, X64SimdState, x64_avx2_usable, x64_init_simd_state,
+    x64_op_bytes, x64_simd_insts, x64_simd_sound
 from std.Bool use Bool, false, true
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
@@ -17,7 +17,8 @@ from std.Path use refl, sym, ◌∙◌, ◌≡◌
 --   ANY bytewise `SimdOp`, ANY x86-64 CPUID/XGETBV probe outcome (`AVX2` 32B or scalar),
 --   ANY ARM64 capability profile (Apple M4 Max `SME2` 64B streaming-SVE, short-SVL fallback
 --   `SVL=32 < 64` -> NEON, `NEON` 16B, or scalar), and distinct target page bases:
---     1. BOTH stepped micro-instruction machines complete fault-free;
+--     1. BOTH stepped micro-instruction machines complete fault-free with clean exit state
+--        (`avx_dirty = false`, `streaming = false`, `faulted = false`);
 --     2. BOTH produce BIT-FOR-BIT IDENTICAL output buffers (`SameBuf`);
 --     3. BOTH stay within exact linear byte bandwidth (`len * op_bytes op`);
 --     4. BOTH preserve all memory outside their respective buffers (`OutsidePreserved`).
@@ -48,11 +49,13 @@ pub cross_arch_simd_equivalent :
     (st_x64 : X64SimdState) (st_a64 : A64SimdState) →
     base_x64 + len < 2 ^ 64 →
     base_a64 + len < 2 ^ 64 →
+    X64SimdEntryOk op st_x64 →
+    A64SimdEntryOk op st_a64 →
     SameBuf st_x64.mem base_x64 st_a64.mem base_a64 len →
     CrossArchSimdOutcome has_avx2 a64_caps base_x64 base_a64 len op st_x64 st_a64
-cross_arch_simd_equivalent has_avx2 a64_caps base_x64 base_a64 len op st_x64 st_a64 h64x h64a sb =
-    let hx = x64_simd_sound has_avx2 base_x64 len op st_x64 h64x in
-    let ha = a64_simd_sound a64_caps base_a64 len op st_a64 h64a in
+cross_arch_simd_equivalent has_avx2 a64_caps base_x64 base_a64 len op st_x64 st_a64 h64x h64a ex ea sb =
+    let hx = x64_simd_sound has_avx2 base_x64 len op st_x64 h64x ex in
+    let ha = a64_simd_sound a64_caps base_a64 len op st_a64 h64a ea in
     let hbuf = dispatch_cross_arch_same_buf
         cap_scalar cap_scalar false false
         st_x64.mem st_a64.mem base_x64 base_a64 len (eval_simd_op op) sb in
@@ -77,17 +80,17 @@ pub avx2_vs_m4_sme2_4109 :
       m4_max_caps
       4096 16384 4109
       (simd_xor_imm 90)
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0 })
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0; peak_mem = 0 })
+      (x64_init_simd_state (λ _. 17) 90)
+      (a64_init_simd_state (λ _. 17) 90)
 avx2_vs_m4_sme2_4109 =
     cross_arch_simd_equivalent
       (x64_avx2_usable (134217728 + 268435456) 7 32)
       m4_max_caps
       4096 16384 4109
       (simd_xor_imm 90)
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0 })
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0; peak_mem = 0 })
-      omega omega (λ _ _. refl)
+      (x64_init_simd_state (λ _. 17) 90)
+      (a64_init_simd_state (λ _. 17) 90)
+      omega omega (refl, refl) (refl, refl, refl) (λ _ _. refl)
 
 -- Same 4109-byte kernel with AVX2 disabled (scalar fallback) vs short-SVL (32B -> NEON fallback).
 pub x64_fallback_vs_neon_4109 :
@@ -96,17 +99,17 @@ pub x64_fallback_vs_neon_4109 :
       short_svl_32_caps
       4096 16384 4109
       (simd_xor_imm 90)
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0 })
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0; peak_mem = 0 })
+      (x64_init_simd_state (λ _. 17) 90)
+      (a64_init_simd_state (λ _. 17) 90)
 x64_fallback_vs_neon_4109 =
     cross_arch_simd_equivalent
       false
       short_svl_32_caps
       4096 16384 4109
       (simd_xor_imm 90)
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0 })
-      (record { mem = λ _. 17; insts = 0; mem_bytes = 0; peak_mem = 0 })
-      omega omega (λ _ _. refl)
+      (x64_init_simd_state (λ _. 17) 90)
+      (a64_init_simd_state (λ _. 17) 90)
+      omega omega (refl, refl) (refl, refl, refl) (λ _ _. refl)
 
 pub cross_arch_simd_4109_counts :
     (x64_simd_insts true 4109 ≡ 987) ×

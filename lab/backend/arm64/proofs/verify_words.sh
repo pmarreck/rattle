@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Mechanically verifies P0-1:
-#   1. Every `.inst 0x...` word in `lab/backend/arm64/inst.rt` matches the exact decimal
-#      encoding in `encode_ext_word` in `lab/backend/arm64/proofs/src/Simd.antt`.
+# Mechanically verifies P0-1 & Opus P1-2:
+#   1. Every `(A64Inst arm, .inst 0x...)` pair in `lab/backend/arm64/inst.rt` matches the
+#      exact `(A64ExtWord, decimal)` pair in `encode_ext_word` in
+#      `lab/backend/arm64/proofs/src/Simd.antt` (true paired bijection, not unordered set!).
 #   2. Every `encode_ext_word` decimal constant in `Simd.antt` disassembles cleanly via
 #      `llvm-mc -triple=aarch64-apple-darwin -mattr=+sme2,+lse,+sha2` to the exact expected
 #      opcode, registers, addressing mode, and immediates.
-#   3. Four negative controls substitute VALID 32-bit encodings (wrong register, wrong
-#      addressing mode, wrong operation, and emitter-only drift) and verify each fails.
+#   3. Five negative controls substitute VALID 32-bit encodings (wrong register, wrong
+#      addressing mode, wrong operation, emitter-only drift, AND swapping two valid words
+#      `AND`/`OR` inside `inst.rt`) and verify every single one fails!
 set -euo pipefail
 
 SIMD_ANTT="${1:-lab/backend/arm64/proofs/src/Simd.antt}"
@@ -51,16 +53,68 @@ verify_once() {
     [ew_sha256su0]="sha256su0 v2.4s, v3.4s"
   )
 
-  # Map emitter `.inst 0x...` words extracted in order from `inst.rt`.
-  local -A EMITTER_HEX=()
-  local inst_words
-  inst_words=$(grep -oE '\.inst 0x[0-9a-fA-F]{8}' "$inst_file" | awk '{print tolower($2)}')
-  local w
-  for w in $inst_words; do
-    EMITTER_HEX["$w"]=1
-  done
+  # Extract (A64ExtWord_name, hex) pairs tied to the exact A64Inst match arm in `inst.rt`.
+  local -A EMITTER_BY_NAME=()
+  local total_emitter=0
+  while read -r ename ehex; do
+    [[ -n "$ename" ]] || continue
+    if [[ -n "${EMITTER_BY_NAME[$ename]:-}" ]]; then
+      echo "FAIL: duplicate emitter mapping for $ename in $inst_file" >&2
+      errors=$((errors + 1))
+    fi
+    EMITTER_BY_NAME["$ename"]="${ehex,,}"
+    total_emitter=$((total_emitter + 1))
+  done < <(awk '
+    /A64Inst::SaveD8D15/    { ctx="SaveD8D15"; idx=0 }
+    /A64Inst::RestoreD8D15/ { ctx="RestoreD8D15"; idx=0 }
+    /A64Inst::SmstartSm/    { ctx="ew_smstart_sm" }
+    /A64Inst::SmstopSm/     { ctx="ew_smstop_sm" }
+    /A64Inst::RdsvlX11/     { ctx="ew_rdsvl_x11" }
+    /A64Inst::DupZ1W7/      { ctx="ew_dup_z1_w7" }
+    /A64Inst::WhileloP0X10X8/ { ctx="ew_whilelo_b" }
+    /A64Inst::Ld1bZ0P0/     { ctx="ew_ld1b_z0" }
+    /A64Inst::SmeOp/        { ctx="SmeOp" }
+    /A64Inst::St1bZ0P0/     { ctx="ew_st1b_z0" }
+    /A64Inst::St1bZ1P0/     { ctx="ew_st1b_z1" }
+    /A64Inst::DupV1W7/      { ctx="ew_dup_v1_w7" }
+    /A64Inst::LdrQ0/        { ctx="ew_ldr_q0" }
+    /A64Inst::NeonOp/       { ctx="NeonOp" }
+    /A64Inst::StrQ0/        { ctx="ew_str_q0" }
+    /A64Inst::StrQ1/        { ctx="ew_str_q1" }
+    /A64Inst::(Bl|Ret|Svc)/ { ctx="" }
+    {
+      line = $0
+      while (match(line, /\.inst 0x[0-9a-fA-F]{8}/)) {
+        w = substr(line, RSTART + 6, 10)
+        line = substr(line, RSTART + RLENGTH)
+        if (ctx == "SaveD8D15") {
+          split("ew_stp_d8_d9 ew_stp_d10_d11 ew_stp_d12_d13 ew_stp_d14_d15", a, " ")
+          idx++; print a[idx], w
+        } else if (ctx == "RestoreD8D15") {
+          split("ew_ldp_d14_d15 ew_ldp_d12_d13 ew_ldp_d10_d11 ew_ldp_d8_d9", a, " ")
+          idx++; print a[idx], w
+        } else if (ctx == "SmeOp") {
+          if ($0 ~ /SimdOp::Xor/)      print "ew_eor_z0_z1", w
+          else if ($0 ~ /SimdOp::And/) print "ew_and_z0_z1", w
+          else if ($0 ~ /SimdOp::Or/)  print "ew_orr_z0_z1", w
+          else if ($0 ~ /SimdOp::Add/) print "ew_add_z0_z1", w
+          else                         print "UNKNOWN_SME", w
+        } else if (ctx == "NeonOp") {
+          if ($0 ~ /SimdOp::Xor/)      print "ew_eor_v0_v1", w
+          else if ($0 ~ /SimdOp::And/) print "ew_and_v0_v1", w
+          else if ($0 ~ /SimdOp::Or/)  print "ew_orr_v0_v1", w
+          else if ($0 ~ /SimdOp::Add/) print "ew_add_v0_v1", w
+          else                         print "UNKNOWN_NEON", w
+        } else if (ctx != "") {
+          print ctx, w
+        } else {
+          print "UNKNOWN_CTX", w
+        }
+      }
+    }
+  ' "$inst_file")
 
-  local -A PROOF_HEX=()
+  local -A PROOF_BY_NAME=()
   local count=0
   while read -r name dec comment_hex; do
     [[ -n "$name" ]] || continue
@@ -71,7 +125,7 @@ verify_once() {
       echo "FAIL: $name decimal $dec ($actual_hex) != comment $comment_hex" >&2
       errors=$((errors + 1))
     fi
-    PROOF_HEX["$actual_hex"]="$name"
+    PROOF_BY_NAME["$name"]="$actual_hex"
 
     local b0="0x${actual_hex:8:2}" b1="0x${actual_hex:6:2}" b2="0x${actual_hex:4:2}" b3="0x${actual_hex:2:2}"
     local raw_dis norm_dis
@@ -101,25 +155,29 @@ verify_once() {
     errors=$((errors + 1))
   fi
 
-  # Every `.inst 0x...` emitted by `inst.rt` must appear in `encode_ext_word`.
-  local emitter_count=0
-  for w in "${!EMITTER_HEX[@]}"; do
-    emitter_count=$((emitter_count + 1))
-    if [[ -z "${PROOF_HEX[$w]:-}" ]]; then
-      echo "FAIL: emitter word $w in $inst_file has no matching encode_ext_word in $simd_file" >&2
+  # True paired bijection on all 28 shared (A64Inst arm <-> A64ExtWord) entries.
+  if [[ "$total_emitter" != 28 ]]; then
+    echo "FAIL: expected 28 (A64Inst, .inst) pairs in $inst_file, found $total_emitter" >&2
+    errors=$((errors + 1))
+  fi
+  local ename
+  for ename in "${!EMITTER_BY_NAME[@]}"; do
+    local phex="${PROOF_BY_NAME[$ename]:-}"
+    local ehex="${EMITTER_BY_NAME[$ename]}"
+    if [[ -z "$phex" ]]; then
+      echo "FAIL: emitter arm $ename ($ehex) has no matching A64ExtWord in $simd_file" >&2
+      errors=$((errors + 1))
+    elif [[ "$phex" != "$ehex" ]]; then
+      echo "FAIL: arm-level mismatch for $ename: emitter=$ehex != proof=$phex" >&2
       errors=$((errors + 1))
     fi
   done
-  if [[ "$emitter_count" != 28 ]]; then
-    echo "FAIL: expected 28 unique .inst words in $inst_file, found $emitter_count" >&2
-    errors=$((errors + 1))
-  fi
 
   return "$errors"
 }
 
 verify_once "$SIMD_ANTT" "$INST_RT"
-echo "Verified all 31 A64ExtWord encodings via llvm-mc disassembly and 28/28 inst.rt bijective correspondence"
+echo "Verified all 31 A64ExtWord encodings via llvm-mc disassembly and 28/28 paired (A64Inst, word) bijection"
 
 # Negative controls: valid, representable 32-bit encodings with semantic errors MUST fail!
 work=$(mktemp -d)
@@ -151,3 +209,5 @@ check_mut "wrong-addr-reg-x11" simd '/^encode_ext_word ew_ldr_q0/s/1021995296 --
 check_mut "wrong-op-orr-for-eor" simd '/^encode_ext_word ew_eor_z0_z1/s/77672448[[:space:]]+-- 0x04a13000/73478144   -- 0x04613000/'
 # 4. Valid 32-bit emitter drift in `inst.rt` alone (`mov z1.b, w7` -> `mov z1.b, w6`)
 check_mut "emitter-only-drift" inst 's/0x052038e1/0x052038c1/'
+# 5. Opus P1-2 control: swapping two valid words (SME AND 0x04213000 <-> SME OR 0x04613000) in `inst.rt`!
+check_mut "emitter-swap-and-or" inst 's/0x04213000/TMPWORD/; s/0x04613000/0x04213000/; s/TMPWORD/0x04613000/'

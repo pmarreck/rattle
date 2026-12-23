@@ -149,7 +149,8 @@ eval_mir_expr chk base len (mre_load_byte idx) st =
 abbrev pub eval_mir_while :
     (step : MemState → ExecResult (MemState × Cost)) →
     (ctr limit rem : ℕ) → MemState → ExecResult (MemState × Cost)
-eval_mir_while _ _ _ zero st = exec_ok (st, cost_step)
+eval_mir_while _ ctr limit zero st =
+    cond (ltb (st.locals ctr % (2 ^ 64)) limit) exec_fault (exec_ok (st, cost_step))
 eval_mir_while step ctr limit (suc rem) st =
     cond (ltb (st.locals ctr % (2 ^ 64)) limit)
       (elim (step st) [
@@ -510,13 +511,18 @@ mir_while_sound : (base1 base2 len ctr limit cur rem : ℕ)
     SameBuf st1.mem base1 st2.mem base2 len →
     st1.locals ctr % (2 ^ 64) ≡ cur →
     MirWhileResult base1 base2 len ctr limit rem st1 st2 body
-mir_while_sound _ _ _ _ _ _ zero st1 st2 _ _ _ _ _ sl sb _ = record {
-  st1' = st1; st2' = st2; cost = cost_step;
-  chk1 = refl; unc1 = refl; chk2 = refl; unc2 = refl;
-  locals = sl; buffer = sb;
-  outside1 = λ _ _. refl; outside2 = λ _ _. refl;
-  preserves = λ _ _ _. refl;
-}
+mir_while_sound _ _ _ ctr limit cur zero st1 st2 _ _ htot _ _ sl sb hcur =
+    let hcur2 : st2.locals ctr % (2 ^ 64) ≡ cur = sym (sl ctr) ∙ hcur in
+    let hdone1 : ltb (st1.locals ctr % (2 ^ 64)) limit ≡ false = rw hcur (grind_qf htot) in
+    let hdone2 : ltb (st2.locals ctr % (2 ^ 64)) limit ≡ false = rw hcur2 (grind_qf htot) in
+    record {
+      st1' = st1; st2' = st2; cost = cost_step;
+      chk1 = rw hdone1 refl; unc1 = rw hdone1 refl;
+      chk2 = rw hdone2 refl; unc2 = rw hdone2 refl;
+      locals = sl; buffer = sb;
+      outside1 = λ _ _. refl; outside2 = λ _ _. refl;
+      preserves = λ _ _ _. refl;
+    }
 mir_while_sound b1 b2 len ctr limit cur (suc rem) st1 st2 body hlim htot hpc hbody sl sb hcur =
     let hcur2 : st2.locals ctr % (2 ^ 64) ≡ cur = sym (sl ctr) ∙ hcur in
     let hlt1 : ltb (st1.locals ctr % (2 ^ 64)) limit ≡ true = rw hcur (grind_qf htot) in
@@ -894,13 +900,16 @@ lower_mir_for_refines : (base len ctr limit cur rem : ℕ) (live : ℕ → Bool)
     LocalsAgree live (some ctr) cur sm.locals sr.locals →
     ((a : ℕ) → sm.mem a ≡ sr.mem a) →
     MirToMemForRes base len ctr limit cur rem live sm sr body
-lower_mir_for_refines _ _ ctr _ _ zero live sm sr _ _ _ hdead _ la hm = record {
-  sm' = sm; sr' = sr; cm = cost_step; cr = cost_step;
-  em = refl; er = refl;
-  la = λ i lvi. la.0 i lvi (not_ctr i lvi);
-  mem = hm;
-  cost_le = cost_le_refl cost_step; mem_eq = refl; peak_eq = refl;
-}
+lower_mir_for_refines _ _ ctr limit cur zero live sm sr _ hlim htot hdead _ la hm =
+    let hcur : sm.locals ctr % (2 ^ 64) ≡ cur = la.1 ∙ grind_qf (hlim, htot) in
+    let hdone : ltb (sm.locals ctr % (2 ^ 64)) limit ≡ false = rw hcur (grind_qf htot) in
+    record {
+      sm' = sm; sr' = sr; cm = cost_step; cr = cost_step;
+      em = rw hdone refl; er = refl;
+      la = λ i lvi. la.0 i lvi (not_ctr i lvi);
+      mem = hm;
+      cost_le = cost_le_refl cost_step; mem_eq = refl; peak_eq = refl;
+    }
   where
     not_ctr : (i : ℕ) → live i ≡ true → eqb i ctr ≡ false
     not_ctr i lvi = go (eqb i ctr) refl
@@ -1186,3 +1195,9 @@ pub oob_mir_unguarded_local_traps :
     eval_mir_stmt true 4096 16 (mrs_store_byte (mre_local 0) (mre_const 9))
       (record { locals = λ _. 16; mem = λ _. 0 }) ≡ exec_trap
 oob_mir_unguarded_local_traps = refl
+
+-- Opus P2 control: fuel exhaustion while `ctr < limit` MUST fault (never silently truncate to `exec_ok`)!
+pub mir_while_fuel_exhaustion_faults :
+    eval_mir_while (eval_mir_stmt false 4096 16 mrs_nop) 0 5 0
+      (record { locals = λ _. 0; mem = λ _. 0 }) ≡ exec_fault
+mir_while_fuel_exhaustion_faults = refl
