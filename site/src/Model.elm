@@ -1,0 +1,352 @@
+module Model exposing
+    ( AnTTCommand(..)
+    , CostDemo
+    , DayEntry
+    , DevlogHighlight
+    , JsInbound(..)
+    , Model
+    , Msg(..)
+    , Preset
+    , PresetId(..)
+    , ProofLayer
+    , ProofLayerId(..)
+    , RunResult
+    , RunState(..)
+    , Tab(..)
+    , WasmState(..)
+    , allCommands
+    , allProofLayerIds
+    , allTabs
+    , commandToArg
+    , commandToLabel
+    , parseSearch
+    , routeSearch
+    , routeTitle
+    )
+
+{-| Domain types and URL route codecs for the Rattle Show-and-Tell devlog.
+-}
+
+
+type Tab
+    = DevlogTab
+    | PlaygroundTab
+    | ArchitectureTab
+
+
+type PresetId
+    = CostPassPreset
+    | CostFailPreset
+    | BoolInvolPreset
+    | BoundsElimPreset
+
+
+type AnTTCommand
+    = CheckCmd
+    | ReportCmd
+    | PrintCmd
+    | FmtCmd
+
+
+type ProofLayerId
+    = FrontendLayer
+    | MirLayer
+    | X64Layer
+    | Arm64Layer
+    | KernelLayer
+
+
+type WasmState
+    = WasmIdle
+    | WasmLoading
+    | WasmReady { wasmBytes : Int, loadMs : Int }
+    | WasmLoadError String
+
+
+type alias RunResult =
+    { invocation : String
+    , exitCode : Int
+    , stdout : String
+    , stderr : String
+    , elapsedMs : Int
+    }
+
+
+type RunState
+    = NotRunYet
+    | Running Int
+    | Finished RunResult
+    | RunError { invocation : String, message : String }
+
+
+type alias Preset =
+    { id : PresetId
+    , slug : String
+    , label : String
+    , expectsPass : Bool
+    , summary : String
+    , source : String
+    }
+
+
+type alias CostDemo =
+    { stepA : Int
+    , stepB : Int
+    , budget : Int
+    }
+
+
+type alias DevlogHighlight =
+    { commit : String
+    , badge : String
+    , title : String
+    , summary : String
+    , proofDetail : String
+    , controlNote : String
+    }
+
+
+type alias DayEntry =
+    { dayNumber : Int
+    , dateLabel : String
+    , headline : String
+    , intro : String
+    , highlights : List DevlogHighlight
+    }
+
+
+type alias ProofLayer =
+    { id : ProofLayerId
+    , title : String
+    , subtitle : String
+    , status : String
+    , metrics : List ( String, String )
+    , explanation : String
+    , honestGap : String
+    }
+
+
+type JsInbound
+    = InboundWasmReady { wasmBytes : Int, loadMs : Int }
+    | InboundWasmFailed String
+    | InboundRunFinished { requestId : Int, result : RunResult }
+    | InboundRunFailed { requestId : Int, invocation : String, message : String }
+    | InboundUrlChanged String
+
+
+type alias Model =
+    { activeTab : Tab
+    , selectedDay : Int
+    , selectedLayer : ProofLayerId
+    , activePreset : Maybe PresetId
+    , command : AnTTCommand
+    , source : String
+    , wasmUrl : String
+    , wasmState : WasmState
+    , runState : RunState
+    , nextRequestId : Int
+    , costDemo : CostDemo
+    , decodeWarning : Maybe String
+    }
+
+
+type Msg
+    = SelectTab Tab
+    | SelectDay Int
+    | SelectLayer ProofLayerId
+    | SelectPreset PresetId
+    | SelectCommand AnTTCommand
+    | UpdateSource String
+    | RunPlayground
+    | PreloadWasmClicked
+    | AdjustStepA Int
+    | AdjustStepB Int
+    | AdjustBudget Int
+    | ProveCostDemoInWasm
+    | ReceivedFromJs (Result String JsInbound)
+
+
+allTabs : List Tab
+allTabs =
+    [ DevlogTab, PlaygroundTab, ArchitectureTab ]
+
+
+allCommands : List AnTTCommand
+allCommands =
+    [ CheckCmd, ReportCmd, PrintCmd, FmtCmd ]
+
+
+allProofLayerIds : List ProofLayerId
+allProofLayerIds =
+    [ FrontendLayer, MirLayer, X64Layer, Arm64Layer, KernelLayer ]
+
+
+tabToSlug : Tab -> String
+tabToSlug tab =
+    case tab of
+        DevlogTab ->
+            "devlog"
+
+        PlaygroundTab ->
+            "playground"
+
+        ArchitectureTab ->
+            "architecture"
+
+
+commandToArg : AnTTCommand -> String
+commandToArg cmd =
+    case cmd of
+        CheckCmd ->
+            "check"
+
+        ReportCmd ->
+            "report"
+
+        PrintCmd ->
+            "print"
+
+        FmtCmd ->
+            "fmt"
+
+
+commandToLabel : AnTTCommand -> String
+commandToLabel cmd =
+    case cmd of
+        CheckCmd ->
+            "antt check"
+
+        ReportCmd ->
+            "antt report (JSON)"
+
+        PrintCmd ->
+            "antt print (core)"
+
+        FmtCmd ->
+            "antt fmt --stdout"
+
+
+routeSearch : Tab -> Maybe PresetId -> String
+routeSearch tab maybePreset =
+    let
+        tabParam : String
+        tabParam =
+            "tab=" ++ tabToSlug tab
+    in
+    case ( tab, maybePreset ) of
+        ( PlaygroundTab, Just presetId ) ->
+            "?" ++ tabParam ++ "&preset=" ++ presetIdToSlug presetId
+
+        _ ->
+            "?" ++ tabParam
+
+
+routeTitle : Tab -> String
+routeTitle tab =
+    case tab of
+        DevlogTab ->
+            "Rattle Fork — Engineering Show & Tell"
+
+        PlaygroundTab ->
+            "Live AnTT WASM Playground — Rattle Fork"
+
+        ArchitectureTab ->
+            "Proof Pyramid & TCB — Rattle Fork"
+
+
+presetIdToSlug : PresetId -> String
+presetIdToSlug presetId =
+    case presetId of
+        CostPassPreset ->
+            "cost-pass"
+
+        CostFailPreset ->
+            "cost-fail"
+
+        BoolInvolPreset ->
+            "bool-invol"
+
+        BoundsElimPreset ->
+            "bounds-elim"
+
+
+slugToPresetId : String -> Maybe PresetId
+slugToPresetId slug =
+    case slug of
+        "cost-pass" ->
+            Just CostPassPreset
+
+        "cost-fail" ->
+            Just CostFailPreset
+
+        "bool-invol" ->
+            Just BoolInvolPreset
+
+        "bounds-elim" ->
+            Just BoundsElimPreset
+
+        _ ->
+            Nothing
+
+
+parseSearch : String -> { tab : Tab, preset : Maybe PresetId }
+parseSearch rawSearch =
+    let
+        trimmed : String
+        trimmed =
+            if String.startsWith "?" rawSearch then
+                String.dropLeft 1 rawSearch
+
+            else
+                rawSearch
+
+        pairs : List ( String, String )
+        pairs =
+            trimmed
+                |> String.split "&"
+                |> List.filterMap splitPair
+
+        findKey : String -> Maybe String
+        findKey key =
+            pairs
+                |> List.filterMap
+                    (\( k, v ) ->
+                        if k == key then
+                            Just v
+
+                        else
+                            Nothing
+                    )
+                |> List.head
+
+        tab : Tab
+        tab =
+            case findKey "tab" of
+                Just "playground" ->
+                    PlaygroundTab
+
+                Just "architecture" ->
+                    ArchitectureTab
+
+                _ ->
+                    DevlogTab
+
+        preset : Maybe PresetId
+        preset =
+            findKey "preset" |> Maybe.andThen slugToPresetId
+    in
+    { tab = tab, preset = preset }
+
+
+splitPair : String -> Maybe ( String, String )
+splitPair segment =
+    case String.split "=" segment of
+        [ k, v ] ->
+            if String.isEmpty k then
+                Nothing
+
+            else
+                Just ( k, v )
+
+        _ ->
+            Nothing

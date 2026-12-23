@@ -49,6 +49,6 @@ For native determinism work, start with the [research handoff](docs/plan_context
 
 ## WASM & Show-and-Tell
 
-- [ ] Compile standalone antt to wasm32-wasip1 as a Nix flake output and build the chronological Elm Show-and-Tell engineering devlog once live in-browser proof checking works. (tags: #wasm #devlog #elm, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a29e23a708749292d1bc4fc63f03c2)
+- [x] Compile standalone antt to wasm32-wasip1 as a Nix flake output and build the chronological Elm Show-and-Tell engineering devlog once live in-browser proof checking works. (tags: #wasm #devlog #elm, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a29e23a708749292d1bc4fc63f03c2, done: 2026-12-22T23:04:52.734658989-05:00)
 - Add a verified WASM/WASI backend to Rattle targeting wasm64 (Memory64) with deductive wasm32 lowering when memory cost is proven under 4 GiB. (tags: #wasm #backend, impact: 10, exposure: 5, upfront: 8, carrying: 4, id: 01a29e23a7377cbfbbd146a95ec34fd9)
 - Flesh out ../antt_wasm_txt (comment-annotated .wat prover over AnTT, trusting host Wasm lowering) for no-trap, bounded-step, bounded-memory, deterministic plugins like aedicule and mecha_beamflix after the upcoming push lands. (tags: #wasm #wat #plugins, impact: 5, exposure: 5, upfront: 6, carrying: 3, id: 01a29e23a77f7edfa1c4f25f72b953c3, context: ../antt_wasm_txt/BRIEF.md)
