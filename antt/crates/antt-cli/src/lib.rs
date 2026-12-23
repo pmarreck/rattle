@@ -5988,7 +5988,8 @@ fn command(kernel: Option<kernel::Given>) -> ExitCode {
             return no_such_command(cmd);
         }
     }
-    if help_first {
+    // (`--version` is no command and has no help of its own, so a help word after it asks for antt's)
+    if help_first || of.is_some_and(|cmd| cmd == "--version") {
         out.line(format_args!("{}", usage_text(registry)));
         return out.ends(ExitCode::SUCCESS);
     }
