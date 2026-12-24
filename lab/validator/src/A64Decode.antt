@@ -52,6 +52,15 @@ pub data A64DecInst : Type 0 where
   di_ret      : A64DecInst                                  -- ret
   di_svc0     : A64DecInst                                  -- svc #0
   di_nop      : A64DecInst                                  -- nop
+  -- AdvSIMD (NEON) 128-bit vector instructions (exact 32-bit encodings matching `inst.rt`)
+  di_neon_dup_v1_w7 : A64DecInst                            -- dup v1.16b, w7 (0x4e010ce1)
+  di_neon_ldr_q0    : A64DecInst                            -- ldr q0, [x9, x10] (0x3cea6920)
+  di_neon_eor       : A64DecInst                            -- eor v0.16b, v0.16b, v1.16b (0x6e211c00)
+  di_neon_and       : A64DecInst                            -- and v0.16b, v0.16b, v1.16b (0x4e211c00)
+  di_neon_orr       : A64DecInst                            -- orr v0.16b, v0.16b, v1.16b (0x4ea11c00)
+  di_neon_add       : A64DecInst                            -- add v0.16b, v0.16b, v1.16b (0x4e218400)
+  di_neon_str_q0    : A64DecInst                            -- str q0, [x9, x10] (0x3caa6920)
+  di_neon_str_q1    : A64DecInst                            -- str q1, [x9, x10] (0x3caa6921)
 
 -- General-purpose register `0..30`, strictly forbidding platform-reserved `x18`.
 abbrev pub gpr_ok : ℕ → Bool
@@ -104,11 +113,19 @@ decode_a64_word pc w =
     let top8  = w / 16777216 in        -- bits [31:24]
     let top6  = w / 67108864 in        -- bits [31:26]
     let imm6  = (w / 1024) % 64 in
-    -- Exact 32-bit fixed words: RET, SVC #0, MOV x29, sp, NOP
+    -- Exact 32-bit fixed words: RET, SVC #0, MOV x29, sp, NOP, and NEON vector ops
     cond (eqb w 3596551104) (some di_ret)
     (cond (eqb w 3556769793) (some di_svc0)
     (cond (eqb w 2432697341) (some di_mov_fp_sp)
     (cond (eqb w 3573751839) (some di_nop)
+    (cond (eqb w 1308691681) (some di_neon_dup_v1_w7)
+    (cond (eqb w 1021995296) (some di_neon_ldr_q0)
+    (cond (eqb w 1847663616) (some di_neon_eor)
+    (cond (eqb w 1310792704) (some di_neon_and)
+    (cond (eqb w 1319181312) (some di_neon_orr)
+    (cond (eqb w 1310819328) (some di_neon_add)
+    (cond (eqb w 1017800992) (some di_neon_str_q0)
+    (cond (eqb w 1017800993) (some di_neon_str_q1)
     -- STP x29, x30, [sp, #-imm]! (0xa9800000..0xa9bfffff, Rt2=30, Rn=31, Rt=29, negative imm7)
     (cond (eqb top10 678 && eqb (w % 32768) 31741)
           (let imm7 = (w / 32768) % 128 in
@@ -203,7 +220,7 @@ decode_a64_word pc w =
                 | some t ↦ some (di_bcond cc t)
               ]
           ])
-    none)))))))))))))))))))))))))))
+    none)))))))))))))))))))))))))))))))))))
 
 -- Checks whether a decoded instruction's branch target (if any) stays strictly inside
 -- `[vaddr, vaddr + size)` and is 4-byte aligned.

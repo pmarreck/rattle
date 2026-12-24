@@ -95,3 +95,11 @@ refuse_sed cost_stack_minus_1 Witness 's/max_stack        = 496;/max_stack      
 # 13. Nonuniform vertical-slice binary mutation: corrupting `mov x9, #1` (nonzero start `i = 1` at 0x254)
 #     to `mov x9, #0` (0xd2800009) clobbers leading guard byte `buf[0] = 0xA5`!
 refuse_bin slice_clobber_guard WitnessSlice slice_elf u32 0x254 0xd2800029 0xd2800009 slice_runtime_keys_guarded
+
+# 14-18. Stage 2 NEON SIMD binary-level mutations on real 1,616B linked NEON ELF64 (`simd_neon.elf`):
+#        All 4 NEON mutations keep 160/160 valid decoded instructions and are caught semantically!
+refuse_bin neon_alu_to_nop WitnessNeon neon_elf u32 0x1dc 0x6e211c00 0xd503201f neon_validated
+refuse_bin neon_eor_to_orr WitnessNeon neon_elf u32 0x1dc 0x6e211c00 0x4ea11c00 neon_validated
+refuse_bin neon_dup_to_nop WitnessNeon neon_elf u32 0x1d4 0x4e010ce1 0xd503201f neon_validated
+refuse_bin neon_tail_off_by_one WitnessNeon neon_elf u32 0x1b4 0xd2800808 0xd28007e8 neon_validated
+refuse_sed neon_cost_insts_minus_1 WitnessNeon 's/max_insts        = 285;/max_insts        = 240;/' neon_validated

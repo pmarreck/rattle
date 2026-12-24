@@ -64,3 +64,4 @@ verify_one() {
 
 verify_one lab/backend/arm64/fixtures/buf_xor.rt default lab/validator/src/Witness.antt buf_xor_mir_header buf_xor_mir_app buf_xor_elf
 verify_one lab/validator/fixtures/slice_vertical.rt scalar lab/validator/src/WitnessSlice.antt slice_mir_header slice_mir_app slice_elf
+verify_one lab/backend/arm64/fixtures/simd_nonzero_start.rt neon lab/validator/src/WitnessNeon.antt neon_mir_header neon_mir_app neon_elf

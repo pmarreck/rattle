@@ -12,3 +12,4 @@ pub mod MirDecode
 pub mod Check
 pub mod Witness
 pub mod WitnessSlice
+pub mod WitnessNeon
