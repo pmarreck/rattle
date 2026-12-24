@@ -1084,21 +1084,32 @@ pub fn roundtrip_byte(b: u8) -> bool
     d.valid && d.byte == b && d.consumed == g.len
 }
 
+pub fn decode_glyph_slice(input: &[u8]) -> Decoded
+    cost steps { 1280 }
+    cost mem_bytes { 3 }
+    cost space { 768 }
+    ensures len_ok {
+        result.valid ≡ true → 1 ≤ result.consumed × result.consumed ≤ 3 × result.consumed ≤ length input.now
+    }
+{
+    let n = input.len();
+    if n == 0 {
+        return Decoded { valid: false, byte: 0, consumed: 0 };
+    }
+    let b0 = input[0];
+    let b1 = if n >= 2 { input[1] } else { 0 };
+    let b2 = if n >= 3 { input[2] } else { 0 };
+    let avail: u8 = if n >= 3 { 3 } else { n as u8 };
+    decode_glyph_raw(b0, b1, b2, avail)
+}
+
 #[unbounded]
 pub fn decode_glyph(input: &[u8]) -> Option<(u8, usize)>
     ensures len_ok {
         (b : ℕ) → (k : ℕ) → result ≡ Some (b, k) → 1 ≤ k × k ≤ 3 × k ≤ length input.now
     }
 {
-    let n = input.len();
-    if n == 0 {
-        return None;
-    }
-    let b0 = input[0];
-    let b1 = if n >= 2 { input[1] } else { 0 };
-    let b2 = if n >= 3 { input[2] } else { 0 };
-    let avail: u8 = if n >= 3 { 3 } else { n as u8 };
-    let d = decode_glyph_raw(b0, b1, b2, avail);
+    let d = decode_glyph_slice(input);
     if d.valid {
         Some((d.byte, d.consumed as usize))
     } else {
@@ -1106,15 +1117,19 @@ pub fn decode_glyph(input: &[u8]) -> Option<(u8, usize)>
     }
 }
 
-#[unbounded]
 pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
     requires buf_fits { 3 * length input.now ≤ length out.old }
+    requires len_ok { length input.now < 1000000 }
+    cost steps { 300 * (length input.now) + 28 }
+    cost mem_bytes { 4 * (length input.now) }
+    cost space { 512 }
     ensures written_bound { result ≤ 3 * length input.now }
     ensures out_len_kept { length out.new ≡ length out.old }
 {
+    let n = input.len();
     let mut i: usize = 0;
     let mut pos: usize = 0;
-    while i < input.len() {
+    while i < n {
         let g = encode_byte(input[i]);
         out[pos] = g.b0;
         if g.len >= 2 {
@@ -1124,7 +1139,7 @@ pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
             out[pos + 2] = g.b2;
         }
         pos += g.len as usize;
-        i += 1;
+        i = i + 1;
     }
     pos
 }

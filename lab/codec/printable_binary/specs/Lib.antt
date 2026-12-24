@@ -1,5 +1,5 @@
-from Prim.Native.Nat use ℕ
-from RattleGenerated.Prelude use Bool, cond, eqb, false, leb, ltb, true, ◌&&◌, ◌/◌, ◌||◌
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌++◌, ◌/◌, ◌||◌, ◌∷◌
 
 abbrev pub is_passthrough : ℕ → Bool
 is_passthrough b =
@@ -212,3 +212,64 @@ rt_ok b =
   let g = encode_byte b in
   let d = decode_raw g.0 g.1 g.2 g.3 in
   d.0 && eqb d.1 b && eqb d.2 g.3
+
+-- Streaming byte-list encoding and prefix-free decoding specifications
+abbrev pub encode_glyph_bytes : ℕ × ℕ × ℕ × ℕ → List ℕ
+encode_glyph_bytes g =
+  g.0 ∷ cond (eqb g.3 1) []
+    (cond (eqb g.3 2) (g.1 ∷ [])
+      (g.1 ∷ g.2 ∷ []))
+
+abbrev pub encode_byte_list : ℕ → List ℕ
+encode_byte_list b = encode_glyph_bytes (encode_byte b)
+
+abbrev pub encode_list : List ℕ → List ℕ
+encode_list [] = []
+encode_list (b ∷ tl) = encode_byte_list b ++ encode_list tl
+
+abbrev pub decode_one : List ℕ → Option (ℕ × List ℕ)
+decode_one [] = None
+decode_one (b0 ∷ []) =
+  let d = decode_raw b0 0 0 1 in
+  cond d.0 (Some (d.1, [])) None
+decode_one (b0 ∷ b1 ∷ []) =
+  let d = decode_raw b0 b1 0 2 in
+  cond d.0
+    (cond (eqb d.2 1) (Some (d.1, b1 ∷ [])) (Some (d.1, [])))
+    None
+decode_one (b0 ∷ b1 ∷ b2 ∷ tl) =
+  let d = decode_raw b0 b1 b2 3 in
+  cond d.0
+    (cond (eqb d.2 1) (Some (d.1, b1 ∷ b2 ∷ tl))
+      (cond (eqb d.2 2) (Some (d.1, b2 ∷ tl))
+        (Some (d.1, tl))))
+    None
+
+abbrev pub decode_list_fuel : ℕ → List ℕ → Option (List ℕ)
+decode_list_fuel _ [] = Some []
+decode_list_fuel zero (_ ∷ _) = None
+decode_list_fuel (suc k) xs =
+  elim (decode_one xs)
+    [ None ↦ None
+    | Some p ↦
+        elim (decode_list_fuel k p.1)
+          [ None ↦ None
+          | Some ys ↦ Some (p.0 ∷ ys) ] ]
+
+abbrev pub decode_list : List ℕ → Option (List ℕ)
+decode_list xs = decode_list_fuel (length xs) xs
+
+-- Decidable prefix-free predicate for a single byte b:
+-- ensures decode_one (encode_byte_list b ++ rest) = Some (b, rest) for ANY rest.
+abbrev pub prefix_ok : ℕ → Bool
+prefix_ok b =
+  let g = encode_byte b in
+  cond (eqb g.3 1)
+    (is_passthrough g.0 && eqb g.0 b)
+    (cond (eqb g.3 2)
+      (not (is_passthrough g.0)
+        && (let r2 = dec2 g.0 g.1 in r2.0 && eqb r2.1 b && eqb r2.2 2))
+      (eqb g.3 3
+        && not (is_passthrough g.0)
+        && not (dec2 g.0 g.1).0
+        && (let r3 = dec3 g.0 g.1 g.2 in r3.0 && eqb r3.1 b && eqb r3.2 3)))

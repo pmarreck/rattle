@@ -1,11 +1,15 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.pb3b.crate.needs use roundtrip_byte-returns-clause-roundtrips-goal
-from Rattle.pb3b.specs use decode_raw, encode_byte, rt_ok
-from RattleGenerated.Prelude use Bool, eqb, false, inl, inr, refl, true, ◌&&◌, ◌≡◌, ◌⊎◌
+from Rattle.pb3b.specs use
+    dec2, dec3, decode_list, decode_list_fuel, decode_one, decode_raw, encode_byte, encode_byte_list,
+    encode_glyph_bytes, encode_list, is_passthrough, prefix_ok, rt_ok
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, length, not, refl, true, ⊤, ◌&&◌, ◌++◌,
+    ◌∷◌, ◌≡◌, ◌⊎◌
 from std.Path use ap, sym, ◌∙◌
 
 all_rt_ok : ℕ → Bool
@@ -43,6 +47,182 @@ encode_byte_injective b1 b2 h1 h2 eq =
   let step2 : (true, b1, (encode_byte b1).3) ≡ (true, b2, (encode_byte b2).3)
             = sym (roundtrip_256 b1 h1) ∙ step1 ∙ roundtrip_256 b2 h2 in
   ap (λ t. t.1) step2
+
+-- Full 256-byte prefix-free property & arbitrary-length list round-trip induction:
+
+all_prefix_ok : ℕ → Bool
+all_prefix_ok zero = true
+all_prefix_ok (suc k) = prefix_ok k && all_prefix_ok k
+
+all_prefix_sound : (n b : ℕ) → all_prefix_ok n ≡ true → b < n → prefix_ok b ≡ true
+unfolding all_prefix_ok
+all_prefix_sound zero b _ h = absurd omega
+all_prefix_sound (suc k) b ok lt =
+  let cases : (b ≡ k) ⊎ (b < k) = omega in
+  elim cases
+    [ inl eq ↦ rw eq (grind_qf only (ok))
+    | inr smaller ↦ all_prefix_sound k b (grind_qf only (ok)) smaller ]
+
+all_prefix_256_holds : all_prefix_ok 256 ≡ true
+unfolding all_prefix_ok
+all_prefix_256_holds = refl
+
+pub prefix_ok_all_256 : (b : ℕ) → b < 256 → prefix_ok b ≡ true
+prefix_ok_all_256 b h = all_prefix_sound 256 b all_prefix_256_holds h
+
+bool_cases : (x : Bool) → (x ≡ true) ⊎ (x ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+decode_one_prefix_1 : (b b0 : ℕ) → is_passthrough b0 ≡ true → b0 ≡ b → (rest : List ℕ) →
+  decode_one (b0 ∷ rest) ≡ Some (b, rest)
+decode_one_prefix_1 b b0 p b0eq [] = grind_qf only (p, b0eq)
+decode_one_prefix_1 b b0 p b0eq (x ∷ []) = grind_qf only (p, b0eq)
+decode_one_prefix_1 b b0 p b0eq (x ∷ y ∷ tl) = grind_qf only (p, b0eq)
+
+decode_one_prefix_2 : (b b0 b1 : ℕ) →
+  is_passthrough b0 ≡ false →
+  (dec2 b0 b1).0 ≡ true → (dec2 b0 b1).1 ≡ b → (dec2 b0 b1).2 ≡ 2 →
+  (rest : List ℕ) →
+  decode_one (b0 ∷ b1 ∷ rest) ≡ Some (b, rest)
+decode_one_prefix_2 b b0 b1 np d0 d1 d2 [] = grind_qf only (np, d0, d1, d2)
+decode_one_prefix_2 b b0 b1 np d0 d1 d2 (x ∷ tl) = grind_qf only (np, d0, d1, d2)
+
+decode_one_prefix_3 : (b b0 b1 b2 : ℕ) →
+  is_passthrough b0 ≡ false →
+  (dec2 b0 b1).0 ≡ false →
+  (dec3 b0 b1 b2).0 ≡ true → (dec3 b0 b1 b2).1 ≡ b → (dec3 b0 b1 b2).2 ≡ 3 →
+  (rest : List ℕ) →
+  decode_one (b0 ∷ b1 ∷ b2 ∷ rest) ≡ Some (b, rest)
+decode_one_prefix_3 b b0 b1 b2 np nr2 d0 d1 d2 rest = grind_qf only (np, nr2, d0, d1, d2)
+
+decode_one_prefix_aux : (b b0 b1 b2 len : ℕ) →
+  (cond (eqb len 1)
+    (is_passthrough b0 && eqb b0 b)
+    (cond (eqb len 2)
+      (not (is_passthrough b0)
+        && (let r2 = dec2 b0 b1 in r2.0 && eqb r2.1 b && eqb r2.2 2))
+      (eqb len 3
+        && not (is_passthrough b0)
+        && not (dec2 b0 b1).0
+        && (let r3 = dec3 b0 b1 b2 in r3.0 && eqb r3.1 b && eqb r3.2 3)))) ≡ true →
+  (rest : List ℕ) →
+  decode_one (encode_glyph_bytes (b0, b1, b2, len) ++ rest) ≡ Some (b, rest)
+decode_one_prefix_aux b b0 b1 b2 len ok rest =
+  elim (bool_cases (eqb len 1))
+    [ inl eq1 ↦
+        let p : is_passthrough b0 ≡ true = grind_qf only (ok, eq1) in
+        let b0eq : b0 ≡ b = grind_qf only (ok, eq1) in
+        let shape : encode_glyph_bytes (b0, b1, b2, len) ++ rest ≡ b0 ∷ rest =
+          ap (λ f. (b0 ∷ cond f [] (cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ []))) ++ rest) eq1 in
+        ap decode_one shape ∙ decode_one_prefix_1 b b0 p b0eq rest
+    | inr neq1 ↦
+        elim (bool_cases (eqb len 2))
+          [ inl eq2 ↦
+              let np : is_passthrough b0 ≡ false = grind_qf only (ok, neq1, eq2) in
+              let d0 : (dec2 b0 b1).0 ≡ true = grind_qf only (ok, neq1, eq2) in
+              let d1 : (dec2 b0 b1).1 ≡ b = grind_qf only (ok, neq1, eq2) in
+              let d2 : (dec2 b0 b1).2 ≡ 2 = grind_qf only (ok, neq1, eq2) in
+              let s1 : encode_glyph_bytes (b0, b1, b2, len) ++ rest
+                     ≡ (b0 ∷ cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ [])) ++ rest =
+                ap (λ f. (b0 ∷ cond f [] (cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ []))) ++ rest) neq1 in
+              let s2 : (b0 ∷ cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ [])) ++ rest
+                     ≡ b0 ∷ b1 ∷ rest =
+                ap (λ f. (b0 ∷ cond f (b1 ∷ []) (b1 ∷ b2 ∷ [])) ++ rest) eq2 in
+              ap decode_one (s1 ∙ s2) ∙ decode_one_prefix_2 b b0 b1 np d0 d1 d2 rest
+          | inr neq2 ↦
+              let np : is_passthrough b0 ≡ false = grind_qf only (ok, neq1, neq2) in
+              let nr2 : (dec2 b0 b1).0 ≡ false = grind_qf only (ok, neq1, neq2) in
+              let d0 : (dec3 b0 b1 b2).0 ≡ true = grind_qf only (ok, neq1, neq2) in
+              let d1 : (dec3 b0 b1 b2).1 ≡ b = grind_qf only (ok, neq1, neq2) in
+              let d2 : (dec3 b0 b1 b2).2 ≡ 3 = grind_qf only (ok, neq1, neq2) in
+              let s1 : encode_glyph_bytes (b0, b1, b2, len) ++ rest
+                     ≡ (b0 ∷ cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ [])) ++ rest =
+                ap (λ f. (b0 ∷ cond f [] (cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ []))) ++ rest) neq1 in
+              let s2 : (b0 ∷ cond (eqb len 2) (b1 ∷ []) (b1 ∷ b2 ∷ [])) ++ rest
+                     ≡ b0 ∷ b1 ∷ b2 ∷ rest =
+                ap (λ f. (b0 ∷ cond f (b1 ∷ []) (b1 ∷ b2 ∷ [])) ++ rest) neq2 in
+              ap decode_one (s1 ∙ s2) ∙ decode_one_prefix_3 b b0 b1 b2 np nr2 d0 d1 d2 rest ] ]
+
+-- Prefix-free theorem for ALL 256 bytes and ANY trailing byte stream `rest`:
+pub decode_one_prefix : (b : ℕ) → b < 256 → (rest : List ℕ) →
+  decode_one (encode_byte_list b ++ rest) ≡ Some (b, rest)
+decode_one_prefix b h rest =
+  let g = encode_byte b in
+  decode_one_prefix_aux b g.0 g.1 g.2 g.3 (prefix_ok_all_256 b h) rest
+
+abbrev pub AllBytes : List ℕ → Type 0
+AllBytes [] = ⊤
+AllBytes (b ∷ tl) = (b < 256) × AllBytes tl
+
+length_append : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+length_append [] ys = omega
+length_append (x ∷ xs) ys = omega (length_append xs ys)
+
+decode_list_fuel_ok : (xs : List ℕ) → AllBytes xs → (fuel : ℕ) →
+  length (encode_list xs) ≤ fuel →
+  decode_list_fuel fuel (encode_list xs) ≡ Some xs
+decode_list_fuel_ok [] _ _ _ = refl
+decode_list_fuel_ok (b ∷ tl) (hb, htl) zero le = absurd omega
+decode_list_fuel_ok (b ∷ tl) (hb, htl) (suc k) le =
+  let step1 : decode_one (encode_list (b ∷ tl)) ≡ Some (b, encode_list tl) =
+    decode_one_prefix b hb (encode_list tl) in
+  let len_app : length (encode_byte_list b ++ encode_list tl)
+              ≡ length (encode_byte_list b) + length (encode_list tl) =
+    length_append (encode_byte_list b) (encode_list tl) in
+  let le_tl : length (encode_list tl) ≤ k = omega in
+  let ih : decode_list_fuel k (encode_list tl) ≡ Some tl =
+    decode_list_fuel_ok tl htl k le_tl in
+  let res : Option (ℕ × List ℕ) = Some (b, encode_list tl) in
+  let m1 : decode_list_fuel (suc k) (encode_list (b ∷ tl))
+         ≡ elim res
+             [ None ↦ None
+             | Some p ↦
+                 elim (decode_list_fuel k p.1)
+                   [ None ↦ None
+                   | Some ys ↦ Some (p.0 ∷ ys) ] ] =
+    ap (λ opt. elim opt
+                 [ None ↦ None
+                 | Some p ↦
+                     elim (decode_list_fuel k p.1)
+                       [ None ↦ None
+                       | Some ys ↦ Some (p.0 ∷ ys) ] ]) step1 in
+  let m2 : elim (decode_list_fuel k (encode_list tl))
+             [ None ↦ None
+             | Some ys ↦ Some (b ∷ ys) ]
+         ≡ Some (b ∷ tl) =
+    ap (λ opt. elim opt
+                 [ None ↦ None
+                 | Some ys ↦ Some (b ∷ ys) ]) ih in
+  m1 ∙ m2
+
+-- Arbitrary-length list round-trip theorem (structural induction over ALL byte lists):
+pub roundtrip_list : (xs : List ℕ) → AllBytes xs → decode_list (encode_list xs) ≡ Some xs
+roundtrip_list xs h = decode_list_fuel_ok xs h (length (encode_list xs)) omega
+
+-- Arbitrary-length list injectivity (no two distinct byte streams ever collide):
+pub encode_list_injective : (xs ys : List ℕ) → AllBytes xs → AllBytes ys →
+  encode_list xs ≡ encode_list ys → xs ≡ ys
+encode_list_injective xs ys hxs hys eq =
+  let step : Some xs ≡ Some ys =
+    sym (roundtrip_list xs hxs) ∙ ap decode_list eq ∙ roundtrip_list ys hys in
+  grind_qf only (step)
+
+-- Truncation and invalid-input rejection theorems:
+pub decode_one_empty : decode_one [] ≡ None
+decode_one_empty = refl
+
+pub decode_one_trunc2 : decode_one (194 ∷ []) ≡ None
+decode_one_trunc2 = refl
+
+pub decode_one_trunc3 : decode_one (226 ∷ 144 ∷ []) ≡ None
+decode_one_trunc3 = refl
+
+pub decode_one_invalid_ff : decode_one (255 ∷ []) ≡ None
+decode_one_invalid_ff = refl
+
+pub decode_list_trunc_fails : decode_list (65 ∷ 194 ∷ []) ≡ None
+decode_list_trunc_fails = refl
 
 pub roundtrip_byte-returns-clause-roundtrips {𝓁} : roundtrip_byte-returns-clause-roundtrips-goal {𝓁}
 roundtrip_byte-returns-clause-roundtrips known =
