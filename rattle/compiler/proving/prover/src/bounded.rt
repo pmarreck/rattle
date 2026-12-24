@@ -26,7 +26,7 @@ use codegen::Unit;
 use goals::Plan;
 use mir::{
     BinaryOp, Declaration, Element, Entry, Function, FunctionRef, Generics, Intrinsic, Mode,
-    Operand, Place, Rvalue, Statement, Term as MirTerm, Ty, VectorOp,
+    Operand, Place, Rvalue, Statement, Term as MirTerm, Ty, UnaryOp, VectorOp,
 };
 use statements::{Library, Located, Marks, Named, Summaries, Summary, cost_binders, logic};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1065,6 +1065,21 @@ fn eval_rvalue_origin(
             Some(ValOrigin::SliceParam(p, is_mut)) => Some(ValOrigin::SliceLen(p, is_mut)),
             _ => None,
         },
+        Rvalue::Construct(_, 0, fields) => {
+            let mut iter = fields.copy();
+            let _ptr = iter.next()?;
+            let len_op = iter.next()?;
+            if iter.next().is_some() {
+                return None;
+            }
+            if let Operand::Copy(len_loc) = len_op
+                && let Some(ValOrigin::SliceLen(p, is_mut)) = env.get(&len_loc).copied()
+            {
+                Some(ValOrigin::SliceParam(p, is_mut))
+            } else {
+                None
+            }
+        }
         Rvalue::Binary(BinaryOp::Add(mode), ty, lhs, rhs) if is_unsigned_nat(*ty) => {
             let pair = match (*lhs, *rhs) {
                 (Operand::Copy(src), Operand::Constant(cty, k)) if cty == *ty => Some((src, k)),
@@ -1734,12 +1749,16 @@ fn analyze_loop(
         exits: None,
     }];
     let mut exit_prog_env = env.clone();
+    let mut exit_nz = BTreeSet::new();
+    let mut exit_nzc = BTreeMap::new();
     let exit_end = check_loop_progress(
         ctx,
         hdr.on_false.clone(),
         hdr.counter,
         hdr.dir,
         &mut exit_prog_env,
+        &mut exit_nz,
+        &mut exit_nzc,
         &mut exit_frames,
         outer_frames,
         Step::Not,
@@ -1761,12 +1780,16 @@ fn analyze_loop(
         exits: None,
     }];
     let mut prog_env = env.clone();
+    let mut prog_nz = BTreeSet::new();
+    let mut prog_nzc = BTreeMap::new();
     let end_step = check_loop_progress(
         ctx,
         hdr.on_true.clone(),
         hdr.counter,
         hdr.dir,
         &mut prog_env,
+        &mut prog_nz,
+        &mut prog_nzc,
         &mut step_frames,
         outer_frames,
         Step::Not,
@@ -2091,12 +2114,179 @@ fn join_step(a: Option<Step>, b: Option<Step>) -> Option<Step> {
 }
 
 #[never_panics]
+fn unsigned_width_bounds(ty: Ty) -> Option<(u32, u32)> {
+    match ty {
+        Ty::Int(mir::IntTy::U8) => Some((8, 8)),
+        Ty::Int(mir::IntTy::U16) => Some((16, 16)),
+        Ty::Int(mir::IntTy::U32) => Some((32, 32)),
+        Ty::Int(mir::IntTy::U64) => Some((64, 64)),
+        Ty::Int(mir::IntTy::U128) => Some((128, 128)),
+        Ty::Usize => Some((32, 64)),
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn is_widening_unsigned_cast(from_ty: Ty, to_ty: Ty) -> bool {
+    if let (Some((_, max_from)), Some((min_to, _))) =
+        (unsigned_width_bounds(from_ty), unsigned_width_bounds(to_ty))
+    {
+        min_to >= max_from
+    } else {
+        false
+    }
+}
+
+#[never_panics]
+fn invalidate_nz(nz: &mut BTreeSet<u32>, nz_cond: &mut BTreeMap<u32, (u32, bool)>, local: u32) {
+    nz.remove(&local);
+    nz_cond.remove(&local);
+    let mut to_drop = Vec::new();
+    for (&k, &(x, _)) in nz_cond.iter() {
+        if x == local {
+            to_drop.push(k);
+        }
+    }
+    for k in to_drop {
+        nz_cond.remove(&k);
+    }
+}
+
+#[never_panics]
+fn intersect_nz(a: &BTreeSet<u32>, b: &BTreeSet<u32>) -> BTreeSet<u32> {
+    let mut out = BTreeSet::new();
+    for &x in a.iter() {
+        if b.contains(&x) {
+            out.insert(x);
+        }
+    }
+    out
+}
+
+#[never_panics]
+fn intersect_nzc(
+    a: &BTreeMap<u32, (u32, bool)>,
+    b: &BTreeMap<u32, (u32, bool)>,
+) -> BTreeMap<u32, (u32, bool)> {
+    let mut out = BTreeMap::new();
+    for (&k, &v) in a.iter() {
+        if b.get(&k).copied() == Some(v) {
+            out.insert(k, v);
+        }
+    }
+    out
+}
+
+#[never_panics]
+fn eval_nz_cond(
+    ctx: &FnCtx<'_>,
+    rvalue: &Rvalue<'_>,
+    nz_cond: &BTreeMap<u32, (u32, bool)>,
+) -> Option<(u32, bool)> {
+    match rvalue {
+        Rvalue::Operand(Operand::Copy(src)) => nz_cond.get(src).copied(),
+        Rvalue::Unary(UnaryOp::Not, Ty::Bool, Operand::Copy(src)) => {
+            nz_cond.get(src).copied().map(|(x, sense)| (x, !sense))
+        }
+        Rvalue::Binary(op, ty, lhs, rhs) if is_unsigned_nat(*ty) => {
+            let pair = match (*op, *lhs, *rhs) {
+                (BinaryOp::Ne, Operand::Copy(x), Operand::Constant(cty, 0))
+                | (BinaryOp::Ne, Operand::Constant(cty, 0), Operand::Copy(x))
+                | (BinaryOp::Gt, Operand::Copy(x), Operand::Constant(cty, 0))
+                | (BinaryOp::Lt, Operand::Constant(cty, 0), Operand::Copy(x))
+                    if cty == *ty =>
+                {
+                    Some((x, true))
+                }
+                (BinaryOp::Eq, Operand::Copy(x), Operand::Constant(cty, 0))
+                | (BinaryOp::Eq, Operand::Constant(cty, 0), Operand::Copy(x))
+                | (BinaryOp::Le, Operand::Copy(x), Operand::Constant(cty, 0))
+                | (BinaryOp::Ge, Operand::Constant(cty, 0), Operand::Copy(x))
+                | (BinaryOp::Lt, Operand::Copy(x), Operand::Constant(cty, 1))
+                | (BinaryOp::Gt, Operand::Constant(cty, 1), Operand::Copy(x))
+                    if cty == *ty =>
+                {
+                    Some((x, false))
+                }
+                (BinaryOp::Ge, Operand::Copy(x), Operand::Constant(cty, k))
+                | (BinaryOp::Le, Operand::Constant(cty, k), Operand::Copy(x))
+                    if cty == *ty && k >= 1 =>
+                {
+                    Some((x, true))
+                }
+                _ => None,
+            };
+            let (x, sense) = pair?;
+            if ctx.addr_taken.contains(&x) {
+                None
+            } else {
+                Some((x, sense))
+            }
+        }
+        _ => None,
+    }
+}
+
+#[never_panics]
+fn rvalue_is_nonzero(ctx: &FnCtx<'_>, nz: &BTreeSet<u32>, rvalue: &Rvalue<'_>) -> bool {
+    match rvalue {
+        Rvalue::Operand(Operand::Constant(ty, v)) if is_unsigned_nat(*ty) && *v >= 1 => true,
+        Rvalue::Operand(Operand::Copy(src)) => nz.contains(src) && !ctx.addr_taken.contains(src),
+        Rvalue::Cast(from_ty, to_ty, Operand::Copy(src))
+            if is_widening_unsigned_cast(*from_ty, *to_ty) =>
+        {
+            nz.contains(src) && !ctx.addr_taken.contains(src)
+        }
+        _ => false,
+    }
+}
+
+#[never_panics]
+fn eval_rvalue_origin_nz(
+    ctx: &FnCtx<'_>,
+    env: &BTreeMap<u32, ValOrigin>,
+    nz: &BTreeSet<u32>,
+    rvalue: &Rvalue<'_>,
+) -> Option<ValOrigin> {
+    if let Some(o) = eval_rvalue_origin(ctx, env, rvalue) {
+        return Some(o);
+    }
+    // Path-sensitive guarded variable-stride: ONLY `Mode::Strict` add/sub (overflow-checked by
+    // Rattle's MIR prover) with a non-aliased delta proven `>= 1` on the current path.
+    match rvalue {
+        Rvalue::Binary(BinaryOp::Add(Mode::Strict), ty, Operand::Copy(l), Operand::Copy(r))
+            if is_unsigned_nat(*ty) =>
+        {
+            if nz.contains(r) && !ctx.addr_taken.contains(r) {
+                Some(ValOrigin::NextUp(*l, 1))
+            } else if nz.contains(l) && !ctx.addr_taken.contains(l) {
+                Some(ValOrigin::NextUp(*r, 1))
+            } else {
+                None
+            }
+        }
+        Rvalue::Binary(BinaryOp::Sub(Mode::Strict), ty, Operand::Copy(l), Operand::Copy(r))
+            if is_unsigned_nat(*ty) =>
+        {
+            if nz.contains(r) && !ctx.addr_taken.contains(r) {
+                Some(ValOrigin::NextDown(*l, 1))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[never_panics]
 fn check_loop_progress(
     ctx: &FnCtx<'_>,
     mut body: mir::Body<'_>,
     counter: u32,
     dir: Direction,
     env: &mut BTreeMap<u32, ValOrigin>,
+    nz: &mut BTreeSet<u32>,
+    nz_cond: &mut BTreeMap<u32, (u32, bool)>,
     frames: &mut Vec<StepFrame>,
     outer_frames: &[bool],
     init_step: Step,
@@ -2109,7 +2299,9 @@ fn check_loop_progress(
         };
         match stmt {
             Statement::Assign(dst, rvalue) => {
-                let origin = eval_rvalue_origin(ctx, env, &rvalue);
+                let origin = eval_rvalue_origin_nz(ctx, env, nz, &rvalue);
+                let dst_nz = rvalue_is_nonzero(ctx, nz, &rvalue);
+                let dst_nzc = eval_nz_cond(ctx, &rvalue, nz_cond);
                 let next_step = if dst == counter {
                     let valid = match (dir, origin) {
                         (Direction::Up, Some(ValOrigin::NextUp(src, _))) if src == counter => {
@@ -2125,8 +2317,17 @@ fn check_loop_progress(
                     step
                 };
                 invalidate_local(env, dst);
+                invalidate_nz(nz, nz_cond, dst);
                 if let Some(o) = origin {
                     env.insert(dst, o);
+                }
+                if dst_nz && !ctx.addr_taken.contains(&dst) {
+                    nz.insert(dst);
+                }
+                if let Some((x, sense)) = dst_nzc
+                    && x != dst
+                {
+                    nz_cond.insert(dst, (x, sense));
                 }
                 cur = Some(next_step);
             }
@@ -2152,6 +2353,7 @@ fn check_loop_progress(
                     step
                 };
                 invalidate_local(env, dst);
+                invalidate_nz(nz, nz_cond, dst);
                 if let Some(o) = origin {
                     env.insert(dst, o);
                 }
@@ -2162,32 +2364,52 @@ fn check_loop_progress(
             | Statement::ReadConstant(dst, _, _, _) => {
                 let next_step = if dst == counter { Step::Unknown } else { step };
                 invalidate_local(env, dst);
+                invalidate_nz(nz, nz_cond, dst);
                 cur = Some(next_step);
             }
             Statement::WithStorage(dst, _, inner) => {
                 let next_step = if dst == counter { Step::Unknown } else { step };
                 invalidate_local(env, dst);
+                invalidate_nz(nz, nz_cond, dst);
                 cur = check_loop_progress(
                     ctx,
                     inner,
                     counter,
                     dir,
                     env,
+                    nz,
+                    nz_cond,
                     frames,
                     outer_frames,
                     next_step,
                     allow_loop_continue,
                 )?;
             }
-            Statement::Cond(_, then_b, else_b) => {
+            Statement::Cond(cond_op, then_b, else_b) => {
                 let mut t_env = env.clone();
                 let mut e_env = env.clone();
+                let mut t_nz = nz.clone();
+                let mut e_nz = nz.clone();
+                let mut t_nzc = nz_cond.clone();
+                let mut e_nzc = nz_cond.clone();
+                if let Operand::Copy(c) = cond_op
+                    && let Some(&(x, sense)) = nz_cond.get(&c)
+                    && !ctx.addr_taken.contains(&x)
+                {
+                    if sense {
+                        t_nz.insert(x);
+                    } else {
+                        e_nz.insert(x);
+                    }
+                }
                 let ts = check_loop_progress(
                     ctx,
                     then_b,
                     counter,
                     dir,
                     &mut t_env,
+                    &mut t_nz,
+                    &mut t_nzc,
                     frames,
                     outer_frames,
                     step,
@@ -2199,45 +2421,88 @@ fn check_loop_progress(
                     counter,
                     dir,
                     &mut e_env,
+                    &mut e_nz,
+                    &mut e_nzc,
                     frames,
                     outer_frames,
                     step,
                     allow_loop_continue,
                 )?;
-                *env = intersect_env(&t_env, &e_env);
+                match (ts.is_some(), es.is_some()) {
+                    (true, true) => {
+                        *env = intersect_env(&t_env, &e_env);
+                        *nz = intersect_nz(&t_nz, &e_nz);
+                        *nz_cond = intersect_nzc(&t_nzc, &e_nzc);
+                    }
+                    (true, false) => {
+                        *env = t_env;
+                        *nz = t_nz;
+                        *nz_cond = t_nzc;
+                    }
+                    (false, true) => {
+                        *env = e_env;
+                        *nz = e_nz;
+                        *nz_cond = e_nzc;
+                    }
+                    (false, false) => {}
+                }
                 cur = join_step(ts, es);
             }
             Statement::Switch(_, mut arms, default) => {
                 let mut def_env = env.clone();
+                let mut def_nz = nz.clone();
+                let mut def_nzc = nz_cond.clone();
                 let mut joined = check_loop_progress(
                     ctx,
                     default,
                     counter,
                     dir,
                     &mut def_env,
+                    &mut def_nz,
+                    &mut def_nzc,
                     frames,
                     outer_frames,
                     step,
                     allow_loop_continue,
                 )?;
+                let mut has_live = joined.is_some();
                 let mut out_env = def_env;
+                let mut out_nz = def_nz;
+                let mut out_nzc = def_nzc;
                 while let Some(arm) = arms.next() {
                     let mut arm_env = env.clone();
+                    let mut arm_nz = nz.clone();
+                    let mut arm_nzc = nz_cond.clone();
                     let s = check_loop_progress(
                         ctx,
                         arm.body,
                         counter,
                         dir,
                         &mut arm_env,
+                        &mut arm_nz,
+                        &mut arm_nzc,
                         frames,
                         outer_frames,
                         step,
                         allow_loop_continue,
                     )?;
                     joined = join_step(joined, s);
-                    out_env = intersect_env(&out_env, &arm_env);
+                    if s.is_some() {
+                        if has_live {
+                            out_env = intersect_env(&out_env, &arm_env);
+                            out_nz = intersect_nz(&out_nz, &arm_nz);
+                            out_nzc = intersect_nzc(&out_nzc, &arm_nzc);
+                        } else {
+                            has_live = true;
+                            out_env = arm_env;
+                            out_nz = arm_nz;
+                            out_nzc = arm_nzc;
+                        }
+                    }
                 }
                 *env = out_env;
+                *nz = out_nz;
+                *nz_cond = out_nzc;
                 cur = joined;
             }
             Statement::Block(inner) => {
@@ -2251,6 +2516,8 @@ fn check_loop_progress(
                     counter,
                     dir,
                     env,
+                    nz,
+                    nz_cond,
                     frames,
                     outer_frames,
                     step,
@@ -2262,6 +2529,10 @@ fn check_loop_progress(
                         String::from("internal loop frame underflow"),
                     ));
                 };
+                if popped.exits.is_some() {
+                    nz.clear();
+                    nz_cond.clear();
+                }
                 cur = join_step(end, popped.exits);
             }
             Statement::Loop(inner) => {
@@ -2290,6 +2561,7 @@ fn check_loop_progress(
                 )?;
                 for &loc in &inner_assigned {
                     invalidate_local(env, loc);
+                    invalidate_nz(nz, nz_cond, loc);
                 }
                 cur = None;
             }
@@ -2936,13 +3208,25 @@ fn callee_dim_term(
                         continue;
                     }
                 }
-                // Also allow passing a constant-valued or parameter-copy local from `env`.
-                if let Some(origin) = env.get(local).copied()
-                    && callee_ty.is_some_and(is_unsigned_nat_type)
-                    && let Some(term) = origin_to_nat_term(ctx, origin)
-                {
-                    translated.push(term);
-                    continue;
+                // Also allow passing a constant-valued, parameter-copy, or slice-copy local from `env`.
+                if let Some(origin) = env.get(local).copied() {
+                    if callee_ty.is_some_and(is_unsigned_nat_type)
+                        && let Some(term) = origin_to_nat_term(ctx, origin)
+                    {
+                        translated.push(term);
+                        continue;
+                    }
+                    if let ValOrigin::SliceParam(p, is_mut) = origin
+                        && let Ok(pl) = u32::try_from(p)
+                        && !ctx.mutated.contains(&pl)
+                    {
+                        let ok_ref = !is_mut && callee_ty.is_some_and(is_ref_slice_type);
+                        let ok_mut = is_mut && callee_ty.is_some_and(is_mut_slice_type);
+                        if ok_ref || ok_mut {
+                            translated.push(Term::Local(ctx.param_base.saturating_add(p)));
+                            continue;
+                        }
+                    }
                 }
                 return Err(Error::NoRule(
                     ctx.loc,

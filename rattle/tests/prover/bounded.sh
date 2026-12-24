@@ -1160,4 +1160,211 @@ if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 
 fi
 echo "PASS bounded negative (theorem): opus_p1_3_u128_saturating_add_refused"
 
+# P23. Path-sensitive guarded variable-stride loops, `&mut [T].len()` reborrow loop bounds,
+#      and slice-param copy propagation into parametric bounded callees!
+cat > "$work/var_stride_mut_slice.rt" <<'END'
+#![bounded]
+
+fn var_stride_ret(n: u64, step: u64) -> u64
+    requires { n < 1000 × step < 100 }
+    cost steps { 32 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut pos: u64 = 0;
+    while pos < n {
+        if step == 0 {
+            return pos;
+        }
+        pos = pos + step;
+    }
+    pos
+}
+
+fn var_stride_widen(n: usize, step8: u8) -> usize
+    requires { n < 1000 }
+    cost steps { 32 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut pos: usize = 0;
+    while pos < n {
+        if step8 >= 1 {
+            let s: usize = step8 as usize;
+            pos = pos + s;
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
+fn zero_mut_slice(out: &mut [u8]) -> usize
+    requires { length out.old < 10000 }
+    cost steps { 32 * (length out.old) + 64 }
+    cost mem_bytes { length out.old }
+    cost space { 256 }
+{
+    let n = out.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = 0;
+        i = i + 1;
+    }
+    n
+}
+
+fn sum_slice(data: &[u8]) -> u64
+    requires { length data.now < 10000 }
+    cost steps { 32 * (length data.now) + 64 }
+    cost mem_bytes { length data.now }
+    cost space { 256 }
+{
+    let n = data.len();
+    let mut acc: u64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        acc = acc ^ (data[i] as u64);
+        i = i + 1;
+    }
+    acc
+}
+
+fn sum_slice_copy(data: &[u8]) -> u64
+    requires { length data.now < 10000 }
+    cost steps { 32 * (length data.now) + 128 }
+    cost mem_bytes { length data.now }
+    cost space { 512 }
+{
+    let alias: &[u8] = data;
+    sum_slice(alias)
+}
+
+fn main() -> u8
+    cost steps { 400 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = var_stride_ret(5, 2);
+    let _ = var_stride_widen(5, 2);
+    0
+}
+END
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/vsm.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/var_stride_mut_slice.rt"
+"$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/vsm.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/vsm.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/var_stride_mut_slice.rt"
+echo "PASS bounded positive (P23): guarded variable-stride, &mut [u8].len(), and slice-copy callee propagation"
+
+# N40. Unguarded variable-stride (`step` could be 0) MUST be refused!
+refuse_theorem_with_tactic "unguarded_var_stride_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, step: u64) -> u64
+    requires { n < 1000 × step < 100 }
+    cost steps { 32 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut pos: u64 = 0;
+    while pos < n {
+        pos = pos + step;
+    }
+    pos
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3, 1); 0 }
+'
+
+# N41. Wrapping variable-stride (`wrapping_add(step)` could wrap past `n`) MUST be refused!
+cat > "$work/wrapping_var_stride.rt" <<'END'
+#![bounded]
+fn f(n: u64, step: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 32 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut pos: u64 = 0;
+    while pos < n {
+        if step == 0 {
+            return pos;
+        }
+        pos = pos.wrapping_add(step);
+    }
+    pos
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3, 1); 0 }
+END
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/wvs.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/wrapping_var_stride.rt"
+if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/wvs.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/wvs.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/wrapping_var_stride.rt" || \
+  ! grep -qF -- "does not strictly advance its counter on every path" "$work/errors"; then
+  echo "FAIL bounded negative (wrapping_var_stride_refused): expected refusal"
+  cat "$work/errors" || true
+  exit 1
+fi
+echo "PASS bounded negative (theorem): wrapping_var_stride_refused"
+
+# N42. Sneaky zero-stride stall branch (`if k > 0 { k -= 1 } else { pos += 1 }`) MUST be refused!
+refuse_theorem_with_tactic "sneaky_stall_branch_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 32 * n + 32 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut pos: u64 = 0;
+    let mut k: u64 = 10000;
+    while pos < n {
+        if k > 0 {
+            k = k - 1;
+        } else {
+            pos = pos + 1;
+        }
+    }
+    pos
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3); 0 }
+'
+
+# N43. Lying `cost mem_bytes { 0 }` on `&mut [u8].len()` loop MUST be refused!
+cat > "$work/mut_slice_bad_mem.rt" <<'END'
+#![bounded]
+fn zero_mut_bad(out: &mut [u8]) -> usize
+    requires { length out.old < 10000 }
+    cost steps { 32 * (length out.old) + 32 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let n = out.len();
+    let mut i: usize = 0;
+    while i < n {
+        out[i] = 0;
+        i = i + 1;
+    }
+    n
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { 0 }
+END
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/msbm.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/mut_slice_bad_mem.rt"
+if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/msbm.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/msbm.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/mut_slice_bad_mem.rt" || \
+  ! grep -qF -- "cost bound violated for \`app::zero_mut_bad\` (\`cost mem_bytes\`)" "$work/errors"; then
+  echo "FAIL bounded negative (mut_slice_bad_mem): expected refusal"
+  cat "$work/errors" || true
+  exit 1
+fi
+echo "PASS bounded negative (theorem): mut_slice_bad_mem_refused"
+
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"

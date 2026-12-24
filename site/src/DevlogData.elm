@@ -34,7 +34,14 @@ dayThree =
     , headline = "Day 3 — Single-Source 4-Guarantee Conjunction, 6-Profile Binary Validator, Silicon Oracle & Bounded zlib"
     , intro = "We reached our first single-source Simultaneous Four-Guarantee Conjunction (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to byte-identical serialized MIR and real x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries decoded directly inside AnTT (zero trust in emitters/assembler/linker), cross-checked per-instruction on physical AMD and Apple M4 Max silicon, alongside #![bounded] O(1)-stack zlib and pb3b stream induction."
     , highlights =
-        [ { commit = "conjunction_77"
+        [ { commit = "bounded_v2"
+          , badge = "Compiler Stage 1->5"
+          , title = "Self-Hosted #![bounded] Frontend Upgrade: Guarded Variable-Stride Loops, &mut [T].len(), and Slice-Copy Callee Costs"
+          , summary = "Upgraded rattle/compiler/proving/prover/src/bounded.rt and verified it through the full Stage 1->5 self-hosting fixed point (stage4 == stage5): added path-sensitive guarded variable-stride loop certification (Mode::Strict add/sub with non-aliased >= 1 guards and unsigned widening casts), &mut [T].len() reborrow tracking, and slice-param copy propagation into parametric callee cost clauses."
+          , proofDetail = "All 23 positive groups and 43 MFIC negative controls in rattle/tests/prover/bounded.sh pass directly against the freshly self-hosted Stage 5 rattle compiler — unlocking natural variable-stride decoders, mutable-slice length bounds, and modular slice-taking bounded helpers."
+          , controlNote = "4 new MFIC negative controls (N40-N43) refuse unguarded variable-stride loops, wrapping variable-stride loops (wrapping_add(step)), Opus-style stall-branch loops (if k > 0 { k -= 1 } else { pos += 1 }), and lying cost mem_bytes { 0 } on &mut [u8].len() loops."
+          }
+        , { commit = "e8b6dae20"
           , badge = "Codex Vertical Conjunction"
           , title = "Complete 77-Byte Multi-Op Conjunction + Real Linked Darwin MH_EXECUTE (W^X, LC_MAIN, 39 Binary Mutations)"
           , summary = "Closed every clause of the Codex vertical milestone (lab/validator/conjunction_77/): one #![total] + #![bounded] Rattle source (non-vector-multiple 77B nonuniform buffer, nonzero-start XOR composed with nonzero-start ADD forcing vector loops + scalar/predicated tails on AVX2, NEON, and Apple SME2) compiles to byte-identical MIR (3bf0cc19...) and 3 real linked executables — including a real 50,096B Apple M4 Max linked MH_EXECUTE decoded directly inside AnTT (removing even Apple's ld64 linker from the TCB)."
