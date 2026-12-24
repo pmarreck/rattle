@@ -70,11 +70,11 @@ dayThree =
           , controlNote = "7/7 MFIC negative controls in lab/codec/zlib/check.sh: Adler-32 modulus 65521->65520, CRC-32 poly, O(1)->O(n) recursion space refusal (rem=1), constant steps lies on adler32 and zlib_decompress_fixed (max_out=1), zero mem_bytes lie, and undersized frame space lie."
           }
         , { commit = "1f3f7af42"
-          , badge = "Stream Induction"
-          , title = "pb3b Prefix-Free Arbitrary-Length Stream Induction + #![bounded] O(1)-Space encode_slice"
-          , summary = "Upgraded lab/codec/printable_binary/ (pb3b) from single-byte proofs to universal arbitrary-length stream theorems and moved streaming encode_slice(input: &[u8], out: &mut [u8]) under #![bounded] (54 bounded functions total)."
-          , proofDetail = "Proved decode_one_prefix across all 256 bytes and any trailing byte stream rest, arbitrary-length structural induction roundtrip_list, global stream injectivity encode_list_injective, 5 truncation/invalid-byte rejection theorems, plus exact encode_slice bounds: O(1) space (512 B), 300*len + 28 steps, and 4*len mem_bytes."
-          , controlNote = "4/4 MFIC negative controls in lab/codec/printable_binary/check.sh, including switching O(1) loop space to O(n) recursion under constant cost space { 512 } (AnTT synthesizes counterexample 600 <= 512 at rem = 1)."
+          , badge = "Stream Induction + Bounded"
+          , title = "pb3b Prefix-Free Arbitrary-Length Stream Induction + 55/55 #![bounded] Library Fns (encode_slice & decode_slice)"
+          , summary = "Upgraded lab/codec/printable_binary/ (pb3b) from single-byte proofs to universal arbitrary-length stream theorems and proved ALL 55 library functions under #![total] + #![bounded] (ZERO #[unbounded] library functions — including BOTH streaming encode_slice AND streaming decode_slice)."
+          , proofDetail = "Proved decode_one_prefix across all 256 bytes and any trailing byte stream rest, arbitrary-length structural induction roundtrip_list, global stream injectivity encode_list_injective, 5 truncation/invalid-byte rejection theorems, plus exact O(1)-space bounds on encode_slice (512 B stack, 300*len+28 steps, 4*len mem_bytes) and decode_slice (784 B stack, 1110*len+75 steps, 4*len mem_bytes)."
+          , controlNote = "6/6 MFIC negative controls in lab/codec/printable_binary/check.sh: spec corruption, O(1)->O(n) recursion under cost space { 512 } (AnTT counterexample 600 <= 512 at rem = 1), plus O(1) steps and 0 mem_bytes lies on BOTH encode_slice and decode_slice."
           }
         ]
     }

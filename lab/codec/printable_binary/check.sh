@@ -95,7 +95,7 @@ echo "=== 1. Checking pb3b contracts ==="
   --output "$work/pb3b.contracts" \
   "$work/src/main.rt"
 
-echo "=== 2. Proving pb3b theorems (roundtrip_256, decode_one_prefix, roundtrip_list, 54 #![bounded] fns) ==="
+echo "=== 2. Proving pb3b theorems (roundtrip_256, decode_one_prefix, roundtrip_list, 55/55 #![bounded] library fns) ==="
 "$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
   --crate-name pb3b --library-crates core \
   --interface "$CORE_DIR/core.rti" \
@@ -268,3 +268,65 @@ if [[ $nc4_rc -eq 0 ]] || ! grep -qF 'cost bound violated for `pb3b::encode_slic
   exit 1
 fi
 echo "Negative control 4 caught \`cost mem_bytes { 0 }\` lie on \`encode_slice\` (exit=$nc4_rc)"
+
+echo "=== 8. Negative control 5: Lying O(1) \`cost steps\` on O(n) \`decode_slice\` MUST fail ==="
+sed 's/cost steps { 1110 \* (length input.now) + 75 }/cost steps { 1024 }/' "$work/src/main.rt" >"$work/main_dec_bad_steps.rt"
+nc5_rc=0
+"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
+  --crate-name pb3b --library-crates core \
+  --interface "$CORE_DIR/core.rti" \
+  --contracts "$CORE_DIR/core.contracts" \
+  --antt "Lib.antt=$work/specs/Lib.antt" \
+  --output "$work/pb3b.nc5.contracts" \
+  "$work/main_dec_bad_steps.rt" >"$work/nc5_c.log" 2>&1 || nc5_rc=$?
+if [[ $nc5_rc -ne 0 ]]; then
+  echo "ERROR: NC5 unexpectedly failed during contracts:" >&2
+  cat "$work/nc5_c.log" >&2
+  exit 1
+fi
+"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only decode_slice \
+  --crate-name pb3b --library-crates core \
+  --interface "$CORE_DIR/core.rti" \
+  --contracts "$CORE_DIR/core.contracts" \
+  --contracts "$work/pb3b.nc5.contracts" \
+  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
+  --antt "Lib.antt=$work/proofs/Lib.antt" \
+  --output "$work/pb3b.nc5.theorem" \
+  "$work/main_dec_bad_steps.rt" >"$work/nc5_t.log" 2>&1 || nc5_rc=$?
+if [[ $nc5_rc -eq 0 ]] || ! grep -qF '1024' "$work/nc5_t.log"; then
+  echo "ERROR: NC5 did not fail on \`decode_slice\` \`cost steps\` lie!" >&2
+  cat "$work/nc5_t.log" >&2
+  exit 1
+fi
+echo "Negative control 5 caught O(1) steps lie on O(n) \`decode_slice\` (exit=$nc5_rc)"
+
+echo "=== 9. Negative control 6: Lying \`cost mem_bytes { 0 }\` on \`decode_slice\` MUST fail ==="
+sed '/pub fn decode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' "$work/src/main.rt" >"$work/main_dec_bad_mem.rt"
+nc6_rc=0
+"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
+  --crate-name pb3b --library-crates core \
+  --interface "$CORE_DIR/core.rti" \
+  --contracts "$CORE_DIR/core.contracts" \
+  --antt "Lib.antt=$work/specs/Lib.antt" \
+  --output "$work/pb3b.nc6.contracts" \
+  "$work/main_dec_bad_mem.rt" >"$work/nc6_c.log" 2>&1 || nc6_rc=$?
+if [[ $nc6_rc -ne 0 ]]; then
+  echo "ERROR: NC6 unexpectedly failed during contracts:" >&2
+  cat "$work/nc6_c.log" >&2
+  exit 1
+fi
+"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only decode_slice \
+  --crate-name pb3b --library-crates core \
+  --interface "$CORE_DIR/core.rti" \
+  --contracts "$CORE_DIR/core.contracts" \
+  --contracts "$work/pb3b.nc6.contracts" \
+  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
+  --antt "Lib.antt=$work/proofs/Lib.antt" \
+  --output "$work/pb3b.nc6.theorem" \
+  "$work/main_dec_bad_mem.rt" >"$work/nc6_t.log" 2>&1 || nc6_rc=$?
+if [[ $nc6_rc -eq 0 ]] || ! grep -qF 'cost bound violated for `pb3b::decode_slice` (`cost mem_bytes`)' "$work/nc6_t.log"; then
+  echo "ERROR: NC6 did not fail on \`decode_slice\` \`cost mem_bytes\` lie!" >&2
+  cat "$work/nc6_t.log" >&2
+  exit 1
+fi
+echo "Negative control 6 caught \`cost mem_bytes { 0 }\` lie on \`decode_slice\` (exit=$nc6_rc)"

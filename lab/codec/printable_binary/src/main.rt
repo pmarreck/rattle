@@ -17,6 +17,13 @@ pub struct Decoded {
     pub consumed: u8,
 }
 
+#[derive(Copy, Clone)]
+pub struct DecodeResult {
+    pub ok: bool,
+    pub len: usize,
+    pub err_pos: usize,
+}
+
 pub fn is_passthrough(b: u8) -> bool
     cost steps { 64 }
     cost mem_bytes { 0 }
@@ -1144,31 +1151,38 @@ pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
     pos
 }
 
-#[unbounded]
-pub fn decode_slice(input: &[u8], out: &mut [u8]) -> Result<usize, usize>
+pub fn decode_slice(input: &[u8], out: &mut [u8]) -> DecodeResult
     requires buf_fits { length input.now ≤ length out.old }
-    ensures ok_bound { (n : ℕ) → result ≡ Ok n → n ≤ length input.now }
-    ensures err_bound { (p : ℕ) → result ≡ Err p → p < length input.now }
+    requires len_ok { length input.now < 1000000 }
+    cost steps { 1110 * (length input.now) + 75 }
+    cost mem_bytes { 4 * (length input.now) }
+    cost space { 784 }
+    ensures ok_bound { result.ok ≡ true → result.len ≤ length input.now }
+    ensures err_bound { result.ok ≡ false → result.err_pos < length input.now }
     ensures out_len_kept { length out.new ≡ length out.old }
 {
     let mut pos: usize = 0;
     let mut written: usize = 0;
     let n = input.len();
-    while pos < n {
-        let rem = n - pos;
-        let b0 = input[pos];
-        let b1 = if rem >= 2 { input[pos + 1] } else { 0 };
-        let b2 = if rem >= 3 { input[pos + 2] } else { 0 };
-        let avail: u8 = if rem >= 3 { 3 } else { rem as u8 };
-        let d = decode_glyph_raw(b0, b1, b2, avail);
-        if !d.valid {
-            return Err(pos);
+    let mut step: usize = 0;
+    while step < n {
+        if pos < n {
+            let rem = n - pos;
+            let b0 = input[pos];
+            let b1 = if rem >= 2 { input[pos + 1] } else { 0 };
+            let b2 = if rem >= 3 { input[pos + 2] } else { 0 };
+            let avail: u8 = if rem >= 3 { 3 } else { rem as u8 };
+            let d = decode_glyph_raw(b0, b1, b2, avail);
+            if !d.valid {
+                return DecodeResult { ok: false, len: written, err_pos: pos };
+            }
+            out[written] = d.byte;
+            written += 1;
+            pos += d.consumed as usize;
         }
-        out[written] = d.byte;
-        written += 1;
-        pos += d.consumed as usize;
+        step = step + 1;
     }
-    Ok(written)
+    DecodeResult { ok: true, len: written, err_pos: 0 }
 }
 
 #[unbounded]
@@ -1183,16 +1197,21 @@ fn main() -> u8 {
     let mut enc: [u8; 768] = [0; 768];
     let n = encode_slice(&all_bytes, &mut enc);
     let mut dec: [u8; 768] = [0; 768];
-    match decode_slice(&enc[0..n], &mut dec) {
-        Ok(k) => {
-            if k != 256 { return 1; }
-            let mut j: usize = 0;
-            while j < 256 {
-                if dec[j] != all_bytes[j] { return 2; }
-                j += 1;
-            }
-        }
-        Err(_) => { return 3; }
+    let dr = decode_slice(&enc[0..n], &mut dec);
+    if !dr.ok || dr.len != 256 {
+        return 1;
+    }
+    let mut j: usize = 0;
+    while j < 256 {
+        if dec[j] != all_bytes[j] { return 2; }
+        j += 1;
+    }
+    // Truncated / invalid glyph rejection control
+    let bad: [u8; 2] = [0x41, 0xC2];
+    let mut bad_out: [u8; 2] = [0; 2];
+    let bad_res = decode_slice(&bad, &mut bad_out);
+    if bad_res.ok || bad_res.err_pos != 1 {
+        return 3;
     }
 
     // Section 4 vectors

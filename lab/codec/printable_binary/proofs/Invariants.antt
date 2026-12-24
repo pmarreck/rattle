@@ -19,11 +19,13 @@ encode_slice = record {
 
 abbrev pub decode_slice {𝓁} : decode_slice-given {𝓁, _}
 decode_slice = record {
-  loop-pos = λ now.
-    now.pos ≤ length now.input.now
+  loop-step = λ now.
+    now.step ≤ length now.input.now
+      × now.pos ≤ length now.input.now
+      × (now.step ≤ now.pos ⊎ now.pos ≡ length now.input.now)
       × now.written ≤ now.pos
       × length now.out.old ≡ length now.args.out.old;
-  loop-pos-measure = λ now. length now.input - now.pos;
+  loop-step-measure = λ now. length now.input - now.step;
 }
 
 abbrev pub main {𝓁} : main-given {𝓁, _}
