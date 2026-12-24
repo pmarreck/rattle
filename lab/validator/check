@@ -103,3 +103,14 @@ refuse_bin neon_eor_to_orr WitnessNeon neon_elf u32 0x1dc 0x6e211c00 0x4ea11c00 
 refuse_bin neon_dup_to_nop WitnessNeon neon_elf u32 0x1d4 0x4e010ce1 0xd503201f neon_validated
 refuse_bin neon_tail_off_by_one WitnessNeon neon_elf u32 0x1b4 0xd2800808 0xd28007e8 neon_validated
 refuse_sed neon_cost_insts_minus_1 WitnessNeon 's/max_insts        = 285;/max_insts        = 240;/' neon_validated
+
+# 19-25. Stage 3 Darwin Mach-O 64-bit + Apple M4 Max FEAT_SME2 binary-level mutations on real 1,824B `simd_sme2.o`:
+#        Every SME2 mutant preserves 233/233 valid decoded instructions and tests real streaming-mode,
+#        predicate, vector ALU, short-SVL fallback routing, and cost enforcement!
+refuse_bin macho_bad_magic WitnessSme2 sme2_macho byte 0x00 0xcf 0xce sme2_macho_parses
+refuse_bin sme2_smstart_to_nop WitnessSme2 sme2_macho u32 0x300 0xd503437f 0xd503201f sme2_m4max_validated
+refuse_bin sme2_whilelo_to_nop WitnessSme2 sme2_macho u32 0x308 0x25281d40 0xd503201f sme2_m4max_validated
+refuse_bin sme2_eor_to_orr WitnessSme2 sme2_macho u32 0x310 0x04a13000 0x04613000 sme2_m4max_validated
+refuse_bin sme2_smstop_to_nop WitnessSme2 sme2_macho u32 0x324 0xd503427f 0xd503201f sme2_m4max_validated
+refuse_bin sme2_short_svl_uses_neon WitnessSme2 sme2_macho u32 0x354 0x6e211c00 0xd503201f sme2_short_svl_fallback_validated
+refuse_sed sme2_cost_insts_too_low WitnessSme2 's/validate_macho_profile sme2_macho 1 64 182/validate_macho_profile sme2_macho 1 64 150/' sme2_m4max_validated

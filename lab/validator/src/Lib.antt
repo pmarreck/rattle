@@ -6,6 +6,7 @@
 
 pub mod Reader
 pub mod Elf64
+pub mod MachO64
 pub mod A64Decode
 pub mod A64Exec
 pub mod MirDecode
@@ -13,3 +14,4 @@ pub mod Check
 pub mod Witness
 pub mod WitnessSlice
 pub mod WitnessNeon
+pub mod WitnessSme2

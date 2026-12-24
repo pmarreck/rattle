@@ -65,3 +65,21 @@ verify_one() {
 verify_one lab/backend/arm64/fixtures/buf_xor.rt default lab/validator/src/Witness.antt buf_xor_mir_header buf_xor_mir_app buf_xor_elf
 verify_one lab/validator/fixtures/slice_vertical.rt scalar lab/validator/src/WitnessSlice.antt slice_mir_header slice_mir_app slice_elf
 verify_one lab/backend/arm64/fixtures/simd_nonzero_start.rt neon lab/validator/src/WitnessNeon.antt neon_mir_header neon_mir_app neon_elf
+
+# Stage 3: Verify real 1,824-byte Darwin Mach-O 64-bit SME2 object bit-for-bit!
+cp lab/backend/arm64/fixtures/simd_nonzero_start.rt "$work/main.rt"
+tar --format=ustar --dereference --hard-dereference -cf - -C rattle/library/core src -C "$work" main.rt |
+  "$FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core > "$work/simd_sme2.mir"
+"$EMIT" darwin < "$work/simd_sme2.mir" > "$work/simd_sme2.s"
+"$LLVM_BIN/llvm-mc" -triple=arm64-apple-macos14.0 -filetype=obj "$work/simd_sme2.s" -o "$work/simd_sme2.o"
+MACHO="$work/simd_sme2.o" WITNESS="lab/validator/src/WitnessSme2.antt" luajit -e '
+  local function read_all(p) local f = assert(io.open(p, "rb")); local s = f:read("*a"); f:close(); return s end
+  local obj = read_all(os.getenv("MACHO"))
+  local wit = read_all(os.getenv("WITNESS"))
+  local body = assert(wit:match("sme2_macho%s*=%s*%[([^%]]*)%]"), "missing sme2_macho")
+  local got = {}
+  for num in body:gmatch("%d+") do got[#got + 1] = string.char(tonumber(num)) end
+  local got_s = table.concat(got)
+  assert(got_s == obj, string.format("sme2_macho mismatch (got %dB, fresh %dB)", #got_s, #obj))
+  print(string.format("VERIFIED bit-for-bit match: %s (macho=%dB)", os.getenv("WITNESS"), #obj))
+'

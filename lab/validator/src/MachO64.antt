@@ -1,0 +1,193 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Fail-closed 64-bit Mach-O AArch64 binary parser inside AnTT.
+-- Validates the complete raw Mach-O file bytes (`MH_OBJECT = 1` or `MH_EXECUTE = 2`):
+--   * MH_MAGIC_64 (`0xfeedfacf`), CPU_TYPE_ARM64 (`0x0100000c`), valid filetype
+--   * Walks all `ncmds` load commands within `sizeofcmds` (checking `cmdsize >= 8`,
+--     8-byte alignment, and exact bounds)
+--   * Validates every `LC_SEGMENT_64` (`cmd = 25`) section's `offset + size <= image length`
+--   * Extracts the unique `__TEXT,__text` section with 4-byte-aligned size and returns
+--     its exact raw instruction bytes directly from the Mach-O image.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from Validator.Reader use
+    Bytes, Read, bind, byte, emit, fail, many, slice_bytes, u32_le, u64_le, whole
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub record MachO64Section : Type 0 where
+  pub sectname : Bytes
+  pub segname  : Bytes
+  pub addr     : ℕ
+  pub size     : ℕ
+  pub offset   : ℕ
+
+pub record MachO64Image : Type 0 where
+  pub filetype   : ℕ
+  pub text_vaddr : ℕ
+  pub text_off   : ℕ
+  pub text_size  : ℕ
+  pub text_bytes : Bytes
+
+abbrev MH_MAGIC_64 : ℕ
+MH_MAGIC_64 = 4277009103 -- 0xfeedfacf
+
+abbrev CPU_TYPE_ARM64 : ℕ
+CPU_TYPE_ARM64 = 16777228 -- 0x0100000c
+
+abbrev LC_SEGMENT_64 : ℕ
+LC_SEGMENT_64 = 25 -- 0x19
+
+-- Exact 16-byte padded ASCII names for `"__text"` and `"__TEXT"`.
+abbrev name_text_sect : Bytes
+name_text_sect = [ 95, 95, 116, 101, 120, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev name_text_seg : Bytes
+name_text_seg = [ 95, 95, 84, 69, 88, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev bytes_eq : Bytes → Bytes → Bool
+bytes_eq [] [] = true
+bytes_eq (a ∷ xs) (b ∷ ys) = eqb a b && bytes_eq xs ys
+bytes_eq _ _ = false
+
+-- Parse 32-byte `mach_header_64`: returns `(filetype, ncmds, sizeofcmds)`.
+abbrev parse_mach_hdr64 : Read (ℕ × ℕ × ℕ)
+parse_mach_hdr64 =
+    bind u32_le (λ magic.
+    bind u32_le (λ cputype.
+    bind u32_le (λ _cpusub.
+    bind u32_le (λ filetype.
+    bind u32_le (λ ncmds.
+    bind u32_le (λ sizeofcmds.
+    bind u32_le (λ _flags.
+    bind u32_le (λ _reserved.
+      cond (eqb magic MH_MAGIC_64
+            && eqb cputype CPU_TYPE_ARM64
+            && (eqb filetype 1 || eqb filetype 2))
+           (emit (filetype, ncmds, sizeofcmds))
+           fail))))))))
+
+-- Parse 80-byte `section_64`.
+abbrev parse_section64 : Read MachO64Section
+parse_section64 =
+    bind (many 16 byte) (λ sect.
+    bind (many 16 byte) (λ seg.
+    bind u64_le (λ addr.
+    bind u64_le (λ size.
+    bind u32_le (λ offset.
+    bind u32_le (λ _align.
+    bind u32_le (λ _reloff.
+    bind u32_le (λ _nreloc.
+    bind u32_le (λ _flags.
+    bind u32_le (λ _r1.
+    bind u32_le (λ _r2.
+    bind u32_le (λ _r3.
+      emit (record {
+        sectname = sect;
+        segname  = seg;
+        addr     = addr;
+        size     = size;
+        offset   = offset;
+      })))))))))))))
+
+-- Parse `LC_SEGMENT_64` body (after 8-byte `cmd`/`cmdsize` header): 64-byte segment fields + `nsects` * 80B.
+abbrev parse_segment64_body : Read (List MachO64Section)
+parse_segment64_body =
+    bind (many 16 byte) (λ _segname.
+    bind u64_le (λ _vmaddr.
+    bind u64_le (λ _vmsize.
+    bind u64_le (λ _fileoff.
+    bind u64_le (λ _filesize.
+    bind u32_le (λ _maxprot.
+    bind u32_le (λ _initprot.
+    bind u32_le (λ nsects.
+    bind u32_le (λ _flags.
+      many nsects parse_section64)))))))))
+
+abbrev append_sects : List MachO64Section → List MachO64Section → List MachO64Section
+append_sects [] ys = ys
+append_sects (x ∷ xs) ys = x ∷ append_sects xs ys
+
+-- Walk `ncmds` load commands starting at `off` inside `raw`, bounded by `end_off`.
+abbrev parse_load_cmds : Bytes → (ncmds off end_off : ℕ) → Option (List MachO64Section)
+parse_load_cmds _ zero off end_off =
+    cond (eqb off end_off) (some []) none
+parse_load_cmds raw (suc k) off end_off =
+    elim (slice_bytes raw off 8) [
+      | none ↦ none
+      | some hdr_bs ↦ elim (whole {A = ℕ × ℕ} (bind u32_le (λ c. bind u32_le (λ sz. emit (c, sz)))) hdr_bs) [
+          | none ↦ none
+          | some cs ↦
+              let cmd = cs.0 in
+              let cmdsize = cs.1 in
+              cond (leb 8 cmdsize && eqb (cmdsize % 8) 0 && leb (off + cmdsize) end_off)
+                   (let body_len = cmdsize - 8 in
+                    elim (cond (eqb cmd LC_SEGMENT_64)
+                               (elim (slice_bytes raw (off + 8) body_len) [
+                                 | none ↦ none
+                                 | some bbs ↦ whole parse_segment64_body bbs
+                               ])
+                               (some [])) [
+                      | none ↦ none
+                      | some sects ↦ elim (parse_load_cmds raw k (off + cmdsize) end_off) [
+                          | none ↦ none
+                          | some rest ↦ some (append_sects sects rest)
+                        ]
+                    ])
+                   none
+        ]
+    ]
+
+abbrev sects_bounds_ok : (img_len : ℕ) → List MachO64Section → Bool
+sects_bounds_ok _ [] = true
+sects_bounds_ok img_len (s ∷ ss) =
+    leb (s.offset + s.size) img_len && sects_bounds_ok img_len ss
+
+abbrev find_text_sects : List MachO64Section → List MachO64Section
+find_text_sects [] = []
+find_text_sects (s ∷ ss) =
+    cond (bytes_eq s.sectname name_text_sect && bytes_eq s.segname name_text_seg)
+         (s ∷ find_text_sects ss)
+         (find_text_sects ss)
+
+abbrev pub parse_macho64 : Bytes → Option MachO64Image
+parse_macho64 raw =
+    elim (slice_bytes raw 0 32) [
+      | none ↦ none
+      | some hdr_bs ↦ elim (whole parse_mach_hdr64 hdr_bs) [
+          | none ↦ none
+          | some hdr ↦
+              let filetype = hdr.0 in
+              let ncmds = hdr.1 in
+              let sizeofcmds = hdr.2 in
+              let img_len = length raw in
+              cond (leb (32 + sizeofcmds) img_len)
+                   (elim (parse_load_cmds raw ncmds 32 (32 + sizeofcmds)) [
+                     | none ↦ none
+                     | some sects ↦
+                         cond (sects_bounds_ok img_len sects)
+                              (elim (find_text_sects sects) [
+                                | ts ∷ [] ↦
+                                    cond (ltb 0 ts.size && eqb (ts.size % 4) 0)
+                                         (elim (slice_bytes raw ts.offset ts.size) [
+                                           | none ↦ none
+                                           | some text_bs ↦ some (record {
+                                               filetype   = filetype;
+                                               text_vaddr = ts.addr;
+                                               text_off   = ts.offset;
+                                               text_size  = ts.size;
+                                               text_bytes = text_bs;
+                                             })
+                                         ])
+                                         none
+                                | _ ↦ none
+                              ])
+                              none
+                   ])
+                   none
+        ]
+    ]

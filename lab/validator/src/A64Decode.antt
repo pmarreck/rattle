@@ -15,6 +15,7 @@ from Arm64Codegen.Inst use
     A64Cond, cc_eq, cc_ge, cc_gt, cc_hi, cc_hs, cc_le, cc_lo, cc_ls, cc_lt, cc_ne
 from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from Validator.Elf64 use Elf64Image
+from Validator.MachO64 use MachO64Image
 from Validator.Reader use Bytes
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌
@@ -61,6 +62,33 @@ pub data A64DecInst : Type 0 where
   di_neon_add       : A64DecInst                            -- add v0.16b, v0.16b, v1.16b (0x4e218400)
   di_neon_str_q0    : A64DecInst                            -- str q0, [x9, x10] (0x3caa6920)
   di_neon_str_q1    : A64DecInst                            -- str q1, [x9, x10] (0x3caa6921)
+  -- Darwin capability probe & 32-bit load/store/branch encodings
+  di_adrp           : (rd : ℕ) → A64DecInst                 -- adrp xd, sym@PAGE
+  di_ldr32          : (rt rn off : ℕ) → A64DecInst          -- ldr wt, [xn, #off]
+  di_str32          : (rt rn off : ℕ) → A64DecInst          -- str wt, [xn, #off]
+  di_tbnz32         : (rt bit target : ℕ) → A64DecInst      -- tbnz wt, #bit, target
+  di_cbnz32         : (rt target : ℕ) → A64DecInst          -- cbnz wt, target
+  -- Apple Silicon SME2 Streaming-SVE & d8..d15 callee-save encodings (exact 32-bit words)
+  di_sme_rdsvl_x11  : A64DecInst                            -- rdsvl x11, #1 (0x04bf582b)
+  di_stp_d8_d9_pre  : A64DecInst                            -- stp d8, d9, [sp, #-64]! (0x6dbc27e8)
+  di_stp_d10_d11    : A64DecInst                            -- stp d10, d11, [sp, #16] (0x6d012fea)
+  di_stp_d12_d13    : A64DecInst                            -- stp d12, d13, [sp, #32] (0x6d0237ec)
+  di_stp_d14_d15    : A64DecInst                            -- stp d14, d15, [sp, #48] (0x6d033fee)
+  di_ldp_d14_d15    : A64DecInst                            -- ldp d14, d15, [sp, #48] (0x6d433fee)
+  di_ldp_d12_d13    : A64DecInst                            -- ldp d12, d13, [sp, #32] (0x6d4237ec)
+  di_ldp_d10_d11    : A64DecInst                            -- ldp d10, d11, [sp, #16] (0x6d412fea)
+  di_ldp_d8_d9_post : A64DecInst                            -- ldp d8, d9, [sp], #64 (0x6cc427e8)
+  di_sme_smstart    : A64DecInst                            -- smstart sm (0xd503437f)
+  di_sme_smstop     : A64DecInst                            -- smstop sm (0xd503427f)
+  di_sme_dup_z1_w7  : A64DecInst                            -- dup z1.b, w7 (0x052038e1)
+  di_sme_whilelo_p0 : A64DecInst                            -- whilelo p0.b, x10, x8 (0x25281d40)
+  di_sme_ld1b_z0    : A64DecInst                            -- ld1b {z0.b}, p0/z, [x9, x10] (0xa40a4120)
+  di_sme_eor        : A64DecInst                            -- eor z0.d, z0.d, z1.d (0x04a13000)
+  di_sme_and        : A64DecInst                            -- and z0.d, z0.d, z1.d (0x04213000)
+  di_sme_orr        : A64DecInst                            -- orr z0.d, z0.d, z1.d (0x04613000)
+  di_sme_add        : A64DecInst                            -- add z0.b, z0.b, z1.b (0x04210000)
+  di_sme_st1b_z0    : A64DecInst                            -- st1b {z0.b}, p0, [x9, x10] (0xe40a4120)
+  di_sme_st1b_z1    : A64DecInst                            -- st1b {z1.b}, p0, [x9, x10] (0xe40a4121)
 
 -- General-purpose register `0..30`, strictly forbidding platform-reserved `x18`.
 abbrev pub gpr_ok : ℕ → Bool
@@ -126,6 +154,27 @@ decode_a64_word pc w =
     (cond (eqb w 1310819328) (some di_neon_add)
     (cond (eqb w 1017800992) (some di_neon_str_q0)
     (cond (eqb w 1017800993) (some di_neon_str_q1)
+    -- Apple SME2 Streaming-SVE & d8..d15 callee-save fixed words
+    (cond (eqb w 79648811)   (some di_sme_rdsvl_x11)
+    (cond (eqb w 1841047528) (some di_stp_d8_d9_pre)
+    (cond (eqb w 1828794346) (some di_stp_d10_d11)
+    (cond (eqb w 1828861932) (some di_stp_d12_d13)
+    (cond (eqb w 1828929518) (some di_stp_d14_d15)
+    (cond (eqb w 1833123822) (some di_ldp_d14_d15)
+    (cond (eqb w 1833056236) (some di_ldp_d12_d13)
+    (cond (eqb w 1832988650) (some di_ldp_d10_d11)
+    (cond (eqb w 1824794600) (some di_ldp_d8_d9_post)
+    (cond (eqb w 3573760895) (some di_sme_smstart)
+    (cond (eqb w 3573760639) (some di_sme_smstop)
+    (cond (eqb w 85997793)   (some di_sme_dup_z1_w7)
+    (cond (eqb w 623385920)  (some di_sme_whilelo_p0)
+    (cond (eqb w 2752135456) (some di_sme_ld1b_z0)
+    (cond (eqb w 77672448)   (some di_sme_eor)
+    (cond (eqb w 69283840)   (some di_sme_and)
+    (cond (eqb w 73478144)   (some di_sme_orr)
+    (cond (eqb w 69271552)   (some di_sme_add)
+    (cond (eqb w 3825877280) (some di_sme_st1b_z0)
+    (cond (eqb w 3825877281) (some di_sme_st1b_z1)
     -- STP x29, x30, [sp, #-imm]! (0xa9800000..0xa9bfffff, Rt2=30, Rn=31, Rt=29, negative imm7)
     (cond (eqb top10 678 && eqb (w % 32768) 31741)
           (let imm7 = (w / 32768) % 128 in
@@ -220,7 +269,26 @@ decode_a64_word pc w =
                 | some t ↦ some (di_bcond cc t)
               ]
           ])
-    none)))))))))))))))))))))))))))))))))))
+    -- ADRP (`bit31=1, bits[28:24]=10000`)
+    (cond (leb 128 top8 && eqb (top8 % 32) 16)
+          (cond (gpr_ok rd) (some (di_adrp rd)) none)
+    -- STR/LDR 32-bit unsigned offset (`0xb9000000` / `0xb9400000`)
+    (cond (eqb top10 740)
+          (cond (base_reg_ok rd && base_reg_ok rn) (some (di_str32 rd rn (imm12 * 4))) none)
+    (cond (eqb top10 741)
+          (cond (gpr_ok rd && base_reg_ok rn) (some (di_ldr32 rd rn (imm12 * 4))) none)
+    -- TBNZ 32-bit (`0x37000000`, bit = [23:19], signed 14-bit PC-relative offset * 4)
+    (cond (eqb top8 55)
+          (let bit = (w / 524288) % 32 in
+           cond (gpr_ok rd)
+                (elim (rel_target pc 14 ((w / 32) % 16384)) [ none ↦ none | some t ↦ some (di_tbnz32 rd bit t) ])
+                none)
+    -- CBNZ 32-bit (`0x35000000`, signed 19-bit PC-relative offset * 4)
+    (cond (eqb top8 53)
+          (cond (gpr_ok rd)
+                (elim (rel_target pc 19 ((w / 32) % 524288)) [ none ↦ none | some t ↦ some (di_cbnz32 rd t) ])
+                none)
+    none))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 
 -- Checks whether a decoded instruction's branch target (if any) stays strictly inside
 -- `[vaddr, vaddr + size)` and is 4-byte aligned.
@@ -229,12 +297,14 @@ target_in_text vaddr size target =
     leb vaddr target && ltb target (vaddr + size) && eqb (target % 4) 0
 
 abbrev inst_target_ok : (vaddr size : ℕ) → A64DecInst → Bool
-inst_target_ok v s (di_b t)       = target_in_text v s t
-inst_target_ok v s (di_bl t)      = target_in_text v s t
-inst_target_ok v s (di_cbz _ t)   = target_in_text v s t
-inst_target_ok v s (di_cbnz _ t)  = target_in_text v s t
-inst_target_ok v s (di_bcond _ t) = target_in_text v s t
-inst_target_ok _ _ _              = true
+inst_target_ok v s (di_b t)        = target_in_text v s t
+inst_target_ok v s (di_bl t)       = target_in_text v s t
+inst_target_ok v s (di_cbz _ t)    = target_in_text v s t
+inst_target_ok v s (di_cbnz _ t)   = target_in_text v s t
+inst_target_ok v s (di_bcond _ t)  = target_in_text v s t
+inst_target_ok v s (di_tbnz32 _ _ t) = target_in_text v s t
+inst_target_ok v s (di_cbnz32 _ t) = target_in_text v s t
+inst_target_ok _ _ _               = true
 
 -- Decodes an entire executable `.text` byte stream into a closed-world list of A64DecInsts.
 abbrev pub decode_text_words : (vaddr size pc : ℕ) → Bytes → Option (List A64DecInst)
@@ -257,3 +327,6 @@ decode_text_words _ _ _ _ = none
 
 abbrev pub decode_elf_text : Elf64Image → Option (List A64DecInst)
 decode_elf_text img = decode_text_words img.text_vaddr img.text_size img.text_vaddr img.text_bytes
+
+abbrev pub decode_macho_text : MachO64Image → Option (List A64DecInst)
+decode_macho_text img = decode_text_words img.text_vaddr img.text_size img.text_vaddr img.text_bytes
