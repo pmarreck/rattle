@@ -139,4 +139,9 @@ if [[ $bad_rc -eq 0 ]]; then
   echo "ERROR: corrupted specs/Lib.antt was unexpectedly admitted!" >&2
   exit 1
 fi
-echo "Negative control caught corrupted spec mapping (exit=$bad_rc)"
+if ! grep -Eq "encode_byte|enc_hi_0|roundtrip|all_rt_256_holds|TypeMismatch" "$work/bad_t.log" "$work/bad_c.log" 2>/dev/null; then
+  echo "ERROR: negative control failed for an unexpected reason (not a proof/spec mismatch)!" >&2
+  cat "$work/bad_c.log" "$work/bad_t.log" 2>/dev/null || true
+  exit 1
+fi
+echo "Negative control caught corrupted spec mapping at proof theorem (exit=$bad_rc)"

@@ -30,7 +30,7 @@ use mir::{
 };
 use statements::{Library, Located, Marks, Named, Summaries, Summary, cost_binders, logic};
 use std::collections::{BTreeMap, BTreeSet};
-use types::{ClosedItems, Head, HeadRef, KindRef, LangItem, OwnerRef, Scalar};
+use types::{ClosedItems, Head, HeadRef, IntTy, KindRef, LangItem, OwnerRef, Scalar};
 
 const MAX_BRANCH_PATHS: usize = 32;
 const MAX_TERM_NODES: usize = 256;
@@ -1727,8 +1727,25 @@ fn analyze_loop(
         ));
     }
 
-    // Verify `on_false` unconditionally exits the loop (never falls through back to top, never targets an outer loop).
-    if !always_exits_current_loop(hdr.on_false.clone(), outer_frames, 0) {
+    // Verify `on_false` unconditionally exits the loop (never falls through back to top,
+    // never continues this loop or any enclosing loop — handles Cond, Switch, Block, Loop).
+    let mut exit_frames = vec![StepFrame {
+        is_loop: true,
+        exits: None,
+    }];
+    let mut exit_prog_env = env.clone();
+    let exit_end = check_loop_progress(
+        ctx,
+        hdr.on_false.clone(),
+        hdr.counter,
+        hdr.dir,
+        &mut exit_prog_env,
+        &mut exit_frames,
+        outer_frames,
+        Step::Not,
+        false,
+    )?;
+    if exit_end.is_some() {
         return Err(Error::NoRule(
             ctx.loc,
             format!(
@@ -1753,6 +1770,7 @@ fn analyze_loop(
         &mut step_frames,
         outer_frames,
         Step::Not,
+        true,
     )?;
     if let Some(s) = end_step
         && s != Step::Once
@@ -1836,6 +1854,25 @@ fn analyze_loop(
 }
 
 #[never_panics]
+fn invalidate_cmp_of(
+    cmp_of: &mut BTreeMap<u32, (BinaryOp, Ty, Operand, Operand)>,
+    dst: u32,
+) {
+    cmp_of.remove(&dst);
+    let mut stale = Vec::new();
+    for (&k, &(_, _, lhs, rhs)) in cmp_of.iter() {
+        let uses_dst = matches!(lhs, Operand::Copy(l) if l == dst)
+            || matches!(rhs, Operand::Copy(r) if r == dst);
+        if uses_dst {
+            stale.push(k);
+        }
+    }
+    for k in stale {
+        cmp_of.remove(&k);
+    }
+}
+
+#[never_panics]
 fn extract_loop_header<'a>(
     ctx: &FnCtx<'_>,
     mut body: mir::Body<'a>,
@@ -1849,6 +1886,7 @@ fn extract_loop_header<'a>(
     let mut hdr_env = loop_env.clone();
     let mut hdr_cost = CostPaths::zero();
     let mut cmp_of: BTreeMap<u32, (BinaryOp, Ty, Operand, Operand)> = BTreeMap::new();
+    let mut header_assigned: BTreeSet<u32> = BTreeSet::new();
 
     while let Some(stmt) = body.next() {
         match stmt {
@@ -1896,6 +1934,7 @@ fn extract_loop_header<'a>(
                 };
                 if let Some((counter, limit_op)) = up_pair
                     && !outer_counters.contains(&counter)
+                    && !header_assigned.contains(&counter)
                     && let Some((limit_term, limit_local)) =
                         operand_to_nat_term(ctx, &hdr_env, limit_op)
                 {
@@ -1928,6 +1967,7 @@ fn extract_loop_header<'a>(
                 };
                 if let Some(counter) = down_counter
                     && !outer_counters.contains(&counter)
+                    && !header_assigned.contains(&counter)
                     && let Some(init_origin) = pre_loop_env.get(&counter).copied()
                     && let Some(limit_term) = origin_to_nat_term(ctx, init_origin)
                 {
@@ -1951,6 +1991,8 @@ fn extract_loop_header<'a>(
                 ));
             }
             Statement::Assign(dst, rvalue) => {
+                header_assigned.insert(dst);
+                invalidate_cmp_of(&mut cmp_of, dst);
                 if let Rvalue::Binary(op, ty, lhs, rhs) = &rvalue
                     && matches!(
                         *op,
@@ -1958,8 +2000,6 @@ fn extract_loop_header<'a>(
                     )
                 {
                     cmp_of.insert(dst, (*op, *ty, *lhs, *rhs));
-                } else {
-                    cmp_of.remove(&dst);
                 }
                 let (steps, mem) = rvalue_cost(ctx, dst, &rvalue)?;
                 let origin = eval_rvalue_origin(ctx, &hdr_env, &rvalue);
@@ -1975,7 +2015,8 @@ fn extract_loop_header<'a>(
                 hdr_cost = seq_cost(ctx.loc, &hdr_cost, &step_c)?;
             }
             Statement::Call(dst, callee, args) => {
-                cmp_of.remove(&dst);
+                header_assigned.insert(dst);
+                invalidate_cmp_of(&mut cmp_of, dst);
                 let mut arg_list = Vec::new();
                 let mut iter = args;
                 while let Some(op) = iter.next() {
@@ -2059,6 +2100,7 @@ fn check_loop_progress(
     frames: &mut Vec<StepFrame>,
     outer_frames: &[bool],
     init_step: Step,
+    allow_loop_continue: bool,
 ) -> Result<Option<Step>, Error> {
     let mut cur: Option<Step> = Some(init_step);
     while let Some(stmt) = body.next() {
@@ -2134,6 +2176,7 @@ fn check_loop_progress(
                     frames,
                     outer_frames,
                     next_step,
+                    allow_loop_continue,
                 )?;
             }
             Statement::Cond(_, then_b, else_b) => {
@@ -2148,6 +2191,7 @@ fn check_loop_progress(
                     frames,
                     outer_frames,
                     step,
+                    allow_loop_continue,
                 )?;
                 let es = check_loop_progress(
                     ctx,
@@ -2158,6 +2202,7 @@ fn check_loop_progress(
                     frames,
                     outer_frames,
                     step,
+                    allow_loop_continue,
                 )?;
                 *env = intersect_env(&t_env, &e_env);
                 cur = join_step(ts, es);
@@ -2173,6 +2218,7 @@ fn check_loop_progress(
                     frames,
                     outer_frames,
                     step,
+                    allow_loop_continue,
                 )?;
                 let mut out_env = def_env;
                 while let Some(arm) = arms.next() {
@@ -2186,6 +2232,7 @@ fn check_loop_progress(
                         frames,
                         outer_frames,
                         step,
+                        allow_loop_continue,
                     )?;
                     joined = join_step(joined, s);
                     out_env = intersect_env(&out_env, &arm_env);
@@ -2207,6 +2254,7 @@ fn check_loop_progress(
                     frames,
                     outer_frames,
                     step,
+                    allow_loop_continue,
                 )?;
                 let Some(popped) = frames.pop() else {
                     return Err(Error::NoRule(
@@ -2217,8 +2265,10 @@ fn check_loop_progress(
                 cur = join_step(end, popped.exits);
             }
             Statement::Loop(inner) => {
-                // Inner loop cannot modify `counter` (checked in `analyze_loop`), and must not
-                // jump back to our loop (`continue 'outer`).
+                // Inner loop cannot modify `counter`, cannot jump to any enclosing loop, and
+                // EVERY exit leaving it into an enclosing `Block` (such as a labeled `break 'b`)
+                // MUST be propagated into that block's `StepFrame.exits`. A `Loop` itself never
+                // falls through, so `cur = None` after it.
                 let mut inner_assigned = BTreeSet::new();
                 collect_assigned_locals(inner.clone(), &mut inner_assigned);
                 if inner_assigned.contains(&counter) {
@@ -2230,19 +2280,18 @@ fn check_loop_progress(
                         ),
                     ));
                 }
-                if loop_targets_outer_loop(inner.clone(), frames.len(), outer_frames, 1) {
-                    return Err(Error::NoRule(
-                        ctx.loc,
-                        format!(
-                            "bounded function `{}` contains an inner loop with a labeled continue to an outer loop",
-                            ctx.name
-                        ),
-                    ));
-                }
+                propagate_inner_loop_exits(
+                    ctx,
+                    inner,
+                    frames,
+                    outer_frames,
+                    1,
+                    step,
+                )?;
                 for &loc in &inner_assigned {
                     invalidate_local(env, loc);
                 }
-                cur = Some(step);
+                cur = None;
             }
             Statement::Exit(depth) => {
                 let d = depth as usize;
@@ -2250,6 +2299,15 @@ fn check_loop_progress(
                     let at = frames.len() - 1 - d;
                     if let Some(frame) = frames.get_mut(at) {
                         if frame.is_loop {
+                            if !allow_loop_continue {
+                                return Err(Error::NoRule(
+                                    ctx.loc,
+                                    format!(
+                                        "bounded function `{}` contains a loop whose exit branch can continue the loop",
+                                        ctx.name
+                                    ),
+                                ));
+                            }
                             if step != Step::Once {
                                 return Err(Error::NoRule(
                                     ctx.loc,
@@ -2299,116 +2357,92 @@ fn check_loop_progress(
 }
 
 #[never_panics]
-fn always_exits_current_loop(
+fn propagate_inner_loop_exits(
+    ctx: &FnCtx<'_>,
     mut body: mir::Body<'_>,
-    outer_frames: &[bool],
-    inner_blocks: usize,
-) -> bool {
-    while let Some(stmt) = body.next() {
-        match stmt {
-            Statement::Return(_) | Statement::Abort(_) | Statement::Unreachable => return true,
-            Statement::Exit(depth) => {
-                let d = depth as usize;
-                // Depth `inner_blocks` is the current `Loop` itself (must NOT continue!).
-                if d <= inner_blocks {
-                    return false;
-                }
-                let outer_d = d - inner_blocks - 1;
-                if outer_d >= outer_frames.len() {
-                    return false;
-                }
-                let at = outer_frames.len() - 1 - outer_d;
-                // Must exit to an enclosing `Block`, never an enclosing `Loop`.
-                return !outer_frames.get(at).copied().unwrap_or(true);
-            }
-            Statement::Cond(_, t, e) => {
-                if always_exits_current_loop(t, outer_frames, inner_blocks)
-                    && always_exits_current_loop(e, outer_frames, inner_blocks)
-                {
-                    return true;
-                }
-            }
-            Statement::Block(inner) => {
-                if always_exits_current_loop(inner, outer_frames, inner_blocks.saturating_add(1)) {
-                    return true;
-                }
-            }
-            Statement::WithStorage(_, _, inner) => {
-                if always_exits_current_loop(inner, outer_frames, inner_blocks) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-#[never_panics]
-fn loop_targets_outer_loop(
-    mut body: mir::Body<'_>,
-    cur_frames_len: usize,
+    frames: &mut Vec<StepFrame>,
     outer_frames: &[bool],
     extra_depth: usize,
-) -> bool {
+    step: Step,
+) -> Result<(), Error> {
     while let Some(stmt) = body.next() {
         match stmt {
             Statement::Exit(depth) => {
                 let d = depth as usize;
                 if d >= extra_depth {
                     let rem = d - extra_depth;
-                    if rem < cur_frames_len {
-                        // Index 0 in `frames` is the current loop; `rem == cur_frames_len - 1` hits it!
-                        if rem + 1 == cur_frames_len {
-                            return true;
+                    if rem < frames.len() {
+                        let at = frames.len() - 1 - rem;
+                        if let Some(frame) = frames.get_mut(at) {
+                            if frame.is_loop {
+                                return Err(Error::NoRule(
+                                    ctx.loc,
+                                    format!(
+                                        "bounded function `{}` contains an inner loop with a labeled continue to an outer loop",
+                                        ctx.name
+                                    ),
+                                ));
+                            }
+                            frame.exits = join_step(frame.exits, Some(step));
                         }
                     } else {
-                        let outer_d = rem - cur_frames_len;
-                        if outer_d < outer_frames.len() {
-                            let at = outer_frames.len() - 1 - outer_d;
-                            if outer_frames.get(at).copied().unwrap_or(true) {
-                                return true;
-                            }
+                        let outer_d = rem - frames.len();
+                        if outer_d >= outer_frames.len() {
+                            return Err(Error::NoRule(
+                                ctx.loc,
+                                format!(
+                                    "bounded function `{}` has an out-of-range exit inside a nested loop",
+                                    ctx.name
+                                ),
+                            ));
+                        }
+                        let outer_at = outer_frames.len() - 1 - outer_d;
+                        if outer_frames.get(outer_at).copied().unwrap_or(true) {
+                            return Err(Error::NoRule(
+                                ctx.loc,
+                                format!(
+                                    "bounded function `{}` contains an inner loop with a labeled continue to an outer loop",
+                                    ctx.name
+                                ),
+                            ));
                         }
                     }
                 }
             }
             Statement::Block(inner) | Statement::Loop(inner) => {
-                if loop_targets_outer_loop(
+                propagate_inner_loop_exits(
+                    ctx,
                     inner,
-                    cur_frames_len,
+                    frames,
                     outer_frames,
                     extra_depth.saturating_add(1),
-                ) {
-                    return true;
-                }
+                    step,
+                )?;
             }
             Statement::WithStorage(_, _, inner) | Statement::WithWitness(_, _, _, _, inner) => {
-                if loop_targets_outer_loop(inner, cur_frames_len, outer_frames, extra_depth) {
-                    return true;
-                }
+                propagate_inner_loop_exits(ctx, inner, frames, outer_frames, extra_depth, step)?;
             }
             Statement::Cond(_, t, e) => {
-                if loop_targets_outer_loop(t, cur_frames_len, outer_frames, extra_depth)
-                    || loop_targets_outer_loop(e, cur_frames_len, outer_frames, extra_depth)
-                {
-                    return true;
-                }
+                propagate_inner_loop_exits(ctx, t, frames, outer_frames, extra_depth, step)?;
+                propagate_inner_loop_exits(ctx, e, frames, outer_frames, extra_depth, step)?;
             }
             Statement::Switch(_, mut arms, default) => {
                 while let Some(arm) = arms.next() {
-                    if loop_targets_outer_loop(arm.body, cur_frames_len, outer_frames, extra_depth) {
-                        return true;
-                    }
+                    propagate_inner_loop_exits(
+                        ctx,
+                        arm.body,
+                        frames,
+                        outer_frames,
+                        extra_depth,
+                        step,
+                    )?;
                 }
-                if loop_targets_outer_loop(default, cur_frames_len, outer_frames, extra_depth) {
-                    return true;
-                }
+                propagate_inner_loop_exits(ctx, default, frames, outer_frames, extra_depth, step)?;
             }
             _ => {}
         }
     }
-    false
+    Ok(())
 }
 
 #[never_panics]
@@ -2523,20 +2557,39 @@ fn is_deref_slice_call(item: types::ItemRef<'_>) -> bool {
 }
 
 #[never_panics]
+fn is_narrow_int_owner(item: types::ItemRef<'_>) -> bool {
+    let KindRef::Function(fn_ref) = item.kind() else {
+        return false;
+    };
+    let OwnerRef::Impl(owner) = fn_ref.owner() else {
+        return false;
+    };
+    if owner.trait_of().is_some() {
+        return false;
+    }
+    matches!(
+        owner.self_ty().head(),
+        Head::Scalar(Scalar::Int(
+            IntTy::U8
+                | IntTy::U16
+                | IntTy::U32
+                | IntTy::U64
+                | IntTy::Usize
+                | IntTy::I8
+                | IntTy::I16
+                | IntTy::I32
+                | IntTy::I64
+                | IntTy::Isize
+        ))
+    )
+}
+
+#[never_panics]
 fn is_core_int_method(item: types::ItemRef<'_>) -> Option<&'static str> {
     if !item.path().as_str().starts_with("core::") {
         return None;
     }
-    let KindRef::Function(fn_ref) = item.kind() else {
-        return None;
-    };
-    let OwnerRef::Impl(owner) = fn_ref.owner() else {
-        return None;
-    };
-    if owner.trait_of().is_some() {
-        return None;
-    }
-    if !matches!(owner.self_ty().head(), Head::Scalar(Scalar::Int(_))) {
+    if !is_narrow_int_owner(item) {
         return None;
     }
     match item.name() {
@@ -2557,26 +2610,24 @@ fn is_core_int_method(item: types::ItemRef<'_>) -> Option<&'static str> {
         "rotate_left" => Some("rotate_left"),
         "rotate_right" => Some("rotate_right"),
         "swap_bytes" => Some("swap_bytes"),
-        "to_le_bytes" => Some("to_le_bytes"),
-        "to_be_bytes" => Some("to_be_bytes"),
-        "from_le_bytes" => Some("from_le_bytes"),
-        "from_be_bytes" => Some("from_be_bytes"),
         _ => None,
     }
 }
 
 #[never_panics]
 fn is_wrapping_add_call(item: types::ItemRef<'_>) -> bool {
-    item.lang() == Some(LangItem::WrappingAdd) || is_core_int_method(item) == Some("wrapping_add")
+    (item.lang() == Some(LangItem::WrappingAdd) && is_narrow_int_owner(item))
+        || is_core_int_method(item) == Some("wrapping_add")
 }
 
 #[never_panics]
 fn is_wrapping_sub_call(item: types::ItemRef<'_>) -> bool {
-    item.lang() == Some(LangItem::WrappingSub) || is_core_int_method(item) == Some("wrapping_sub")
+    (item.lang() == Some(LangItem::WrappingSub) && is_narrow_int_owner(item))
+        || is_core_int_method(item) == Some("wrapping_sub")
 }
 
-/// Audited O(1) `core` leaf primitives (no loops, no recursion, no heap allocation, fixed small
-/// stack frame). Returns `(steps, mem_bytes, space)`. Documented in `THREAT_MODEL_DETAILS.md`.
+/// Audited O(1) `core` leaf primitives (<= 64-bit scalar ints only; no u128/i128, no byte-array
+/// shuffles, no loops, no recursion, no heap allocation). Returns `(steps, mem_bytes, space)`.
 #[never_panics]
 fn core_leaf_cost(item: types::ItemRef<'_>) -> Option<(u64, u64, u64)> {
     match item.lang() {
@@ -2588,7 +2639,7 @@ fn core_leaf_cost(item: types::ItemRef<'_>) -> Option<(u64, u64, u64)> {
             | LangItem::WrappingSub
             | LangItem::OverflowingMul
             | LangItem::LeadingZeros,
-        ) => return Some((4, 0, 32)),
+        ) if is_narrow_int_owner(item) => return Some((4, 0, 32)),
         Some(LangItem::DropForCopy | LangItem::DropForMut) => return Some((2, 0, 16)),
         _ => {}
     }

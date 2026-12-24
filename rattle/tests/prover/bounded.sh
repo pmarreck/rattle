@@ -848,7 +848,7 @@ fn main() -> u8 cost steps { 300 } cost mem_bytes { 0 } cost space { 256 } { let
 '
 
 # N26. Aliased counter (`&mut i`) MUST be refused.
-refuse_theorem_with_tactic "loop_aliased_counter_refused" "does not strictly advance its counter on every path" '
+refuse_theorem_with_tactic "loop_aliased_counter_refused" "header bound could not be certified statically" '
 #![bounded]
 fn bump(p: &mut u64) cost steps { 16 } cost mem_bytes { 0 } cost space { 64 } { *p = 0; }
 fn f() -> u64 cost steps { 200 } cost mem_bytes { 0 } cost space { 128 } {
@@ -976,5 +976,188 @@ if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 
   exit 1
 fi
 echo "PASS bounded negative (theorem): core_slice_adler_mem_bytes_0"
+
+# ---------------------------------------------------------------------------
+# Opus 5.6 Adversarial Audit Regressions (P0-1, P0-2, P0-3, P1-3):
+# Every single non-terminating exploit and u128 undercount MUST be refused!
+# ---------------------------------------------------------------------------
+
+# N33 (Opus P0-1a). Conditional `continue` inside loop exit branch (`if`) MUST be refused.
+refuse_theorem_with_tactic "opus_p0_1_exit_branch_if_continue_refused" "exit branch can continue the loop" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 100 * n + 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u64 = 0;
+    loop {
+        if i < n {
+            i = i + 1;
+        } else {
+            if k == 0 {
+                continue;
+            }
+            break;
+        }
+    }
+    i
+}
+fn main() -> u8 cost steps { 2000 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3, 0); 0 }
+'
+
+# N34 (Opus P0-1b). `match` `continue` inside loop exit branch MUST be refused.
+refuse_theorem_with_tactic "opus_p0_1_exit_branch_match_continue_refused" "exit branch can continue the loop" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 100 * n + 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u64 = 0;
+    loop {
+        if i < n {
+            i = i + 1;
+        } else {
+            match k {
+                0 => { continue; }
+                _ => {}
+            }
+            break;
+        }
+    }
+    i
+}
+fn main() -> u8 cost steps { 2000 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3, 0); 0 }
+'
+
+# N35 (Opus P0-2a). Count-up counter reset in loop header after `let c = i < n` MUST be refused.
+refuse_theorem_with_tactic "opus_p0_2_header_reset_up_refused" "without a certified counting header" '
+#![bounded]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 100 * n + 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u64 = 0;
+    loop {
+        let c = i < n;
+        i = 0;
+        if c {
+            i = i + 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+fn main() -> u8 cost steps { 2000 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3); 0 }
+'
+
+# N36 (Opus P0-2b). Countdown counter reset in loop header after `let c = i > 0` MUST be refused.
+refuse_theorem_with_tactic "opus_p0_2_header_reset_down_refused" "without a certified counting header" '
+#![bounded]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 100 * n + 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u64 = n;
+    loop {
+        let c = i > 0;
+        i = n;
+        if c {
+            i = i - 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+fn main() -> u8 cost steps { 2000 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3); 0 }
+'
+
+# N37 (Opus P0-3). Inner loop `break` to labeled block skipping outer increment MUST be refused.
+refuse_theorem_with_tactic "opus_p0_3_inner_break_labeled_block_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 100 * n + 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        '\''b: {
+            let mut j: u64 = 0;
+            while j < 1 {
+                j = j + 1;
+                if k == 0 {
+                    break '\''b;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    i
+}
+fn main() -> u8 cost steps { 2000 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3, 0); 0 }
+'
+
+# N38 (Opus P1-3a). `u128::to_le_bytes` MUST be refused (not in audited <= 64-bit leaf table).
+cat > "$work/u128_bytes.rt" <<'END'
+#![bounded]
+fn f(x: u128) -> [u8; 16]
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    x.to_le_bytes()
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(1); 0 }
+END
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/u128_bytes.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/u128_bytes.rt"
+if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/u128_bytes.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/u128_bytes.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/u128_bytes.rt" || \
+  ! grep -qF -- "which has no \`cost\` clause" "$work/errors"; then
+  echo "FAIL bounded negative (opus_p1_3_u128_to_le_bytes_refused): expected refusal"
+  cat "$work/errors" || true
+  exit 1
+fi
+echo "PASS bounded negative (theorem): opus_p1_3_u128_to_le_bytes_refused"
+
+# N39 (Opus P1-3b). `u128::saturating_add` MUST be refused (not in audited <= 64-bit leaf table).
+cat > "$work/u128_sat.rt" <<'END'
+#![bounded]
+fn f(a: u128, b: u128) -> u128
+    cost steps { 32 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    a.saturating_add(b)
+}
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(1, 2); 0 }
+END
+"$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/u128_sat.c" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/u128_sat.rt"
+if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/u128_sat.t" \
+  "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+  --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/u128_sat.c" \
+  --antt "Lib.antt=$work/core_proofs.antt" "$work/u128_sat.rt" || \
+  ! grep -qF -- "which has no \`cost\` clause" "$work/errors"; then
+  echo "FAIL bounded negative (opus_p1_3_u128_saturating_add_refused): expected refusal"
+  cat "$work/errors" || true
+  exit 1
+fi
+echo "PASS bounded negative (theorem): opus_p1_3_u128_saturating_add_refused"
 
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"
