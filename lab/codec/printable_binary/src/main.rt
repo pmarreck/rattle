@@ -1132,6 +1132,8 @@ pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
     cost space { 512 }
     ensures written_bound { result ≤ 3 * length input.now }
     ensures out_len_kept { length out.new ≡ length out.old }
+    ensures count { result ≡ length (specs.encode_list input.now) }
+    ensures bytes { out.new ≡ specs.encode_list input.now ++ drop result out.old }
 {
     let n = input.len();
     let mut i: usize = 0;
@@ -1153,13 +1155,17 @@ pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
 
 pub fn decode_slice(input: &[u8], out: &mut [u8]) -> DecodeResult
     requires buf_fits { length input.now ≤ length out.old }
-    requires len_ok { length input.now < 1000000 }
+    // `encode_slice` takes fewer than 1,000,000 bytes and writes at most three for each.
+    requires len_ok { length input.now < 3000000 }
     cost steps { 1110 * (length input.now) + 75 }
     cost mem_bytes { 4 * (length input.now) }
     cost space { 784 }
     ensures ok_bound { result.ok ≡ true → result.len ≤ length input.now }
     ensures err_bound { result.ok ≡ false → result.err_pos < length input.now }
     ensures out_len_kept { length out.new ≡ length out.old }
+    ensures decodes { result.ok ≡ true → specs.decode_list input.now ≡ Some (take result.len out.new) }
+    ensures refuses { result.ok ≡ false → specs.decode_list input.now ≡ None }
+    ensures rest_kept { drop result.len out.new ≡ drop result.len out.old }
 {
     let mut pos: usize = 0;
     let mut written: usize = 0;

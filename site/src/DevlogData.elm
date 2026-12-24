@@ -33,7 +33,14 @@ dayThree =
     , headline = "Day 3 — Corrections, 6-Profile Binary Checks, Silicon Oracle & Bounded zlib"
     , intro = "We audited this page and corrected it: several claims said more than our checks show. We also took a step toward four guarantees on a single source (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries that are decoded inside AnTT and executed there on fixed inputs. We compared the instruction models with real processors, and repaired them. We also have zlib with checked cost limits and pb3b stream induction."
     , highlights =
-        [ { commit = "silicon"
+        [ { commit = "pb3b_bytes"
+          , badge = "PrintableBinary"
+          , title = "A Wrong Byte Passed the Decoder's Proof and Self-Test. Now It Is Refused"
+          , summary = "PrintableBinary writes any bytes as readable text and back. Until today, the contracts of our two buffer functions limited lengths and the position of an error, and never said which bytes to write. If the encoded input was a single valid byte, a changed decoder could write a zero instead, and the proof and the self-test still passed. Now the contracts name the bytes. For every input within the stated size, and with enough room for the output, the encoder writes exactly the specified text. The decoder accepts exactly what the specification accepts, and gives the specified bytes. Both leave the rest of the buffer alone."
+          , proofDetail = "The proofs cover the Rattle source, for inputs below 1,000,000 bytes to encode and below 3,000,000 to decode. The specification agrees with all 256 entries of the published character map, and for lists of bytes of any length it is proved that decoding gives back what was encoded. This release has no command-line program, and the native self-test is a build without proofs. Cost limits are checked, and the counting is still trusted."
+          , controlNote = "13 changes are refused. Six of them are programs that do the wrong thing, such as writing a zero as the third byte when the encoded input has four. Tests of all encoded inputs of up to three bytes don't notice that one. For four of those, a twin that differs only in having the right value passes a trial proof. That guards against a mistake we made first: two programs were refused, but not for what they did wrong."
+          }
+        , { commit = "silicon"
           , badge = "Real Processors"
           , title = "We Checked Our Processor Models Against Real Chips, and They Were Wrong"
           , summary = "Our binary checker runs programs in models of ARM64 and x86-64 that we wrote by hand. A reviewing AI model showed that it accepted ARM64 programs that lose values their caller still needs. So we measured. An Apple M4 Max and two AMD processors ran single instructions, and each of the 497 records became a theorem that compares selected effects of one instruction with one step of the model. The old x86-64 model disagreed with 29 of 138 records. It had accepted a program that exits with 90 on a real processor as one that gives 171. We fixed those mistakes, and the checker refuses that program now."
@@ -100,8 +107,8 @@ dayThree =
           , badge = "Stream Induction + Bounded"
           , title = "pb3b Prefix-Free Arbitrary-Length Stream Induction + #![bounded] Limits (encode_slice & decode_slice)"
           , summary = "Upgraded lab/codec/printable_binary/ (pb3b) from single-byte proofs to theorems about byte lists of any length. Every library function except decode_glyph has a checked cost limit, including encode_slice and decode_slice."
-          , proofDetail = "The list round-trip and injectivity proofs (roundtrip_list, encode_list_injective) cover the AnTT specification on byte lists, and decode_one_prefix covers any byte before any rest. Five rejection theorems are individual examples. The Rattle slice functions have length postconditions and checked costs: encode_slice (512 B of space, 300*len+28 steps, 4*len mem_bytes) and decode_slice (784 B, 1110*len+75 steps, 4*len mem_bytes)."
-          , controlNote = "6/6 MFIC negative controls in lab/codec/printable_binary/check.sh: spec corruption, O(1)->O(n) recursion under cost space { 512 } (AnTT counterexample 600 <= 512 at rem = 1), plus O(1) steps and 0 mem_bytes lies on BOTH encode_slice and decode_slice."
+          , proofDetail = "The list round-trip and injectivity proofs (roundtrip_list, encode_list_injective) cover the AnTT specification on byte lists, and decode_one_prefix covers any byte before any rest. Five rejection theorems are individual examples. At that point the Rattle slice functions had length postconditions and checked costs: encode_slice (512 B of space, 300*len+28 steps, 4*len mem_bytes) and decode_slice (784 B, 1110*len+75 steps, 4*len mem_bytes)."
+          , controlNote = "The check then had six negative controls (lab/codec/printable_binary/check.sh): spec corruption, O(1)->O(n) recursion under cost space { 512 } (AnTT counterexample 600 <= 512 at rem = 1), plus O(1) steps and 0 mem_bytes lies on BOTH encode_slice and decode_slice."
           }
         ]
     }

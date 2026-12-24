@@ -1,9 +1,17 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+pub mod Stream
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.pb3b.crate.needs use roundtrip_byte-returns-clause-roundtrips-goal
+from Rattle.pb3b.crate.needs use
+    decode_slice-loop-step-preserved-goal, decode_slice-returns-clause-decodes-goal,
+    decode_slice-returns-then-not-valid-clause-refuses-goal, encode_slice-loop-i-preserved-goal,
+    encode_slice-returns-clause-bytes-goal, encode_slice-returns-clause-count-goal,
+    roundtrip_byte-returns-clause-roundtrips-goal
+from Rattle.pb3b.crate.proofs.Stream use decoded_all, decoded_next, encoded_next, stored_byte
+from native.List use drop, get_elem?, length-set, set, take, take_of_length-le
 from Rattle.pb3b.specs use
     dec2, dec3, decode_list, decode_list_fuel, decode_one, decode_raw, encode_byte, encode_byte_list,
     encode_glyph_bytes, encode_list, is_passthrough, prefix_ok, rt_ok
@@ -208,6 +216,26 @@ encode_list_injective xs ys hxs hys eq =
     sym (roundtrip_list xs hxs) ∙ ap decode_list eq ∙ roundtrip_list ys hys in
   grind_qf only (step)
 
+encode_byte_short : (b : ℕ) → length (encode_byte_list b) ≤ 3
+encode_byte_short b = go (eqb (encode_byte b).3 1) (eqb (encode_byte b).3 2)
+  where
+    go : (one two : Bool) → length ((encode_byte b).0 ∷ cond one []
+        (cond two ((encode_byte b).1 ∷ []) ((encode_byte b).1 ∷ (encode_byte b).2 ∷ []))) ≤ 3
+    go true _ = omega
+    go false true = omega
+    go false false = omega
+
+pub encode_list_short : (xs : List ℕ) → length (encode_list xs) ≤ 3 * length xs
+encode_list_short [] = omega
+encode_list_short (b ∷ tl) =
+  omega (length_append (encode_byte_list b) (encode_list tl), encode_byte_short b, encode_list_short tl)
+
+-- What `encode_slice` accepts, `decode_slice` accepts again, and gives back. By their contracts, the
+-- first writes `encode_list input`, and the second gives `decode_list` of what it reads.
+pub encoded_input_decodes : (input : List ℕ) → AllBytes input → length input < 1000000 →
+  (length (encode_list input) < 3000000) × (decode_list (encode_list input) ≡ Some input)
+encoded_input_decodes input bytes small = (omega (encode_list_short input, small), roundtrip_list input bytes)
+
 -- Truncation and invalid-input rejection theorems:
 pub decode_one_empty : decode_one [] ≡ None
 decode_one_empty = refl
@@ -234,5 +262,116 @@ roundtrip_byte-returns-clause-roundtrips known =
           [ inl w1 ↦ absurd (grind_qf only (known.encode_byte-g.ensures.spec, known.decode_glyph_raw-d.ensures.spec, rt, w1.if-valid.is))
           | inr (inl w2) ↦ absurd (grind_qf only (known.encode_byte-g.ensures.spec, known.decode_glyph_raw-d.ensures.spec, rt, w2.if-byte-b.is))
           | inr (inr w3) ↦ absurd (grind_qf only (known.encode_byte-g.ensures.spec, known.decode_glyph_raw-d.ensures.spec, rt, w3.if-consumed-len.is)) ] ]
+
+-- The program's own loops
+pub encode_slice-loop-i-preserved {𝓁} : encode_slice-loop-i-preserved-goal {𝓁}
+encode_slice-loop-i-preserved known =
+  let g = known.encode_byte-g.result in
+  let inv = known.loop-i.invariant in
+  let size : length known.args.input.now ≡ known.len-n.result = omega (known.len-n.ensures.value) in
+  let fits : known.loop-i.pos + g.len ≤ length known.args.out.old =
+    omega (inv.1, known.loop-i-test.is, known.encode_byte-g.ensures.len_ok.1, known.requires.buf_fits, size) in
+  let next =
+    encoded_next known.args.input.now known.args.out.old known.loop-i.out
+      (set known.loop-i.out known.loop-i.pos g.b0) known.if-len-ge2.out known.if-len-eq3.out
+      known.loop-i.i known.element-input.value known.loop-i.pos g.b0 g.b1 g.b2 g.len
+      known.element-input.is known.encode_byte-g.ensures.spec inv.3
+      known.encode_byte-g.ensures.len_ok.0 known.encode_byte-g.ensures.len_ok.1 fits inv.4 refl
+      (elim known.if-len-ge2.branch [ inl way ↦ inl (way.if-len-ge2.is, way.out-is) | inr way ↦ inr (way.if-len-ge2.is, way.out-is) ])
+      (elim known.if-len-eq3.branch [ inl way ↦ inl (way.if-len-eq3.is, way.out-is) | inr way ↦ inr (way.if-len-eq3.is, way.out-is) ]) in
+  ( omega (known.i.is, known.loop-i-test.is, size)
+  , omega (known.i.is, known.pos.is, inv.1, known.encode_byte-g.ensures.len_ok.1)
+  , omega (known.if-len-eq3.out-keeps_length, known.if-len-ge2.out-keeps_length, length-set known.loop-i.out known.loop-i.pos g.b0, inv.2)
+  , rw (known.pos.is, known.i.is) next.0
+  , rw (known.pos.is, known.i.is) next.1 )
+
+pub encode_slice-returns-clause-count {𝓁} : encode_slice-returns-clause-count-goal {𝓁}
+encode_slice-returns-clause-count known =
+  let all : take known.loop-i.i known.args.input.now ≡ known.args.input.now =
+    take_of_length-le known.args.input.now (omega (known.loop-i-test.is, known.len-n.ensures.value)) in
+  known.loop-i.invariant.3 ∙ ap (λ l. length (encode_list l)) all
+
+pub encode_slice-returns-clause-bytes {𝓁} : encode_slice-returns-clause-bytes-goal {𝓁}
+encode_slice-returns-clause-bytes known =
+  let all : take known.loop-i.i known.args.input.now ≡ known.args.input.now =
+    take_of_length-le known.args.input.now (omega (known.loop-i-test.is, known.len-n.ensures.value)) in
+  known.end-out ∙ known.loop-i.invariant.4 ∙ ap (λ l. encode_list l ++ drop known.loop-i.pos known.args.out.old) all
+
+pub decode_slice-returns-then-not-valid-clause-refuses {𝓁} : decode_slice-returns-then-not-valid-clause-refuses-goal {𝓁}
+decode_slice-returns-then-not-valid-clause-refuses known _ =
+  let d = known.decode_glyph_raw-d.result in
+  let size : length known.args.input.now ≡ known.len-n.result = omega (known.len-n.ensures.value) in
+  let left : known.rem.result ≡ length known.args.input.now - known.loop-step.pos = omega (known.rem.is, size) in
+  decoded_next known.args.input.now (take known.loop-step.written known.loop-step.out) known.loop-step.pos
+    known.element-input.value known.if-rem-ge2.b1 known.if-rem-ge3.b2 known.if-rem-ge3-then-pos-n.avail
+    d.valid d.byte d.consumed (omega (known.if-pos-n.is, size)) known.loop-step.invariant.5 known.element-input.is
+    (elim known.if-rem-ge2.branch
+      [ inl way ↦ inl (omega (way.if-rem-ge2.is, left), rw way.b1-is way.element-input-2.is)
+      | inr way ↦ inr (omega (way.if-rem-ge2.is, left), way.b1-is) ])
+    (elim known.if-rem-ge3.branch
+      [ inl way ↦ inl (omega (way.if-rem-ge3.is, left), rw way.b2-is way.element-input-2.is)
+      | inr way ↦ inr (omega (way.if-rem-ge3.is, left), way.b2-is) ])
+    (elim known.if-rem-ge3-then-pos-n.branch
+      [ inl way ↦ inl (omega (way.if-rem-ge3-then-pos-n.is, left), way.avail-is)
+      | inr way ↦ inr (omega (way.if-rem-ge3-then-pos-n.is, left), omega (way.avail-is, way.avail.is, left)) ])
+    known.decode_glyph_raw-d.ensures.spec known.decode_glyph_raw-d.ensures.consumed_ok
+    ∙ rw known.if-not-valid.is refl
+
+pub decode_slice-loop-step-preserved {𝓁} : decode_slice-loop-step-preserved-goal {𝓁}
+decode_slice-loop-step-preserved known =
+  let inv = known.loop-step.invariant in
+  let size : length known.args.input.now ≡ known.len-n.result = omega (known.len-n.ensures.value) in
+  elim known.if-pos-n.branch
+    [ inl way ↦
+        let d = way.decode_glyph_raw-d.result in
+        let left : way.rem.result ≡ length known.args.input.now - known.loop-step.pos = omega (way.rem.is, size) in
+        let used = way.decode_glyph_raw-d.ensures.consumed_ok way.if-not-valid.is in
+        let avail : way.if-rem-ge3-then-pos-n.avail ≤ way.rem.result =
+          elim way.if-rem-ge3-then-pos-n.branch
+            [ inl w ↦ omega (w.if-rem-ge3-then-pos-n.is, w.avail-is) | inr w ↦ omega (w.avail-is, w.avail.is) ] in
+        let room : known.loop-step.written < length known.loop-step.out =
+          omega (inv.3, inv.4, way.if-pos-n.is, size, known.requires.buf_fits) in
+        let kept = stored_byte known.loop-step.out known.args.out.old known.loop-step.written d.byte room inv.6 in
+        let next =
+          decoded_next known.args.input.now (take known.loop-step.written known.loop-step.out) known.loop-step.pos
+            way.element-input.value way.if-rem-ge2.b1 way.if-rem-ge3.b2 way.if-rem-ge3-then-pos-n.avail
+            d.valid d.byte d.consumed (omega (way.if-pos-n.is, size)) inv.5 way.element-input.is
+            (elim way.if-rem-ge2.branch
+              [ inl w ↦ inl (omega (w.if-rem-ge2.is, left), rw w.b1-is w.element-input-2.is)
+              | inr w ↦ inr (omega (w.if-rem-ge2.is, left), w.b1-is) ])
+            (elim way.if-rem-ge3.branch
+              [ inl w ↦ inl (omega (w.if-rem-ge3.is, left), rw w.b2-is w.element-input-2.is)
+              | inr w ↦ inr (omega (w.if-rem-ge3.is, left), w.b2-is) ])
+            (elim way.if-rem-ge3-then-pos-n.branch
+              [ inl w ↦ inl (omega (w.if-rem-ge3-then-pos-n.is, left), w.avail-is)
+              | inr w ↦ inr (omega (w.if-rem-ge3-then-pos-n.is, left), omega (w.avail-is, w.avail.is, left)) ])
+            way.decode_glyph_raw-d.ensures.spec way.decode_glyph_raw-d.ensures.consumed_ok in
+        ( omega (known.step.is, known.loop-step-test.is, size)
+        , omega (way.pos-is, way.pos.is, used.2, avail, left, way.if-pos-n.is, size)
+        , inl (elim inv.2
+            [ inl s ↦ omega (known.step.is, way.pos-is, way.pos.is, used.0, s)
+            | inr s ↦ absurd (omega (s, way.if-pos-n.is, size)) ])
+        , omega (way.written-is, way.written.is, way.pos-is, way.pos.is, used.0, inv.3)
+        , omega (known.if-pos-n.out-keeps_length, inv.4)
+        , rw (way.out-is, way.written-is, way.written.is, way.pos-is, way.pos.is, kept.0) (next ∙ rw way.if-not-valid.is refl)
+        , rw (way.out-is, way.written-is, way.written.is) kept.1 )
+    | inr way ↦
+        let at_end : known.loop-step.pos ≡ length known.args.input.now = omega (inv.1, way.if-pos-n.is, size) in
+        ( omega (known.step.is, known.loop-step-test.is, size)
+        , omega (way.pos-is, inv.1)
+        , inr (omega (way.pos-is, at_end))
+        , omega (way.written-is, way.pos-is, inv.3)
+        , omega (known.if-pos-n.out-keeps_length, inv.4)
+        , rw (way.out-is, way.written-is, way.pos-is) inv.5
+        , rw (way.out-is, way.written-is) inv.6 ) ]
+
+pub decode_slice-returns-clause-decodes {𝓁} : decode_slice-returns-clause-decodes-goal {𝓁}
+decode_slice-returns-clause-decodes known _ =
+  let inv = known.loop-step.invariant in
+  let at_end : length known.args.input.now ≤ known.loop-step.pos =
+    elim inv.2
+      [ inl s ↦ omega (s, known.loop-step-test.is, known.len-n.ensures.value) | inr s ↦ omega (s) ] in
+  decoded_all known.args.input.now (take known.loop-step.written known.loop-step.out) known.loop-step.pos at_end inv.5
+    ∙ ap (λ l. Some (take known.loop-step.written l)) (sym known.end-out)
 
 pub ruleset default_tactic = (auto)

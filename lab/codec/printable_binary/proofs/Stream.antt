@@ -1,0 +1,342 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.pb3b.specs use decode_list, decode_list_fuel, decode_one, decode_raw, encode_byte, encode_byte_list, encode_glyph_bytes, encode_list, onto
+from native.Bool use eqb, leb
+from native.List use drop, drop-drop, drop_of_length-le, get_elem?, length, length-append, length-drop, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none as None, some as Some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Writing one byte just after what is done moves the border by one.
+pub store_next : (front old : List ℕ) (v : ℕ) → length front < length old
+  → set (front ++ drop (length front) old) (length front) v ≡ (front ++ (v ∷ [])) ++ drop (length front + 1) old
+store_next front old v lt = go front old lt
+  where
+    base : (rest : List ℕ) → 0 < length rest → set rest 0 v ≡ v ∷ drop 1 rest
+    base [] h = absurd omega
+    base (x ∷ xs) h = refl
+    -- `skip` is what the front has already passed over
+    past : (f rest : List ℕ) → 0 < length rest → set (f ++ rest) (length f) v ≡ (f ++ (v ∷ [])) ++ drop 1 rest
+    past [] rest h = base rest h
+    past (x ∷ f) rest h = ap (λ r. x ∷ r) (past f rest h)
+    go : (f o : List ℕ) → length f < length o
+      → set (f ++ drop (length f) o) (length f) v ≡ (f ++ (v ∷ [])) ++ drop (length f + 1) o
+    go f o h =
+      let some_left : 0 < length (drop (length f) o) = omega (length-drop (length f) o) in
+      past f (drop (length f) o) some_left ∙ ap (λ r. (f ++ (v ∷ [])) ++ r) (drop-drop 1 (length f) o)
+
+pub encode_list-append : (xs ys : List ℕ) → encode_list (xs ++ ys) ≡ encode_list xs ++ encode_list ys
+encode_list-append [] ys = refl
+encode_list-append (x ∷ xs) ys =
+  ap (λ r. encode_byte_list x ++ r) (encode_list-append xs ys)
+    ∙ sym (append_assoc (encode_byte_list x) (encode_list xs) (encode_list ys))
+
+pub encode_list-snoc : (xs : List ℕ) (x : ℕ) → encode_list (xs ++ (x ∷ [])) ≡ encode_list xs ++ encode_byte_list x
+encode_list-snoc xs x =
+  encode_list-append xs (x ∷ []) ∙ ap (λ r. encode_list xs ++ r) (append-nil (encode_byte_list x))
+
+abbrev pub then_rest : Option (ℕ × List ℕ) → Option (List ℕ)
+then_rest None = None
+then_rest (Some p) = onto (p.0 ∷ []) (decode_list p.1)
+
+pub take_snoc : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ Some x → take (i + 1) xs ≡ take i xs ++ (x ∷ [])
+take_snoc xs i x at =
+  let next : i + 1 ≡ suc i = omega in
+  ap (λ n. take n xs) next ∙ go xs i at
+  where
+    go : (ys : List ℕ) (j : ℕ) → get_elem? ys j ≡ Some x → take (suc j) ys ≡ take j ys ++ (x ∷ [])
+    go [] j h = absurd (grind only (h))
+    go (y ∷ ys) zero h = grind only (h)
+    go (y ∷ ys) (suc j) h = ap (λ r. y ∷ r) (go ys j h)
+
+-- One glyph of one, two or three bytes, stored after what is done.
+pub store_glyph : (front old out out1 out2 out3 : List ℕ) (pos b0 b1 b2 len : ℕ)
+  → pos ≡ length front → 1 ≤ len → len ≤ 3 → pos + len ≤ length old
+  → out ≡ front ++ drop pos old
+  → out1 ≡ set out pos b0
+  → ((2 ≤ len) × (out2 ≡ set out1 (pos + 1) b1)) ⊎ ((len < 2) × (out2 ≡ out1))
+  → ((len ≡ 3) × (out3 ≡ set out2 (pos + 2) b2)) ⊎ ((len ≢ 3) × (out3 ≡ out2))
+  → out3 ≡ (front ++ encode_glyph_bytes (b0, b1, b2, len)) ++ drop (pos + len) old
+store_glyph front old out out1 out2 out3 pos b0 b1 b2 len p l1 l3 fits e e1 e2 e3 = by_len
+  where
+    s1 : out1 ≡ (front ++ (b0 ∷ [])) ++ drop (pos + 1) old
+    s1 = e1 ∙ ap (λ o. set o pos b0) e ∙ rw p (store_next front old b0 (omega (p, l1, fits)))
+    len1 : length (front ++ (b0 ∷ [])) ≡ pos + 1
+    len1 = length-append front (b0 ∷ []) ∙ omega (p)
+    s2 : 2 ≤ len → out2 ≡ set out1 (pos + 1) b1 → out2 ≡ ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ drop (pos + 2) old
+    s2 two w =
+      let moved : set ((front ++ (b0 ∷ [])) ++ drop (pos + 1) old) (pos + 1) b1
+            ≡ ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ drop (pos + 1 + 1) old =
+        rw (sym len1) (store_next (front ++ (b0 ∷ [])) old b1 (omega (len1, two, fits))) in
+      let sum : pos + 1 + 1 ≡ pos + 2 = omega in
+      w ∙ ap (λ o. set o (pos + 1) b1) s1 ∙ moved ∙ ap (λ n. ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ drop n old) sum
+    len2 : length ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ≡ pos + 2
+    len2 = length-append (front ++ (b0 ∷ [])) (b1 ∷ []) ∙ omega (len1)
+    s3 : len ≡ 3 → out2 ≡ ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ drop (pos + 2) old → out3 ≡ set out2 (pos + 2) b2
+      → out3 ≡ (((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ (b2 ∷ [])) ++ drop (pos + 3) old
+    s3 three h w =
+      let moved : set (((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ drop (pos + 2) old) (pos + 2) b2
+            ≡ (((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ (b2 ∷ [])) ++ drop (pos + 2 + 1) old =
+        rw (sym len2) (store_next ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) old b2 (omega (len2, three, fits))) in
+      let sum : pos + 2 + 1 ≡ pos + 3 = omega in
+      w ∙ ap (λ o. set o (pos + 2) b2) h ∙ moved
+        ∙ ap (λ n. (((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ (b2 ∷ [])) ++ drop n old) sum
+    two_parts : (front ++ (b0 ∷ [])) ++ (b1 ∷ []) ≡ front ++ (b0 ∷ b1 ∷ [])
+    two_parts = append_assoc front (b0 ∷ []) (b1 ∷ [])
+    three_parts : ((front ++ (b0 ∷ [])) ++ (b1 ∷ [])) ++ (b2 ∷ []) ≡ front ++ (b0 ∷ b1 ∷ b2 ∷ [])
+    three_parts = ap (λ f. f ++ (b2 ∷ [])) two_parts ∙ append_assoc front (b0 ∷ b1 ∷ []) (b2 ∷ [])
+    no_second : len < 2 → out2 ≡ out1
+    no_second lt = elim e2 [ inl w ↦ absurd (omega (w.0, lt)) | inr w ↦ w.1 ]
+    second : 2 ≤ len → out2 ≡ set out1 (pos + 1) b1
+    second ge = elim e2 [ inl w ↦ w.1 | inr w ↦ absurd (omega (w.0, ge)) ]
+    no_third : len ≢ 3 → out3 ≡ out2
+    no_third ne = elim e3 [ inl w ↦ absurd (ne w.0) | inr w ↦ w.1 ]
+    third : len ≡ 3 → out3 ≡ set out2 (pos + 2) b2
+    third eq = elim e3 [ inl w ↦ w.1 | inr w ↦ absurd (w.0 eq) ]
+    by_len : out3 ≡ (front ++ encode_glyph_bytes (b0, b1, b2, len)) ++ drop (pos + len) old
+    by_len =
+      let cases : (len ≡ 1) ⊎ ((len ≡ 2) ⊎ (len ≡ 3)) = omega (l1, l3) in
+      elim cases
+        [ inl eq ↦
+            let ne : len ≢ 3 = λ h. absurd (omega (eq, h)) in
+            rw eq (no_third ne ∙ no_second (omega (eq)) ∙ s1)
+        | inr (inl eq) ↦
+            let ne : len ≢ 3 = λ h. absurd (omega (eq, h)) in
+            let two : 2 ≤ len = omega (eq) in
+            rw eq (no_third ne ∙ s2 two (second two) ∙ ap (λ f. f ++ drop (pos + 2) old) two_parts)
+        | inr (inr eq) ↦
+            let two : 2 ≤ len = omega (eq) in
+            rw eq (s3 eq (s2 two (second two)) (third eq) ∙ ap (λ f. f ++ drop (pos + 3) old) three_parts) ] 
+
+-- One turn of the encoder's loop.
+pub encoded_next : (input old out out1 out2 out3 : List ℕ) (i x pos b0 b1 b2 len : ℕ)
+  → get_elem? input i ≡ Some x
+  → (b0, b1, b2, len) ≡ encode_byte x
+  → pos ≡ length (encode_list (take i input)) → 1 ≤ len → len ≤ 3 → pos + len ≤ length old
+  → out ≡ encode_list (take i input) ++ drop pos old
+  → out1 ≡ set out pos b0
+  → ((2 ≤ len) × (out2 ≡ set out1 (pos + 1) b1)) ⊎ ((len < 2) × (out2 ≡ out1))
+  → ((len ≡ 3) × (out3 ≡ set out2 (pos + 2) b2)) ⊎ ((len ≢ 3) × (out3 ≡ out2))
+  → (pos + len ≡ length (encode_list (take (i + 1) input)))
+    × (out3 ≡ encode_list (take (i + 1) input) ++ drop (pos + len) old)
+encoded_next input old out out1 out2 out3 i x pos b0 b1 b2 len at glyph p l1 l3 fits e e1 e2 e3 = (count, bytes)
+  where
+    grown : encode_list (take (i + 1) input) ≡ encode_list (take i input) ++ encode_glyph_bytes (b0, b1, b2, len)
+    grown =
+      ap encode_list (take_snoc input i x at) ∙ encode_list-snoc (take i input) x
+        ∙ ap (λ g. encode_list (take i input) ++ encode_glyph_bytes g) (sym glyph)
+    size : (n : ℕ) → 1 ≤ n → n ≤ 3 → length (encode_glyph_bytes (b0, b1, b2, n)) ≡ n
+    size n a b =
+      let cases : (n ≡ 1) ⊎ ((n ≡ 2) ⊎ (n ≡ 3)) = omega (a, b) in
+      elim cases [ inl q ↦ rw q refl | inr (inl q) ↦ rw q refl | inr (inr q) ↦ rw q refl ]
+    count : pos + len ≡ length (encode_list (take (i + 1) input))
+    count =
+      sym (ap length grown ∙ length-append (encode_list (take i input)) (encode_glyph_bytes (b0, b1, b2, len))
+        ∙ omega (p, size len l1 l3))
+    bytes : out3 ≡ encode_list (take (i + 1) input) ++ drop (pos + len) old
+    bytes =
+      store_glyph (encode_list (take i input)) old out out1 out2 out3 pos b0 b1 b2 len p l1 l3 fits e e1 e2 e3
+        ∙ ap (λ f. f ++ drop (pos + len) old) (sym grown)
+
+-- The specification's fuel: any amount that covers the input gives the same answer.
+kept : (v : Bool) (b : ℕ) (r : List ℕ) (p : ℕ × List ℕ) → cond v (Some (b, r)) None ≡ Some p → r ≡ p.1
+kept true b r p h = grind only (h)
+kept false b r p h = absurd (grind only (h))
+
+shorter : (xs : List ℕ) (p : ℕ × List ℕ) → decode_one xs ≡ Some p → length p.1 < length xs
+shorter [] p h = absurd (grind only (h))
+shorter (b0 ∷ []) p h =
+  let r : [] ≡ p.1 = kept (decode_raw b0 0 0 1).0 (decode_raw b0 0 0 1).1 [] p h in
+  let size : 0 ≡ length p.1 = ap length r in
+  omega (size)
+shorter (b0 ∷ b1 ∷ []) p h = two (decode_raw b0 b1 0 2) h
+  where
+    two : (d : Bool × ℕ × ℕ)
+      → cond d.0 (cond (eqb d.2 1) (Some (d.1, b1 ∷ [])) (Some (d.1, []))) None ≡ Some p → length p.1 < 2
+    two (false, _, _) q = absurd (grind only (q))
+    two (true, b, k) q = pick (eqb k 1) q
+      where
+        pick : (c : Bool) → cond c (Some (b, b1 ∷ [])) (Some (b, [])) ≡ Some p → length p.1 < 2
+        pick true w = let r : length p.1 ≡ 1 = grind only (w) in omega (r)
+        pick false w = let r : length p.1 ≡ 0 = grind only (w) in omega (r)
+shorter (b0 ∷ b1 ∷ b2 ∷ tl) p h = three (decode_raw b0 b1 b2 3) h
+  where
+    three : (d : Bool × ℕ × ℕ)
+      → cond d.0
+          (cond (eqb d.2 1) (Some (d.1, b1 ∷ b2 ∷ tl))
+            (cond (eqb d.2 2) (Some (d.1, b2 ∷ tl)) (Some (d.1, tl))))
+          None ≡ Some p
+      → length p.1 < length (b0 ∷ b1 ∷ b2 ∷ tl)
+    three (false, _, _) q = absurd (grind only (q))
+    three (true, b, k) q = pick (eqb k 1) (eqb k 2) q
+      where
+        pick : (c e : Bool)
+          → cond c (Some (b, b1 ∷ b2 ∷ tl)) (cond e (Some (b, b2 ∷ tl)) (Some (b, tl))) ≡ Some p
+          → length p.1 < length (b0 ∷ b1 ∷ b2 ∷ tl)
+        pick true _ w = let r : length (b1 ∷ b2 ∷ tl) ≡ length p.1 = grind only (w) in omega (r)
+        pick false true w = let r : length (b2 ∷ tl) ≡ length p.1 = grind only (w) in omega (r)
+        pick false false w = let r : length tl ≡ length p.1 = grind only (w) in omega (r)
+
+abbrev more : ℕ → ℕ × List ℕ → Option (List ℕ)
+more k p = elim (decode_list_fuel k p.1) [ None ↦ None | Some ys ↦ Some (p.0 ∷ ys) ]
+
+abbrev turn : ℕ → Option (ℕ × List ℕ) → Option (List ℕ)
+turn k o = elim o [ None ↦ None | Some p ↦ more k p ]
+
+same_turn : (k j : ℕ) (o : Option (ℕ × List ℕ))
+  → ((p : ℕ × List ℕ) → o ≡ Some p → decode_list_fuel k p.1 ≡ decode_list_fuel j p.1)
+  → turn k o ≡ turn j o
+same_turn k j None _ = refl
+same_turn k j (Some p) h = ap (λ r. elim r [ None ↦ None | Some ys ↦ Some (p.0 ∷ ys) ]) (h p refl)
+
+fuel_same : (k j : ℕ) (xs : List ℕ) → length xs ≤ k → length xs ≤ j → decode_list_fuel k xs ≡ decode_list_fuel j xs
+fuel_same zero zero [] _ _ = refl
+fuel_same zero (suc j) [] _ _ = refl
+fuel_same (suc k) zero [] _ _ = refl
+fuel_same (suc k) (suc j) [] _ _ = refl
+fuel_same zero _ (x ∷ xs) h _ = absurd (omega (h))
+fuel_same (suc k) zero (x ∷ xs) _ h = absurd (omega (h))
+fuel_same (suc k) (suc j) (x ∷ xs) hk hj =
+  same_turn k j (decode_one (x ∷ xs))
+    (λ p e. fuel_same k j p.1 (omega (shorter (x ∷ xs) p e, hk)) (omega (shorter (x ∷ xs) p e, hj)))
+
+-- The decoder's specification, one glyph at a time and without the fuel.
+pub decode_turn : (xs : List ℕ) → 0 < length xs → decode_list xs ≡ then_rest (decode_one xs)
+decode_turn [] h = absurd (omega (h))
+decode_turn (x ∷ xs) _ = go (decode_one (x ∷ xs)) refl
+  where
+    go : (o : Option (ℕ × List ℕ)) → decode_one (x ∷ xs) ≡ o → turn (length xs) o ≡ then_rest o
+    go None _ = refl
+    go (Some p) e =
+      let same : decode_list_fuel (length xs) p.1 ≡ decode_list p.1 =
+        fuel_same (length xs) (length p.1) p.1 (omega (shorter (x ∷ xs) p e)) (omega) in
+      ap (λ r. elim r [ None ↦ None | Some ys ↦ Some (p.0 ∷ ys) ]) same ∙ as_onto (decode_list p.1)
+      where
+        as_onto : (r : Option (List ℕ)) → elim r [ None ↦ None | Some ys ↦ Some (p.0 ∷ ys) ] ≡ onto (p.0 ∷ []) r
+        as_onto None = refl
+        as_onto (Some _) = refl
+
+-- What the program reads at the front of `xs` gives the specification's next glyph.
+pub glyph_at : (xs : List ℕ) (b0 b1 b2 avail : ℕ) (v : Bool) (b k : ℕ)
+  → get_elem? xs 0 ≡ Some b0
+  → ((2 ≤ length xs) × (get_elem? xs 1 ≡ Some b1)) ⊎ ((length xs < 2) × (b1 ≡ 0))
+  → ((3 ≤ length xs) × (get_elem? xs 2 ≡ Some b2)) ⊎ ((length xs < 3) × (b2 ≡ 0))
+  → ((3 ≤ length xs) × (avail ≡ 3)) ⊎ ((length xs < 3) × (avail ≡ length xs))
+  → (v, b, k) ≡ decode_raw b0 b1 b2 avail
+  → (v ≡ true → (1 ≤ k) × (k ≤ 3) × (k ≤ avail))
+  → decode_one xs ≡ cond v (Some (b, drop k xs)) None
+glyph_at [] b0 b1 b2 avail v b k h0 _ _ _ _ _ = absurd (grind only (h0))
+glyph_at (x0 ∷ []) b0 b1 b2 avail v b k h0 h1 h2 ha raw ok =
+  let e0 : b0 ≡ x0 = grind only (h0) in
+  let e1 : b1 ≡ 0 = elim h1 [ inl w ↦ absurd (omega (w.0)) | inr w ↦ w.1 ] in
+  let e2 : b2 ≡ 0 = elim h2 [ inl w ↦ absurd (omega (w.0)) | inr w ↦ w.1 ] in
+  let ea : avail ≡ 1 = elim ha [ inl w ↦ absurd (omega (w.0)) | inr w ↦ w.1 ] in
+  let same : decode_raw x0 0 0 1 ≡ (v, b, k) = sym (raw ∙ rw (e0, e1, e2, ea) refl) in
+  ap (λ (d : Bool × ℕ × ℕ). cond {A = Option (ℕ × List ℕ)} d.0 (Some (d.1, [])) None) same ∙ last v ok ea
+  where
+    last : (w : Bool) → (w ≡ true → (1 ≤ k) × (k ≤ 3) × (k ≤ avail)) → avail ≡ 1
+      → cond {A = Option (ℕ × List ℕ)} w (Some (b, [])) None ≡ cond {A = Option (ℕ × List ℕ)} w (Some (b, drop k (x0 ∷ []))) None
+    last false _ _ = refl
+    last true good ea = let k1 : k ≡ 1 = omega (good refl, ea) in rw k1 refl
+glyph_at (x0 ∷ x1 ∷ []) b0 b1 b2 avail v b k h0 h1 h2 ha raw ok =
+  let e0 : b0 ≡ x0 = grind only (h0) in
+  let e1 : b1 ≡ x1 = elim h1 [ inl w ↦ (grind only (w.1)) | inr w ↦ absurd (omega (w.0)) ] in
+  let e2 : b2 ≡ 0 = elim h2 [ inl w ↦ absurd (omega (w.0)) | inr w ↦ w.1 ] in
+  let ea : avail ≡ 2 = elim ha [ inl w ↦ absurd (omega (w.0)) | inr w ↦ w.1 ] in
+  let same : decode_raw x0 x1 0 2 ≡ (v, b, k) = sym (raw ∙ rw (e0, e1, e2, ea) refl) in
+  ap (λ (d : Bool × ℕ × ℕ). cond {A = Option (ℕ × List ℕ)} d.0 (cond {A = Option (ℕ × List ℕ)} (eqb d.2 1) (Some (d.1, x1 ∷ [])) (Some (d.1, []))) None) same ∙ last v ok ea
+  where
+    last : (w : Bool) → (w ≡ true → (1 ≤ k) × (k ≤ 3) × (k ≤ avail)) → avail ≡ 2
+      → cond {A = Option (ℕ × List ℕ)} w (cond {A = Option (ℕ × List ℕ)} (eqb k 1) (Some (b, x1 ∷ [])) (Some (b, []))) None ≡ cond {A = Option (ℕ × List ℕ)} w (Some (b, drop k (x0 ∷ x1 ∷ []))) None
+    last false _ _ = refl
+    last true good ea =
+      let ks : (k ≡ 1) ⊎ (k ≡ 2) = omega (good refl, ea) in
+      elim ks [ inl q ↦ rw q refl | inr q ↦ rw q refl ]
+glyph_at (x0 ∷ x1 ∷ x2 ∷ tl) b0 b1 b2 avail v b k h0 h1 h2 ha raw ok =
+  let e0 : b0 ≡ x0 = grind only (h0) in
+  let e1 : b1 ≡ x1 = elim h1 [ inl w ↦ (grind only (w.1)) | inr w ↦ absurd (omega (w.0)) ] in
+  let e2 : b2 ≡ x2 = elim h2 [ inl w ↦ (grind only (w.1)) | inr w ↦ absurd (omega (w.0)) ] in
+  let ea : avail ≡ 3 = elim ha [ inl w ↦ w.1 | inr w ↦ absurd (omega (w.0)) ] in
+  let same : decode_raw x0 x1 x2 3 ≡ (v, b, k) = sym (raw ∙ rw (e0, e1, e2, ea) refl) in
+  ap (λ (d : Bool × ℕ × ℕ).
+        cond {A = Option (ℕ × List ℕ)} d.0
+          (cond {A = Option (ℕ × List ℕ)} (eqb d.2 1) (Some (d.1, x1 ∷ x2 ∷ tl))
+            (cond {A = Option (ℕ × List ℕ)} (eqb d.2 2) (Some (d.1, x2 ∷ tl)) (Some (d.1, tl))))
+          None) same ∙ last v ok
+  where
+    last : (w : Bool) → (w ≡ true → (1 ≤ k) × (k ≤ 3) × (k ≤ avail))
+      → cond {A = Option (ℕ × List ℕ)} w
+          (cond {A = Option (ℕ × List ℕ)} (eqb k 1) (Some (b, x1 ∷ x2 ∷ tl)) (cond {A = Option (ℕ × List ℕ)} (eqb k 2) (Some (b, x2 ∷ tl)) (Some (b, tl))))
+          None
+        ≡ cond {A = Option (ℕ × List ℕ)} w (Some (b, drop k (x0 ∷ x1 ∷ x2 ∷ tl))) None
+    last false _ = refl
+    last true good =
+      let ks : (k ≡ 1) ⊎ ((k ≡ 2) ⊎ (k ≡ 3)) = omega (good refl) in
+      elim ks [ inl q ↦ rw q refl | inr (inl q) ↦ rw q refl | inr (inr q) ↦ rw q refl ]
+
+at_drop_by : (l : List ℕ) (n i : ℕ) → get_elem? (drop n l) i ≡ get_elem? l (n + i)
+at_drop_by l zero i = let z : i ≡ 0 + i = omega in ap (get_elem? l) z
+at_drop_by [] (suc n) i = refl
+at_drop_by (x ∷ l) (suc n) i =
+  let z : suc (n + i) ≡ suc n + i = omega in at_drop_by l n i ∙ ap (get_elem? (x ∷ l)) z
+
+-- One turn of the decoder's loop, at position `pos` of the input.
+pub decoded_next : (input done : List ℕ) (pos b0 b1 b2 avail : ℕ) (v : Bool) (b k : ℕ)
+  → pos < length input
+  → decode_list input ≡ onto done (decode_list (drop pos input))
+  → get_elem? input pos ≡ Some b0
+  → ((2 ≤ length input - pos) × (get_elem? input (pos + 1) ≡ Some b1)) ⊎ ((length input - pos < 2) × (b1 ≡ 0))
+  → ((3 ≤ length input - pos) × (get_elem? input (pos + 2) ≡ Some b2)) ⊎ ((length input - pos < 3) × (b2 ≡ 0))
+  → ((3 ≤ length input - pos) × (avail ≡ 3)) ⊎ ((length input - pos < 3) × (avail ≡ length input - pos))
+  → (v, b, k) ≡ decode_raw b0 b1 b2 avail
+  → (v ≡ true → (1 ≤ k) × (k ≤ 3) × (k ≤ avail))
+  → decode_list input ≡ cond v (onto (done ++ (b ∷ [])) (decode_list (drop (pos + k) input))) None
+decoded_next input done pos b0 b1 b2 avail v b k lt so_far h0 h1 h2 ha raw ok =
+  so_far ∙ ap (onto done) (decode_turn (drop pos input) some_left ∙ ap then_rest glyph) ∙ close v
+  where
+    len : length (drop pos input) ≡ length input - pos
+    len = length-drop pos input
+    some_left : 0 < length (drop pos input)
+    some_left = omega (len, lt)
+    glyph : decode_one (drop pos input) ≡ cond v (Some (b, drop k (drop pos input))) None
+    glyph =
+      glyph_at (drop pos input) b0 b1 b2 avail v b k
+        (at_drop_by input pos 0 ∙ (let z : pos + 0 ≡ pos = omega in ap (get_elem? input) z) ∙ h0)
+        (elim h1 [ inl w ↦ inl (omega (len, w.0), at_drop_by input pos 1 ∙ w.1) | inr w ↦ inr (omega (len, w.0), w.1) ])
+        (elim h2 [ inl w ↦ inl (omega (len, w.0), at_drop_by input pos 2 ∙ w.1) | inr w ↦ inr (omega (len, w.0), w.1) ])
+        (elim ha [ inl w ↦ inl (omega (len, w.0), w.1) | inr w ↦ inr (omega (len, w.0), omega (len, w.1)) ])
+        raw ok
+    joined : (r : Option (List ℕ)) → onto done (onto (b ∷ []) r) ≡ onto (done ++ (b ∷ [])) r
+    joined None = refl
+    joined (Some ys) = ap Some (sym (append_assoc done (b ∷ []) ys))
+    close : (w : Bool) → onto done (then_rest (cond w (Some (b, drop k (drop pos input))) None))
+      ≡ cond w (onto (done ++ (b ∷ [])) (decode_list (drop (pos + k) input))) None
+    close false = refl
+    close true =
+      joined (decode_list (drop k (drop pos input)))
+        ∙ ap (λ l. onto (done ++ (b ∷ [])) (decode_list l)) (drop-drop k pos input)
+
+-- Storing a decoded byte: what is done grows by it, and the rest stays as it was.
+pub stored_byte : (out old : List ℕ) (w b : ℕ) → w < length out → drop w out ≡ drop w old
+  → (take (w + 1) (set out w b) ≡ take w out ++ (b ∷ [])) × (drop (w + 1) (set out w b) ≡ drop (w + 1) old)
+stored_byte out old w b lt same =
+  let next : w + 1 ≡ suc w = omega in
+  ( ap (λ n. take n (set out w b)) next ∙ front out w lt
+  , ap (λ n. drop n (set out w b)) next ∙ back out w ∙ ap (λ n. drop n out) (sym next)
+      ∙ sym (drop-drop 1 w out) ∙ ap (drop 1) same ∙ drop-drop 1 w old )
+  where
+    front : (l : List ℕ) (n : ℕ) → n < length l → take (suc n) (set l n b) ≡ take n l ++ (b ∷ [])
+    front [] n h = absurd (omega (h))
+    front (x ∷ l) zero _ = refl
+    front (x ∷ l) (suc n) h = ap (λ r. x ∷ r) (front l n (omega (h)))
+    back : (l : List ℕ) (n : ℕ) → drop (suc n) (set l n b) ≡ drop (suc n) l
+    back [] n = refl
+    back (x ∷ l) zero = refl
+    back (x ∷ l) (suc n) = back l n
+
+-- At the end of the input, nothing is left to decode.
+pub decoded_all : (input done : List ℕ) (pos : ℕ) → length input ≤ pos
+  → decode_list input ≡ onto done (decode_list (drop pos input)) → decode_list input ≡ Some done
+decoded_all input done pos le so_far =
+  so_far ∙ ap (λ l. onto done (decode_list l)) (drop_of_length-le input le) ∙ ap Some (append-nil done)

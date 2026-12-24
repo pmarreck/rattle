@@ -273,3 +273,10 @@ prefix_ok b =
         && not (is_passthrough g.0)
         && not (dec2 g.0 g.1).0
         && (let r3 = dec3 g.0 g.1 g.2 in r3.0 && eqb r3.1 b && eqb r3.2 3)))
+
+
+
+-- What a decoder has so far, joined to what the specification gives for the rest.
+abbrev pub onto : List ℕ → Option (List ℕ) → Option (List ℕ)
+onto _ None = None
+onto front (Some rest) = Some (front ++ rest)

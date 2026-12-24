@@ -1,21 +1,12 @@
 #!/usr/bin/env bash
-# Reproducible verification & negative-control replay for the Rattle PrintableBinary
-# (`pb3b`) crate (Codex P1-4).
+# Proves the Rattle PrintableBinary crate (`pb3b`), runs it, and tries changes that have to fail.
 #
-# Checks:
-#   1. Runs `rattle contracts` and `rattle theorem` on `lab/codec/printable_binary`
-#      (`src/main.rt`, `specs/Lib.antt`, `proofs/Lib.antt`, `proofs/Invariants.antt`),
-#      discharging `rt_ok_all_256`, `roundtrip_256`, `encode_byte_injective`,
-#      `decode_one_prefix`, `roundtrip_list`, `encode_list_injective`, truncation/invalid
-#      rejection theorems, and all 54 `#![bounded]` functions (including streaming
-#      `encode_slice` with O(1) constant stack space + O(n) steps/mem_bytes, and `decode_glyph_slice`).
-#   2. Builds and executes the native binary (`rattle build --unproved`, exit 0).
-#   3. Runs 4 MFIC negative controls:
-#      (a) Corrupting 0x00 mapping in `specs/Lib.antt` MUST fail `rattle theorem`.
-#      (b) Switching from O(1)-space loop to O(n) recursion while keeping constant `cost space { 512 }`
-#          MUST fail `rattle theorem` with `cost bound violated ... (\`cost space\`)`.
-#      (c) Claiming constant O(1) `cost steps { 1024 }` for `encode_slice` MUST fail (`cost steps`).
-#      (d) Claiming `cost mem_bytes { 0 }` for `encode_slice` MUST fail (`cost mem_bytes`).
+#   1. `rattle contracts` and `rattle theorem` on src, specs and proofs, with the 256 entries of the
+#      published ../character_map.txt compared with the specification.
+#   2. The program's own check, in a build without proofs.
+#   3. 13 controls: a wrong entry in the specification or in the published map, a recursion whose stack
+#      grows, four false cost limits, and six programs that do the wrong thing. Where such a program
+#      needs a new branch, the changed function of a twin with the right value has to pass a trial proof.
 set -euo pipefail
 set +f
 
@@ -83,78 +74,86 @@ LOGIC_ARGS=(
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-
 cp -r "$here/src" "$here/specs" "$here/proofs" "$work/"
+cp "$work/proofs/Lib.antt" "$work/plain.antt"
+luajit "$here/published_map.lua" "$here/../character_map.txt" >>"$work/proofs/Lib.antt"
 
-echo "=== 1. Checking pb3b contracts ==="
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/pb3b.contracts" \
-  "$work/src/main.rt"
-
-echo "=== 2. Prove source theorems and check cost limits ==="
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/pb3b.contracts" \
-  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/pb3b.theorem" \
-  "$work/src/main.rt"
-
-echo "=== 3. Building & executing pb3b native self-check binary ==="
-"$RATTLE" build --unproved --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --output "$work/pb3b" \
-  "core=$CORE_DIR/core.rti" \
-  "pb3b=$work/src/main.rt,core"
-"$work/pb3b"
-echo "pb3b runtime self-check exited 0"
-
-echo "=== 4. Negative control: corrupting 0x00 mapping in specs/Lib.antt MUST fail theorem ==="
-cp -r "$work/specs" "$work/specs_bad"
-sed 's/(194, 183, 0, 2)/(194, 184, 0, 2)/' "$work/specs/Lib.antt" >"$work/specs_bad/Lib.antt"
-if cmp -s "$work/specs/Lib.antt" "$work/specs_bad/Lib.antt"; then
-  echo "Mutation failed to modify specs/Lib.antt" >&2
+fail() {
+  local log=$1 message=$2
+  cat "$log" >&2
+  echo "ERROR: $message" >&2
   exit 1
-fi
-bad_rc=0
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs_bad/Lib.antt" \
-  --output "$work/pb3b.bad.contracts" \
-  "$work/src/main.rt" >"$work/bad_c.log" 2>&1 || bad_rc=$?
-if [[ $bad_rc -eq 0 ]]; then
-  "$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-    --crate-name pb3b --library-crates core \
-    --interface "$CORE_DIR/core.rti" \
-    --contracts "$CORE_DIR/core.contracts" \
-    --contracts "$work/pb3b.bad.contracts" \
-    --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-    --antt "Lib.antt=$work/proofs/Lib.antt" \
-    --output "$work/pb3b.bad.theorem" \
-    "$work/src/main.rt" >"$work/bad_t.log" 2>&1 || bad_rc=$?
-fi
-if [[ $bad_rc -eq 0 ]]; then
-  echo "ERROR: corrupted specs/Lib.antt was unexpectedly admitted!" >&2
-  exit 1
-fi
-if ! grep -Eq "encode_byte|enc_hi_0|roundtrip|all_rt_256_holds|TypeMismatch" "$work/bad_t.log" "$work/bad_c.log" 2>/dev/null; then
-  echo "ERROR: negative control failed for an unexpected reason (not a proof/spec mismatch)!" >&2
-  cat "$work/bad_c.log" "$work/bad_t.log" 2>/dev/null || true
-  exit 1
-fi
-echo "Negative control 1 caught corrupted spec mapping at proof theorem (exit=$bad_rc)"
+}
+crate=(--untracked --threads 8 --crate-name pb3b --library-crates core
+  --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts")
 
-echo "=== 5. Negative control 2: O(1) -> O(n) stack space recursion MUST fail constant \`cost space\` ==="
-cp "$work/src/main.rt" "$work/main_nonconst_space.rt"
-cat >>"$work/main_nonconst_space.rt" <<'EOF'
+# contracts_of DIR: DIR has main.rt, and may have its own Spec.antt.
+contracts_of() {
+  local d=$1 spec=$work/specs/Lib.antt
+  if [[ -f $d/Spec.antt ]]; then spec=$d/Spec.antt; fi
+  "$RATTLE" contracts "${LOGIC_ARGS[@]}" "${crate[@]}" --antt "Lib.antt=$spec" \
+    --output "$d/pb3b.contracts" "$d/main.rt" >"$d/contracts.log" 2>&1
+}
+# theorem_of DIR [OPTION]...: DIR may have its own Invariants.antt or Lib.antt.
+theorem_of() {
+  local d=$1 invariants=$work/proofs/Invariants.antt lib=$work/plain.antt
+  shift
+  if [[ -f $d/Invariants.antt ]]; then invariants=$d/Invariants.antt; fi
+  if [[ -f $d/Lib.antt ]]; then lib=$d/Lib.antt; fi
+  "$RATTLE" theorem "${LOGIC_ARGS[@]}" "${crate[@]}" "$@" --contracts "$d/pb3b.contracts" \
+    --antt "Invariants.antt=$invariants" --antt "Lib.antt=$lib" \
+    --antt "Stream.antt=$work/proofs/Stream.antt" --output "$d/pb3b.theorem" "$d/main.rt" >"$d/theorem.log" 2>&1
+}
+# changed FROM TO SED: a copy with a change, which has to change something.
+changed() {
+  sed "$3" "$1" >"$2"
+  if cmp -s "$1" "$2"; then echo "ERROR: missing change: $3" >&2; exit 1; fi
+}
+# refused DIR LABEL STATUS TEXT...: it was refused, and the log has each TEXT.
+refused() {
+  local d=$1 label=$2 rc=$3 text
+  shift 3
+  if [[ $rc != 1 ]]; then fail "$d/theorem.log" "$label was not refused (exit $rc)"; fi
+  for text; do
+    grep -qF -- "$text" "$d/theorem.log" || fail "$d/theorem.log" "$label was refused for another reason: no '$text'"
+  done
+  echo "Refused: $label"
+}
+
+the_crate() {
+  local d=$work/crate
+  mkdir "$d"; cp "$work/src/main.rt" "$d/"; cp "$work/proofs/Lib.antt" "$d/"
+  contracts_of "$d" || fail "$d/contracts.log" "the crate's contracts failed"
+  theorem_of "$d" || fail "$d/theorem.log" "the crate's theorem failed"
+  echo "Proved: pb3b, with all 256 entries of the published map"
+}
+native() {
+  "$RATTLE" build --unproved --threads 8 --crate-name pb3b --library-crates core --output "$work/pb3b" \
+    "core=$CORE_DIR/core.rti" "pb3b=$work/src/main.rt,core" >"$work/build.log" 2>&1 || fail "$work/build.log" "the build failed"
+  timeout 60 "$work/pb3b" || fail "$work/build.log" "the native check failed"
+  echo "Passed: the native check, in a build without proofs"
+}
+wrong_specification() {
+  local d=$work/specification rc=0
+  mkdir "$d"; cp "$work/src/main.rt" "$d/"
+  changed "$work/specs/Lib.antt" "$d/Spec.antt" 's/(194, 183, 0, 2)/(194, 184, 0, 2)/'
+  contracts_of "$d" || fail "$d/contracts.log" "the wrong specification failed before its proof"
+  theorem_of "$d" --trial || rc=$?
+  refused "$d" "a wrong entry in the specification" "$rc" \
+    enc_hi_0-returns-clause-spec all_rt_256_holds all_prefix_256_holds
+}
+wrong_map() {
+  local d=$work/map rc=0
+  mkdir "$d"; cp "$work/src/main.rt" "$d/"; cp "$work/plain.antt" "$d/Lib.antt"
+  luajit "$here/published_map.lua" "$here/../character_map.txt" swap >>"$d/Lib.antt"
+  contracts_of "$d" || fail "$d/contracts.log" "the contracts failed"
+  theorem_of "$d" --trial --only encode_byte || rc=$?
+  refused "$d" "a published map with its first two entries swapped" "$rc" published_byte_000 published_byte_001
+}
+growing_stack() {
+  local d=$work/stack rc=0
+  mkdir "$d"; cp "$work/src/main.rt" "$d/"
+  cat >>"$d/main.rt" <<'EOF'
 
 pub fn encode_rec_bad(rem: usize, b: u8) -> u8
     requires { rem < 1000 }
@@ -170,163 +169,118 @@ pub fn encode_rec_bad(rem: usize, b: u8) -> u8
     }
 }
 EOF
-cp "$work/proofs/Invariants.antt" "$work/Invariants_nonconst.antt"
-sed 's/from Rattle.pb3b.crate.given use decode_slice-given, encode_slice-given, main-given/from Rattle.pb3b.crate.given use decode_slice-given, encode_rec_bad-size-type, encode_slice-given, main-given/' \
-  "$work/proofs/Invariants.antt" >"$work/Invariants_nonconst.antt"
-cat >>"$work/Invariants_nonconst.antt" <<'EOF'
+  changed "$work/proofs/Invariants.antt" "$d/Invariants.antt" \
+    's/use decode_slice-given, encode_slice-given,/use decode_slice-given, encode_rec_bad-size-type, encode_slice-given,/'
+  printf '\nabbrev pub encode_rec_bad-size {𝓁} : encode_rec_bad-size-type {𝓁}\nencode_rec_bad-size rem b = rem\n' >>"$d/Invariants.antt"
+  contracts_of "$d" || fail "$d/contracts.log" "the recursion failed before its proof"
+  theorem_of "$d" --trial --only encode_rec_bad || rc=$?
+  refused "$d" "a stack that grows under a constant limit" "$rc" 'Prim.Native.Nat.◌≤◌ 600 512' 'at `rem` = `1`'
+}
+# false_limit NAME FUNCTION SED TEXT...
+false_limit() {
+  local d=$work/limit_$1 function=$2 rc=0 label="a false limit: $1"
+  mkdir "$d"
+  changed "$work/src/main.rt" "$d/main.rt" "$3"
+  shift 3
+  contracts_of "$d" || fail "$d/contracts.log" "$label failed before its proof"
+  theorem_of "$d" --trial --only "$function" || rc=$?
+  refused "$d" "$label" "$rc" "$@"
+}
 
-abbrev pub encode_rec_bad-size {𝓁} : encode_rec_bad-size-type {𝓁}
-encode_rec_bad-size rem b = rem
-EOF
-nc2_rc=0
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/pb3b.nc2.contracts" \
-  "$work/main_nonconst_space.rt" >"$work/nc2_c.log" 2>&1 || nc2_rc=$?
-if [[ $nc2_rc -ne 0 ]]; then
-  echo "ERROR: NC2 unexpectedly failed during contracts (expected failure at theorem cost space):" >&2
-  cat "$work/nc2_c.log" >&2
-  exit 1
-fi
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only encode_rec_bad \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/pb3b.nc2.contracts" \
-  --antt "Invariants.antt=$work/Invariants_nonconst.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/pb3b.nc2.theorem" \
-  "$work/main_nonconst_space.rt" >"$work/nc2_t.log" 2>&1 || nc2_rc=$?
-if [[ $nc2_rc -eq 0 ]] || ! grep -qF 'Prim.Native.Nat.◌≤◌ 600 512' "$work/nc2_t.log" || ! grep -qF 'at `rem` = `1`' "$work/nc2_t.log"; then
-  echo "ERROR: NC2 did not fail on \`cost space\` bound violation as expected!" >&2
-  cat "$work/nc2_t.log" >&2
-  exit 1
-fi
-echo "Negative control 2 caught O(n) stack space vs constant \`cost space { 512 }\` (counterexample 600 <= 512 at rem=1, exit=$nc2_rc)"
+# The next programs do the wrong thing. They get higher cost limits, and so does each twin, so that only
+# the wrong result is left to refuse.
+looser='s/cost steps { 300 \*/cost steps { 600 */; s/cost steps { 1110 \*/cost steps { 2220 */
+s/cost space { 512 }/cost space { 2048 }/; s/cost space { 784 }/cost space { 4096 }/'
+# twin NAME FUNCTION SED
+twin() {
+  local d=$work/twin_$1 function=$2
+  mkdir "$d"
+  changed "$work/src/main.rt" "$d/loose.rt" "$looser"
+  changed "$d/loose.rt" "$d/main.rt" "$3"
+  contracts_of "$d" || fail "$d/contracts.log" "the twin of $1 failed before its proof"
+  theorem_of "$d" --trial --only "$function" || fail "$d/theorem.log" "the twin of $1 has the right result and was refused"
+  echo "Passed a trial proof: the twin of $1"
+}
+# wrong NAME FUNCTION SED TEXT...
+wrong() {
+  local name=$1 function=$2 d=$work/wrong_$1 rc=0
+  mkdir "$d"
+  changed "$work/src/main.rt" "$d/loose.rt" "$looser"
+  changed "$d/loose.rt" "$d/main.rt" "$3"
+  shift 3
+  contracts_of "$d" || fail "$d/contracts.log" "$name failed before its proof"
+  theorem_of "$d" --trial --only "$function" || rc=$?
+  if grep -Eq 'cost bound violated|has no field|there is no|not in scope' "$d/theorem.log"; then
+    fail "$d/theorem.log" "$name has another fault than its result"
+  fi
+  refused "$d" "the program $name" "$rc" "$@"
+}
+limit() {
+  case $1 in
+    encode_steps) false_limit "$1" encode_slice 's/cost steps { 300 \* (length input.now) + 28 }/cost steps { 1024 }/' \
+      1024 'at `native.List.length input.now` = `4`' ;;
+    encode_bytes) false_limit "$1" encode_slice '/pub fn encode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' \
+      'cost bound violated for `pb3b::encode_slice` (`cost mem_bytes`)' ;;
+    decode_steps) false_limit "$1" decode_slice 's/cost steps { 1110 \* (length input.now) + 75 }/cost steps { 1024 }/' \
+      1024 1110 'at `native.List.length input.now` = `1`' ;;
+    decode_bytes) false_limit "$1" decode_slice '/pub fn decode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' \
+      'cost bound violated for `pb3b::decode_slice` (`cost mem_bytes`)' ;;
+  esac
+}
+# pair NAME twin|wrong: VALUE is the only difference between the two.
+pair() {
+  local change right wrong_value function text
+  case $1 in
+    single_byte) # a single byte is decoded as 0
+      function=decode_slice text='way.if-n-eq1.value' right=d.byte wrong_value=0
+      change='s/out\[written\] = d\.byte;/out[written] = if n == 1 { VALUE } else { d.byte };/' ;;
+    third_of_four) # the third of four decoded bytes is 0
+      function=decode_slice text='way.after-if-n-eq4.value' right=d.byte wrong_value=0
+      change='s/out\[written\] = d\.byte;/out[written] = if n == 4 \&\& written == 2 { VALUE } else { d.byte };/' ;;
+    long_input) # the first encoded byte of a long input is 0
+      function=encode_slice text='known.after-if-n-gt1000.value' right=g.b0 wrong_value=0
+      change='s/out\[pos\] = g\.b0;/out[pos] = if n > 1000 \&\& i == 0 { VALUE } else { g.b0 };/' ;;
+    refuses_good) # of seven bytes, it looks at two where it needs three, and so refuses good input
+      function=decode_slice text='avail ≡ 3' right=3 wrong_value=2
+      change='s/if rem >= 3 { 3 } else { rem as u8 }/if rem >= 3 { if n == 7 { VALUE } else { 3 } } else { rem as u8 }/' ;;
+  esac
+  case $2 in
+    twin) twin "$1" "$function" "${change/VALUE/"$right"}" ;;
+    wrong) wrong "$1" "$function" "${change/VALUE/"$wrong_value"}" "$text" ;;
+  esac
+}
+misplaced_byte() { # the second byte of a glyph lands one place too far
+  wrong misplaced_byte encode_slice 's/out\[pos + 1\] = g\.b1;/out[pos + 2] = g.b1;/' \
+    'where one has `1` (expected) and the other has `2` (found)'
+}
+accepts_bad() { # calls malformed input good
+  wrong accepts_bad decode_slice 's/ok: false, len: written, err_pos: pos/ok: true, len: written, err_pos: pos/' \
+    returns-then-not-valid-clause-decodes
+}
 
-echo "=== 6. Negative control 3: Lying O(1) \`cost steps\` on O(n) \`encode_slice\` MUST fail ==="
-sed 's/cost steps { 300 \* (length input.now) + 28 }/cost steps { 1024 }/' "$work/src/main.rt" >"$work/main_bad_steps.rt"
-nc3_rc=0
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/pb3b.nc3.contracts" \
-  "$work/main_bad_steps.rt" >"$work/nc3_c.log" 2>&1 || nc3_rc=$?
-if [[ $nc3_rc -ne 0 ]]; then
-  echo "ERROR: NC3 unexpectedly failed during contracts:" >&2
-  cat "$work/nc3_c.log" >&2
+# The jobs don't depend on each other. Four run at a time, and all have to pass.
+jobs=(the_crate native wrong_specification wrong_map growing_stack
+  "limit encode_steps" "limit encode_bytes" "limit decode_steps" "limit decode_bytes"
+  "pair single_byte twin" "pair single_byte wrong" "pair third_of_four twin" "pair third_of_four wrong"
+  "pair long_input twin" "pair long_input wrong" "pair refuses_good twin" "pair refuses_good wrong"
+  misplaced_byte accepts_bad)
+running=0 status=0
+for i in "${!jobs[@]}"; do
+  if ((running == 4)); then
+    wait -n || status=1
+    running=$((running - 1))
+  fi
+  # shellcheck disable=SC2086 # a job is a function with its arguments
+  (${jobs[i]}) >"$work/job_$i" 2>&1 &
+  running=$((running + 1))
+done
+while ((running > 0)); do
+  wait -n || status=1
+  running=$((running - 1))
+done
+for i in "${!jobs[@]}"; do cat "$work/job_$i"; done
+if ((status != 0)); then
+  echo "ERROR: a check failed" >&2
   exit 1
 fi
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only encode_slice \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/pb3b.nc3.contracts" \
-  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/pb3b.nc3.theorem" \
-  "$work/main_bad_steps.rt" >"$work/nc3_t.log" 2>&1 || nc3_rc=$?
-if [[ $nc3_rc -eq 0 ]] || ! grep -qF '1024' "$work/nc3_t.log" || ! grep -qF 'at `native.List.length input.now` = `4`' "$work/nc3_t.log"; then
-  echo "ERROR: NC3 did not fail on \`cost steps\` bound violation as expected!" >&2
-  cat "$work/nc3_t.log" >&2
-  exit 1
-fi
-echo "Negative control 3 caught O(1) steps lie on O(n) \`encode_slice\` (counterexample len=4 > 1024, exit=$nc3_rc)"
-
-echo "=== 7. Negative control 4: Lying \`cost mem_bytes { 0 }\` on \`encode_slice\` MUST fail ==="
-sed 's/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' "$work/src/main.rt" >"$work/main_bad_mem.rt"
-nc4_rc=0
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/pb3b.nc4.contracts" \
-  "$work/main_bad_mem.rt" >"$work/nc4_c.log" 2>&1 || nc4_rc=$?
-if [[ $nc4_rc -ne 0 ]]; then
-  echo "ERROR: NC4 unexpectedly failed during contracts:" >&2
-  cat "$work/nc4_c.log" >&2
-  exit 1
-fi
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only encode_slice \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/pb3b.nc4.contracts" \
-  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/pb3b.nc4.theorem" \
-  "$work/main_bad_mem.rt" >"$work/nc4_t.log" 2>&1 || nc4_rc=$?
-if [[ $nc4_rc -eq 0 ]] || ! grep -qF 'cost bound violated for `pb3b::encode_slice` (`cost mem_bytes`)' "$work/nc4_t.log"; then
-  echo "ERROR: NC4 did not fail on \`cost mem_bytes\` bound violation as expected!" >&2
-  cat "$work/nc4_t.log" >&2
-  exit 1
-fi
-echo "Negative control 4 caught \`cost mem_bytes { 0 }\` lie on \`encode_slice\` (exit=$nc4_rc)"
-
-echo "=== 8. Negative control 5: Lying O(1) \`cost steps\` on O(n) \`decode_slice\` MUST fail ==="
-sed 's/cost steps { 1110 \* (length input.now) + 75 }/cost steps { 1024 }/' "$work/src/main.rt" >"$work/main_dec_bad_steps.rt"
-nc5_rc=0
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/pb3b.nc5.contracts" \
-  "$work/main_dec_bad_steps.rt" >"$work/nc5_c.log" 2>&1 || nc5_rc=$?
-if [[ $nc5_rc -ne 0 ]]; then
-  echo "ERROR: NC5 unexpectedly failed during contracts:" >&2
-  cat "$work/nc5_c.log" >&2
-  exit 1
-fi
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only decode_slice \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/pb3b.nc5.contracts" \
-  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/pb3b.nc5.theorem" \
-  "$work/main_dec_bad_steps.rt" >"$work/nc5_t.log" 2>&1 || nc5_rc=$?
-if [[ $nc5_rc -eq 0 ]] || ! grep -qF '1024' "$work/nc5_t.log"; then
-  echo "ERROR: NC5 did not fail on \`decode_slice\` \`cost steps\` lie!" >&2
-  cat "$work/nc5_t.log" >&2
-  exit 1
-fi
-echo "Negative control 5 caught O(1) steps lie on O(n) \`decode_slice\` (exit=$nc5_rc)"
-
-echo "=== 9. Negative control 6: Lying \`cost mem_bytes { 0 }\` on \`decode_slice\` MUST fail ==="
-sed '/pub fn decode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' "$work/src/main.rt" >"$work/main_dec_bad_mem.rt"
-nc6_rc=0
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/pb3b.nc6.contracts" \
-  "$work/main_dec_bad_mem.rt" >"$work/nc6_c.log" 2>&1 || nc6_rc=$?
-if [[ $nc6_rc -ne 0 ]]; then
-  echo "ERROR: NC6 unexpectedly failed during contracts:" >&2
-  cat "$work/nc6_c.log" >&2
-  exit 1
-fi
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only decode_slice \
-  --crate-name pb3b --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/pb3b.nc6.contracts" \
-  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/pb3b.nc6.theorem" \
-  "$work/main_dec_bad_mem.rt" >"$work/nc6_t.log" 2>&1 || nc6_rc=$?
-if [[ $nc6_rc -eq 0 ]] || ! grep -qF 'cost bound violated for `pb3b::decode_slice` (`cost mem_bytes`)' "$work/nc6_t.log"; then
-  echo "ERROR: NC6 did not fail on \`decode_slice\` \`cost mem_bytes\` lie!" >&2
-  cat "$work/nc6_t.log" >&2
-  exit 1
-fi
-echo "Negative control 6 caught \`cost mem_bytes { 0 }\` lie on \`decode_slice\` (exit=$nc6_rc)"
+echo "pb3b is proved, 4 twins passed a trial proof, and all 13 controls were refused"
