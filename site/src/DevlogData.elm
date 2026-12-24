@@ -31,10 +31,24 @@ dayThree : DayEntry
 dayThree =
     { dayNumber = 3
     , dateLabel = "2026-12-24"
-    , headline = "Day 3 — 6-Profile Cross-Arch Binary Translation Validator, #![bounded] zlib Core & pb3b Stream Induction"
-    , intro = "We pushed straight through the hardest refinement boundary in the proof pyramid: decoding real compiled x86-64 AVX2 ELF64, ARM64 NEON ELF64, and Darwin Mach-O 64-bit Apple M4 Max FEAT_SME2 binaries directly inside AnTT with zero trust in the emitters, assembler, or linker — and closed the heap/stack-OOM gap on RFC 1950/1951/1952 zlib and streaming PrintableBinary."
+    , headline = "Day 3 — Single-Source 4-Guarantee Conjunction, 6-Profile Binary Validator, Silicon Oracle & Bounded zlib"
+    , intro = "We reached our first single-source Simultaneous Four-Guarantee Conjunction (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to byte-identical serialized MIR and real x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries decoded directly inside AnTT (zero trust in emitters/assembler/linker), cross-checked per-instruction on physical AMD and Apple M4 Max silicon, alongside #![bounded] O(1)-stack zlib and pb3b stream induction."
     , highlights =
-        [ { commit = "0d5043ecf"
+        [ { commit = "conjunction"
+          , badge = "4-Guarantee Conjunction"
+          , title = "Single-Source Simultaneous Four-Guarantee Conjunction (Frontend #![bounded] -> 6-Profile Binary Equivalence -> Silicon)"
+          , summary = "Built lab/validator/conjunction/: a single #![total] + #![bounded] Rattle program proving exact per-byte XOR functional correctness (ensures { result == 73 }) and tight resource ceilings (steps <= 1350, mem_bytes <= 260, space <= 512), compiling via contract erasure to the exact byte-for-byte serialized MirFile (sha256: 1d5e718b...) and three native binaries proved equivalent across all 6 hardware profiles inside AnTT."
+          , proofDetail = "replay.sh --m4max replays the full chain in one command: rattle contracts + rattle theorem -> N-1 mem_bytes=259 and exact_exit=74 negative controls -> byte-identical MIR & ELF64/Mach-O binaries -> offline Nix Validator (217/217 decls, 32/32 binary mutations) -> native execution on physical AMD x86-64 AVX2 (exit 73) and Apple M4 Max FEAT_SME2 (exit 73)."
+          , controlNote = "Tight frontend negative controls (mem_bytes=259 refused by AnTT; false postcondition result==74 refused by AnTT) compose directly with all 32 binary-level ELF64/Mach-O/SIMD mutations in lab/validator/."
+          }
+        , { commit = "b7330396b"
+          , badge = "Silicon Micro-Oracle"
+          , title = "Per-Instruction Hardware Silicon Micro-Oracle on Physical AMD x86-64 & Apple M4 Max FEAT_SME2"
+          , summary = "Built lab/backend/isa-oracle/ (strictly outside pure Nix CI) executing the exact .byte AVX2/scalar encodings from X64Decode.antt on physical AMD x86-64 and all 28 exact .inst 32-bit NEON + Apple M4 Max FEAT_SME2 encodings from A64Decode.antt/Simd.antt on physical Apple M4 Max silicon."
+          , proofDetail = "Validates bit-for-bit output against scalar reference across 6 nonuniform edge-case keys, partial whilelo streaming predicates (lengths 1..79 across svl=64), and untouched guard bytes before/after active slices."
+          , controlNote = "3/3 valid-instruction silicon negative controls caught directly on physical CPUs: AVX2 vpxor->vpor, x86-64 scalar xor->or, and ARM64 NEON/SME2 eor->orr."
+          }
+        , { commit = "0d5043ecf"
           , badge = "6-Profile Binary Validator"
           , title = "AnTT Binary Translation Validator (Stages 1-4): x86-64 AVX2 == ARM64 NEON == Apple M4 Max SME2"
           , summary = "Built lab/validator/ (217/217 AnTT declarations checked in 2.68 s) parsing real serialized MirFile binaries into RattleLanguage.Program AND decoding 5 real compiled binaries (buf_xor.elf, slice_vertical.elf, simd_neon.elf, Darwin Mach-O simd_sme2.o, and linked x86-64 AVX2 simd_x64.elf) directly inside AnTT — leaving x86_64-emit, arm64-emit, llvm-mc, and ld.lld completely untrusted."

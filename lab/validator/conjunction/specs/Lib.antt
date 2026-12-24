@@ -1,0 +1,6 @@
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, None, Some
+from native.List use get_elem?
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at xs i = elim (get_elem? xs i) [ None ↦ 0 | Some v ↦ v ]

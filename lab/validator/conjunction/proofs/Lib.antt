@@ -1,0 +1,79 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.app.crate.needs use
+    main-returns-clause-exact_exit-goal, run-loop-i-preserved-goal
+from Rattle.app.specs use at
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use
+    List, None, Some, [], bit_xor, inl, inr, length, refl, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from native.List use get_elem?, replicate, set
+from std.Path use ap, sym, ◌∙◌
+
+get_set_eq : (xs : List ℕ) → (i v : ℕ) → i < length xs → get_elem? (set xs i v) i ≡ Some v
+get_set_eq [] _ _ h = absurd omega
+get_set_eq (_ ∷ _) zero _ _ = refl
+get_set_eq (_ ∷ xs) (suc i) v h = get_set_eq xs i v omega
+
+get_set_ne : (xs : List ℕ) → (i j v : ℕ) → j ≢ i → get_elem? (set xs i v) j ≡ get_elem? xs j
+get_set_ne [] _ _ _ _ = refl
+get_set_ne (_ ∷ _) zero zero _ ne = absurd (ne refl)
+get_set_ne (_ ∷ _) zero (suc _) _ _ = refl
+get_set_ne (_ ∷ _) (suc _) zero _ _ = refl
+get_set_ne (_ ∷ xs) (suc i) (suc j) v ne = get_set_ne xs i j v (λ eq. ne (ap suc eq))
+
+at_set_eq : (xs : List ℕ) → (i v : ℕ) → i < length xs → at (set xs i v) i ≡ v
+at_set_eq xs i v h = ap (λ opt. elim opt [ None ↦ 0 | Some x ↦ x ]) (get_set_eq xs i v h)
+
+at_set_ne : (xs : List ℕ) → (i j v : ℕ) → j ≢ i → at (set xs i v) j ≡ at xs j
+at_set_ne xs i j v ne = ap (λ opt. elim opt [ None ↦ 0 | Some x ↦ x ]) (get_set_ne xs i j v ne)
+
+pub run-loop-i-preserved {𝓁} : run-loop-i-preserved-goal {𝓁}
+run-loop-i-preserved known =
+  let i = known.loop-i.i in
+  let buf = known.loop-i.buf in
+  let key = known.args.key in
+  let elem = known.element-buf.value in
+  let next_buf = set buf i (bit_xor elem key) in
+  let i_next : known.wrapping_add-i.result ≡ i + 1 =
+    grind_qf only (known.wrapping_add-i.ensures.value, known.loop-i-test.is, known.target-width, known.wide_words.address_space) in
+  let elem_at : elem ≡ at known.args.buf.old i =
+    sym (ap (λ opt. elim opt [ None ↦ 0 | Some x ↦ x ]) known.element-buf.is)
+      ∙ known.loop-i.invariant.4 i omega known.loop-i-test.is in
+  let keep0 : at next_buf 0 ≡ at known.args.buf.old 0 =
+    at_set_ne buf i 0 (bit_xor elem key) (λ eq. absurd (omega (eq, known.loop-i.invariant.0)))
+      ∙ known.loop-i.invariant.2 in
+  let done_range : (j : ℕ) → 1 ≤ j → j < known.wrapping_add-i.result → at next_buf j ≡ bit_xor (at known.args.buf.old j) key =
+    λ j j1 jlt.
+      let cases : (j ≡ i) ⊎ (j < i) = omega (jlt, i_next) in
+      elim cases
+        [ inl eq ↦
+            ap (at next_buf) eq
+              ∙ at_set_eq buf i (bit_xor elem key) (omega (known.loop-i-test.is, known.ranges-loop-i.buf-length))
+              ∙ ap (λ x. bit_xor x key) elem_at
+              ∙ ap (λ idx. bit_xor (at known.args.buf.old idx) key) (sym eq)
+        | inr lt ↦
+            at_set_ne buf i j (bit_xor elem key) (λ eq. absurd (omega (eq, lt)))
+              ∙ known.loop-i.invariant.3 j j1 lt ] in
+  let rem_range : (j : ℕ) → known.wrapping_add-i.result ≤ j → j < 64 → at next_buf j ≡ at known.args.buf.old j =
+    λ j jge jlt.
+      at_set_ne buf i j (bit_xor elem key) (λ eq. absurd (omega (eq, jge, i_next)))
+        ∙ known.loop-i.invariant.4 j (omega (jge, i_next)) jlt in
+  ( omega (known.loop-i.invariant.0, i_next)
+  , omega (known.loop-i-test.is, i_next)
+  , keep0
+  , done_range
+  , rem_range )
+
+eval_73 :
+  ((at (set (replicate 64 16) 0 7) 0 + bit_xor (at (set (replicate 64 16) 0 7) 1) 49) % 256
+    + bit_xor (at (set (replicate 64 16) 0 7) 63) 49) % 256 ≡ 73
+unfolding replicate
+eval_73 = refl
+
+pub main-returns-clause-exact_exit {𝓁} : main-returns-clause-exact_exit-goal {𝓁}
+main-returns-clause-exact_exit known =
+  known.run.ensures.spec ∙ eval_73
+
+pub ruleset default_tactic = (auto)

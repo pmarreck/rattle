@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.app.crate.given use run-given
+from Rattle.app.specs use at
+from RattleGenerated.Prelude use bit_xor, ℕ, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-i = λ now.
+    1 ≤ now.i
+      × now.i ≤ 64
+      × at now.buf.old 0 ≡ at now.args.buf.old 0
+      × ((j : ℕ) → 1 ≤ j → j < now.i → at now.buf.old j ≡ bit_xor (at now.args.buf.old j) now.key)
+      × ((j : ℕ) → now.i ≤ j → j < 64 → at now.buf.old j ≡ at now.args.buf.old j);
+  loop-i-measure = λ now. 64 - now.i;
+}
