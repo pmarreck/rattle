@@ -47,6 +47,22 @@ let
       tools = [ bootstrap.antt ];
       run = "bash lab/backend/x86_64/proofs/check";
     };
+    validator = {
+      # AnTT translation validator for real serialized MirFile bytes & linked AArch64 ELF64 binaries.
+      paths = lib.subtractLists [ "lab/backend/arm64/proofs" "lab/backend/arm64/inst.rt" ] components.arm64-codegen.paths
+        ++ [ "lab/backend/arm64/proofs/antt-project.json"
+             "lab/backend/arm64/proofs/src"
+             "rattle/third_party/minirust/logic/semantics/memory"
+             "rattle/logic/guarantees/antt-project.json"
+             "rattle/logic/guarantees/src/Crates.antt"
+             "rattle/logic/guarantees/src/Lib.antt"
+             "rattle/logic/guarantees/typecheck/antt-project.json"
+             "rattle/logic/semantics/machine"
+             "rattle/logic/semantics/memory"
+             "lab/validator" ];
+      tools = [ bootstrap.antt lua ];
+      run = "bash lab/validator/check";
+    };
     runs = {
       paths = components.domain.paths ++ [ "lab/determinism/runs"
         "rattle/third_party/minirust/logic/semantics/memory"

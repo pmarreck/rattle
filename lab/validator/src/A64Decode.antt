@@ -1,0 +1,242 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Fail-closed 32-bit AArch64 machine-word decoder inside AnTT.
+-- Decodes raw 32-bit little-endian words fetched directly from linked ELF64 `.text`
+-- segments according to the ARMv8-A Architecture Reference Manual:
+--   * Rejects (`none`) ANY instruction referencing reserved register `x18` (reg 18).
+--   * Rejects (`none`) ANY unknown opcode or indirect branch (`BR`/`BLR`).
+--   * Decodes `NOP` (`0xd503201f`) cleanly so count-preserving `alu -> nop` mutants
+--     are caught semantically by the validator, not accidentally by decode failure.
+--   * Verifies closed-world control-flow closure: every decoded branch target lands
+--     on a 4-byte-aligned address inside `[text_vaddr, text_vaddr + text_size)`.
+
+from Arm64Codegen.Inst use
+    A64Cond, cc_eq, cc_ge, cc_gt, cc_hi, cc_hs, cc_le, cc_lo, cc_ls, cc_lt, cc_ne
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Validator.Elf64 use Elf64Image
+from Validator.Reader use Bytes
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Decoded AArch64 instructions (register numbers `0..30`, never `18`; `31` = `sp` where permitted).
+pub data A64DecInst : Type 0 where
+  di_stp_pre  : (frame_bytes : ℕ) → A64DecInst              -- stp x29, x30, [sp, #-frame]!
+  di_ldp_post : (frame_bytes : ℕ) → A64DecInst              -- ldp x29, x30, [sp], #frame
+  di_mov_fp_sp : A64DecInst                                 -- mov x29, sp
+  di_str64    : (rt rn off : ℕ) → A64DecInst                -- str xt, [xn, #off]
+  di_ldr64    : (rt rn off : ℕ) → A64DecInst                -- ldr xt, [xn, #off]
+  di_strb     : (rt rn off : ℕ) → A64DecInst                -- strb wt, [xn, #off]
+  di_ldrb     : (rt rn off : ℕ) → A64DecInst                -- ldrb wt, [xn, #off]
+  di_movz     : (rd imm16 shift : ℕ) → A64DecInst           -- movz xd, #imm16, lsl #shift
+  di_movk     : (rd imm16 shift : ℕ) → A64DecInst           -- movk xd, #imm16, lsl #shift
+  di_mov_reg  : (rd rm : ℕ) → A64DecInst                    -- mov xd, xm
+  di_add_imm  : (rd rn imm12 : ℕ) → A64DecInst              -- add xd, xn, #imm12
+  di_sub_imm  : (rd rn imm12 : ℕ) → A64DecInst              -- sub xd, xn, #imm12
+  di_add_reg  : (rd rn rm : ℕ) → A64DecInst                 -- add xd, xn, xm
+  di_sub_reg  : (rd rn rm : ℕ) → A64DecInst                 -- sub xd, xn, xm
+  di_mul_reg  : (rd rn rm : ℕ) → A64DecInst                 -- mul xd, xn, xm
+  di_and_reg  : (rd rn rm : ℕ) → A64DecInst                 -- and xd, xn, xm
+  di_orr_reg  : (rd rn rm : ℕ) → A64DecInst                 -- orr xd, xn, xm
+  di_eor_reg  : (rd rn rm : ℕ) → A64DecInst                 -- eor xd, xn, xm
+  di_and_mask : (rd rn mask : ℕ) → A64DecInst               -- and xd, xn, #mask
+  di_cmp_reg  : (rn rm : ℕ) → A64DecInst                    -- cmp xn, xm
+  di_cset     : (rd : ℕ) → A64Cond → A64DecInst             -- cset xd, cc
+  di_b        : (target : ℕ) → A64DecInst                   -- b target
+  di_bl       : (target : ℕ) → A64DecInst                   -- bl target
+  di_cbz      : (rt target : ℕ) → A64DecInst                -- cbz xt, target
+  di_cbnz     : (rt target : ℕ) → A64DecInst                -- cbnz xt, target
+  di_bcond    : A64Cond → (target : ℕ) → A64DecInst         -- b.cc target
+  di_ret      : A64DecInst                                  -- ret
+  di_svc0     : A64DecInst                                  -- svc #0
+  di_nop      : A64DecInst                                  -- nop
+
+-- General-purpose register `0..30`, strictly forbidding platform-reserved `x18`.
+abbrev pub gpr_ok : ℕ → Bool
+gpr_ok r = ltb r 31 && cond (eqb r 18) false true
+
+-- Base/source register `0..31` (allowing `31 = sp`), strictly forbidding `x18`.
+abbrev pub base_reg_ok : ℕ → Bool
+base_reg_ok r = ltb r 32 && cond (eqb r 18) false true
+
+abbrev decode_cond : ℕ → Option A64Cond
+decode_cond c =
+    cond (eqb c 0)  (some cc_eq)
+    (cond (eqb c 1)  (some cc_ne)
+    (cond (eqb c 2)  (some cc_hs)
+    (cond (eqb c 3)  (some cc_lo)
+    (cond (eqb c 8)  (some cc_hi)
+    (cond (eqb c 9)  (some cc_ls)
+    (cond (eqb c 10) (some cc_ge)
+    (cond (eqb c 11) (some cc_lt)
+    (cond (eqb c 12) (some cc_gt)
+    (cond (eqb c 13) (some cc_le) none)))))))))
+
+abbrev rel_target : (pc bits raw : ℕ) → Option ℕ
+rel_target pc bits raw =
+    let half = 2 ^ (bits - 1) in
+    let full = 2 ^ bits in
+    cond (ltb raw half)
+         (some (pc + raw * 4))
+         (let back = (full - raw) * 4 in
+          cond (ltb pc back) none (some (pc - back)))
+
+abbrev decode_bitmask_64 : (imms : ℕ) → Option ℕ
+decode_bitmask_64 imms =
+    cond (eqb imms 0)  (some 1)
+    (cond (eqb imms 2)  (some 7)
+    (cond (eqb imms 3)  (some 15)
+    (cond (eqb imms 4)  (some 31)
+    (cond (eqb imms 7)  (some 255)
+    (cond (eqb imms 15) (some 65535) none)))))
+
+-- Decodes one 32-bit AArch64 instruction word at virtual address `pc`.
+abbrev pub decode_a64_word : (pc w : ℕ) → Option A64DecInst
+decode_a64_word pc w =
+    let rd = w % 32 in
+    let rn = (w / 32) % 32 in
+    let rm = (w / 65536) % 32 in
+    let imm12 = (w / 1024) % 4096 in
+    let top10 = w / 4194304 in         -- bits [31:22]
+    let top11 = w / 2097152 in         -- bits [31:21]
+    let top8  = w / 16777216 in        -- bits [31:24]
+    let top6  = w / 67108864 in        -- bits [31:26]
+    let imm6  = (w / 1024) % 64 in
+    -- Exact 32-bit fixed words: RET, SVC #0, MOV x29, sp, NOP
+    cond (eqb w 3596551104) (some di_ret)
+    (cond (eqb w 3556769793) (some di_svc0)
+    (cond (eqb w 2432697341) (some di_mov_fp_sp)
+    (cond (eqb w 3573751839) (some di_nop)
+    -- STP x29, x30, [sp, #-imm]! (0xa9800000..0xa9bfffff, Rt2=30, Rn=31, Rt=29, negative imm7)
+    (cond (eqb top10 678 && eqb (w % 32768) 31741)
+          (let imm7 = (w / 32768) % 128 in
+           let sz = (128 - imm7) * 8 in
+           cond (leb 64 imm7 && eqb (sz % 16) 0) (some (di_stp_pre sz)) none)
+    -- LDP x29, x30, [sp], #imm (0xa8c00000..0xa8ffffff, Rt2=30, Rn=31, Rt=29, positive imm7)
+    (cond (eqb top10 675 && eqb (w % 32768) 31741)
+          (let imm7 = (w / 32768) % 128 in
+           let sz = imm7 * 8 in
+           cond (ltb imm7 64 && eqb (sz % 16) 0) (some (di_ldp_post sz)) none)
+    -- STR/LDR 64-bit unsigned offset (`0xf9000000` / `0xf9400000`)
+    (cond (eqb top10 996)
+          (cond (gpr_ok rd && base_reg_ok rn) (some (di_str64 rd rn (imm12 * 8))) none)
+    (cond (eqb top10 997)
+          (cond (gpr_ok rd && base_reg_ok rn) (some (di_ldr64 rd rn (imm12 * 8))) none)
+    -- STRB/LDRB 8-bit unsigned offset (`0x39000000` / `0x39400000`)
+    (cond (eqb top10 228)
+          (cond (gpr_ok rd && base_reg_ok rn) (some (di_strb rd rn imm12)) none)
+    (cond (eqb top10 229)
+          (cond (gpr_ok rd && base_reg_ok rn) (some (di_ldrb rd rn imm12)) none)
+    -- MOVZ / MOVK 64-bit (`0xd2800000` / `0xf2800000`)
+    (cond (eqb (w / 8388608) 421)
+          (let hw = (w / 2097152) % 4 in
+           let imm16 = (w / 32) % 65536 in
+           cond (gpr_ok rd) (some (di_movz rd imm16 (hw * 16))) none)
+    (cond (eqb (w / 8388608) 485)
+          (let hw = (w / 2097152) % 4 in
+           let imm16 = (w / 32) % 65536 in
+           cond (gpr_ok rd) (some (di_movk rd imm16 (hw * 16))) none)
+    -- ADD/SUB 64-bit immediate, sh=0 (`0x91000000` / `0xd1000000`)
+    (cond (eqb top10 580)
+          (cond (base_reg_ok rd && base_reg_ok rn) (some (di_add_imm rd rn imm12)) none)
+    (cond (eqb top10 836)
+          (cond (base_reg_ok rd && base_reg_ok rn) (some (di_sub_imm rd rn imm12)) none)
+    -- ADD/SUB 64-bit shifted register, shift=0, imm6=0 (`0x8b000000` / `0xcb000000`)
+    (cond (eqb top11 1112 && eqb imm6 0)
+          (cond (gpr_ok rd && gpr_ok rn && gpr_ok rm) (some (di_add_reg rd rn rm)) none)
+    (cond (eqb top11 1624 && eqb imm6 0)
+          (cond (gpr_ok rd && gpr_ok rn && gpr_ok rm) (some (di_sub_reg rd rn rm)) none)
+    -- MUL 64-bit (`MADD Xd, Xn, Xm, xzr`: `0x9b007c00`)
+    (cond (eqb top11 1240 && eqb imm6 31)
+          (cond (gpr_ok rd && gpr_ok rn && gpr_ok rm) (some (di_mul_reg rd rn rm)) none)
+    -- AND / ORR (incl. MOV) / EOR 64-bit shifted register (`0x8a000000`, `0xaa000000`, `0xca000000`)
+    (cond (eqb top11 1104 && eqb imm6 0)
+          (cond (gpr_ok rd && gpr_ok rn && gpr_ok rm) (some (di_and_reg rd rn rm)) none)
+    (cond (eqb top11 1360 && eqb imm6 0)
+          (cond (eqb rn 31)
+                (cond (gpr_ok rd && gpr_ok rm) (some (di_mov_reg rd rm)) none)
+                (cond (gpr_ok rd && gpr_ok rn && gpr_ok rm) (some (di_orr_reg rd rn rm)) none))
+    (cond (eqb top11 1616 && eqb imm6 0)
+          (cond (gpr_ok rd && gpr_ok rn && gpr_ok rm) (some (di_eor_reg rd rn rm)) none)
+    -- AND 64-bit bitmask immediate (`0x92400000`, N=1, immr=0)
+    (cond (eqb top10 585 && eqb ((w / 65536) % 64) 0)
+          (cond (gpr_ok rd && gpr_ok rn)
+                (elim (decode_bitmask_64 imm6) [
+                  | none ↦ none
+                  | some m ↦ some (di_and_mask rd rn m)
+                ])
+                none)
+    -- CMP 64-bit register (`SUBS xzr, Xn, Xm`: `0xeb00001f`, imm6=0)
+    (cond (eqb top11 1880 && eqb imm6 0 && eqb rd 31)
+          (cond (gpr_ok rn && gpr_ok rm) (some (di_cmp_reg rn rm)) none)
+    -- CSET 64-bit (`CSINC Xd, xzr, xzr, inv(cc)`: `0x9a9f_x7ex`)
+    (cond (eqb (w / 65536) 39583 && eqb ((w / 32) % 128) 63)
+          (let inv_c = (w / 4096) % 16 in
+           cond (gpr_ok rd)
+                (elim (decode_cond (bit_xor inv_c 1)) [
+                  | none ↦ none
+                  | some cc ↦ some (di_cset rd cc)
+                ])
+                none)
+    -- B / BL (signed 26-bit PC-relative offset * 4)
+    (cond (eqb top6 5)
+          (elim (rel_target pc 26 (w % 67108864)) [ none ↦ none | some t ↦ some (di_b t) ])
+    (cond (eqb top6 37)
+          (elim (rel_target pc 26 (w % 67108864)) [ none ↦ none | some t ↦ some (di_bl t) ])
+    -- CBZ / CBNZ 64-bit (signed 19-bit PC-relative offset * 4)
+    (cond (eqb top8 180)
+          (cond (gpr_ok rd)
+                (elim (rel_target pc 19 ((w / 32) % 524288)) [ none ↦ none | some t ↦ some (di_cbz rd t) ])
+                none)
+    (cond (eqb top8 181)
+          (cond (gpr_ok rd)
+                (elim (rel_target pc 19 ((w / 32) % 524288)) [ none ↦ none | some t ↦ some (di_cbnz rd t) ])
+                none)
+    -- B.cond (signed 19-bit PC-relative offset * 4)
+    (cond (eqb top8 84 && eqb ((w / 16) % 2) 0)
+          (elim (decode_cond (w % 16)) [
+            | none ↦ none
+            | some cc ↦ elim (rel_target pc 19 ((w / 32) % 524288)) [
+                | none ↦ none
+                | some t ↦ some (di_bcond cc t)
+              ]
+          ])
+    none)))))))))))))))))))))))))))
+
+-- Checks whether a decoded instruction's branch target (if any) stays strictly inside
+-- `[vaddr, vaddr + size)` and is 4-byte aligned.
+abbrev target_in_text : (vaddr size target : ℕ) → Bool
+target_in_text vaddr size target =
+    leb vaddr target && ltb target (vaddr + size) && eqb (target % 4) 0
+
+abbrev inst_target_ok : (vaddr size : ℕ) → A64DecInst → Bool
+inst_target_ok v s (di_b t)       = target_in_text v s t
+inst_target_ok v s (di_bl t)      = target_in_text v s t
+inst_target_ok v s (di_cbz _ t)   = target_in_text v s t
+inst_target_ok v s (di_cbnz _ t)  = target_in_text v s t
+inst_target_ok v s (di_bcond _ t) = target_in_text v s t
+inst_target_ok _ _ _              = true
+
+-- Decodes an entire executable `.text` byte stream into a closed-world list of A64DecInsts.
+abbrev pub decode_text_words : (vaddr size pc : ℕ) → Bytes → Option (List A64DecInst)
+decode_text_words _ _ _ [] = some []
+decode_text_words vaddr size pc (b0 ∷ b1 ∷ b2 ∷ b3 ∷ rest) =
+    cond (ltb b0 256 && ltb b1 256 && ltb b2 256 && ltb b3 256)
+         (let w = b0 + 256 * (b1 + 256 * (b2 + 256 * b3)) in
+          elim (decode_a64_word pc w) [
+            | none ↦ none
+            | some ins ↦
+                cond (inst_target_ok vaddr size ins)
+                     (elim (decode_text_words vaddr size (pc + 4) rest) [
+                       | none ↦ none
+                       | some tail ↦ some (ins ∷ tail)
+                     ])
+                     none
+          ])
+         none
+decode_text_words _ _ _ _ = none
+
+abbrev pub decode_elf_text : Elf64Image → Option (List A64DecInst)
+decode_elf_text img = decode_text_words img.text_vaddr img.text_size img.text_vaddr img.text_bytes

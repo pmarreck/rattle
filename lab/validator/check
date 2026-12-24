@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Check the AnTT Translation Validator (`lab/validator/`) on real serialized
+# MirFile bytes and real linked AArch64 Linux ELF64 binaries (`buf_xor.elf` and
+# `slice_vertical.elf`), then apply 13 binary-level and cost-bound mutations and
+# verify EVERY single mutation is caught at the named theorem.
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+project=lab/validator
+mkdir -p "$work/$project/src" "$work/lab/determinism" "$work/lab/backend/arm64"
+ln -s "$PWD/lab/determinism/domain" "$PWD/lab/determinism/rules" "$work/lab/determinism/"
+ln -s "$PWD/lab/backend/arm64/proofs" "$work/lab/backend/arm64/"
+ln -s "$PWD/antt" "$PWD/rattle" "$work/"
+ln -s "$PWD/$project/antt-project.json" "$work/$project/"
+ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
+mutate="$PWD/$project/mutate.lua"
+export ANTT_CACHE_DIR="$work/cache"
+cd "$work/$project"
+
+antt check -j 2 --no-cache src | tee log
+if grep -E ': (note|warning):' log; then echo 'Expected no notes or warnings' >&2; exit 1; fi
+
+# Warm local cache so each binary mutation only re-checks the mutated witness module.
+antt check -j 2 src >log 2>&1 || { cat log >&2; exit 1; }
+
+expect_refuse() {
+  local label=$1 module=$2 theorem=$3
+  local status=0
+  antt check -j 2 src >error 2>&1 || status=$?
+  if [[ $status != 1 ]] || grep -Eq '^[^ ]+: (Parse|Layout|Scope):' error ||
+    ! grep -E '^[^ ]+: [A-Z][A-Za-z]+: ' error | grep -v ': DependsOnUnadmitted: ' | grep -Fq "in \`$theorem\`"; then
+    grep -E '^[^ ]+: [A-Z][A-Za-z]+:' error >&2 || cat error >&2
+    echo "Expected refusal at $theorem for mutation $label ($module)" >&2
+    exit 1
+  fi
+  echo "Rejected binary/validator mutation: $label (caught at $theorem)"
+}
+
+refuse_sed() {
+  local label=$1 module=$2 change=$3 theorem=$4
+  mv "src/$module.antt" original
+  sed "$change" original >"src/$module.antt"
+  if cmp -s original "src/$module.antt"; then echo "Missing mutation: $label" >&2; exit 1; fi
+  expect_refuse "$label" "$module" "$theorem"
+  mv original "src/$module.antt"
+}
+
+refuse_bin() {
+  local label=$1 module=$2 symbol=$3 mode=$4 off=$5 exp=$6 rep=$7 theorem=$8
+  mv "src/$module.antt" original
+  install -m 644 original "src/$module.antt"
+  luajit "$mutate" "src/$module.antt" "$symbol" "$mode" "$off" "$exp" "$rep"
+  expect_refuse "$label" "$module" "$theorem"
+  mv original "src/$module.antt"
+}
+
+# 1. Single 1-bit flip inside `.text` of the real 1,720-byte linked ELF64 (`add x9, x9, x10` at 0x148)
+refuse_bin bitflip_text Witness buf_xor_elf byte 0x148 0x29 0x28 buf_xor_validated
+
+# 2. Single 1-byte flip inside the real 642-byte serialized MirFile app crate (corrupting MIR tag)
+refuse_bin byteflip_mir Witness buf_xor_mir_app byte 0 2 99 buf_xor_mir_parses
+
+# 3. Count-preserving ALU -> NOP in linked ELF64 (`eor x9, x9, x10` at 0x2f8 -> `nop` 0xd503201f)
+#    Still decodes 178/178 valid instructions; caught purely semantically!
+refuse_bin alu_to_nop Witness buf_xor_elf u32 0x2f8 0xca0a0129 0xd503201f buf_xor_validated
+
+# 4. Swapped ALU op in linked ELF64 (`eor x9, x9, x10` at 0x2f8 -> `orr x9, x9, x10` 0xaa0a0129)
+refuse_bin swap_eor_to_orr Witness buf_xor_elf u32 0x2f8 0xca0a0129 0xaa0a0129 buf_xor_validated
+
+# 5. Inverted branch in linked ELF64 (`cbnz x9, 0x210204` at 0x1fc -> `cbz x9, 0x210204` 0xb4000049)
+refuse_bin invert_branch Witness buf_xor_elf u32 0x1fc 0xb5000049 0xb4000049 buf_xor_validated
+
+# 6a. Off-by-one loop bound (#16 -> #15): cancels out in exit code `r ^ buf[15]`, proving WHY
+#     full-buffer validation (`buf_xor_runtime_keys_guarded`) is strictly stronger than exit codes!
+refuse_bin off_by_one_limit_15 Witness buf_xor_elf u32 0x1e4 0xd280020a 0xd28001ea buf_xor_runtime_keys_guarded
+
+# 6b. Off-by-one loop bound (#16 -> #17): writes past buffer end into trailing guard & exceeds buffer_bytes!
+refuse_bin off_by_one_limit_17 Witness buf_xor_elf u32 0x1e4 0xd280020a 0xd280022a buf_xor_validated
+
+# 7. Wrong relocation / branch target (`bl 0x210348` at 0x120 shifted +4 bytes to 0x21034c)
+refuse_bin wrong_reloc Witness buf_xor_elf u32 0x120 0x9400008a 0x9400008b buf_xor_validated
+
+# 8. Forbidden `x18` register injected into ELF64 `.text` (`add x9, x9, x10` -> `add x18, x9, x10`)
+refuse_bin inject_x18 Witness buf_xor_elf u32 0x148 0x8b0a0129 0x8b0a0132 buf_xor_text_178_insts
+
+# 9. Executable PT_GNU_STACK flag injected into ELF64 program header (`p_flags` at offset 0xe8 + 4 = 0xec: 6 -> 7)
+refuse_bin exec_gnu_stack Witness buf_xor_elf byte 0xec 6 7 buf_xor_elf_parses
+
+# 10-12. Tight resource ceiling minus 1 (retired insts, linear buffer bytes, peak stack depth)
+refuse_sed cost_insts_minus_1 Witness 's/max_insts        = 2156;/max_insts        = 2155;/' buf_xor_validated
+refuse_sed cost_buf_bytes_minus_1 Witness 's/max_buffer_bytes = 49;/max_buffer_bytes = 48;/' buf_xor_validated
+refuse_sed cost_stack_minus_1 Witness 's/max_stack        = 496;/max_stack        = 495;/' buf_xor_validated
+
+# 13. Nonuniform vertical-slice binary mutation: corrupting `mov x9, #1` (nonzero start `i = 1` at 0x254)
+#     to `mov x9, #0` (0xd2800009) clobbers leading guard byte `buf[0] = 0xA5`!
+refuse_bin slice_clobber_guard WitnessSlice slice_elf u32 0x254 0xd2800029 0xd2800009 slice_runtime_keys_guarded

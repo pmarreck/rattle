@@ -1,0 +1,46 @@
+#![targets("x86_64-linux")]
+
+// Vertical-slice nonuniform byte-buffer program (Codex + Opus specification):
+//   * 21-byte buffer: buf[0] = 0xA5 leading guard, buf[20] = 0x5A trailing guard
+//   * Nonzero start (`i = 1`), prime active length `19` (`1..20`), runtime operand `key: u8`
+//   * Two compositional bytewise passes over the active region
+//   * Edge cases: zero-trip loop (`z < 0`) and short 3-byte loop (`s < 3`)
+fn transform_slice(buf: &mut [u8; 21], key: u8) -> u8 {
+    // Zero-trip loop edge case: must touch 0 bytes.
+    let mut z: usize = 0;
+    while z < 0 {
+        buf[z] = 0xff;
+        z = z.wrapping_add(1);
+    }
+
+    // Pass 1: nonzero start (1), prime active span (19 bytes: indices 1..20), runtime `key`.
+    let mut i: usize = 1;
+    while i < 20 {
+        buf[i] = (i as u8).wrapping_mul(5).wrapping_add(key) ^ 0x33;
+        i = i.wrapping_add(1);
+    }
+
+    // Pass 2: second compositional bytewise op over the same nonzero-start active span.
+    let mut j: usize = 1;
+    while j < 20 {
+        buf[j] = (buf[j] ^ 0x5a).wrapping_add(1);
+        j = j.wrapping_add(1);
+    }
+
+    // Short-length edge loop (3 bytes, indices 1..4) folding with untouched guards!
+    let mut acc: u8 = buf[0] ^ buf[20];
+    let mut s: usize = 1;
+    while s < 4 {
+        acc = acc ^ buf[s];
+        s = s.wrapping_add(1);
+    }
+    acc ^ buf[19]
+}
+
+fn main() -> u8 {
+    let mut buf: [u8; 21] = [0; 21];
+    buf[0] = 0xa5;
+    buf[20] = 0x5a;
+    let r = transform_slice(&mut buf, 0x2b);
+    r ^ buf[0] ^ buf[20]
+}

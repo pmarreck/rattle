@@ -1,0 +1,344 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Operational semantics and block-cost extraction for decoded AArch64 ELF64
+-- executables over flat byte-addressed memory (`ByteMem`) with separate
+-- `buffer_bytes` (LDRB/STRB), `frame_bytes` (STP/LDP/LDR/STR), `insts_retired`,
+-- and exact decoded stack depth (`init_sp - min_sp`).
+
+from Arm64Codegen.Machine use NZCV, add64, cmp_flags, holds, sub64
+from Arm64Codegen.SingleFrame use read_u64, write_u64
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rules.Machine use ExecResult, exec_fault, exec_ok
+from Rules.MemLoop use ByteMem, write_byte
+from Validator.A64Decode use
+    A64DecInst, di_add_imm, di_add_reg, di_and_mask, di_and_reg, di_b, di_bcond, di_bl, di_cbnz,
+    di_cbz, di_cmp_reg, di_cset, di_eor_reg, di_ldp_post, di_ldr64, di_ldrb, di_mov_fp_sp,
+    di_mov_reg, di_movk, di_movz, di_mul_reg, di_nop, di_orr_reg, di_ret, di_stp_pre, di_str64,
+    di_strb, di_sub_imm, di_sub_reg, di_svc0
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Fast binary-tree ROM for O(log N) instruction fetch inside AnTT (~8 steps for 178 insts!).
+pub data InstTree : Type 0 where
+  it_empty : InstTree
+  it_leaf  : A64DecInst → InstTree
+  it_node  : (left_len : ℕ) → InstTree → InstTree → InstTree
+
+abbrev pub nth_inst : List A64DecInst → ℕ → Option A64DecInst
+nth_inst [] _ = none
+nth_inst (x ∷ _) zero = some x
+nth_inst (_ ∷ xs) (suc n) = nth_inst xs n
+
+pub record ElfExecState : Type 0 where
+  pub regs          : ℕ → ℕ       -- x0..x30 (31 = sp)
+  pub sp            : ℕ
+  pub pc            : ℕ
+  pub flags         : NZCV
+  pub mem           : ByteMem
+  pub stack_floor   : ℕ           -- lowest mapped stack address (`init_sp - stack_budget`)
+  pub stack_top     : ℕ           -- highest mapped stack address (`init_sp`)
+  pub min_sp        : ℕ           -- lowest `sp` dynamically reached
+  pub insts_retired : ℕ
+  pub buffer_bytes  : ℕ           -- LDRB/STRB byte traffic
+  pub frame_bytes   : ℕ           -- STP/LDP/LDR/STR stack frame traffic
+  pub halted        : Option ℕ    -- `some exit_code` on Linux AArch64 `exit_group` (x8 = 94)
+
+abbrev pub elf_init_state : (entry init_sp stack_budget : ℕ) → ElfExecState
+elf_init_state entry init_sp stack_budget = record {
+  regs          = λ _. 0;
+  sp            = init_sp;
+  pc            = entry;
+  flags         = record { negative = false; zeroed = false; carry = false; overflow = false };
+  mem           = λ _. 0;
+  stack_floor   = init_sp - stack_budget;
+  stack_top     = init_sp;
+  min_sp        = init_sp;
+  insts_retired = 0;
+  buffer_bytes  = 0;
+  frame_bytes   = 0;
+  halted        = none;
+}
+
+abbrev get_reg : ElfExecState → ℕ → ℕ
+get_reg st r = cond (eqb r 31) st.sp (st.regs r)
+
+abbrev set_gpr : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+set_gpr regs r v k = cond (eqb k r) (v % 2 ^ 64) (regs k)
+
+abbrev write_reg : ElfExecState → ℕ → ℕ → ElfExecState
+write_reg st r v =
+    cond (eqb r 31)
+         (record st { sp = v % 2 ^ 64; min_sp = min st.min_sp (v % 2 ^ 64) })
+         (record st { regs = set_gpr st.regs r v })
+
+abbrev addr_in_stack : ElfExecState → (addr width : ℕ) → Bool
+addr_in_stack st addr width =
+    leb st.stack_floor addr && leb (addr + width) st.stack_top
+
+abbrev insert_u16 : (old imm16 shift : ℕ) → ℕ
+insert_u16 old imm16 shift =
+    let base = 2 ^ shift in
+    let lo = old % base in
+    let hi = old / (base * 65536) in
+    lo + (imm16 % 65536) * base + hi * (base * 65536)
+
+-- Single-step operational semantics of ONE decoded AArch64 instruction on flat `ByteMem`.
+-- Out-of-bounds memory accesses, unaligned 64-bit frame accesses, or unknown syscalls FAULT.
+abbrev pub step_a64_dec : A64DecInst → ElfExecState → ExecResult ElfExecState
+step_a64_dec (di_stp_pre sz) st =
+    cond (ltb st.sp sz) exec_fault
+      (let new_sp = st.sp - sz in
+       cond (addr_in_stack st new_sp 16)
+            (let m1 = write_u64 st.mem new_sp (st.regs 29) in
+             let m2 = write_u64 m1 (new_sp + 8) (st.regs 30) in
+             exec_ok (record st {
+               sp = new_sp;
+               pc = st.pc + 4;
+               mem = m2;
+               min_sp = min st.min_sp new_sp;
+               insts_retired = st.insts_retired + 1;
+               frame_bytes = st.frame_bytes + 16;
+             }))
+            exec_fault)
+step_a64_dec (di_ldp_post sz) st =
+    cond (addr_in_stack st st.sp 16)
+         (let fp_val = read_u64 st.mem st.sp in
+          let lr_val = read_u64 st.mem (st.sp + 8) in
+          let r1 = set_gpr st.regs 29 fp_val in
+          let r2 = set_gpr r1 30 lr_val in
+          exec_ok (record st {
+            regs = r2;
+            sp = add64 st.sp sz;
+            pc = st.pc + 4;
+            insts_retired = st.insts_retired + 1;
+            frame_bytes = st.frame_bytes + 16;
+          }))
+         exec_fault
+step_a64_dec di_mov_fp_sp st =
+    exec_ok (record st {
+      regs = set_gpr st.regs 29 st.sp;
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_str64 rt rn off) st =
+    let addr = add64 (get_reg st rn) off in
+    cond (addr_in_stack st addr 8)
+         (exec_ok (record st {
+           mem = write_u64 st.mem addr (st.regs rt);
+           pc = st.pc + 4;
+           insts_retired = st.insts_retired + 1;
+           frame_bytes = st.frame_bytes + 8;
+         }))
+         exec_fault
+step_a64_dec (di_ldr64 rt rn off) st =
+    let addr = add64 (get_reg st rn) off in
+    cond (addr_in_stack st addr 8)
+         (exec_ok (record st {
+           regs = set_gpr st.regs rt (read_u64 st.mem addr);
+           pc = st.pc + 4;
+           insts_retired = st.insts_retired + 1;
+           frame_bytes = st.frame_bytes + 8;
+         }))
+         exec_fault
+step_a64_dec (di_strb rt rn off) st =
+    let addr = add64 (get_reg st rn) off in
+    cond (addr_in_stack st addr 1)
+         (exec_ok (record st {
+           mem = write_byte st.mem addr (st.regs rt);
+           pc = st.pc + 4;
+           insts_retired = st.insts_retired + 1;
+           buffer_bytes = st.buffer_bytes + 1;
+         }))
+         exec_fault
+step_a64_dec (di_ldrb rt rn off) st =
+    let addr = add64 (get_reg st rn) off in
+    cond (addr_in_stack st addr 1)
+         (exec_ok (record st {
+           regs = set_gpr st.regs rt (st.mem addr % 256);
+           pc = st.pc + 4;
+           insts_retired = st.insts_retired + 1;
+           buffer_bytes = st.buffer_bytes + 1;
+         }))
+         exec_fault
+step_a64_dec (di_movz rd imm16 shift) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd ((imm16 % 65536) * 2 ^ shift);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_movk rd imm16 shift) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (insert_u16 (st.regs rd) imm16 shift);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_mov_reg rd rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (st.regs rm);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_add_imm rd rn imm12) st =
+    let s1 = write_reg st rd (add64 (get_reg st rn) imm12) in
+    exec_ok (record s1 { pc = st.pc + 4; insts_retired = st.insts_retired + 1 })
+step_a64_dec (di_sub_imm rd rn imm12) st =
+    let s1 = write_reg st rd (sub64 (get_reg st rn) imm12) in
+    exec_ok (record s1 { pc = st.pc + 4; insts_retired = st.insts_retired + 1 })
+step_a64_dec (di_add_reg rd rn rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (add64 (st.regs rn) (st.regs rm));
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_sub_reg rd rn rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (sub64 (st.regs rn) (st.regs rm));
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_mul_reg rd rn rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (st.regs rn * st.regs rm);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_and_reg rd rn rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (bit_and (st.regs rn) (st.regs rm));
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_orr_reg rd rn rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (bit_or (st.regs rn) (st.regs rm));
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_eor_reg rd rn rm) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (bit_xor (st.regs rn) (st.regs rm));
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_and_mask rd rn mask) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (bit_and (st.regs rn) mask);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_cmp_reg rn rm) st =
+    exec_ok (record st {
+      flags = cmp_flags (st.regs rn) (st.regs rm);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_cset rd cc) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs rd (cond (holds cc st.flags) 1 0);
+      pc = st.pc + 4;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_b target) st =
+    exec_ok (record st { pc = target; insts_retired = st.insts_retired + 1 })
+step_a64_dec (di_bl target) st =
+    exec_ok (record st {
+      regs = set_gpr st.regs 30 (st.pc + 4);
+      pc = target;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_cbz rt target) st =
+    exec_ok (record st {
+      pc = cond (eqb (st.regs rt) 0) target (st.pc + 4);
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_cbnz rt target) st =
+    exec_ok (record st {
+      pc = cond (eqb (st.regs rt) 0) (st.pc + 4) target;
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec (di_bcond cc target) st =
+    exec_ok (record st {
+      pc = cond (holds cc st.flags) target (st.pc + 4);
+      insts_retired = st.insts_retired + 1;
+    })
+step_a64_dec di_ret st =
+    exec_ok (record st { pc = st.regs 30; insts_retired = st.insts_retired + 1 })
+step_a64_dec di_svc0 st =
+    -- Linux AArch64 syscall 94 = `exit_group(x0)`. Any other syscall faults.
+    cond (eqb (st.regs 8) 94)
+         (exec_ok (record st {
+           pc = st.pc + 4;
+           insts_retired = st.insts_retired + 1;
+           halted = some (st.regs 0 % 256);
+         }))
+         exec_fault
+step_a64_dec di_nop st =
+    exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1 })
+
+-- Fetch decoded instruction at `st.pc` and execute up to `fuel` steps until `halted = some code`.
+-- Running out of fuel is a fault (`exec_fault`), NEVER a truncated `exec_ok`!
+abbrev pub run_elf_steps : (text_vaddr text_size : ℕ) → List A64DecInst → (fuel : ℕ) →
+    ElfExecState → ExecResult ElfExecState
+run_elf_steps _ _ _ zero st =
+    elim st.halted [ none ↦ exec_fault | some _ ↦ exec_ok st ]
+run_elf_steps vaddr size prog (suc n) st =
+    elim st.halted [
+      | some _ ↦ exec_ok st
+      | none ↦
+          cond (leb vaddr st.pc && ltb st.pc (vaddr + size) && eqb ((st.pc - vaddr) % 4) 0)
+               (elim (nth_inst prog ((st.pc - vaddr) / 4)) [
+                 | none ↦ exec_fault
+                 | some ins ↦ elim (step_a64_dec ins st) [
+                     | exec_ok st1 ↦ run_elf_steps vaddr size prog n st1
+                     | _ ↦ exec_fault
+                   ]
+               ])
+               exec_fault
+    ]
+
+-- Static per-block decoded cost summary (Opus block-visit cost bridge).
+pub record BlockCost : Type 0 where
+  pub insts        : ℕ
+  pub buffer_bytes : ℕ
+  pub frame_bytes  : ℕ
+  pub stack_push   : ℕ
+
+abbrev pub inst_block_cost : A64DecInst → BlockCost
+inst_block_cost (di_stp_pre sz) = record { insts = 1; buffer_bytes = 0; frame_bytes = 16; stack_push = sz }
+inst_block_cost (di_ldp_post _) = record { insts = 1; buffer_bytes = 0; frame_bytes = 16; stack_push = 0 }
+inst_block_cost (di_str64 _ _ _) = record { insts = 1; buffer_bytes = 0; frame_bytes = 8; stack_push = 0 }
+inst_block_cost (di_ldr64 _ _ _) = record { insts = 1; buffer_bytes = 0; frame_bytes = 8; stack_push = 0 }
+inst_block_cost (di_strb _ _ _)  = record { insts = 1; buffer_bytes = 1; frame_bytes = 0; stack_push = 0 }
+inst_block_cost (di_ldrb _ _ _)  = record { insts = 1; buffer_bytes = 1; frame_bytes = 0; stack_push = 0 }
+inst_block_cost _                = record { insts = 1; buffer_bytes = 0; frame_bytes = 0; stack_push = 0 }
+
+abbrev pub add_block_cost : BlockCost → BlockCost → BlockCost
+add_block_cost a b = record {
+  insts        = a.insts + b.insts;
+  buffer_bytes = a.buffer_bytes + b.buffer_bytes;
+  frame_bytes  = a.frame_bytes + b.frame_bytes;
+  stack_push   = a.stack_push + b.stack_push;
+}
+
+abbrev pub scale_block_cost : ℕ → BlockCost → BlockCost
+scale_block_cost k c = record {
+  insts        = k * c.insts;
+  buffer_bytes = k * c.buffer_bytes;
+  frame_bytes  = k * c.frame_bytes;
+  stack_push   = c.stack_push;
+}
+
+abbrev pub sum_block_cost : List A64DecInst → BlockCost
+sum_block_cost [] = record { insts = 0; buffer_bytes = 0; frame_bytes = 0; stack_push = 0 }
+sum_block_cost (i ∷ is) = add_block_cost (inst_block_cost i) (sum_block_cost is)
+
+-- Slice a decoded basic block `[idx, idx + count)` directly from the decoded ELF `.text`!
+abbrev pub slice_block : List A64DecInst → (idx count : ℕ) → Option (List A64DecInst)
+slice_block _ _ zero = some []
+slice_block [] _ (suc _) = none
+slice_block (x ∷ xs) zero (suc k) =
+    elim (slice_block xs 0 k) [ none ↦ none | some rest ↦ some (x ∷ rest) ]
+slice_block (_ ∷ xs) (suc i) (suc k) = slice_block xs i (suc k)

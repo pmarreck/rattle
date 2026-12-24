@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Freshly compiles both validator fixtures (`buf_xor.rt` and `slice_vertical.rt`)
+# from Rattle source through `filter mir` -> `arm64-emit linux` -> `llvm-mc` -> `ld.lld`
+# and asserts BIT-FOR-BIT byte equality against the serialized MIR and linked ELF64
+# byte arrays proved inside `Witness.antt` and `WitnessSlice.antt`.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+EMIT="${ARM64_EMIT:-$(nix build --no-link --print-out-paths .#packages.x86_64-linux.arm64-emit)/bin/arm64-emit}"
+DET="$(nix build --no-link --print-out-paths .#packages.x86_64-linux.deterministic)/bin/deterministic"
+FILTER="${MIR_FILTER:-$(sed -n 's/.*MIR_FILTER=\([^[:space:]]*\).*/\1/p' "$DET" | head -n 1)}"
+LLVM_BIN="$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.llvm)/bin"
+LLD_BIN="$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.lld)/bin"
+
+verify_one() {
+  local src=$1 mode=$2 witness=$3 mir_hdr_sym=$4 mir_app_sym=$5 elf_sym=$6
+  local name
+  name=$(basename "$src" .rt)
+  cp "$src" "$work/main.rt"
+  tar --format=ustar --dereference --hard-dereference -cf - -C rattle/library/core src -C "$work" main.rt |
+    "$FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core > "$work/$name.mir"
+  if [[ $mode == default ]]; then
+    "$EMIT" linux < "$work/$name.mir" > "$work/$name.s"
+  else
+    "$EMIT" linux --simd "$mode" < "$work/$name.mir" > "$work/$name.s"
+  fi
+  "$LLVM_BIN/llvm-mc" -triple=aarch64-linux-musl -filetype=obj "$work/$name.s" -o "$work/$name.o"
+  "$LLD_BIN/ld.lld" -static -z noexecstack -e _start "$work/$name.o" -o "$work/$name.elf"
+
+  MIR="$work/$name.mir" ELF="$work/$name.elf" WITNESS="$witness" \
+    HDR_SYM="$mir_hdr_sym" APP_SYM="$mir_app_sym" ELF_SYM="$elf_sym" luajit -e '
+    local function read_all(p) local f = assert(io.open(p, "rb")); local s = f:read("*a"); f:close(); return s end
+    local data = read_all(os.getenv("MIR"))
+    local elf  = read_all(os.getenv("ELF"))
+    local wit  = read_all(os.getenv("WITNESS"))
+    local pos = 1
+    local function take(n) pos = pos + n; return data:sub(pos - n, pos - 1) end
+    local function u32() local a,b,c,d = take(4):byte(1,4); return a + 256*(b + 256*(c + 256*d)) end
+    local function count() local n = take(1):byte(); return n == 255 and u32() or n end
+    local function named() local id = take(8); local nm = take(count()); local body = take(u32()); return id, nm, body end
+    take(12); assert(count() == 2)
+    local core_n = count(); for _=1,core_n do named() end
+    local core_d = count(); for _=1,core_d do named() end
+    local app_start = pos
+    local app_n = count(); for _=1,app_n do named() end
+    assert(count() == 0)
+    local app = data:sub(app_start, pos - 1)
+    local hdr = data:sub(1, 13)
+    local function check_sym(sym, expected)
+      local body = wit:match(sym .. "%s*=%s*%[([^%]]*)%]")
+      assert(body, "missing symbol " .. sym)
+      local got = {}
+      for num in body:gmatch("%d+") do got[#got + 1] = string.char(tonumber(num)) end
+      local got_s = table.concat(got)
+      assert(got_s == expected, string.format("%s byte mismatch (got %dB, fresh %dB)", sym, #got_s, #expected))
+    end
+    check_sym(os.getenv("HDR_SYM"), hdr)
+    check_sym(os.getenv("APP_SYM"), app)
+    check_sym(os.getenv("ELF_SYM"), elf)
+    print(string.format("VERIFIED bit-for-bit match: %s (hdr=%dB, app=%dB, elf=%dB)", os.getenv("WITNESS"), #hdr, #app, #elf))
+  '
+}
+
+verify_one lab/backend/arm64/fixtures/buf_xor.rt default lab/validator/src/Witness.antt buf_xor_mir_header buf_xor_mir_app buf_xor_elf
+verify_one lab/validator/fixtures/slice_vertical.rt scalar lab/validator/src/WitnessSlice.antt slice_mir_header slice_mir_app slice_elf

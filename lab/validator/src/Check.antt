@@ -1,0 +1,352 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- AnTT Translation Validator (`Artifact` / `CutPoint` + Block-Visit Cost Bridge)
+-- connecting exact serialized `MirFile` bytes to exact linked AArch64 Linux ELF64
+-- machine bytes inside AnTT.
+--
+-- Everything is parsed, decoded, checked, and proved INSIDE AnTT from the raw file bytes:
+--   1. `decode_mir` parses `a.mir_header` + `a.mir_crate` into `RattleLanguage.Program`.
+--   2. `parse_elf64` parses `a.elf_image` (verifying `EM_AARCH64`, non-exec `GNU_STACK`,
+--      single executable `PT_LOAD`, and valid aligned `e_entry`).
+--   3. `decode_elf_text` decodes 100% of `.text` (forbidding `x18`, unknown opcodes,
+--      indirect branches, and out-of-range branch targets).
+--   4. `check_cutpoints` decodes every declared basic block `[pc, pc + 4*count)` straight
+--      from the ELF bytes, verifies its decoded `(insts, buffer_bytes, frame_bytes)` cost,
+--      and checks the block-visit cost sum `Σ visits(B) * block_cost(B) <= claim`.
+--   5. `run_elf_steps` executes the decoded ELF from `img.entry` to Linux `exit_group`
+--      (`svc #0` with `x8 = 94`) on flat bounded stack memory (`stack_budget = claim.max_stack`)
+--      with ZERO runtime stack guards and ZERO runtime bounds checks, proving:
+--        * exact exit code matching `a.expected_exit`,
+--        * `insts_retired <= claim.max_insts`,
+--        * `buffer_bytes  <= claim.max_buffer_bytes`,
+--        * `frame_bytes   <= claim.max_frame_bytes`,
+--        * `init_sp - min_sp <= claim.max_stack`.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌≤◌
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, with_id
+from RattleLanguage.Syntax use Function
+from Rules.Machine use ExecResult, exec_ok
+from Validator.A64Decode use A64DecInst, decode_elf_text
+from Validator.A64Exec use
+    BlockCost, ElfExecState, add_block_cost, elf_init_state, run_elf_steps, scale_block_cost,
+    slice_block, sum_block_cost
+from Validator.Elf64 use Elf64Image, parse_elf64
+from Validator.MirDecode use decode_mir
+from Validator.Reader use Bytes
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Untrusted basic-block cutpoint hint for the block-visit cost bridge.
+-- `validate` re-decodes every block directly from `elf_image` and checks its exact cost.
+pub record CutPoint : Type 0 where
+  pub pc           : ℕ   -- block start virtual address in ELF `.text`
+  pub inst_count   : ℕ   -- number of consecutive 32-bit instructions in block
+  pub max_visits   : ℕ   -- MIR-derived upper bound on visits to this block
+
+pub record CostClaim : Type 0 where
+  pub max_insts        : ℕ
+  pub max_buffer_bytes : ℕ
+  pub max_frame_bytes  : ℕ
+  pub max_stack        : ℕ
+
+pub record Artifact : Type 0 where
+  pub mir_header    : Bytes
+  pub mir_crate     : Bytes
+  pub elf_image     : Bytes
+  pub entry_id      : ℕ
+  pub expected_exit : ℕ
+  pub init_sp       : ℕ
+  pub fuel          : ℕ
+  pub cutpoints     : List CutPoint
+  pub cost_claim    : CostClaim
+
+-- Computes total block-visit cost across all declared cutpoints directly from decoded ELF `.text`.
+abbrev pub sum_cutpoints_cost : (vaddr size : ℕ) → List A64DecInst → List CutPoint → Option BlockCost
+sum_cutpoints_cost _ _ _ [] =
+    some (record { insts = 0; buffer_bytes = 0; frame_bytes = 0; stack_push = 0 })
+sum_cutpoints_cost vaddr size prog (cp ∷ rest) =
+    cond (leb vaddr cp.pc && ltb cp.pc (vaddr + size) && eqb ((cp.pc - vaddr) % 4) 0)
+         (elim (slice_block prog ((cp.pc - vaddr) / 4) cp.inst_count) [
+           | none ↦ none
+           | some blk ↦ elim (sum_cutpoints_cost vaddr size prog rest) [
+               | none ↦ none
+               | some tail_c ↦ some (add_block_cost (scale_block_cost cp.max_visits (sum_block_cost blk)) tail_c)
+             ]
+         ])
+         none
+
+abbrev pub cost_claim_within : BlockCost → CostClaim → Bool
+cost_claim_within bc claim =
+    leb bc.insts claim.max_insts
+    && leb bc.buffer_bytes claim.max_buffer_bytes
+    && leb bc.frame_bytes claim.max_frame_bytes
+
+abbrev pub exec_matches_claim : Artifact → ElfExecState → Bool
+exec_matches_claim a st =
+    elim st.halted [
+      | none ↦ false
+      | some code ↦
+          eqb code a.expected_exit
+          && leb st.insts_retired a.cost_claim.max_insts
+          && leb st.buffer_bytes a.cost_claim.max_buffer_bytes
+          && leb st.frame_bytes a.cost_claim.max_frame_bytes
+          && leb (a.init_sp - st.min_sp) a.cost_claim.max_stack
+    ]
+
+-- Executable boolean validator checked inside AnTT via `refl`.
+abbrev pub validate : Artifact → Bool
+validate a =
+    elim (decode_mir a.mir_header a.mir_crate) [
+      | none ↦ false
+      | some mir_res ↦
+          let entry_id = mir_res.0 in
+          let crate = mir_res.1 in
+          cond (eqb entry_id a.entry_id)
+               (elim (with_id crate.functions entry_id) [
+                 | none ↦ false
+                 | some _ ↦ elim (parse_elf64 a.elf_image) [
+                     | none ↦ false
+                     | some img ↦ cond img.gnu_stack_nonexec (elim (decode_elf_text img) [
+                         | none ↦ false
+                         | some prog ↦ elim (sum_cutpoints_cost img.text_vaddr img.text_size prog a.cutpoints) [
+                             | none ↦ false
+                             | some bc ↦
+                                 cond (cost_claim_within bc a.cost_claim)
+                                      (let st0 = elf_init_state img.entry a.init_sp a.cost_claim.max_stack in
+                                       elim (run_elf_steps img.text_vaddr img.text_size prog a.fuel st0) [
+                                         | exec_ok st_end ↦ exec_matches_claim a st_end
+                                         | _ ↦ false
+                                       ])
+                                      false
+                           ]
+                       ]) false
+                   ]
+               ])
+               false
+    ]
+
+-- Structured proof certificate produced by `validate_sound` whenever `validate a ≡ true`.
+pub record ValidatedArtifact (a : Artifact) : Type 0 where
+  pub mir_crate      : CrateCode
+  pub mir_program    : Program
+  pub mir_decoded    : decode_mir a.mir_header a.mir_crate ≡ some (a.entry_id, mir_crate, mir_program)
+  pub elf_img        : Elf64Image
+  pub elf_parsed     : parse_elf64 a.elf_image ≡ some elf_img
+  pub elf_nonexec    : elf_img.gnu_stack_nonexec ≡ true
+  pub decoded_text   : List A64DecInst
+  pub text_decoded   : decode_elf_text elf_img ≡ some decoded_text
+  pub bridge_cost    : BlockCost
+  pub bridge_decoded : sum_cutpoints_cost elf_img.text_vaddr elf_img.text_size decoded_text a.cutpoints ≡ some bridge_cost
+  pub bridge_le      : (bridge_cost.insts ≤ a.cost_claim.max_insts) ×
+                       (bridge_cost.buffer_bytes ≤ a.cost_claim.max_buffer_bytes) ×
+                       (bridge_cost.frame_bytes ≤ a.cost_claim.max_frame_bytes)
+  pub final_state    : ElfExecState
+  pub elf_ran        : run_elf_steps elf_img.text_vaddr elf_img.text_size decoded_text a.fuel
+                         (elf_init_state elf_img.entry a.init_sp a.cost_claim.max_stack) ≡ exec_ok final_state
+  pub exit_exact     : final_state.halted ≡ some a.expected_exit
+  pub insts_le       : final_state.insts_retired ≤ a.cost_claim.max_insts
+  pub buffer_le      : final_state.buffer_bytes ≤ a.cost_claim.max_buffer_bytes
+  pub frame_le       : final_state.frame_bytes ≤ a.cost_claim.max_frame_bytes
+  pub stack_le       : a.init_sp - final_state.min_sp ≤ a.cost_claim.max_stack
+
+-- Helper: extract `ValidatedArtifact` from `validate_body a ≡ true`.
+-- Cleanly split into a small linear chain so each case split has zero duplication.
+abbrev validate_after_elf : Artifact → Elf64Image → Bool
+validate_after_elf a img =
+    cond img.gnu_stack_nonexec
+         (elim (decode_elf_text img) [
+           | none ↦ false
+           | some prog ↦ elim (sum_cutpoints_cost img.text_vaddr img.text_size prog a.cutpoints) [
+               | none ↦ false
+               | some bc ↦
+                   cond (cost_claim_within bc a.cost_claim)
+                        (elim (run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                 (elf_init_state img.entry a.init_sp a.cost_claim.max_stack)) [
+                          | exec_ok st_end ↦ exec_matches_claim a st_end
+                          | _ ↦ false
+                        ])
+                        false
+             ]
+         ])
+         false
+
+pub validate_sound : (a : Artifact) → validate a ≡ true → ValidatedArtifact a
+validate_sound a h =
+    go_mir (decode_mir a.mir_header a.mir_crate) refl h
+  where
+    go_mir : (mr : Option (ℕ × CrateCode × Program)) →
+        decode_mir a.mir_header a.mir_crate ≡ mr →
+        elim mr [
+          | none ↦ false
+          | some mir_res ↦
+              cond (eqb mir_res.0 a.entry_id)
+                   (elim (with_id mir_res.1.functions mir_res.0) [
+                     | none ↦ false
+                     | some _ ↦ elim (parse_elf64 a.elf_image) [
+                         | none ↦ false
+                         | some img ↦ validate_after_elf a img
+                       ]
+                   ])
+                   false
+        ] ≡ true →
+        ValidatedArtifact a
+    go_mir none _ hf = absurd (grind_qf hf)
+    go_mir (some (eid, cr, pr)) hmir h1 =
+        go_eid (eqb eid a.entry_id) refl h1
+      where
+        go_eid : (b : Bool) → eqb eid a.entry_id ≡ b →
+            cond b
+                 (elim (with_id cr.functions eid) [
+                   | none ↦ false
+                   | some _ ↦ elim (parse_elf64 a.elf_image) [
+                       | none ↦ false
+                       | some img ↦ validate_after_elf a img
+                     ]
+                 ])
+                 false ≡ true →
+            ValidatedArtifact a
+        go_eid false _ hf = absurd (grind_qf hf)
+        go_eid true heq h2 =
+            go_fn (grind_qf heq) (with_id cr.functions eid) h2
+          where
+            go_fn : (h_id : eid ≡ a.entry_id) → (mf : Option Function) →
+                elim mf [
+                  | none ↦ false
+                  | some _ ↦ elim (parse_elf64 a.elf_image) [
+                      | none ↦ false
+                      | some img ↦ validate_after_elf a img
+                    ]
+                ] ≡ true →
+                ValidatedArtifact a
+            go_fn _ none hf = absurd (grind_qf hf)
+            go_fn h_id (some _) h3 = go_elf (parse_elf64 a.elf_image) refl h3
+              where
+                go_elf : (me : Option Elf64Image) → parse_elf64 a.elf_image ≡ me →
+                    elim me [ none ↦ false | some img ↦ validate_after_elf a img ] ≡ true →
+                    ValidatedArtifact a
+                go_elf none _ hf = absurd (grind_qf hf)
+                go_elf (some img) helf h4 =
+                    go_nx img.gnu_stack_nonexec refl h4
+                  where
+                    go_nx : (nx : Bool) → img.gnu_stack_nonexec ≡ nx →
+                        cond nx
+                             (elim (decode_elf_text img) [
+                               | none ↦ false
+                               | some prog ↦ elim (sum_cutpoints_cost img.text_vaddr img.text_size prog a.cutpoints) [
+                                   | none ↦ false
+                                   | some bc ↦
+                                       cond (cost_claim_within bc a.cost_claim)
+                                            (elim (run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                                     (elf_init_state img.entry a.init_sp a.cost_claim.max_stack)) [
+                                              | exec_ok st_end ↦ exec_matches_claim a st_end
+                                              | _ ↦ false
+                                            ])
+                                            false
+                                 ]
+                             ])
+                             false ≡ true →
+                        ValidatedArtifact a
+                    go_nx false _ hf = absurd (grind_qf hf)
+                    go_nx true hnx h5 =
+                        go_prog (decode_elf_text img) refl h5
+                      where
+                        go_prog : (mp : Option (List A64DecInst)) → decode_elf_text img ≡ mp →
+                            elim mp [
+                              | none ↦ false
+                              | some prog ↦ elim (sum_cutpoints_cost img.text_vaddr img.text_size prog a.cutpoints) [
+                                  | none ↦ false
+                                  | some bc ↦
+                                      cond (cost_claim_within bc a.cost_claim)
+                                           (elim (run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                                    (elf_init_state img.entry a.init_sp a.cost_claim.max_stack)) [
+                                             | exec_ok st_end ↦ exec_matches_claim a st_end
+                                             | _ ↦ false
+                                           ])
+                                           false
+                                ]
+                            ] ≡ true →
+                            ValidatedArtifact a
+                        go_prog none _ hf = absurd (grind_qf hf)
+                        go_prog (some prog) hprog h6 =
+                            go_bc (sum_cutpoints_cost img.text_vaddr img.text_size prog a.cutpoints) refl h6
+                          where
+                            go_bc : (mb : Option BlockCost) →
+                                sum_cutpoints_cost img.text_vaddr img.text_size prog a.cutpoints ≡ mb →
+                                elim mb [
+                                  | none ↦ false
+                                  | some bc ↦
+                                      cond (cost_claim_within bc a.cost_claim)
+                                           (elim (run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                                    (elf_init_state img.entry a.init_sp a.cost_claim.max_stack)) [
+                                             | exec_ok st_end ↦ exec_matches_claim a st_end
+                                             | _ ↦ false
+                                           ])
+                                           false
+                                ] ≡ true →
+                                ValidatedArtifact a
+                            go_bc none _ hf = absurd (grind_qf hf)
+                            go_bc (some bc) hbc h7 =
+                                go_cw (cost_claim_within bc a.cost_claim) refl h7
+                              where
+                                go_cw : (cw : Bool) → cost_claim_within bc a.cost_claim ≡ cw →
+                                    cond cw
+                                         (elim (run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                                  (elf_init_state img.entry a.init_sp a.cost_claim.max_stack)) [
+                                           | exec_ok st_end ↦ exec_matches_claim a st_end
+                                           | _ ↦ false
+                                         ])
+                                         false ≡ true →
+                                    ValidatedArtifact a
+                                go_cw false _ hf = absurd (grind_qf hf)
+                                go_cw true hcw h8 =
+                                    go_run (run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                             (elf_init_state img.entry a.init_sp a.cost_claim.max_stack)) refl h8
+                                  where
+                                    go_run : (mr : ExecResult ElfExecState) →
+                                        run_elf_steps img.text_vaddr img.text_size prog a.fuel
+                                          (elf_init_state img.entry a.init_sp a.cost_claim.max_stack) ≡ mr →
+                                        elim mr [ exec_ok st_end ↦ exec_matches_claim a st_end | _ ↦ false ] ≡ true →
+                                        ValidatedArtifact a
+                                    go_run (exec_ok st_end) hran h9 =
+                                        go_halt st_end.halted refl h9
+                                      where
+                                        go_halt : (mh : Option ℕ) → st_end.halted ≡ mh →
+                                            elim mh [
+                                              | none ↦ false
+                                              | some code ↦
+                                                  eqb code a.expected_exit
+                                                  && leb st_end.insts_retired a.cost_claim.max_insts
+                                                  && leb st_end.buffer_bytes a.cost_claim.max_buffer_bytes
+                                                  && leb st_end.frame_bytes a.cost_claim.max_frame_bytes
+                                                  && leb (a.init_sp - st_end.min_sp) a.cost_claim.max_stack
+                                            ] ≡ true →
+                                            ValidatedArtifact a
+                                        go_halt none _ hf = absurd (grind_qf hf)
+                                        go_halt (some code) hhalt h10 =
+                                            let h_code : code ≡ a.expected_exit = grind_qf h10 in
+                                            record {
+                                              mir_crate = cr;
+                                              mir_program = pr;
+                                              mir_decoded = rw (← h_id) hmir;
+                                              elf_img = img;
+                                              elf_parsed = helf;
+                                              elf_nonexec = hnx;
+                                              decoded_text = prog;
+                                              text_decoded = hprog;
+                                              bridge_cost = bc;
+                                              bridge_decoded = hbc;
+                                              bridge_le = (grind_qf hcw, grind_qf hcw, grind_qf hcw);
+                                              final_state = st_end;
+                                              elf_ran = hran;
+                                              exit_exact = rw (← h_code) hhalt;
+                                              insts_le = grind_qf h10;
+                                              buffer_le = grind_qf h10;
+                                              frame_le = grind_qf h10;
+                                              stack_le = grind_qf h10;
+                                            }
+                                    go_run _ _ hf = absurd (grind_qf hf)

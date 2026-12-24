@@ -1,0 +1,14 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- AnTT Translation Validator for real serialized Rattle MirFile bytes and linked
+-- AArch64 Linux ELF64 executables (`Artifact` / `CutPoint` + block-visit cost bridge).
+
+pub mod Reader
+pub mod Elf64
+pub mod A64Decode
+pub mod A64Exec
+pub mod MirDecode
+pub mod Check
+pub mod Witness
+pub mod WitnessSlice

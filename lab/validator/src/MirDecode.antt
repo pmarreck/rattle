@@ -1,0 +1,214 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Fail-closed binary decoder for real serialized Rattle `MirFile` bytes directly into
+-- upstream `RattleLanguage.Syntax` (`CrateCode`, `Function`, `Statement`, `Body`, `Rvalue`,
+-- `Place`, `Ty`) following `rattle/compiler/mir/specs/Internal/Grammar.antt`.
+-- Any unrecognized tag, truncated field, or trailing byte fails closed (`none`).
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleLanguage.Syntax use
+    BinaryOp, Body, Function, FunctionRef, GenericArg, Generics, IntTy, Intrinsic, Mode, Operand,
+    Place, Rvalue, Statement, Term, Ty, UnaryOp, add, address_of, array, array_term, assign, bit_and, bit_or,
+    bit_xor, block, bool, call, cast, cond as mir_cond, const_term, constant, copy, deref,
+    element_of, eq, exit, field_of, function, further, ge, generic, gt, i128, i16, i32, i64, i8,
+    intrinsic, isize, known, le, load, loop, lt, mul, ne, neg, non_null, not, operand, raw_pointer,
+    repeat, return, saturating, shl, shr, skip, store, strict, sub, truncating_cast, type_term,
+    u128, u16, u32, u64, u8, unaligned, unary, unit, usize, with_storage, wrapping, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from Validator.Reader use
+    Bytes, Read, bind, byte, compact, emit, fail, items, many, sized, tag, u32_le, u64_le, whole
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev parse_int_ty : Read IntTy
+parse_int_ty = bind byte (λ i.
+    cond (eqb i 0) (emit u8)
+    (cond (eqb i 1) (emit u16)
+    (cond (eqb i 2) (emit u32)
+    (cond (eqb i 3) (emit u64)
+    (cond (eqb i 4) (emit u128)
+    (cond (eqb i 5) (emit i8)
+    (cond (eqb i 6) (emit i16)
+    (cond (eqb i 7) (emit i32)
+    (cond (eqb i 8) (emit i64)
+    (cond (eqb i 9) (emit i128) fail))))))))))
+
+abbrev parse_ty : Read Ty
+parse_ty = bind byte (λ t.
+    cond (eqb t 0) (emit unit)
+    (cond (eqb t 1) (emit bool)
+    (cond (eqb t 2) (emit usize)
+    (cond (eqb t 3) (emit isize)
+    (cond (eqb t 4) (emit raw_pointer)
+    (cond (eqb t 5) (emit non_null)
+    (cond (eqb t 6) (bind parse_int_ty (λ it. emit (Ty.int it)))
+    (cond (eqb t 9) (bind compact (λ idx. emit (generic idx)))
+    fail))))))))
+
+abbrev parse_term : Read Term
+parse_term = bind byte (λ t.
+    cond (eqb t 0) (bind parse_ty (λ ty. emit (type_term ty)))
+    (cond (eqb t 1) (bind parse_ty (λ ty. bind u64_le (λ n. emit (type_term (array ty n)))))
+    (cond (eqb t 5) (bind u64_le (λ c. emit (const_term c)))
+    (cond (eqb t 6) (bind compact (λ e. bind compact (λ n. emit (array_term e n))))
+    fail))))
+
+abbrev parse_mode : Read Mode
+parse_mode = bind byte (λ m.
+    cond (eqb m 0) (emit strict)
+    (cond (eqb m 1) (emit wrapping)
+    (cond (eqb m 2) (emit saturating)
+    fail)))
+
+abbrev parse_unary_op : Read UnaryOp
+parse_unary_op = bind byte (λ u.
+    cond (eqb u 0) (emit neg)
+    (cond (eqb u 1) (emit not)
+    fail))
+
+abbrev parse_binary_op : Read BinaryOp
+parse_binary_op = bind byte (λ b.
+    cond (eqb b 0)  (bind parse_mode (λ m. emit (add m)))
+    (cond (eqb b 1)  (bind parse_mode (λ m. emit (sub m)))
+    (cond (eqb b 2)  (bind parse_mode (λ m. emit (mul m)))
+    (cond (eqb b 10) (emit bit_and)
+    (cond (eqb b 11) (emit bit_or)
+    (cond (eqb b 12) (emit bit_xor)
+    (cond (eqb b 14) (bind parse_mode (λ m. emit (shl m)))
+    (cond (eqb b 15) (bind parse_mode (λ m. emit (shr m)))
+    (cond (eqb b 21) (emit eq)
+    (cond (eqb b 22) (emit ne)
+    (cond (eqb b 23) (emit lt)
+    (cond (eqb b 24) (emit le)
+    (cond (eqb b 25) (emit gt)
+    (cond (eqb b 26) (emit ge)
+    fail))))))))))))))
+
+abbrev parse_intrinsic : Read Intrinsic
+parse_intrinsic = bind byte (λ i.
+    cond (eqb i 4) (bind parse_ty (λ ty. emit (repeat ty)))
+    fail)
+
+abbrev parse_operand : Read Operand
+parse_operand = bind byte (λ t.
+    cond (eqb t 0) (bind compact (λ i. emit (copy i)))
+    (cond (eqb t 1) (bind parse_ty (λ a. bind u64_le (λ v. emit (constant a v))))
+    fail))
+
+abbrev parse_generic_arg : Read GenericArg
+parse_generic_arg = bind byte (λ t.
+    cond (eqb t 0) (bind compact (λ i. emit (known i)))
+    fail)
+
+abbrev parse_fn_ref : Read FunctionRef
+parse_fn_ref = bind byte (λ t.
+    cond (eqb t 0) (bind u64_le (λ id. bind (items parse_generic_arg) (λ gs. emit (function id gs))))
+    fail)
+
+abbrev pub apply_projs : Place → List (Place → Place) → Place
+apply_projs p [] = p
+apply_projs p (f ∷ fs) = apply_projs (f p) fs
+
+abbrev parse_proj_fn : Read (Place → Place)
+parse_proj_fn = bind byte (λ t.
+    cond (eqb t 0) (bind compact (λ v. bind compact (λ i. emit (λ p. field_of p v i))))
+    (cond (eqb t 1) (bind parse_operand (λ idx. emit (λ p. element_of p idx)))
+    (cond (eqb t 2) (bind parse_operand (λ cnt. emit (λ p. further p cnt)))
+    (cond (eqb t 3) (emit unaligned)
+    fail))))
+
+abbrev parse_place : Read Place
+parse_place =
+    bind parse_operand (λ ptr.
+    bind parse_ty (λ ty.
+    bind (items parse_proj_fn) (λ projs.
+      emit (apply_projs (deref ptr ty) projs))))
+
+abbrev parse_rvalue : Read Rvalue
+parse_rvalue = bind byte (λ t.
+    cond (eqb t 0)  (bind parse_operand (λ x. emit (operand x)))
+    (cond (eqb t 1)  (bind parse_unary_op (λ u. bind parse_ty (λ ty. bind parse_operand (λ x. emit (unary u ty x)))))
+    (cond (eqb t 2)  (bind parse_binary_op (λ b. bind parse_ty (λ ty. bind parse_operand (λ x. bind parse_operand (λ y. emit (Rvalue.binary b ty x y))))))
+    (cond (eqb t 4)  (bind parse_ty (λ f. bind parse_ty (λ to. bind parse_operand (λ x. emit (cast f to x)))))
+    (cond (eqb t 5)  (bind parse_ty (λ f. bind parse_ty (λ to. bind parse_operand (λ x. emit (truncating_cast f to x)))))
+    (cond (eqb t 13) (bind parse_place (λ p. emit (load p)))
+    (cond (eqb t 14) (bind parse_place (λ p. emit (address_of p)))
+    (cond (eqb t 27) (bind parse_intrinsic (λ i. bind (items parse_operand) (λ args. emit (intrinsic i args))))
+    fail))))))))
+
+abbrev list_to_body : List Statement → Body
+list_to_body [] = skip
+list_to_body (x ∷ xs) = x ⨾ list_to_body xs
+
+-- Fuel-bounded recursive MIR statement/body parser (max nesting depth = 32; deeper nesting fails closed).
+abbrev pub parse_stmt : (depth : ℕ) → Read Statement
+parse_stmt zero = fail
+parse_stmt (suc d) = bind byte (λ t.
+    cond (eqb t 0)  (bind compact (λ dst. bind parse_rvalue (λ rv. emit (assign dst rv))))
+    (cond (eqb t 1)  (bind parse_place (λ p. bind parse_operand (λ v. emit (store p v))))
+    (cond (eqb t 4)  (bind compact (λ dst. bind parse_fn_ref (λ f. bind (items parse_operand) (λ args. emit (call dst f args)))))
+    (cond (eqb t 6)  (bind compact (λ ptr. bind parse_ty (λ ty. bind (items (parse_stmt d)) (λ ss. emit (with_storage ptr ty (list_to_body ss))))))
+    (cond (eqb t 8)  (bind parse_operand (λ c. bind (items (parse_stmt d)) (λ tr. bind (items (parse_stmt d)) (λ fl. emit (mir_cond c (list_to_body tr) (list_to_body fl))))))
+    (cond (eqb t 10) (bind (items (parse_stmt d)) (λ ss. emit (block (list_to_body ss))))
+    (cond (eqb t 11) (bind (items (parse_stmt d)) (λ ss. emit (loop (list_to_body ss))))
+    (cond (eqb t 12) (bind compact (λ dep. emit (exit dep)))
+    (cond (eqb t 13) (bind parse_operand (λ v. emit (return v)))
+    fail)))))))))
+
+abbrev parse_generics : Read Generics
+parse_generics =
+    bind compact (λ pc.
+    bind (items parse_term) (λ ts.
+      emit (record { parameter_count = pc; terms = ts })))
+
+abbrev parse_function : Read Function
+parse_function =
+    bind parse_generics (λ gs.
+    bind (items parse_ty) (λ ps.
+    bind parse_ty (λ res.
+    bind (items parse_ty) (λ vs.
+    tag 0 (bind (items (parse_stmt 32)) (λ ss.
+      emit (record {
+        generics = gs;
+        parameters = ps;
+        result = res;
+        variables = vs;
+        body = list_to_body ss;
+      })))))))
+
+abbrev parse_named_fn : Read (ℕ × Function)
+parse_named_fn =
+    bind u64_le (λ id.
+    bind compact (λ nlen.
+    bind (many nlen byte) (λ _.
+    bind (sized parse_function) (λ f. emit (id, f)))))
+
+abbrev pub parse_mir_crate : Read CrateCode
+parse_mir_crate =
+    bind compact (λ n.
+    bind (many n parse_named_fn) (λ fs.
+    tag 0 (emit (record {
+      functions = fs; types = []; impls = []; statics = []; thread_locals = [];
+    }))))
+
+abbrev pub parse_mir_header : Read (ℕ × ℕ)
+parse_mir_header =
+    bind u32_le (λ depth.
+    bind u64_le (λ main_id.
+    tag 2 (emit (depth, main_id))))
+
+-- Decodes exact serialized MirFile header + app crate bytes directly into `RattleLanguage.Program`.
+abbrev pub decode_mir : Bytes → Bytes → Option (ℕ × CrateCode × Program)
+decode_mir hdr app_bs =
+    elim (whole parse_mir_header hdr) [
+      | none ↦ none
+      | some h ↦ elim (whole parse_mir_crate app_bs) [
+          | none ↦ none
+          | some c ↦ some (h.1, c, link x86_64 (record { max_type_depth = h.0 }) (λ _. none) [ c ])
+        ]
+    ]

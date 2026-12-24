@@ -1,0 +1,92 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Fail-closed binary byte-stream reader combinators used to parse BOTH
+-- serialized Rattle `MirFile` bytes and linked ELF64 AArch64 executables
+-- directly inside AnTT.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub Read : Type 0 → Type 0
+Read A = Bytes → Option (A × Bytes)
+
+abbrev pub emit : {A : Type 0} → A → Read A
+emit a xs = some (a, xs)
+
+abbrev pub fail : {A : Type 0} → Read A
+fail _ = none
+
+abbrev pub bind : {A B : Type 0} → Read A → (A → Read B) → Read B
+bind p k xs = elim (p xs) [ none ↦ none | some pair ↦ k pair.0 pair.1 ]
+
+abbrev pub byte : Read ℕ
+byte [] = none
+byte (x ∷ xs) = cond (ltb x 256) (some (x, xs)) none
+
+abbrev pub tag : {A : Type 0} → ℕ → Read A → Read A
+tag n p = bind byte (λ x. cond (eqb n x) p fail)
+
+-- Little-endian unsigned `n`-byte integer.
+abbrev pub word : ℕ → Read ℕ
+word zero = emit 0
+word (suc n) = bind byte (λ b. bind (word n) (λ rest. emit (b + 256 * rest)))
+
+abbrev pub u16_le : Read ℕ
+u16_le = word 2
+
+abbrev pub u32_le : Read ℕ
+u32_le = word 4
+
+abbrev pub u64_le : Read ℕ
+u64_le = word 8
+
+-- Rattle MIR compact unsigned integer: 0..254 as 1 byte, or 255 followed by u32_le (>= 255).
+abbrev pub compact : Read ℕ
+compact = bind byte (λ n.
+    cond (ltb n 255) (emit n)
+      (bind u32_le (λ v. cond (ltb v 255) fail (emit v))))
+
+abbrev pub many : {A : Type 0} → ℕ → Read A → Read (List A)
+many zero _ = emit []
+many (suc n) p = bind p (λ x. bind (many n p) (λ xs. emit (x ∷ xs)))
+
+abbrev pub whole : {A : Type 0} → Read A → Bytes → Option A
+whole p xs = elim (p xs) [
+  | none ↦ none
+  | some pair ↦ cond (eqb (length pair.1) 0) (some pair.0) none
+]
+
+-- Reads a u32_le byte length and runs `p` on that exact slice (no trailing bytes).
+abbrev pub sized : {A : Type 0} → Read A → Read A
+sized p = bind u32_le (λ n xs.
+    cond (ltb (length xs) n) none
+      (elim (whole p (take n xs)) [ none ↦ none | some x ↦ some (x, drop n xs) ]))
+
+-- Rattle MIR packed list (`0` = empty, `1` = invalid, `k + 1` = `sized (many k p)`).
+abbrev packed : {A : Type 0} → Read A → ℕ → Read (List A)
+packed _ zero = emit []
+packed _ (suc zero) = fail
+packed p (suc (suc n)) = sized (many (suc n) p)
+
+abbrev pub items : {A : Type 0} → Read A → Read (List A)
+items p = bind compact (packed p)
+
+-- Reads raw byte slice `[off, off + len)` from `xs`, failing if out of bounds.
+abbrev pub slice_bytes : Bytes → (off len : ℕ) → Option Bytes
+slice_bytes xs off len =
+    cond (ltb (length xs) (off + len)) none (some (take len (drop off xs)))
+
+-- Reads one little-endian 32-bit word at byte offset `off` inside `xs`.
+abbrev pub read_u32_at : Bytes → ℕ → Option ℕ
+read_u32_at xs off = elim (slice_bytes xs off 4) [
+  | none ↦ none
+  | some bs ↦ whole u32_le bs
+]

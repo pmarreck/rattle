@@ -9,6 +9,7 @@ checks.x86_64-linux.hardening
 checks.x86_64-linux.rules
 checks.x86_64-linux.arm64-codegen
 checks.x86_64-linux.x64-codegen
+checks.x86_64-linux.validator
 checks.x86_64-linux.domain
 checks.x86_64-linux.effects
 checks.x86_64-linux.schedules

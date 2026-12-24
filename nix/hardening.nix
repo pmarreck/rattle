@@ -10,6 +10,7 @@ let
     "lab/determinism/domain" "lab/determinism/rules" "lab/determinism/runs"
     "lab/determinism/storage" "lab/determinism/native-byte"
     "lab/backend/arm64" "lab/backend/x86_64" "lab/arm64" "lab/simd"
+    "lab/validator"
     "lab/proofs" "lab/pilot" "lab/metal" "rattle/compiler/syntax/specs"
   ]);
 in pkgs.runCommand "rattle-hardening" {
