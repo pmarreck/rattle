@@ -83,3 +83,20 @@ MACHO="$work/simd_sme2.o" WITNESS="lab/validator/src/WitnessSme2.antt" luajit -e
   assert(got_s == obj, string.format("sme2_macho mismatch (got %dB, fresh %dB)", #got_s, #obj))
   print(string.format("VERIFIED bit-for-bit match: %s (macho=%dB)", os.getenv("WITNESS"), #obj))
 '
+
+# Stage 4: Verify real 1,952-byte linked x86-64 Linux AVX2 ELF64 bit-for-bit!
+X64_EMIT="${X64_EMIT:-$(nix build --no-link --print-out-paths .#packages.x86_64-linux.x86_64-emit)/bin/x86_64-emit}"
+"$X64_EMIT" linux < "$work/simd_sme2.mir" > "$work/simd_x64.s"
+"$LLVM_BIN/llvm-mc" -triple=x86_64-unknown-linux-musl -filetype=obj "$work/simd_x64.s" -o "$work/simd_x64.o"
+"$LLD_BIN/ld.lld" -static -z noexecstack -e _start "$work/simd_x64.o" -o "$work/simd_x64.elf"
+X64_ELF="$work/simd_x64.elf" WITNESS="lab/validator/src/WitnessX64.antt" luajit -e '
+  local function read_all(p) local f = assert(io.open(p, "rb")); local s = f:read("*a"); f:close(); return s end
+  local elf = read_all(os.getenv("X64_ELF"))
+  local wit = read_all(os.getenv("WITNESS"))
+  local body = assert(wit:match("x64_simd_elf%s*=%s*%[([^%]]*)%]"), "missing x64_simd_elf")
+  local got = {}
+  for num in body:gmatch("%d+") do got[#got + 1] = string.char(tonumber(num)) end
+  local got_s = table.concat(got)
+  assert(got_s == elf, string.format("x64_simd_elf mismatch (got %dB, fresh %dB)", #got_s, #elf))
+  print(string.format("VERIFIED bit-for-bit match: %s (x64_elf=%dB)", os.getenv("WITNESS"), #elf))
+'

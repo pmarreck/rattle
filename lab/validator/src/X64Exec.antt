@@ -1,0 +1,427 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Operational semantics for decoded x86-64 + 256-bit AVX2 ELF64 executables
+-- over flat byte-addressed memory (`ByteMem`) with:
+--   * Real 256-bit `ymm0`/`ymm1` registers (32 byte lanes)
+--   * Real `avx_dirty` enforcement (`vzeroupper` clears; `ret`/`syscall` fault if dirty!)
+--   * Real hardware `cpuid` + `xgetbv` capability probe writing `_rattle_avx2_cap` in `.bss`
+--   * Exact `insts_retired`, `buffer_bytes`, `frame_bytes`, and dynamic stack depth (`init_rsp - min_rsp`).
+
+from Arm64Codegen.SingleFrame use read_u64, write_u64
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rules.Machine use ExecResult, exec_fault, exec_ok
+from Rules.MemLoop use ByteMem, write_byte
+from Validator.X64Decode use
+    X64Cond, X64Entry, xc_a, xc_ae, xc_b, xc_be, xc_e, xc_ne, xi_add_reg,
+    xi_add_reg_imm, xi_align_rsp_16, xi_and32_imm, xi_avx_vmovd_xmm1_r9, xi_avx_vmovdqu_ld0,
+    xi_avx_vmovdqu_st0, xi_avx_vmovdqu_st1, xi_avx_vpaddb, xi_avx_vpand, xi_avx_vpbroadcastb,
+    xi_avx_vpor, xi_avx_vpxor, xi_avx_vzeroupper, xi_call, xi_cmp32_imm, xi_cmp64_reg, xi_cpuid,
+    xi_jcc, xi_jmp, xi_lea_rbp_neg, xi_lea_rsi_pos, xi_load_buf_u8, xi_load_ptr_u8,
+    xi_load_rbp_neg, xi_load_rip_u8, xi_mov32_imm, xi_mov64_imm, xi_mov_reg, xi_movzbl_al_edi,
+    xi_movzbq_self, xi_nop, xi_pop_reg, xi_push_reg, xi_ret, xi_store_buf_u8, xi_store_ptr_u8,
+    xi_store_rbp_neg, xi_store_rip_u8, xi_sub_rsp, xi_syscall, xi_test32_imm, xi_test32_self,
+    xi_xgetbv, xi_xor32_self, xi_xor64_reg
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub record X64ExecState : Type 0 where
+  pub regs          : ℕ → ℕ       -- 0=rax,1=rcx,2=rdx,3=rbx,4=rsp,5=rbp,6=rsi,7=rdi,8=r8,9=r9,10=r10
+  pub ymm0          : ℕ → ℕ       -- 256-bit AVX2 register ymm0 (32 byte lanes 0..31)
+  pub ymm1          : ℕ → ℕ       -- 256-bit AVX2 register ymm1 (32 byte lanes 0..31)
+  pub avx_dirty     : Bool        -- true after YMM ops until `vzeroupper`
+  pub has_avx2      : Bool        -- simulated CPU capability for `cpuid` + `xgetbv`
+  pub bss_cap_addr  : ℕ           -- `.bss` address of `_rattle_avx2_cap` (`0x20247c`)
+  pub bss_cap_val   : ℕ           -- live byte stored at `_rattle_avx2_cap`
+  pub halt_ret      : ℕ           -- sentinel return address for direct function tests (0 = unused)
+  pub rip           : ℕ
+  pub zf            : Bool
+  pub cf            : Bool
+  pub mem           : ByteMem
+  pub stack_floor   : ℕ
+  pub stack_top     : ℕ
+  pub min_rsp       : ℕ
+  pub insts_retired : ℕ
+  pub buffer_bytes  : ℕ
+  pub frame_bytes   : ℕ
+  pub halted        : Option ℕ
+
+abbrev pub x64_init_state : (entry init_rsp stack_budget : ℕ) → Bool → X64ExecState
+x64_init_state entry init_rsp stack_budget has_avx2 = record {
+  regs          = λ r. cond (eqb r 4) init_rsp 0;
+  ymm0          = λ _. 0;
+  ymm1          = λ _. 0;
+  avx_dirty     = false;
+  has_avx2      = has_avx2;
+  bss_cap_addr  = 2106492; -- 0x20247c
+  bss_cap_val   = 0;
+  halt_ret      = 0;
+  rip           = entry;
+  zf            = false;
+  cf            = false;
+  mem           = λ _. 0;
+  stack_floor   = init_rsp - stack_budget;
+  stack_top     = init_rsp;
+  min_rsp       = init_rsp;
+  insts_retired = 0;
+  buffer_bytes  = 0;
+  frame_bytes   = 0;
+  halted        = none;
+}
+
+abbrev set_x64 : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+set_x64 regs r v k = cond (eqb k r) (v % 2 ^ 64) (regs k)
+
+abbrev x64_in_stack : X64ExecState → (addr width : ℕ) → Bool
+x64_in_stack st addr width = leb st.stack_floor addr && leb (addr + width) st.stack_top
+
+abbrev x64_cond_holds : X64Cond → X64ExecState → Bool
+x64_cond_holds xc_b  st = st.cf
+x64_cond_holds xc_ae st = not st.cf
+x64_cond_holds xc_e  st = st.zf
+x64_cond_holds xc_ne st = not st.zf
+x64_cond_holds xc_be st = st.cf || st.zf
+x64_cond_holds xc_a  st = not st.cf && not st.zf
+
+abbrev lookup_x64 : List X64Entry → ℕ → Option X64Entry
+lookup_x64 [] _ = none
+lookup_x64 (e ∷ es) pc = cond (eqb e.pc pc) (some e) (lookup_x64 es pc)
+
+abbrev pub step_x64_dec : X64Entry → X64ExecState → ExecResult X64ExecState
+step_x64_dec e st =
+  let npc = e.next_pc in
+  let rsp = st.regs 4 in
+  let rbp = st.regs 5 in
+  elim e.inst [
+    | xi_nop ↦ exec_ok (record st { rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_push_reg r ↦
+        cond (ltb rsp 8) exec_fault
+          (let nsp = rsp - 8 in
+           cond (x64_in_stack st nsp 8)
+                (exec_ok (record st {
+                  regs = set_x64 st.regs 4 nsp;
+                  mem = write_u64 st.mem nsp (st.regs r);
+                  min_rsp = min st.min_rsp nsp;
+                  rip = npc;
+                  insts_retired = st.insts_retired + 1;
+                  frame_bytes = st.frame_bytes + 8;
+                }))
+                exec_fault)
+    | xi_pop_reg r ↦
+        cond (x64_in_stack st rsp 8)
+             (let v = read_u64 st.mem rsp in
+              let r1 = set_x64 st.regs 4 ((rsp + 8) % 2 ^ 64) in
+              exec_ok (record st {
+                regs = set_x64 r1 r v;
+                rip = npc;
+                insts_retired = st.insts_retired + 1;
+                frame_bytes = st.frame_bytes + 8;
+              }))
+             exec_fault
+    | xi_ret ↦
+        cond (st.avx_dirty || not (x64_in_stack st rsp 8)) exec_fault
+          (let ret_pc = read_u64 st.mem rsp in
+           let nsp = (rsp + 8) % 2 ^ 64 in
+           cond (ltb 0 st.halt_ret && eqb ret_pc st.halt_ret)
+                (exec_ok (record st {
+                  regs = set_x64 st.regs 4 nsp;
+                  rip = ret_pc;
+                  insts_retired = st.insts_retired + 1;
+                  frame_bytes = st.frame_bytes + 8;
+                  halted = some (st.regs 0 % 256);
+                }))
+                (exec_ok (record st {
+                  regs = set_x64 st.regs 4 nsp;
+                  rip = ret_pc;
+                  insts_retired = st.insts_retired + 1;
+                  frame_bytes = st.frame_bytes + 8;
+                })))
+    | xi_syscall ↦
+        cond (eqb (st.regs 0) 231 && not st.avx_dirty)
+             (exec_ok (record st {
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               halted = some (st.regs 7 % 256);
+             }))
+             exec_fault
+    | xi_cpuid ↦
+        let leaf = st.regs 0 % 4294967296 in
+        let eax = cond (eqb leaf 0) 7 0 in
+        let ebx = cond (eqb leaf 7 && st.has_avx2) 32 0 in
+        let ecx = cond (eqb leaf 1 && st.has_avx2) 402653184 0 in -- 0x18000000
+        let r1 = set_x64 st.regs 0 eax in
+        let r2 = set_x64 r1 3 ebx in
+        let r3 = set_x64 r2 1 ecx in
+        let r4 = set_x64 r3 2 0 in
+        exec_ok (record st { regs = r4; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_xgetbv ↦
+        let eax = cond st.has_avx2 6 0 in
+        let r1 = set_x64 st.regs 0 eax in
+        let r2 = set_x64 r1 2 0 in
+        exec_ok (record st { regs = r2; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_align_rsp_16 ↦
+        let nsp = (rsp / 16) * 16 in
+        exec_ok (record st {
+          regs = set_x64 st.regs 4 nsp;
+          min_rsp = min st.min_rsp nsp;
+          rip = npc;
+          insts_retired = st.insts_retired + 1;
+        })
+    | xi_sub_rsp n ↦
+        cond (ltb rsp n) exec_fault
+          (let nsp = rsp - n in
+           cond (leb st.stack_floor nsp)
+                (exec_ok (record st {
+                  regs = set_x64 st.regs 4 nsp;
+                  min_rsp = min st.min_rsp nsp;
+                  rip = npc;
+                  insts_retired = st.insts_retired + 1;
+                }))
+                exec_fault)
+    | xi_mov_reg dst src ↦
+        let v = st.regs src in
+        exec_ok (record st {
+          regs = set_x64 st.regs dst v;
+          min_rsp = cond (eqb dst 4) (min st.min_rsp v) st.min_rsp;
+          rip = npc;
+          insts_retired = st.insts_retired + 1;
+        })
+    | xi_mov32_imm dst imm ↦
+        exec_ok (record st { regs = set_x64 st.regs dst (imm % 4294967296); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_mov64_imm dst imm ↦
+        exec_ok (record st { regs = set_x64 st.regs dst imm; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_xor32_self dst ↦
+        exec_ok (record st { regs = set_x64 st.regs dst 0; zf = true; cf = false; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_and32_imm dst imm ↦
+        let res = bit_and (st.regs dst % 4294967296) (imm % 4294967296) in
+        exec_ok (record st { regs = set_x64 st.regs dst res; zf = eqb res 0; cf = false; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_cmp32_imm reg imm ↦
+        let lhs = st.regs reg % 4294967296 in
+        let rhs = imm % 4294967296 in
+        exec_ok (record st { zf = eqb lhs rhs; cf = ltb lhs rhs; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_test32_self reg ↦
+        let v = st.regs reg % 4294967296 in
+        exec_ok (record st { zf = eqb v 0; cf = false; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_test32_imm reg imm ↦
+        let res = bit_and (st.regs reg % 4294967296) (imm % 4294967296) in
+        exec_ok (record st { zf = eqb res 0; cf = false; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_add_reg dst src ↦
+        exec_ok (record st { regs = set_x64 st.regs dst (st.regs dst + st.regs src); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_add_reg_imm dst imm ↦
+        exec_ok (record st { regs = set_x64 st.regs dst (st.regs dst + imm); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_xor64_reg dst src ↦
+        exec_ok (record st { regs = set_x64 st.regs dst (bit_xor (st.regs dst) (st.regs src)); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_cmp64_reg lhs rhs ↦
+        let a = st.regs lhs in
+        let b = st.regs rhs in
+        exec_ok (record st { zf = eqb a b; cf = ltb a b; rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_movzbl_al_edi ↦
+        exec_ok (record st { regs = set_x64 st.regs 7 (st.regs 0 % 256); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_movzbq_self reg ↦
+        exec_ok (record st { regs = set_x64 st.regs reg (st.regs reg % 256); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_store_rbp_neg reg neg_off ↦
+        cond (ltb rbp neg_off) exec_fault
+          (let addr = rbp - neg_off in
+           cond (x64_in_stack st addr 8)
+                (exec_ok (record st {
+                  mem = write_u64 st.mem addr (st.regs reg);
+                  rip = npc;
+                  insts_retired = st.insts_retired + 1;
+                  frame_bytes = st.frame_bytes + 8;
+                }))
+                exec_fault)
+    | xi_load_rbp_neg reg neg_off ↦
+        cond (ltb rbp neg_off) exec_fault
+          (let addr = rbp - neg_off in
+           cond (x64_in_stack st addr 8)
+                (exec_ok (record st {
+                  regs = set_x64 st.regs reg (read_u64 st.mem addr);
+                  rip = npc;
+                  insts_retired = st.insts_retired + 1;
+                  frame_bytes = st.frame_bytes + 8;
+                }))
+                exec_fault)
+    | xi_lea_rbp_neg reg neg_off ↦
+        cond (ltb rbp neg_off) exec_fault
+          (exec_ok (record st { regs = set_x64 st.regs reg (rbp - neg_off); rip = npc; insts_retired = st.insts_retired + 1 }))
+    | xi_lea_rsi_pos dst off ↦
+        exec_ok (record st { regs = set_x64 st.regs dst (st.regs 6 + off); rip = npc; insts_retired = st.insts_retired + 1 })
+    | xi_store_rip_u8 addr imm8 ↦
+        cond (eqb addr st.bss_cap_addr)
+             (exec_ok (record st { bss_cap_val = imm8 % 256; rip = npc; insts_retired = st.insts_retired + 1 }))
+             exec_fault
+    | xi_load_rip_u8 dst addr ↦
+        cond (eqb addr st.bss_cap_addr)
+             (exec_ok (record st { regs = set_x64 st.regs dst (st.bss_cap_val % 256); rip = npc; insts_retired = st.insts_retired + 1 }))
+             exec_fault
+    | xi_load_ptr_u8 dst ptr ↦
+        let addr = st.regs ptr in
+        cond (x64_in_stack st addr 1)
+             (exec_ok (record st {
+               regs = set_x64 st.regs dst (st.mem addr % 256);
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 1;
+             }))
+             exec_fault
+    | xi_store_ptr_u8 ptr src ↦
+        let addr = st.regs ptr in
+        cond (x64_in_stack st addr 1)
+             (exec_ok (record st {
+               mem = write_byte st.mem addr (st.regs src % 256);
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 1;
+             }))
+             exec_fault
+    | xi_load_buf_u8 dst ↦
+        let addr = (st.regs 7 + st.regs 6) % 2 ^ 64 in
+        cond (x64_in_stack st addr 1)
+             (exec_ok (record st {
+               regs = set_x64 st.regs dst (st.mem addr % 256);
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 1;
+             }))
+             exec_fault
+    | xi_store_buf_u8 src ↦
+        let addr = (st.regs 7 + st.regs 6) % 2 ^ 64 in
+        cond (x64_in_stack st addr 1)
+             (exec_ok (record st {
+               mem = write_byte st.mem addr (st.regs src % 256);
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 1;
+             }))
+             exec_fault
+    | xi_call target ↦
+        cond (ltb rsp 8) exec_fault
+          (let nsp = rsp - 8 in
+           cond (x64_in_stack st nsp 8)
+                (exec_ok (record st {
+                  regs = set_x64 st.regs 4 nsp;
+                  mem = write_u64 st.mem nsp npc;
+                  min_rsp = min st.min_rsp nsp;
+                  rip = target;
+                  insts_retired = st.insts_retired + 1;
+                  frame_bytes = st.frame_bytes + 8;
+                }))
+                exec_fault)
+    | xi_jmp target ↦
+        exec_ok (record st { rip = target; insts_retired = st.insts_retired + 1 })
+    | xi_jcc cc target ↦
+        exec_ok (record st { rip = cond (x64_cond_holds cc st) target npc; insts_retired = st.insts_retired + 1 })
+    -- Real 256-bit AVX2 vector register data flow (`ymm0`/`ymm1`, requires `has_avx2`, marks `avx_dirty`)
+    | xi_avx_vmovd_xmm1_r9 ↦
+        cond st.has_avx2
+             (exec_ok (record st {
+               ymm1 = λ l. cond (eqb l 0) (st.regs 9 % 256) 0;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+             }))
+             exec_fault
+    | xi_avx_vpbroadcastb ↦
+        cond st.has_avx2
+             (let b = st.ymm1 0 % 256 in
+              exec_ok (record st {
+                ymm1 = λ _. b;
+                avx_dirty = true;
+                rip = npc;
+                insts_retired = st.insts_retired + 1;
+              }))
+             exec_fault
+    | xi_avx_vmovdqu_ld0 ↦
+        let addr = (st.regs 7 + st.regs 6) % 2 ^ 64 in
+        cond (st.has_avx2 && x64_in_stack st addr 32)
+             (exec_ok (record st {
+               ymm0 = λ l. st.mem (addr + l) % 256;
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 32;
+             }))
+             exec_fault
+    | xi_avx_vpxor ↦
+        cond st.has_avx2
+             (exec_ok (record st {
+               ymm0 = λ l. bit_xor (st.ymm0 l % 256) (st.ymm1 l % 256);
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+             }))
+             exec_fault
+    | xi_avx_vpand ↦
+        cond st.has_avx2
+             (exec_ok (record st {
+               ymm0 = λ l. bit_and (st.ymm0 l % 256) (st.ymm1 l % 256);
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+             }))
+             exec_fault
+    | xi_avx_vpor ↦
+        cond st.has_avx2
+             (exec_ok (record st {
+               ymm0 = λ l. bit_or (st.ymm0 l % 256) (st.ymm1 l % 256);
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+             }))
+             exec_fault
+    | xi_avx_vpaddb ↦
+        cond st.has_avx2
+             (exec_ok (record st {
+               ymm0 = λ l. (st.ymm0 l + st.ymm1 l) % 256;
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+             }))
+             exec_fault
+    | xi_avx_vmovdqu_st0 ↦
+        let addr = (st.regs 7 + st.regs 6) % 2 ^ 64 in
+        cond (st.has_avx2 && x64_in_stack st addr 32)
+             (exec_ok (record st {
+               mem = λ a. cond (leb addr a && ltb a (addr + 32)) (st.ymm0 (a - addr) % 256) (st.mem a);
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 32;
+             }))
+             exec_fault
+    | xi_avx_vmovdqu_st1 ↦
+        let addr = (st.regs 7 + st.regs 6) % 2 ^ 64 in
+        cond (st.has_avx2 && x64_in_stack st addr 32)
+             (exec_ok (record st {
+               mem = λ a. cond (leb addr a && ltb a (addr + 32)) (st.ymm1 (a - addr) % 256) (st.mem a);
+               avx_dirty = true;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+               buffer_bytes = st.buffer_bytes + 32;
+             }))
+             exec_fault
+    | xi_avx_vzeroupper ↦
+        cond st.has_avx2
+             (exec_ok (record st {
+               avx_dirty = false;
+               rip = npc;
+               insts_retired = st.insts_retired + 1;
+             }))
+             exec_fault
+  ]
+
+abbrev pub run_x64_steps : List X64Entry → (fuel : ℕ) → X64ExecState → ExecResult X64ExecState
+run_x64_steps _ zero st =
+  elim st.halted [ none ↦ exec_fault | some _ ↦ exec_ok st ]
+run_x64_steps prog (suc n) st =
+  elim st.halted [
+    | some _ ↦ exec_ok st
+    | none ↦ elim (lookup_x64 prog st.rip) [
+        | none ↦ exec_fault
+        | some ent ↦ elim (step_x64_dec ent st) [
+            | exec_ok st1 ↦ run_x64_steps prog n st1
+            | _ ↦ exec_fault
+          ]
+      ]
+  ]

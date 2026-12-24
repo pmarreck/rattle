@@ -1,0 +1,356 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Fail-closed variable-length x86-64 + 256-bit AVX2 binary decoder inside AnTT.
+-- Decodes raw executable bytes directly from linked x86-64 Linux ELF64 `.text`
+-- segments and enforces closed-world control-flow closure: every `call`, `jmp`,
+-- and `jcc` target MUST land on an exact decoded instruction boundary inside `.text`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Validator.Elf64 use Elf64Image
+from Validator.Reader use Bytes
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+pub data X64Cond : Type 0 where
+  xc_b  : X64Cond  -- jb  (CF = 1)
+  xc_ae : X64Cond  -- jae (CF = 0)
+  xc_e  : X64Cond  -- je  (ZF = 1)
+  xc_ne : X64Cond  -- jne (ZF = 0)
+  xc_be : X64Cond  -- jbe (CF = 1 || ZF = 1)
+  xc_a  : X64Cond  -- ja  (CF = 0 && ZF = 0)
+
+-- Register numbering: 0=rax, 1=rcx, 2=rdx, 3=rbx, 4=rsp, 5=rbp, 6=rsi, 7=rdi, 8=r8, 9=r9, 10=r10.
+pub data X64DecInst : Type 0 where
+  xi_nop               : X64DecInst
+  xi_push_reg          : (r : ℕ) → X64DecInst
+  xi_pop_reg           : (r : ℕ) → X64DecInst
+  xi_ret               : X64DecInst
+  xi_syscall           : X64DecInst
+  xi_cpuid             : X64DecInst
+  xi_xgetbv            : X64DecInst
+  xi_align_rsp_16      : X64DecInst
+  xi_sub_rsp           : (n : ℕ) → X64DecInst
+  xi_mov_reg           : (dst src : ℕ) → X64DecInst
+  xi_mov32_imm         : (dst imm : ℕ) → X64DecInst
+  xi_mov64_imm         : (dst imm : ℕ) → X64DecInst
+  xi_xor32_self        : (dst : ℕ) → X64DecInst
+  xi_and32_imm         : (dst imm : ℕ) → X64DecInst
+  xi_cmp32_imm         : (reg imm : ℕ) → X64DecInst
+  xi_test32_self       : (reg : ℕ) → X64DecInst
+  xi_test32_imm        : (reg imm : ℕ) → X64DecInst
+  xi_add_reg           : (dst src : ℕ) → X64DecInst
+  xi_add_reg_imm       : (dst imm : ℕ) → X64DecInst
+  xi_xor64_reg         : (dst src : ℕ) → X64DecInst
+  xi_cmp64_reg         : (lhs rhs : ℕ) → X64DecInst
+  xi_movzbl_al_edi     : X64DecInst
+  xi_movzbq_self       : (reg : ℕ) → X64DecInst
+  xi_store_rbp_neg     : (reg neg_off : ℕ) → X64DecInst   -- movq %reg, -neg_off(%rbp)
+  xi_load_rbp_neg      : (reg neg_off : ℕ) → X64DecInst   -- movq -neg_off(%rbp), %reg
+  xi_lea_rbp_neg       : (reg neg_off : ℕ) → X64DecInst   -- leaq -neg_off(%rbp), %reg
+  xi_lea_rsi_pos       : (dst off : ℕ) → X64DecInst       -- leaq off(%rsi), %dst
+  xi_store_rip_u8      : (addr imm8 : ℕ) → X64DecInst     -- movb $imm8, addr(%rip)
+  xi_load_rip_u8       : (dst addr : ℕ) → X64DecInst      -- movzbl addr(%rip), %dst
+  xi_load_ptr_u8       : (dst ptr : ℕ) → X64DecInst       -- movzbq (%ptr), %dst
+  xi_store_ptr_u8      : (ptr src : ℕ) → X64DecInst       -- movb %src8, (%ptr)
+  xi_load_buf_u8       : (dst : ℕ) → X64DecInst           -- movzbq (%rdi,%rsi), %dst
+  xi_store_buf_u8      : (src : ℕ) → X64DecInst           -- movb %src8, (%rdi,%rsi)
+  xi_call              : (target : ℕ) → X64DecInst
+  xi_jmp               : (target : ℕ) → X64DecInst
+  xi_jcc               : X64Cond → (target : ℕ) → X64DecInst
+  -- 256-bit AVX2 vector encodings
+  xi_avx_vmovd_xmm1_r9 : X64DecInst                       -- vmovd %r9d, %xmm1
+  xi_avx_vpbroadcastb  : X64DecInst                       -- vpbroadcastb %xmm1, %ymm1
+  xi_avx_vmovdqu_ld0   : X64DecInst                       -- vmovdqu (%rdi,%rsi), %ymm0
+  xi_avx_vpxor         : X64DecInst                       -- vpxor %ymm1, %ymm0, %ymm0
+  xi_avx_vpand         : X64DecInst                       -- vpand %ymm1, %ymm0, %ymm0
+  xi_avx_vpor          : X64DecInst                       -- vpor %ymm1, %ymm0, %ymm0
+  xi_avx_vpaddb        : X64DecInst                       -- vpaddb %ymm1, %ymm0, %ymm0
+  xi_avx_vmovdqu_st0   : X64DecInst                       -- vmovdqu %ymm0, (%rdi,%rsi)
+  xi_avx_vmovdqu_st1   : X64DecInst                       -- vmovdqu %ymm1, (%rdi,%rsi)
+  xi_avx_vzeroupper    : X64DecInst                       -- vzeroupper
+
+pub record X64Entry : Type 0 where
+  pub pc      : ℕ
+  pub next_pc : ℕ
+  pub inst    : X64DecInst
+
+abbrev mk_ent : (pc len : ℕ) → X64DecInst → Bytes → Option (X64Entry × Bytes)
+mk_ent pc len ins rest = some (record { pc = pc; next_pc = pc + len; inst = ins }, rest)
+
+abbrev u32_of : ℕ → ℕ → ℕ → ℕ → ℕ
+u32_of a b c d = a + 256 * (b + 256 * (c + 256 * d))
+
+abbrev u64_of : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+u64_of b0 b1 b2 b3 b4 b5 b6 b7 =
+  u32_of b0 b1 b2 b3 + 4294967296 * u32_of b4 b5 b6 b7
+
+abbrev rel8_target : (next_pc b : ℕ) → Option ℕ
+rel8_target next_pc b =
+  cond (ltb b 128) (some (next_pc + b))
+       (let back = 256 - b in cond (ltb next_pc back) none (some (next_pc - back)))
+
+abbrev rel32_target : (next_pc v : ℕ) → Option ℕ
+rel32_target next_pc v =
+  cond (ltb v 2147483648) (some (next_pc + v))
+       (let back = 4294967296 - v in cond (ltb next_pc back) none (some (next_pc - back)))
+
+abbrev neg8 : ℕ → Option ℕ
+neg8 b = cond (ltb 127 b) (some (256 - b)) none
+
+abbrev neg32 : ℕ → Option ℕ
+neg32 v = cond (ltb 2147483647 v) (some (4294967296 - v)) none
+
+abbrev modrm_rbp_reg : ℕ → Option ℕ
+modrm_rbp_reg m =
+  cond (eqb m 69)  (some 0) -- 0x45: rax
+  (cond (eqb m 77) (some 1) -- 0x4d: rcx
+  (cond (eqb m 117) (some 6) -- 0x75: rsi
+  (cond (eqb m 125) (some 7) none))) -- 0x7d: rdi
+
+abbrev jcc_of_op : ℕ → Option X64Cond
+jcc_of_op b =
+  cond (eqb b 114) (some xc_b)  -- 0x72 jb
+  (cond (eqb b 115) (some xc_ae) -- 0x73 jae
+  (cond (eqb b 116) (some xc_e)  -- 0x74 je
+  (cond (eqb b 117) (some xc_ne) -- 0x75 jne
+  (cond (eqb b 118) (some xc_be) -- 0x76 jbe
+  (cond (eqb b 119) (some xc_a) none))))) -- 0x77 ja
+
+-- `0x0f` two-byte escape decoder (tail after `0x0f`)
+abbrev decode_0f : (pc : ℕ) → Bytes → Option (X64Entry × Bytes)
+decode_0f pc (b1 ∷ r1) =
+  cond (eqb b1 5)   (mk_ent pc 2 xi_syscall r1)
+  (cond (eqb b1 162) (mk_ent pc 2 xi_cpuid r1)
+  (elim r1 [
+    | b2 ∷ r2 ↦
+        cond (eqb b1 1 && eqb b2 208) (mk_ent pc 3 xi_xgetbv r2)
+        (cond (eqb b1 182 && eqb b2 248) (mk_ent pc 3 xi_movzbl_al_edi r2)
+        (cond (eqb b1 182 && eqb b2 5)
+              (elim r2 [
+                | a ∷ b ∷ c ∷ d ∷ r6 ↦
+                    elim (rel32_target (pc + 7) (u32_of a b c d)) [
+                      | none ↦ none
+                      | some addr ↦ mk_ent pc 7 (xi_load_rip_u8 0 addr) r6
+                    ]
+                | _ ↦ none
+              ])
+              none))
+    | _ ↦ none
+  ]))
+decode_0f _ _ = none
+
+-- `0x48` (REX.W) decoder (tail after `0x48`)
+abbrev decode_48 : (pc : ℕ) → Bytes → Option (X64Entry × Bytes)
+decode_48 pc (b1 ∷ b2 ∷ r2) =
+  cond (eqb b1 137 && eqb b2 229) (mk_ent pc 3 (xi_mov_reg 5 4) r2)
+  (cond (eqb b1 137 && eqb b2 236) (mk_ent pc 3 (xi_mov_reg 4 5) r2)
+  (cond (eqb b1 141 && eqb b2 56)  (mk_ent pc 3 (xi_mov_reg 7 0) r2)
+  (cond (eqb b1 1   && eqb b2 200) (mk_ent pc 3 (xi_add_reg 0 1) r2)
+  (cond (eqb b1 131 && eqb b2 228)
+        (elim r2 [ imm ∷ r3 ↦ cond (eqb imm 240) (mk_ent pc 4 xi_align_rsp_16 r3) none | _ ↦ none ])
+  (cond (eqb b1 131 && eqb b2 236)
+        (elim r2 [ imm ∷ r3 ↦ mk_ent pc 4 (xi_sub_rsp imm) r3 | _ ↦ none ])
+  (cond (eqb b1 131 && eqb b2 198)
+        (elim r2 [ imm ∷ r3 ↦ mk_ent pc 4 (xi_add_reg_imm 6 imm) r3 | _ ↦ none ])
+  (cond (eqb b1 129 && eqb b2 236)
+        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ mk_ent pc 7 (xi_sub_rsp (u32_of a b c d)) r6 | _ ↦ none ])
+  (cond (eqb b1 15 && eqb b2 182)
+        (elim r2 [
+          | b3 ∷ r3 ↦
+              cond (eqb b3 192) (mk_ent pc 4 (xi_movzbq_self 0) r3)
+              (cond (eqb b3 0)  (mk_ent pc 4 (xi_load_ptr_u8 0 0) r3)
+              (cond (eqb b3 4)
+                    (elim r3 [ b4 ∷ r4 ↦ cond (eqb b4 55) (mk_ent pc 5 (xi_load_buf_u8 0) r4) none | _ ↦ none ])
+                    none))
+          | _ ↦ none
+        ])
+  (cond (eqb b1 137 && eqb b2 133)
+        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_store_rbp_neg 0 off) r6 ] | _ ↦ none ])
+  (cond (eqb b1 139 && eqb b2 133)
+        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_load_rbp_neg 0 off) r6 ] | _ ↦ none ])
+  (cond (eqb b1 139 && eqb b2 181)
+        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_load_rbp_neg 6 off) r6 ] | _ ↦ none ])
+  (cond (eqb b1 141 && eqb b2 133)
+        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_lea_rbp_neg 0 off) r6 ] | _ ↦ none ])
+  (cond (eqb b1 137)
+        (elim (modrm_rbp_reg b2) [
+          | none ↦ none
+          | some reg ↦ elim r2 [ d8 ∷ r3 ↦ elim (neg8 d8) [ none ↦ none | some off ↦ mk_ent pc 4 (xi_store_rbp_neg reg off) r3 ] | _ ↦ none ]
+        ])
+  (cond (eqb b1 139)
+        (elim (modrm_rbp_reg b2) [
+          | none ↦ none
+          | some reg ↦ elim r2 [ d8 ∷ r3 ↦ elim (neg8 d8) [ none ↦ none | some off ↦ mk_ent pc 4 (xi_load_rbp_neg reg off) r3 ] | _ ↦ none ]
+        ])
+  (cond (eqb b1 184 || eqb b1 185 || eqb b1 190)
+        (let dst = cond (eqb b1 184) 0 (cond (eqb b1 185) 1 6) in
+         elim (b2 ∷ r2) [
+           | i0 ∷ i1 ∷ i2 ∷ i3 ∷ i4 ∷ i5 ∷ i6 ∷ i7 ∷ r9 ↦ mk_ent pc 10 (xi_mov64_imm dst (u64_of i0 i1 i2 i3 i4 i5 i6 i7)) r9
+           | _ ↦ none
+         ])
+  none)))))))))))))))
+decode_48 _ _ = none
+
+-- `0x44`/`0x49`/`0x4c`/`0x4d` extended-REX decoder
+abbrev decode_rex_ext : (pc b0 : ℕ) → Bytes → Option (X64Entry × Bytes)
+decode_rex_ext pc b0 (b1 ∷ b2 ∷ r2) =
+  cond (eqb b0 68 && eqb b1 136 && eqb b2 12)
+       (elim r2 [ b3 ∷ r3 ↦ cond (eqb b3 55) (mk_ent pc 4 (xi_store_buf_u8 9) r3) none | _ ↦ none ])
+  (cond (eqb b0 73 && eqb b1 184)
+        (elim (b2 ∷ r2) [
+          | i0 ∷ i1 ∷ i2 ∷ i3 ∷ i4 ∷ i5 ∷ i6 ∷ i7 ∷ r9 ↦ mk_ent pc 10 (xi_mov64_imm 8 (u64_of i0 i1 i2 i3 i4 i5 i6 i7)) r9
+          | _ ↦ none
+        ])
+  (cond (eqb b0 76 && eqb b1 139 && eqb b2 77)
+        (elim r2 [ d8 ∷ r3 ↦ elim (neg8 d8) [ none ↦ none | some off ↦ mk_ent pc 4 (xi_load_rbp_neg 9 off) r3 ] | _ ↦ none ])
+  (cond (eqb b0 76 && eqb b1 141 && eqb b2 9)
+        (mk_ent pc 3 (xi_mov_reg 9 1) r2)
+  (cond (eqb b0 76 && eqb b1 141 && eqb b2 86)
+        (elim r2 [ d8 ∷ r3 ↦ cond (ltb d8 128) (mk_ent pc 4 (xi_lea_rsi_pos 10 d8) r3) none | _ ↦ none ])
+  (cond (eqb b0 76 && eqb b1 57 && eqb b2 198)
+        (mk_ent pc 3 (xi_cmp64_reg 6 8) r2)
+  (cond (eqb b0 76 && eqb b1 49 && eqb b2 200)
+        (mk_ent pc 3 (xi_xor64_reg 0 9) r2)
+  (cond (eqb b0 77 && eqb b1 15 && eqb b2 182)
+        (elim r2 [ b3 ∷ r3 ↦ cond (eqb b3 201) (mk_ent pc 4 (xi_movzbq_self 9) r3) none | _ ↦ none ])
+  (cond (eqb b0 77 && eqb b1 57 && eqb b2 194)
+        (mk_ent pc 3 (xi_cmp64_reg 10 8) r2)
+  none))))))))
+decode_rex_ext _ _ _ = none
+
+-- `0xc4` / `0xc5` 256-bit AVX2 VEX decoder
+abbrev decode_vex : (pc b0 : ℕ) → Bytes → Option (X64Entry × Bytes)
+decode_vex pc b0 (b1 ∷ b2 ∷ r2) =
+  cond (eqb b0 197 && eqb b1 248 && eqb b2 119) (mk_ent pc 3 xi_avx_vzeroupper r2)
+  (elim r2 [
+    | b3 ∷ r3 ↦
+        cond (eqb b0 197 && eqb b1 253 && eqb b3 193)
+             (cond (eqb b2 239) (mk_ent pc 4 xi_avx_vpxor r3)
+             (cond (eqb b2 219) (mk_ent pc 4 xi_avx_vpand r3)
+             (cond (eqb b2 235) (mk_ent pc 4 xi_avx_vpor r3)
+             (cond (eqb b2 252) (mk_ent pc 4 xi_avx_vpaddb r3) none))))
+        (elim r3 [
+          | b4 ∷ r4 ↦
+              cond (eqb b0 196 && eqb b1 193 && eqb b2 121 && eqb b3 110 && eqb b4 201)
+                   (mk_ent pc 5 xi_avx_vmovd_xmm1_r9 r4)
+              (cond (eqb b0 196 && eqb b1 226 && eqb b2 125 && eqb b3 120 && eqb b4 201)
+                    (mk_ent pc 5 xi_avx_vpbroadcastb r4)
+              (cond (eqb b0 197 && eqb b1 254 && eqb b2 111 && eqb b3 4 && eqb b4 55)
+                    (mk_ent pc 5 xi_avx_vmovdqu_ld0 r4)
+              (cond (eqb b0 197 && eqb b1 254 && eqb b2 127 && eqb b3 4 && eqb b4 55)
+                    (mk_ent pc 5 xi_avx_vmovdqu_st0 r4)
+              (cond (eqb b0 197 && eqb b1 254 && eqb b2 127 && eqb b3 12 && eqb b4 55)
+                    (mk_ent pc 5 xi_avx_vmovdqu_st1 r4)
+              none))))
+          | _ ↦ none
+        ])
+    | _ ↦ none
+  ])
+decode_vex _ _ _ = none
+
+-- Top-level fail-closed x86-64 + AVX2 single-instruction decoder at virtual address `pc`.
+abbrev decode_one_x64 : (pc : ℕ) → Bytes → Option (X64Entry × Bytes)
+decode_one_x64 _ [] = none
+decode_one_x64 pc (b0 ∷ r0) =
+  cond (eqb b0 144) (mk_ent pc 1 xi_nop r0)
+  (cond (eqb b0 83)  (mk_ent pc 1 (xi_push_reg 3) r0)
+  (cond (eqb b0 85)  (mk_ent pc 1 (xi_push_reg 5) r0)
+  (cond (eqb b0 91)  (mk_ent pc 1 (xi_pop_reg 3) r0)
+  (cond (eqb b0 93)  (mk_ent pc 1 (xi_pop_reg 5) r0)
+  (cond (eqb b0 195) (mk_ent pc 1 xi_ret r0)
+  (cond (eqb b0 15)  (decode_0f pc r0)
+  (cond (eqb b0 72)  (decode_48 pc r0)
+  (cond (eqb b0 68 || eqb b0 73 || eqb b0 76 || eqb b0 77) (decode_rex_ext pc b0 r0)
+  (cond (eqb b0 196 || eqb b0 197) (decode_vex pc b0 r0)
+  (cond (eqb b0 49)
+        (elim r0 [ b1 ∷ r1 ↦ cond (eqb b1 192) (mk_ent pc 2 (xi_xor32_self 0) r1)
+                                   (cond (eqb b1 201) (mk_ent pc 2 (xi_xor32_self 1) r1) none) | _ ↦ none ])
+  (cond (eqb b0 133)
+        (elim r0 [ b1 ∷ r1 ↦ cond (eqb b1 192) (mk_ent pc 2 (xi_test32_self 0) r1) none | _ ↦ none ])
+  (cond (eqb b0 136)
+        (elim r0 [
+          | b1 ∷ r1 ↦
+              cond (eqb b1 8) (mk_ent pc 2 (xi_store_ptr_u8 0 1) r1)
+              (cond (eqb b1 4) (elim r1 [ b2 ∷ r2 ↦ cond (eqb b2 55) (mk_ent pc 3 (xi_store_buf_u8 0) r2) none | _ ↦ none ]) none)
+          | _ ↦ none
+        ])
+  (cond (eqb b0 235)
+        (elim r0 [ d8 ∷ r1 ↦ elim (rel8_target (pc + 2) d8) [ none ↦ none | some t ↦ mk_ent pc 2 (xi_jmp t) r1 ] | _ ↦ none ])
+  (cond (eqb b0 184)
+        (elim r0 [ a ∷ b ∷ c ∷ d ∷ r4 ↦ mk_ent pc 5 (xi_mov32_imm 0 (u32_of a b c d)) r4 | _ ↦ none ])
+  (cond (eqb b0 232)
+        (elim r0 [ a ∷ b ∷ c ∷ d ∷ r4 ↦ elim (rel32_target (pc + 5) (u32_of a b c d)) [ none ↦ none | some t ↦ mk_ent pc 5 (xi_call t) r4 ] | _ ↦ none ])
+  (cond (eqb b0 131)
+        (elim r0 [
+          | b1 ∷ imm ∷ r2 ↦
+              cond (eqb b1 248) (mk_ent pc 3 (xi_cmp32_imm 0 imm) r2)
+              (cond (eqb b1 224) (mk_ent pc 3 (xi_and32_imm 0 imm) r2) none)
+          | _ ↦ none
+        ])
+  (cond (eqb b0 129)
+        (elim r0 [
+          | b1 ∷ a ∷ b ∷ c ∷ d ∷ r5 ↦
+              cond (eqb b1 225) (mk_ent pc 6 (xi_and32_imm 1 (u32_of a b c d)) r5)
+              (cond (eqb b1 249) (mk_ent pc 6 (xi_cmp32_imm 1 (u32_of a b c d)) r5) none)
+          | _ ↦ none
+        ])
+  (cond (eqb b0 247)
+        (elim r0 [ b1 ∷ a ∷ b ∷ c ∷ d ∷ r5 ↦ cond (eqb b1 195) (mk_ent pc 6 (xi_test32_imm 3 (u32_of a b c d)) r5) none | _ ↦ none ])
+  (cond (eqb b0 198)
+        (elim r0 [
+          | b1 ∷ a ∷ b ∷ c ∷ d ∷ imm ∷ r6 ↦
+              cond (eqb b1 5)
+                   (elim (rel32_target (pc + 7) (u32_of a b c d)) [
+                     | none ↦ none
+                     | some addr ↦ mk_ent pc 7 (xi_store_rip_u8 addr imm) r6
+                   ])
+                   none
+          | _ ↦ none
+        ])
+  (elim (jcc_of_op b0) [
+    | none ↦ none
+    | some cc ↦ elim r0 [
+        | d8 ∷ r1 ↦ elim (rel8_target (pc + 2) d8) [ none ↦ none | some t ↦ mk_ent pc 2 (xi_jcc cc t) r1 ]
+        | _ ↦ none
+      ]
+  ]))))))))))))))))))))
+
+abbrev decode_x64_stream : (fuel pc : ℕ) → Bytes → Option (List X64Entry)
+decode_x64_stream _ _ [] = some []
+decode_x64_stream zero _ (_ ∷ _) = none
+decode_x64_stream (suc fuel) pc bs =
+  elim (decode_one_x64 pc bs) [
+    | none ↦ none
+    | some pair ↦ elim (decode_x64_stream fuel pair.0.next_pc pair.1) [
+        | none ↦ none
+        | some rest ↦ some (pair.0 ∷ rest)
+      ]
+  ]
+
+abbrev pc_is_boundary : ℕ → List X64Entry → Bool
+pc_is_boundary _ [] = false
+pc_is_boundary target (e ∷ es) = eqb e.pc target || pc_is_boundary target es
+
+abbrev x64_target_ok : List X64Entry → X64DecInst → Bool
+x64_target_ok all (xi_call t)  = pc_is_boundary t all
+x64_target_ok all (xi_jmp t)   = pc_is_boundary t all
+x64_target_ok all (xi_jcc _ t) = pc_is_boundary t all
+x64_target_ok _ _              = true
+
+abbrev x64_targets_closed : List X64Entry → List X64Entry → Bool
+x64_targets_closed _ [] = true
+x64_targets_closed all (e ∷ es) = x64_target_ok all e.inst && x64_targets_closed all es
+
+abbrev pub decode_elf_x64 : Elf64Image → Option (List X64Entry)
+decode_elf_x64 img =
+  elim (decode_x64_stream (length img.text_bytes) img.text_vaddr img.text_bytes) [
+    | none ↦ none
+    | some entries ↦
+        cond (pc_is_boundary img.entry entries && x64_targets_closed entries entries)
+             (some entries)
+             none
+  ]

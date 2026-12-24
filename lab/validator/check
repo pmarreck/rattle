@@ -114,3 +114,14 @@ refuse_bin sme2_eor_to_orr WitnessSme2 sme2_macho u32 0x310 0x04a13000 0x0461300
 refuse_bin sme2_smstop_to_nop WitnessSme2 sme2_macho u32 0x324 0xd503427f 0xd503201f sme2_m4max_validated
 refuse_bin sme2_short_svl_uses_neon WitnessSme2 sme2_macho u32 0x354 0x6e211c00 0xd503201f sme2_short_svl_fallback_validated
 refuse_sed sme2_cost_insts_too_low WitnessSme2 's/validate_macho_profile sme2_macho 1 64 182/validate_macho_profile sme2_macho 1 64 150/' sme2_m4max_validated
+
+# 26-31. Stage 4 x86-64 Linux ELF64 + 256-bit AVX2 binary-level mutations on real 1,952B `simd_x64.elf`:
+#        Every AVX2/scalar `.text` mutant replaces instructions with valid x86-64 NOPs/ops (preserving
+#        closed-world instruction-boundary branch targets) and tests real AVX2 ALU, vzeroupper
+#        (`avx_dirty`), scalar fallback routing, non-exec GNU_STACK, and retired-inst ceilings!
+refuse_bin x64_vpxor_to_nop WitnessX64 x64_simd_elf u32 0x284 0xc1effdc5 0x90909090 x64_avx2_validated
+refuse_bin x64_vpxor_to_vpor WitnessX64 x64_simd_elf u32 0x284 0xc1effdc5 0xc1ebfdc5 x64_avx2_validated
+refuse_bin x64_vzeroupper_to_nop WitnessX64 x64_simd_elf u32 0x29a 0x4c77f8c5 0x4c909090 x64_avx2_validated
+refuse_bin x64_scalar_xor_to_nop WitnessX64 x64_simd_elf u32 0x2a7 0x88c8314c 0x88909090 x64_scalar_fallback_validated
+refuse_bin x64_exec_gnu_stack WitnessX64 x64_simd_elf byte 0x124 6 7 x64_elf_parses
+refuse_sed x64_avx2_cost_insts_too_low WitnessX64 's/validate_x64_profile x64_simd_elf true 381/validate_x64_profile x64_simd_elf true 200/' x64_avx2_validated

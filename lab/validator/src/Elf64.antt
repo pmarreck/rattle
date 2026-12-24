@@ -46,6 +46,9 @@ PT_GNU_STACK = 1685382481 -- 0x6474e551
 abbrev EM_AARCH64 : ℕ
 EM_AARCH64 = 183
 
+abbrev EM_X86_64 : ℕ
+EM_X86_64 = 62
+
 abbrev parse_phdr : Read Elf64Phdr
 parse_phdr =
     bind u32_le (λ pt.
@@ -61,8 +64,8 @@ parse_phdr =
         p_paddr = pp; p_filesz = pfs; p_memsz = pms; p_align = pa;
       })))))))))
 
-abbrev parse_ehdr : Read (ℕ × ℕ × ℕ)
-parse_ehdr =
+abbrev parse_ehdr_arch : (want_emach : ℕ) → Read (ℕ × ℕ × ℕ)
+parse_ehdr_arch want_emach =
     tag 127 (tag 69 (tag 76 (tag 70 -- 0x7f 'E' 'L' 'F'
     (tag 2 (tag 1 (tag 1           -- ELFCLASS64, ELFDATA2LSB, EV_CURRENT
     (bind (many 9 byte) (λ _.       -- OS/ABI + padding
@@ -77,10 +80,13 @@ parse_ehdr =
     bind u16_le (λ phentsize.
     bind u16_le (λ phnum.
     bind (many 6 byte) (λ _.        -- shentsize, shnum, shstrndx
-      cond (eqb etype 2 && eqb emach EM_AARCH64 && eqb ever 1
+      cond (eqb etype 2 && eqb emach want_emach && eqb ever 1
             && eqb ehsize 64 && eqb phentsize 56)
            (emit (entry, phoff, phnum))
            fail)))))))))))))))))))
+
+abbrev parse_ehdr : Read (ℕ × ℕ × ℕ)
+parse_ehdr = parse_ehdr_arch EM_AARCH64
 
 abbrev phdrs_bounds_ok : (img_len : ℕ) → List Elf64Phdr → Bool
 phdrs_bounds_ok _ [] = true
@@ -135,6 +141,53 @@ parse_elf64 raw =
                                              && eqb (entry % 4) 0
                                              && eqb (seg.p_vaddr % 4) 0
                                              && eqb (seg.p_filesz % 4) 0 in
+                                         cond ok_entry
+                                              (elim (slice_bytes raw seg.p_offset seg.p_filesz) [
+                                                | none ↦ none
+                                                | some tbs ↦ some (record {
+                                                    entry = entry;
+                                                    text_vaddr = seg.p_vaddr;
+                                                    text_off = seg.p_offset;
+                                                    text_size = seg.p_filesz;
+                                                    text_bytes = tbs;
+                                                    gnu_stack_nonexec = true;
+                                                  })
+                                              ])
+                                              none
+                                   ]
+                             ])
+                             none
+                  ]
+              ]
+        ]
+    ]
+
+-- Parse x86-64 Linux ELF64 executable (`ET_EXEC`, `EM_X86_64 = 62`, non-exec `PT_GNU_STACK`,
+-- unique executable `PT_LOAD` containing `e_entry`).
+abbrev pub parse_elf64_x64 : Bytes → Option Elf64Image
+parse_elf64_x64 raw =
+    elim (slice_bytes raw 0 64) [
+      | none ↦ none
+      | some ehdr_bs ↦ elim (whole (parse_ehdr_arch EM_X86_64) ehdr_bs) [
+          | none ↦ none
+          | some hdr ↦
+              let entry = hdr.0 in
+              let phoff = hdr.1 in
+              let phnum = hdr.2 in
+              elim (slice_bytes raw phoff (phnum * 56)) [
+                | none ↦ none
+                | some ph_bs ↦ elim (whole (many phnum parse_phdr) ph_bs) [
+                    | none ↦ none
+                    | some phdrs ↦
+                        cond (phdrs_bounds_ok (length raw) phdrs && has_nonexec_gnu_stack phdrs)
+                             (elim (exec_loads phdrs) [
+                               | [] ↦ none
+                               | seg ∷ rest ↦
+                                   elim rest [
+                                     | _ ∷ _ ↦ none
+                                     | [] ↦
+                                         let ok_entry = leb seg.p_vaddr entry
+                                             && ltb entry (seg.p_vaddr + seg.p_filesz) in
                                          cond ok_entry
                                               (elim (slice_bytes raw seg.p_offset seg.p_filesz) [
                                                 | none ↦ none
