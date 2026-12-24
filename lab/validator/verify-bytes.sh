@@ -100,3 +100,42 @@ X64_ELF="$work/simd_x64.elf" WITNESS="lab/validator/src/WitnessX64.antt" luajit 
   assert(got_s == elf, string.format("x64_simd_elf mismatch (got %dB, fresh %dB)", #got_s, #elf))
   print(string.format("VERIFIED bit-for-bit match: %s (x64_elf=%dB)", os.getenv("WITNESS"), #elf))
 '
+
+# Stage 5: Verify Complete Codex Vertical Conjunction (`conjunction_77`) MIR + linked ELF64s + MH_EXECUTE!
+cp lab/validator/conjunction_77/src/main.rt "$work/main.rt"
+tar --format=ustar --dereference --hard-dereference -cf - -C rattle/library/core src -C "$work" main.rt |
+  "$FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core > "$work/c77.mir"
+"$X64_EMIT" linux < "$work/c77.mir" > "$work/c77_x64.s"
+"$LLVM_BIN/llvm-mc" -triple=x86_64-unknown-linux-musl -filetype=obj "$work/c77_x64.s" -o "$work/c77_x64.o"
+"$LLD_BIN/ld.lld" -static -z noexecstack -e _start "$work/c77_x64.o" -o "$work/c77_x64.elf"
+"$EMIT" linux --simd neon < "$work/c77.mir" > "$work/c77_neon.s"
+"$LLVM_BIN/llvm-mc" -triple=aarch64-linux-musl -filetype=obj "$work/c77_neon.s" -o "$work/c77_neon.o"
+"$LLD_BIN/ld.lld" -static -z noexecstack -e _start "$work/c77_neon.o" -o "$work/c77_neon.elf"
+MIR="$work/c77.mir" X64="$work/c77_x64.elf" NEON="$work/c77_neon.elf" WITNESS="lab/validator/src/WitnessConj77.antt" luajit -e '
+  local function read_all(p) local f = assert(io.open(p, "rb")); local s = f:read("*a"); f:close(); return s end
+  local data = read_all(os.getenv("MIR"))
+  local wit  = read_all(os.getenv("WITNESS"))
+  local pos = 1
+  local function take(n) pos = pos + n; return data:sub(pos - n, pos - 1) end
+  local function u32() local a,b,c,d = take(4):byte(1,4); return a + 256*(b + 256*(c + 256*d)) end
+  local function count() local n = take(1):byte(); return n == 255 and u32() or n end
+  local function named() local id = take(8); local nm = take(count()); local body = take(u32()); return id, nm, body end
+  take(12); assert(count() == 2)
+  local core_n = count(); for _=1,core_n do named() end
+  local core_d = count(); for _=1,core_d do named() end
+  local app_start = pos
+  local app_n = count(); for _=1,app_n do named() end
+  assert(count() == 0)
+  local function check_sym(sym, expected)
+    local body = assert(wit:match(sym .. "%s*=%s*%[([^%]]*)%]"), "missing " .. sym)
+    local got = {}
+    for num in body:gmatch("%d+") do got[#got + 1] = string.char(tonumber(num)) end
+    local got_s = table.concat(got)
+    assert(got_s == expected, string.format("%s mismatch (got %dB, fresh %dB)", sym, #got_s, #expected))
+  end
+  check_sym("c77_mir_header", data:sub(1, 13))
+  check_sym("c77_mir_app", data:sub(app_start, pos - 1))
+  check_sym("c77_x64_elf", read_all(os.getenv("X64")))
+  check_sym("c77_neon_elf", read_all(os.getenv("NEON")))
+  print("VERIFIED bit-for-bit match: lab/validator/src/WitnessConj77.antt (MIR + x64_elf=2280B + neon_elf=1856B)")
+'

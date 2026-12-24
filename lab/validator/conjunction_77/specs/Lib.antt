@@ -1,0 +1,9 @@
+from RattleGenerated.Prelude use ThisTarget
+mod specs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List, None, Some
+from native.List use get_elem?
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at xs idx = elim (get_elem? xs idx) [ None ↦ 0 | Some v ↦ v ]

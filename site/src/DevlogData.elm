@@ -34,8 +34,15 @@ dayThree =
     , headline = "Day 3 — Single-Source 4-Guarantee Conjunction, 6-Profile Binary Validator, Silicon Oracle & Bounded zlib"
     , intro = "We reached our first single-source Simultaneous Four-Guarantee Conjunction (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to byte-identical serialized MIR and real x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries decoded directly inside AnTT (zero trust in emitters/assembler/linker), cross-checked per-instruction on physical AMD and Apple M4 Max silicon, alongside #![bounded] O(1)-stack zlib and pb3b stream induction."
     , highlights =
-        [ { commit = "conjunction"
-          , badge = "4-Guarantee Conjunction"
+        [ { commit = "conjunction_77"
+          , badge = "Codex Vertical Conjunction"
+          , title = "Complete 77-Byte Multi-Op Conjunction + Real Linked Darwin MH_EXECUTE (W^X, LC_MAIN, 39 Binary Mutations)"
+          , summary = "Closed every clause of the Codex vertical milestone (lab/validator/conjunction_77/): one #![total] + #![bounded] Rattle source (non-vector-multiple 77B nonuniform buffer, nonzero-start XOR composed with nonzero-start ADD forcing vector loops + scalar/predicated tails on AVX2, NEON, and Apple SME2) compiles to byte-identical MIR (3bf0cc19...) and 3 real linked executables — including a real 50,096B Apple M4 Max linked MH_EXECUTE decoded directly inside AnTT (removing even Apple's ld64 linker from the TCB)."
+          , proofDetail = "conj77_six_profile_full_buffer_equivalence verifies all 77 nonuniform bytes + 2 guard bytes across 5 runtime (k1, k2) pairs and all 6 linked profiles (2,370 byte obligations), plus W^X across all 5 Mach-O segments, LC_MAIN entryoff == text_off, closed-world __TEXT,__stubs bl targets, 10/10 BCE, and live exit = 171 on AMD x86-64 AVX2 and Apple M4 Max FEAT_SME2."
+          , controlNote = "39/39 binary-level MFIC negative controls in lab/validator/check (incl. Mach-O __DATA RWX initprot=7, LC_MAIN entryoff+4, SME2 add->eor/smstart->nop, AVX2 vpaddb->vpxor, scalar addq->xorq, NEON add->eor) + tight frontend N-1 steps=3589 and false exit=172 refusals."
+          }
+        , { commit = "a9942c1ca"
+          , badge = "64B Baseline Conjunction"
           , title = "Single-Source Simultaneous Four-Guarantee Conjunction (Frontend #![bounded] -> 6-Profile Binary Equivalence -> Silicon)"
           , summary = "Built lab/validator/conjunction/: a single #![total] + #![bounded] Rattle program proving exact per-byte XOR functional correctness (ensures { result == 73 }) and tight resource ceilings (steps <= 1350, mem_bytes <= 260, space <= 512), compiling via contract erasure to the exact byte-for-byte serialized MirFile (sha256: 1d5e718b...) and three native binaries proved equivalent across all 6 hardware profiles inside AnTT."
           , proofDetail = "replay.sh --m4max replays the full chain in one command: rattle contracts + rattle theorem -> N-1 mem_bytes=259 and exact_exit=74 negative controls -> byte-identical MIR & ELF64/Mach-O binaries -> offline Nix Validator (217/217 decls, 32/32 binary mutations) -> native execution on physical AMD x86-64 AVX2 (exit 73) and Apple M4 Max FEAT_SME2 (exit 73)."

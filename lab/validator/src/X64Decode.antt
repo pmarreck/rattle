@@ -108,8 +108,17 @@ abbrev modrm_rbp_reg : ℕ → Option ℕ
 modrm_rbp_reg m =
   cond (eqb m 69)  (some 0) -- 0x45: rax
   (cond (eqb m 77) (some 1) -- 0x4d: rcx
+  (cond (eqb m 85) (some 2) -- 0x55: rdx
   (cond (eqb m 117) (some 6) -- 0x75: rsi
-  (cond (eqb m 125) (some 7) none))) -- 0x7d: rdi
+  (cond (eqb m 125) (some 7) none)))) -- 0x7d: rdi
+
+abbrev modrm_rbp_disp32_reg : ℕ → Option ℕ
+modrm_rbp_disp32_reg m =
+  cond (eqb m 133) (some 0) -- 0x85: rax
+  (cond (eqb m 141) (some 1) -- 0x8d: rcx
+  (cond (eqb m 149) (some 2) -- 0x95: rdx
+  (cond (eqb m 181) (some 6) -- 0xb5: rsi
+  (cond (eqb m 189) (some 7) none)))) -- 0xbd: rdi
 
 abbrev jcc_of_op : ℕ → Option X64Cond
 jcc_of_op b =
@@ -168,31 +177,31 @@ decode_48 pc (b1 ∷ b2 ∷ r2) =
                     none))
           | _ ↦ none
         ])
-  (cond (eqb b1 137 && eqb b2 133)
-        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_store_rbp_neg 0 off) r6 ] | _ ↦ none ])
-  (cond (eqb b1 139 && eqb b2 133)
-        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_load_rbp_neg 0 off) r6 ] | _ ↦ none ])
-  (cond (eqb b1 139 && eqb b2 181)
-        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_load_rbp_neg 6 off) r6 ] | _ ↦ none ])
   (cond (eqb b1 141 && eqb b2 133)
         (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_lea_rbp_neg 0 off) r6 ] | _ ↦ none ])
   (cond (eqb b1 137)
         (elim (modrm_rbp_reg b2) [
-          | none ↦ none
           | some reg ↦ elim r2 [ d8 ∷ r3 ↦ elim (neg8 d8) [ none ↦ none | some off ↦ mk_ent pc 4 (xi_store_rbp_neg reg off) r3 ] | _ ↦ none ]
+          | none ↦ elim (modrm_rbp_disp32_reg b2) [
+              | none ↦ none
+              | some reg ↦ elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_store_rbp_neg reg off) r6 ] | _ ↦ none ]
+            ]
         ])
   (cond (eqb b1 139)
         (elim (modrm_rbp_reg b2) [
-          | none ↦ none
           | some reg ↦ elim r2 [ d8 ∷ r3 ↦ elim (neg8 d8) [ none ↦ none | some off ↦ mk_ent pc 4 (xi_load_rbp_neg reg off) r3 ] | _ ↦ none ]
+          | none ↦ elim (modrm_rbp_disp32_reg b2) [
+              | none ↦ none
+              | some reg ↦ elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ elim (neg32 (u32_of a b c d)) [ none ↦ none | some off ↦ mk_ent pc 7 (xi_load_rbp_neg reg off) r6 ] | _ ↦ none ]
+            ]
         ])
-  (cond (eqb b1 184 || eqb b1 185 || eqb b1 190)
-        (let dst = cond (eqb b1 184) 0 (cond (eqb b1 185) 1 6) in
+  (cond (eqb b1 184 || eqb b1 185 || eqb b1 186 || eqb b1 190)
+        (let dst = cond (eqb b1 184) 0 (cond (eqb b1 185) 1 (cond (eqb b1 186) 2 6)) in
          elim (b2 ∷ r2) [
            | i0 ∷ i1 ∷ i2 ∷ i3 ∷ i4 ∷ i5 ∷ i6 ∷ i7 ∷ r9 ↦ mk_ent pc 10 (xi_mov64_imm dst (u64_of i0 i1 i2 i3 i4 i5 i6 i7)) r9
            | _ ↦ none
          ])
-  none)))))))))))))))
+  none))))))))))))
 decode_48 _ _ = none
 
 -- `0x44`/`0x49`/`0x4c`/`0x4d` extended-REX decoder
@@ -215,11 +224,13 @@ decode_rex_ext pc b0 (b1 ∷ b2 ∷ r2) =
         (mk_ent pc 3 (xi_cmp64_reg 6 8) r2)
   (cond (eqb b0 76 && eqb b1 49 && eqb b2 200)
         (mk_ent pc 3 (xi_xor64_reg 0 9) r2)
+  (cond (eqb b0 76 && eqb b1 1 && eqb b2 200)
+        (mk_ent pc 3 (xi_add_reg 0 9) r2)
   (cond (eqb b0 77 && eqb b1 15 && eqb b2 182)
         (elim r2 [ b3 ∷ r3 ↦ cond (eqb b3 201) (mk_ent pc 4 (xi_movzbq_self 9) r3) none | _ ↦ none ])
   (cond (eqb b0 77 && eqb b1 57 && eqb b2 194)
         (mk_ent pc 3 (xi_cmp64_reg 10 8) r2)
-  none))))))))
+  none)))))))))
 decode_rex_ext _ _ _ = none
 
 -- `0xc4` / `0xc5` 256-bit AVX2 VEX decoder

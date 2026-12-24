@@ -10,7 +10,7 @@
 --   * Extracts the unique `__TEXT,__text` section with 4-byte-aligned size and returns
 --     its exact raw instruction bytes directly from the Mach-O image.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
 from Validator.Reader use
     Bytes, Read, bind, byte, emit, fail, many, slice_bytes, u32_le, u64_le, whole
 from native.Bool use eqb, leb, ltb
@@ -27,11 +27,14 @@ pub record MachO64Section : Type 0 where
   pub offset   : ℕ
 
 pub record MachO64Image : Type 0 where
-  pub filetype   : ℕ
-  pub text_vaddr : ℕ
-  pub text_off   : ℕ
-  pub text_size  : ℕ
-  pub text_bytes : Bytes
+  pub filetype    : ℕ
+  pub text_vaddr  : ℕ
+  pub text_off    : ℕ
+  pub text_size   : ℕ
+  pub text_bytes  : Bytes
+  pub stubs_vaddr : ℕ
+  pub stubs_size  : ℕ
+  pub entryoff    : ℕ
 
 abbrev MH_MAGIC_64 : ℕ
 MH_MAGIC_64 = 4277009103 -- 0xfeedfacf
@@ -42,9 +45,15 @@ CPU_TYPE_ARM64 = 16777228 -- 0x0100000c
 abbrev LC_SEGMENT_64 : ℕ
 LC_SEGMENT_64 = 25 -- 0x19
 
--- Exact 16-byte padded ASCII names for `"__text"` and `"__TEXT"`.
+abbrev LC_MAIN : ℕ
+LC_MAIN = 2147483688 -- 0x80000028
+
+-- Exact 16-byte padded ASCII names for `"__text"`, `"__stubs"`, and `"__TEXT"`.
 abbrev name_text_sect : Bytes
 name_text_sect = [ 95, 95, 116, 101, 120, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev name_stubs_sect : Bytes
+name_stubs_sect = [ 95, 95, 115, 116, 117, 98, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
 
 abbrev name_text_seg : Bytes
 name_text_seg = [ 95, 95, 84, 69, 88, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
@@ -94,30 +103,99 @@ parse_section64 =
         offset   = offset;
       })))))))))))))
 
--- Parse `LC_SEGMENT_64` body (after 8-byte `cmd`/`cmdsize` header): 64-byte segment fields + `nsects` * 80B.
-abbrev parse_segment64_body : Read (List MachO64Section)
+-- Enforce W^X on `MH_EXECUTE` segments: `__TEXT` is R|X (5, never writable), and every
+-- non-`__TEXT` segment (`__PAGEZERO`, `__DATA_CONST`, `__DATA`, `__LINKEDIT`, etc.) is NX.
+abbrev seg_wx_ok : Bytes → (maxprot initprot : ℕ) → Bool
+seg_wx_ok segname maxprot initprot =
+    cond (bytes_eq segname name_text_seg)
+         (eqb maxprot 5 && eqb initprot 5)
+         (eqb ((maxprot / 4) % 2) 0 && eqb ((initprot / 4) % 2) 0)
+
+-- Parse `LC_SEGMENT_64` body: returns `(wx_ok, sections)`.
+abbrev parse_segment64_body : Read (Bool × List MachO64Section)
 parse_segment64_body =
-    bind (many 16 byte) (λ _segname.
+    bind (many 16 byte) (λ segname.
     bind u64_le (λ _vmaddr.
     bind u64_le (λ _vmsize.
     bind u64_le (λ _fileoff.
     bind u64_le (λ _filesize.
-    bind u32_le (λ _maxprot.
-    bind u32_le (λ _initprot.
+    bind u32_le (λ maxprot.
+    bind u32_le (λ initprot.
     bind u32_le (λ nsects.
     bind u32_le (λ _flags.
-      many nsects parse_section64)))))))))
+    bind (many nsects parse_section64) (λ sects.
+      emit (seg_wx_ok segname maxprot initprot, sects)))))))))))
+
+-- Parse `LC_MAIN` body (16 bytes: `entryoff : u64`, `stacksize : u64`).
+abbrev parse_lc_main_body : Read ℕ
+parse_lc_main_body =
+    bind u64_le (λ entryoff.
+    bind u64_le (λ _stacksize.
+      emit entryoff))
 
 abbrev append_sects : List MachO64Section → List MachO64Section → List MachO64Section
 append_sects [] ys = ys
 append_sects (x ∷ xs) ys = x ∷ append_sects xs ys
 
+abbrev merge_entry : Option ℕ → Option ℕ → Option (Option ℕ)
+merge_entry none b = some b
+merge_entry a none = some a
+merge_entry (some _) (some _) = none -- duplicate LC_MAIN refused
+
+pub data ByteChunk : Type 0 where
+  bc_raw   : Bytes → ByteChunk
+  bc_zeros : ℕ → ByteChunk
+
+abbrev cat_bytes : Bytes → Bytes → Bytes
+cat_bytes [] ys = ys
+cat_bytes (x ∷ xs) ys = x ∷ cat_bytes xs ys
+
+abbrev zeros_bytes : ℕ → Bytes
+zeros_bytes zero = []
+zeros_bytes (suc k) = 0 ∷ zeros_bytes k
+
+abbrev pub chunks_length : List ByteChunk → ℕ
+chunks_length [] = 0
+chunks_length (bc_raw bs ∷ cs) = length bs + chunks_length cs
+chunks_length (bc_zeros n ∷ cs) = n + chunks_length cs
+
+abbrev pub chunks_slice : List ByteChunk → (off len : ℕ) → Option Bytes
+chunks_slice _ _ zero = some []
+chunks_slice [] _ (suc _) = none
+chunks_slice (bc_raw bs ∷ cs) off (suc m) =
+    let len = suc m in
+    let bl = length bs in
+    cond (leb bl off)
+         (chunks_slice cs (off - bl) len)
+         (cond (leb (off + len) bl)
+               (slice_bytes bs off len)
+               (let k = bl - off in
+                elim (slice_bytes bs off k) [
+                  | none ↦ none
+                  | some head_bs ↦ elim (chunks_slice cs 0 (len - k)) [
+                      | none ↦ none
+                      | some tail_bs ↦ some (cat_bytes head_bs tail_bs)
+                    ]
+                ]))
+chunks_slice (bc_zeros n ∷ cs) off (suc m) =
+    let len = suc m in
+    cond (leb n off)
+         (chunks_slice cs (off - n) len)
+         (cond (leb (off + len) n)
+               (some (zeros_bytes len))
+               (let k = n - off in
+                elim (chunks_slice cs 0 (len - k)) [
+                  | none ↦ none
+                  | some tail_bs ↦ some (cat_bytes (zeros_bytes k) tail_bs)
+                ]))
+
 -- Walk `ncmds` load commands starting at `off` inside `raw`, bounded by `end_off`.
-abbrev parse_load_cmds : Bytes → (ncmds off end_off : ℕ) → Option (List MachO64Section)
+-- Returns `(sections, all_wx_ok, maybe_entryoff)`.
+abbrev parse_load_cmds : List ByteChunk → (ncmds off end_off : ℕ) → Option (List MachO64Section × Bool × Option ℕ)
 parse_load_cmds _ zero off end_off =
-    cond (eqb off end_off) (some []) none
+    cond (eqb off end_off) (some ([], true, none)) none
 parse_load_cmds raw (suc k) off end_off =
-    elim (slice_bytes raw off 8) [
+    elim (chunks_slice raw off 8) [
       | none ↦ none
       | some hdr_bs ↦ elim (whole {A = ℕ × ℕ} (bind u32_le (λ c. bind u32_le (λ sz. emit (c, sz)))) hdr_bs) [
           | none ↦ none
@@ -126,16 +204,32 @@ parse_load_cmds raw (suc k) off end_off =
               let cmdsize = cs.1 in
               cond (leb 8 cmdsize && eqb (cmdsize % 8) 0 && leb (off + cmdsize) end_off)
                    (let body_len = cmdsize - 8 in
-                    elim (cond (eqb cmd LC_SEGMENT_64)
-                               (elim (slice_bytes raw (off + 8) body_len) [
+                    let cur_opt : Option (List MachO64Section × Bool × Option ℕ) =
+                      cond (eqb cmd LC_SEGMENT_64)
+                           (elim (chunks_slice raw (off + 8) body_len) [
+                             | none ↦ none
+                             | some bbs ↦ elim (whole parse_segment64_body bbs) [
                                  | none ↦ none
-                                 | some bbs ↦ whole parse_segment64_body bbs
-                               ])
-                               (some [])) [
+                                 | some res ↦ some (res.1, res.0, none)
+                               ]
+                           ])
+                           (cond (eqb cmd LC_MAIN)
+                                 (elim (chunks_slice raw (off + 8) body_len) [
+                                   | none ↦ none
+                                   | some bbs ↦ elim (whole parse_lc_main_body bbs) [
+                                       | none ↦ none
+                                       | some eo ↦ some ([], true, some eo)
+                                     ]
+                                 ])
+                                 (some ([], true, none))) in
+                    elim cur_opt [
                       | none ↦ none
-                      | some sects ↦ elim (parse_load_cmds raw k (off + cmdsize) end_off) [
+                      | some cur ↦ elim (parse_load_cmds raw k (off + cmdsize) end_off) [
                           | none ↦ none
-                          | some rest ↦ some (append_sects sects rest)
+                          | some rest ↦ elim (merge_entry cur.2 rest.2) [
+                              | none ↦ none
+                              | some eo ↦ some (append_sects cur.0 rest.0, cur.1 && rest.1, eo)
+                            ]
                         ]
                     ])
                    none
@@ -154,9 +248,16 @@ find_text_sects (s ∷ ss) =
          (s ∷ find_text_sects ss)
          (find_text_sects ss)
 
-abbrev pub parse_macho64 : Bytes → Option MachO64Image
-parse_macho64 raw =
-    elim (slice_bytes raw 0 32) [
+abbrev find_stubs_sects : List MachO64Section → List MachO64Section
+find_stubs_sects [] = []
+find_stubs_sects (s ∷ ss) =
+    cond (bytes_eq s.sectname name_stubs_sect && bytes_eq s.segname name_text_seg)
+         (s ∷ find_stubs_sects ss)
+         (find_stubs_sects ss)
+
+abbrev pub parse_macho64_chunks : List ByteChunk → Option MachO64Image
+parse_macho64_chunks raw =
+    elim (chunks_slice raw 0 32) [
       | none ↦ none
       | some hdr_bs ↦ elim (whole parse_mach_hdr64 hdr_bs) [
           | none ↦ none
@@ -164,24 +265,44 @@ parse_macho64 raw =
               let filetype = hdr.0 in
               let ncmds = hdr.1 in
               let sizeofcmds = hdr.2 in
-              let img_len = length raw in
+              let img_len = chunks_length raw in
               cond (leb (32 + sizeofcmds) img_len)
                    (elim (parse_load_cmds raw ncmds 32 (32 + sizeofcmds)) [
                      | none ↦ none
-                     | some sects ↦
+                     | some cmds ↦
+                         let sects = cmds.0 in
+                         let wx_ok = cmds.1 in
+                         let maybe_eo = cmds.2 in
                          cond (sects_bounds_ok img_len sects)
                               (elim (find_text_sects sects) [
                                 | ts ∷ [] ↦
-                                    cond (ltb 0 ts.size && eqb (ts.size % 4) 0)
-                                         (elim (slice_bytes raw ts.offset ts.size) [
+                                    let exec_ok =
+                                      cond (eqb filetype 2)
+                                           (wx_ok && elim maybe_eo [ none ↦ false | some eo ↦ eqb eo ts.offset ])
+                                           true in
+                                    let stubs_opt : Option (ℕ × ℕ) =
+                                      elim (find_stubs_sects sects) [
+                                        | [] ↦ some (0, 0)
+                                        | st ∷ [] ↦ cond (eqb (st.size % 4) 0) (some (st.addr, st.size)) none
+                                        | _ ↦ none
+                                      ] in
+                                    cond (exec_ok && ltb 0 ts.size && eqb (ts.size % 4) 0)
+                                         (elim stubs_opt [
                                            | none ↦ none
-                                           | some text_bs ↦ some (record {
-                                               filetype   = filetype;
-                                               text_vaddr = ts.addr;
-                                               text_off   = ts.offset;
-                                               text_size  = ts.size;
-                                               text_bytes = text_bs;
-                                             })
+                                           | some st_info ↦
+                                               elim (chunks_slice raw ts.offset ts.size) [
+                                                 | none ↦ none
+                                                 | some text_bs ↦ some (record {
+                                                     filetype    = filetype;
+                                                     text_vaddr  = ts.addr;
+                                                     text_off    = ts.offset;
+                                                     text_size   = ts.size;
+                                                     text_bytes  = text_bs;
+                                                     stubs_vaddr = st_info.0;
+                                                     stubs_size  = st_info.1;
+                                                     entryoff    = elim maybe_eo [ none ↦ 0 | some eo ↦ eo ];
+                                                   })
+                                               ]
                                          ])
                                          none
                                 | _ ↦ none
@@ -191,3 +312,6 @@ parse_macho64 raw =
                    none
         ]
     ]
+
+abbrev pub parse_macho64 : Bytes → Option MachO64Image
+parse_macho64 raw = parse_macho64_chunks [ bc_raw raw ]

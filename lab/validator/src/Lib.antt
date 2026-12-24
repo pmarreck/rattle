@@ -18,3 +18,4 @@ pub mod WitnessSlice
 pub mod WitnessNeon
 pub mod WitnessSme2
 pub mod WitnessX64
+pub mod WitnessConj77

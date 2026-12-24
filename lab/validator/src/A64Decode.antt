@@ -18,7 +18,7 @@ from Validator.Elf64 use Elf64Image
 from Validator.MachO64 use MachO64Image
 from Validator.Reader use Bytes
 from native.Bool use eqb, leb, ltb
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
@@ -306,27 +306,43 @@ inst_target_ok v s (di_tbnz32 _ _ t) = target_in_text v s t
 inst_target_ok v s (di_cbnz32 _ t) = target_in_text v s t
 inst_target_ok _ _ _               = true
 
+abbrev inst_target_ok_stubs : (vaddr size sv ss : ℕ) → A64DecInst → Bool
+inst_target_ok_stubs v s sv ss (di_bl t) =
+    target_in_text v s t || (ltb 0 ss && target_in_text sv ss t)
+inst_target_ok_stubs v s _ _ ins = inst_target_ok v s ins
+
 -- Decodes an entire executable `.text` byte stream into a closed-world list of A64DecInsts.
-abbrev pub decode_text_words : (vaddr size pc : ℕ) → Bytes → Option (List A64DecInst)
-decode_text_words _ _ _ [] = some []
-decode_text_words vaddr size pc (b0 ∷ b1 ∷ b2 ∷ b3 ∷ rest) =
+abbrev pub decode_text_words_stubs : (vaddr size sv ss pc : ℕ) → Bytes → Option (List A64DecInst)
+decode_text_words_stubs _ _ _ _ _ [] = some []
+decode_text_words_stubs vaddr size sv ss pc (b0 ∷ b1 ∷ b2 ∷ b3 ∷ rest) =
     cond (ltb b0 256 && ltb b1 256 && ltb b2 256 && ltb b3 256)
          (let w = b0 + 256 * (b1 + 256 * (b2 + 256 * b3)) in
           elim (decode_a64_word pc w) [
             | none ↦ none
             | some ins ↦
-                cond (inst_target_ok vaddr size ins)
-                     (elim (decode_text_words vaddr size (pc + 4) rest) [
+                cond (inst_target_ok_stubs vaddr size sv ss ins)
+                     (elim (decode_text_words_stubs vaddr size sv ss (pc + 4) rest) [
                        | none ↦ none
                        | some tail ↦ some (ins ∷ tail)
                      ])
                      none
           ])
          none
-decode_text_words _ _ _ _ = none
+decode_text_words_stubs _ _ _ _ _ _ = none
+
+abbrev pub decode_text_words : (vaddr size pc : ℕ) → Bytes → Option (List A64DecInst)
+decode_text_words vaddr size pc bs = decode_text_words_stubs vaddr size 0 0 pc bs
 
 abbrev pub decode_elf_text : Elf64Image → Option (List A64DecInst)
 decode_elf_text img = decode_text_words img.text_vaddr img.text_size img.text_vaddr img.text_bytes
 
 abbrev pub decode_macho_text : MachO64Image → Option (List A64DecInst)
 decode_macho_text img = decode_text_words img.text_vaddr img.text_size img.text_vaddr img.text_bytes
+
+-- Linked Darwin `MH_EXECUTE` decoder: allows `bl` into aligned `__TEXT,__stubs` (e.g. cold
+-- `_sysctlbyname`), keeps all other control flow strictly inside `__TEXT,__text`, and forbids `x18`.
+abbrev pub decode_macho_exec : MachO64Image → Option (List A64DecInst)
+decode_macho_exec img =
+    cond (eqb img.filetype 2)
+         (decode_text_words_stubs img.text_vaddr img.text_size img.stubs_vaddr img.stubs_size img.text_vaddr img.text_bytes)
+         none

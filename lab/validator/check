@@ -125,3 +125,14 @@ refuse_bin x64_vzeroupper_to_nop WitnessX64 x64_simd_elf u32 0x29a 0x4c77f8c5 0x
 refuse_bin x64_scalar_xor_to_nop WitnessX64 x64_simd_elf u32 0x2a7 0x88c8314c 0x88909090 x64_scalar_fallback_validated
 refuse_bin x64_exec_gnu_stack WitnessX64 x64_simd_elf byte 0x124 6 7 x64_elf_parses
 refuse_sed x64_avx2_cost_insts_too_low WitnessX64 's/validate_x64_profile x64_simd_elf true 381/validate_x64_profile x64_simd_elf true 200/' x64_avx2_validated
+
+# 33-39. Stage 5 Complete Codex Vertical Conjunction (`WitnessConj77`): real linked 50,096B Darwin
+#        `MH_EXECUTE` (W^X + `LC_MAIN` + SME2 `add`/`smstart`), linked x86-64 AVX2 `vpaddb`/scalar
+#        `addq`, and linked ARM64 NEON `add v0.16b` binary-level mutations!
+refuse_bin c77_macho_exec_wx_data WitnessConj77 c77_macho_p1 byte 0x274 3 7 c77_macho_exec_parses_and_decodes
+refuse_bin c77_macho_exec_bad_entry WitnessConj77 c77_macho_p1 u32 0x410 0x4a8 0x4ac c77_macho_exec_parses_and_decodes
+refuse_bin c77_macho_exec_sme2_add_to_eor WitnessConj77 c77_macho_p1 u32 0x6d4 0x04210000 0x04a13000 c77_macho_exec_m4max_validated
+refuse_bin c77_macho_exec_sme2_smstart_to_nop WitnessConj77 c77_macho_p1 u32 0x5d4 0xd503437f 0xd503201f c77_macho_exec_m4max_validated
+refuse_bin c77_x64_vpaddb_to_vpxor WitnessConj77 c77_x64_elf u32 0x31e 0xc1fcfdc5 0xc1effdc5 c77_x64_avx2_validated
+refuse_bin c77_x64_scalar_add_to_xor WitnessConj77 c77_x64_elf u32 0x341 0x88c8014c 0x88c8314c c77_x64_scalar_validated
+refuse_bin c77_neon_add_to_eor WitnessConj77 c77_neon_elf u32 0x264 0x4e218400 0x6e211c00 c77_neon_validated
