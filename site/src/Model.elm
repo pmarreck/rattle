@@ -1,5 +1,7 @@
 module Model exposing
-    ( AnTTCommand(..)
+    ( AdlerBenchResult
+    , AnTTCommand(..)
+    , BenchState(..)
     , CostDemo
     , DayEntry
     , DevlogHighlight
@@ -37,6 +39,8 @@ type Tab
 type PresetId
     = CostPassPreset
     | CostFailPreset
+    | ZlibBoundedPassPreset
+    | ZlibSpaceFailPreset
     | BoolInvolPreset
     | BoundsElimPreset
 
@@ -126,11 +130,34 @@ type alias ProofLayer =
     }
 
 
+type alias AdlerBenchResult =
+    { wikiHex : String
+    , bufHex : String
+    , checksumMatch : Bool
+    , oobTrapped : Bool
+    , checkedMsX10 : Int
+    , bceMsX10 : Int
+    , checkedMBs : Int
+    , bceMBs : Int
+    , speedupX100 : Int
+    , totalMiB : Int
+    }
+
+
+type BenchState
+    = BenchIdle
+    | BenchRunning
+    | BenchDone AdlerBenchResult
+    | BenchError String
+
+
 type JsInbound
     = InboundWasmReady { wasmBytes : Int, loadMs : Int }
     | InboundWasmFailed String
     | InboundRunFinished { requestId : Int, result : RunResult }
     | InboundRunFailed { requestId : Int, invocation : String, message : String }
+    | InboundBenchDone AdlerBenchResult
+    | InboundBenchFailed String
     | InboundUrlChanged String
 
 
@@ -144,6 +171,7 @@ type alias Model =
     , wasmUrl : String
     , wasmState : WasmState
     , runState : RunState
+    , benchState : BenchState
     , nextRequestId : Int
     , costDemo : CostDemo
     , decodeWarning : Maybe String
@@ -155,9 +183,11 @@ type Msg
     | SelectDay Int
     | SelectLayer ProofLayerId
     | SelectPreset PresetId
+    | LaunchPresetInWasm PresetId
     | SelectCommand AnTTCommand
     | UpdateSource String
     | RunPlayground
+    | RunAdlerBenchClicked
     | PreloadWasmClicked
     | AdjustStepA Int
     | AdjustStepB Int
@@ -263,6 +293,12 @@ presetIdToSlug presetId =
         CostFailPreset ->
             "cost-fail"
 
+        ZlibBoundedPassPreset ->
+            "zlib-bounded-pass"
+
+        ZlibSpaceFailPreset ->
+            "zlib-space-fail"
+
         BoolInvolPreset ->
             "bool-invol"
 
@@ -278,6 +314,12 @@ slugToPresetId slug =
 
         "cost-fail" ->
             Just CostFailPreset
+
+        "zlib-bounded-pass" ->
+            Just ZlibBoundedPassPreset
+
+        "zlib-space-fail" ->
+            Just ZlibSpaceFailPreset
 
         "bool-invol" ->
             Just BoolInvolPreset

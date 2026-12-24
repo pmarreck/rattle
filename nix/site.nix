@@ -89,7 +89,7 @@ let
   };
 
   package = pkgs.runCommand "rattle-show-and-tell-site" {
-    nativeBuildInputs = [ pkgs.librsvg ];
+    nativeBuildInputs = [ pkgs.librsvg pkgs.wabt ];
     FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
   } ''
     set -euo pipefail
@@ -103,6 +103,9 @@ let
     install -m 0644 ${staticSrc}/js/wasi-worker.js "$out/js/wasi-worker.js"
     install -m 0644 ${staticSrc}/assets/favicon.svg "$out/assets/favicon.svg"
     install -m 0644 ${staticSrc}/assets/proof-pyramid.svg "$out/assets/proof-pyramid.svg"
+
+    # Assemble real WebAssembly RFC 1950 Adler-32 Checked vs BCE benchmark module offline.
+    wat2wasm ${../site/wasm/adler32_bench.wat} -o "$out/wasm/adler32_bench.wasm"
 
     # Generate deterministic PNG icon fallbacks and exact 1200x630 Open Graph preview card.
     rsvg-convert -w 32 -h 32 ${staticSrc}/assets/favicon.svg -o "$out/assets/favicon-32.png"

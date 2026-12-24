@@ -13,6 +13,7 @@ import Json.Encode as Encode
 import Model
     exposing
         ( AnTTCommand(..)
+        , BenchState(..)
         , JsInbound(..)
         , Model
         , Msg(..)
@@ -74,7 +75,7 @@ init rawFlags =
         initialModel : Model
         initialModel =
             { activeTab = parsed.tab
-            , selectedDay = 2
+            , selectedDay = 3
             , selectedLayer = FrontendLayer
             , activePreset = Just initialPreset.id
             , command = CheckCmd
@@ -87,6 +88,7 @@ init rawFlags =
                 else
                     WasmIdle
             , runState = NotRunYet
+            , benchState = BenchIdle
             , nextRequestId = 1
             , costDemo = { stepA = 3, stepB = 4, budget = 7 }
             , decodeWarning = decoded.warn
@@ -158,6 +160,46 @@ update msg model =
                 , runState = NotRunYet
               }
             , sendPushUrl model.activeTab (Just presetId)
+            )
+
+        LaunchPresetInWasm presetId ->
+            let
+                preset : Preset
+                preset =
+                    Presets.findPreset presetId
+
+                reqId : Int
+                reqId =
+                    model.nextRequestId
+
+                nextWasmState : WasmState
+                nextWasmState =
+                    case model.wasmState of
+                        WasmReady info ->
+                            WasmReady info
+
+                        _ ->
+                            WasmLoading
+            in
+            ( { model
+                | activeTab = PlaygroundTab
+                , activePreset = Just presetId
+                , command = CheckCmd
+                , source = preset.source
+                , nextRequestId = reqId + 1
+                , runState = Running reqId
+                , wasmState = nextWasmState
+                , decodeWarning = Nothing
+              }
+            , Cmd.batch
+                [ sendPushUrl PlaygroundTab (Just presetId)
+                , sendRunAnTT reqId CheckCmd preset.source
+                ]
+            )
+
+        RunAdlerBenchClicked ->
+            ( { model | benchState = BenchRunning }
+            , sendRunAdlerBench
             )
 
         SelectCommand cmd ->
@@ -316,6 +358,12 @@ handleInbound inbound model =
                 _ ->
                     ( model, Cmd.none )
 
+        InboundBenchDone result ->
+            ( { model | benchState = BenchDone result }, Cmd.none )
+
+        InboundBenchFailed errMsg ->
+            ( { model | benchState = BenchError errMsg }, Cmd.none )
+
         InboundUrlChanged search ->
             let
                 parsed : { tab : Tab, preset : Maybe PresetId }
@@ -351,6 +399,14 @@ sendPreloadWasm =
     toJs
         (Encode.object
             [ ( "tag", Encode.string "PreloadWasm" ) ]
+        )
+
+
+sendRunAdlerBench : Cmd Msg
+sendRunAdlerBench =
+    toJs
+        (Encode.object
+            [ ( "tag", Encode.string "RunAdlerBench" ) ]
         )
 
 

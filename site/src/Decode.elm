@@ -9,7 +9,7 @@ Avoids `Json.Decode.maybe` so malformed payloads always surface explicitly.
 -}
 
 import Json.Decode as Decode exposing (Decoder)
-import Model exposing (JsInbound(..), RunResult)
+import Model exposing (AdlerBenchResult, JsInbound(..), RunResult)
 
 
 type alias Flags =
@@ -75,12 +75,53 @@ decodeByTag tag =
                     (Decode.field "message" Decode.string)
                 )
 
+        "BenchDone" ->
+            Decode.field "payload" adlerBenchResultDecoder
+                |> Decode.map InboundBenchDone
+
+        "BenchFailed" ->
+            Decode.field "payload"
+                (Decode.field "message" Decode.string |> Decode.map InboundBenchFailed)
+
         "UrlChanged" ->
             Decode.field "payload"
                 (Decode.field "search" Decode.string |> Decode.map InboundUrlChanged)
 
         other ->
             Decode.fail ("Unknown inbound message tag: " ++ other)
+
+
+adlerBenchResultDecoder : Decoder AdlerBenchResult
+adlerBenchResultDecoder =
+    Decode.map8
+        (\wikiHex bufHex checksumMatch oobTrapped checkedMsX10 bceMsX10 checkedMBs bceMBs ->
+            \speedupX100 totalMiB ->
+                { wikiHex = wikiHex
+                , bufHex = bufHex
+                , checksumMatch = checksumMatch
+                , oobTrapped = oobTrapped
+                , checkedMsX10 = checkedMsX10
+                , bceMsX10 = bceMsX10
+                , checkedMBs = checkedMBs
+                , bceMBs = bceMBs
+                , speedupX100 = speedupX100
+                , totalMiB = totalMiB
+                }
+        )
+        (Decode.field "wikiHex" Decode.string)
+        (Decode.field "bufHex" Decode.string)
+        (Decode.field "checksumMatch" Decode.bool)
+        (Decode.field "oobTrapped" Decode.bool)
+        (Decode.field "checkedMsX10" Decode.int)
+        (Decode.field "bceMsX10" Decode.int)
+        (Decode.field "checkedMBs" Decode.int)
+        (Decode.field "bceMBs" Decode.int)
+        |> Decode.andThen
+            (\build ->
+                Decode.map2 build
+                    (Decode.field "speedupX100" Decode.int)
+                    (Decode.field "totalMiB" Decode.int)
+            )
 
 
 runResultDecoder : Decoder RunResult

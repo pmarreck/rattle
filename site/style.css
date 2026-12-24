@@ -601,6 +601,67 @@ input:focus-visible {
   font-size: 0.88rem;
 }
 
+.demo-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.danger-btn,
+.secondary-btn {
+  width: 100%;
+  padding: 0.62rem 0.9rem;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.danger-btn {
+  background: var(--fail-bg);
+  color: var(--fail);
+  border: 1px solid var(--fail);
+}
+
+.danger-btn:hover {
+  filter: brightness(1.12);
+}
+
+.secondary-btn {
+  background: var(--pass-bg);
+  color: var(--pass);
+  border: 1px solid var(--pass);
+}
+
+.secondary-btn:hover {
+  filter: brightness(1.12);
+}
+
+.bench-note {
+  margin: 0.65rem 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.bench-results {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+.bench-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
 .error-hint {
   margin: 0.35rem 0 0;
   font-size: 0.82rem;

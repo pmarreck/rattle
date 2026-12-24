@@ -13,7 +13,8 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 
 allDays : List DayEntry
 allDays =
-    [ dayTwo
+    [ dayThree
+    , dayTwo
     , dayOne
     ]
 
@@ -23,7 +24,39 @@ findDay num =
     allDays
         |> List.filter (\entry -> entry.dayNumber == num)
         |> List.head
-        |> Maybe.withDefault dayTwo
+        |> Maybe.withDefault dayThree
+
+
+dayThree : DayEntry
+dayThree =
+    { dayNumber = 3
+    , dateLabel = "2026-12-24"
+    , headline = "Day 3 — 6-Profile Cross-Arch Binary Translation Validator, #![bounded] zlib Core & pb3b Stream Induction"
+    , intro = "We pushed straight through the hardest refinement boundary in the proof pyramid: decoding real compiled x86-64 AVX2 ELF64, ARM64 NEON ELF64, and Darwin Mach-O 64-bit Apple M4 Max FEAT_SME2 binaries directly inside AnTT with zero trust in the emitters, assembler, or linker — and closed the heap/stack-OOM gap on RFC 1950/1951/1952 zlib and streaming PrintableBinary."
+    , highlights =
+        [ { commit = "0d5043ecf"
+          , badge = "6-Profile Binary Validator"
+          , title = "AnTT Binary Translation Validator (Stages 1-4): x86-64 AVX2 == ARM64 NEON == Apple M4 Max SME2"
+          , summary = "Built lab/validator/ (217/217 AnTT declarations checked in 2.68 s) parsing real serialized MirFile binaries into RattleLanguage.Program AND decoding 5 real compiled binaries (buf_xor.elf, slice_vertical.elf, simd_neon.elf, Darwin Mach-O simd_sme2.o, and linked x86-64 AVX2 simd_x64.elf) directly inside AnTT — leaving x86_64-emit, arm64-emit, llvm-mc, and ld.lld completely untrusted."
+          , proofDetail = "six_profile_cross_arch_binary_equivalence proves bit-identical exit code (73), exact linear buffer traffic (194 B <= 196 B cert), and all 8 guarded nonuniform 66-byte runtime keys across x86-64 AVX2 (<= 381 insts, cpuid/xgetbv, vzeroupper), x86-64 Scalar (<= 806 insts), ARM64 Linux NEON (<= 285 insts), Apple M4 Max FEAT_SME2 (svl=64, <= 182 insts, smstart/smstop), Short-SVL fallback (svl=32 -> NEON), and Darwin NEON."
+          , controlNote = "32/32 binary-level MFIC mutations caught at their exact named theorems (including x64_vpxor_to_nop, x64_vzeroupper_to_nop, sme2_smstart_to_nop, sme2_smstop_to_nop, sme2_whilelo_to_nop, sme2_short_svl_uses_neon, neon_alu_to_nop, bitflip_text, byteflip_mir, x18, exec_gnu_stack, and N-1 cost ceilings) + bit-for-bit verify-bytes.sh on all 5 binaries."
+          }
+        , { commit = "86e730b76"
+          , badge = "Bounded zlib"
+          , title = "100% #![total] + #![bounded] RFC 1950/1951/1952 zlib Core (Zero Heap, O(1) Stack)"
+          , summary = "Upstream rattle/examples/zlib/README.md notes that while #![total] proves termination, 'the only way for them to fail is to run out of heap or stack memory.' lab/codec/zlib/ closes that gap for is_zlib_header, RFC 1950 adler32, RFC 1952 nested-loop crc32, and fused single-pass stored-block zlib_compress_stored / zlib_decompress_stored."
+          , proofDetail = "Every library function simultaneously proves #![total] termination, RFC functional equivalence (golden Wikipedia Adler-32 = 0x11E60398 and 123456789 CRC-32 = 0xCBF43926 proved in AnTT and natively), O(1) constant stack space (128-600 B), exact 1-byte/input-byte traffic on adler32 & crc32, and linear O(n) CPU steps."
+          , controlNote = "5/5 MFIC negative controls in lab/codec/zlib/check.sh: Adler-32 modulus 65521->65520, CRC-32 poly 0xEDB88320->0xEDB88321, O(1)->O(n) recursion violating cost space { 256 } (AnTT counterexample at rem=1), constant steps lie, and zero mem_bytes lie."
+          }
+        , { commit = "1f3f7af42"
+          , badge = "Stream Induction"
+          , title = "pb3b Prefix-Free Arbitrary-Length Stream Induction + #![bounded] O(1)-Space encode_slice"
+          , summary = "Upgraded lab/codec/printable_binary/ (pb3b) from single-byte proofs to universal arbitrary-length stream theorems and moved streaming encode_slice(input: &[u8], out: &mut [u8]) under #![bounded] (54 bounded functions total)."
+          , proofDetail = "Proved decode_one_prefix across all 256 bytes and any trailing byte stream rest, arbitrary-length structural induction roundtrip_list, global stream injectivity encode_list_injective, 5 truncation/invalid-byte rejection theorems, plus exact encode_slice bounds: O(1) space (512 B), 300*len + 28 steps, and 4*len mem_bytes."
+          , controlNote = "4/4 MFIC negative controls in lab/codec/printable_binary/check.sh, including switching O(1) loop space to O(n) recursion under constant cost space { 512 } (AnTT synthesizes counterexample 600 <= 512 at rem = 1)."
+          }
+        ]
+    }
 
 
 dayTwo : DayEntry

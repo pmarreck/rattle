@@ -10,7 +10,7 @@ import DevlogData
 import Html exposing (Html, a, article, aside, button, code, dd, details, div, dl, dt, h2, h3, header, img, input, label, li, p, pre, section, span, strong, summary, text, ul)
 import Html.Attributes as Attr
 import Html.Events as Events
-import Model exposing (CostDemo, DayEntry, DevlogHighlight, Model, Msg(..), ProofLayer, ProofLayerId, Tab(..), allProofLayerIds, routeSearch)
+import Model exposing (AdlerBenchResult, BenchState(..), CostDemo, DayEntry, DevlogHighlight, Model, Msg(..), PresetId(..), ProofLayer, ProofLayerId, Tab(..), allProofLayerIds, routeSearch)
 
 
 mficGistUrl : String
@@ -51,7 +51,8 @@ viewDevlog model =
                 ]
             ]
         , aside [ Attr.class "devlog-aside" ]
-            [ viewCostMonoidBuilder model.costDemo
+            [ viewZlibLiveDemoCard model.benchState
+            , viewCostMonoidBuilder model.costDemo
             , viewWhyNixCard
             ]
         ]
@@ -81,12 +82,14 @@ viewPlainEnglishHero =
                 , text " — automated tight N vs N-1 boundaries, llvm-mc word checks, full-buffer differential oracles, and mutation tests that must fail when a proof or emitter is weakened."
                 ]
             , li []
-                [ strong [] [ text "Up next in this browser: " ]
-                , text "As certified counting loops land in "
-                , code [] [ text "#![bounded]" ]
-                , text ", we are building a single vertical end-to-end showcase (and a live in-browser "
+                [ strong [] [ text "Live in this browser right now: " ]
+                , text "Run our real "
+                , code [] [ text "antt.wasm" ]
+                , text " proof checker on the "
                 , code [] [ text "zlib" ]
-                , text " demo) connecting source bounds, emitted machine bytes, and live check-elimination speedups."
+                , text " "
+                , code [] [ text "#![bounded]" ]
+                , text " O(1) vs O(n) stack-space violation, and execute a real 351-byte WebAssembly Adler-32 benchmark comparing checked vs. bounds-check-eliminated throughput directly on your own CPU."
                 ]
             ]
         ]
@@ -136,6 +139,121 @@ viewHighlight item =
                 , text " verification & controls"
                 ]
             , dd [] [ text item.controlNote ]
+            ]
+        ]
+
+
+viewZlibLiveDemoCard : BenchState -> Html Msg
+viewZlibLiveDemoCard benchState =
+    section [ Attr.class "card interactive-card" ]
+        [ span [ Attr.class "badge" ] [ text "Live Browser Demo · Real WASM" ]
+        , h3 [ Attr.class "card-title" ] [ text "zlib #![bounded] Proof Violation & Live BCE Speedup" ]
+        , p [ Attr.class "prose-compact" ]
+            [ text "Watch "
+            , code [] [ text "antt.wasm" ]
+            , text " catch an O(1) -> O(n) stack-space bug in "
+            , code [] [ text "zlib" ]
+            , text " Adler-32, then measure the real speedup of eliminating bounds & stack guards in WebAssembly on your own CPU."
+            ]
+        , div [ Attr.class "demo-btn-stack" ]
+            [ button
+                [ Attr.type_ "button"
+                , Attr.class "danger-btn"
+                , Events.onClick (LaunchPresetInWasm ZlibSpaceFailPreset)
+                ]
+                [ text "Break zlib O(1) Space Proof in antt.wasm ->" ]
+            , button
+                [ Attr.type_ "button"
+                , Attr.class "secondary-btn"
+                , Events.onClick (LaunchPresetInWasm ZlibBoundedPassPreset)
+                ]
+                [ text "Prove zlib O(1) Space & Traffic in antt.wasm ->" ]
+            , button
+                [ Attr.type_ "button"
+                , Attr.class "primary-btn"
+                , Attr.disabled (benchState == BenchRunning)
+                , Events.onClick RunAdlerBenchClicked
+                ]
+                [ text
+                    (if benchState == BenchRunning then
+                        "Running 351-byte adler32_bench.wasm..."
+
+                     else
+                        "Run Live Wasm Adler-32 BCE Benchmark (32 MiB)"
+                    )
+                ]
+            ]
+        , viewBenchState benchState
+        ]
+
+
+viewBenchState : BenchState -> Html Msg
+viewBenchState state =
+    case state of
+        BenchIdle ->
+            p [ Attr.class "bench-note" ]
+                [ text "Apples-to-apples NMAX=5552 RFC 1950 Adler-32 in 351-byte "
+                , code [] [ text "adler32_bench.wasm" ]
+                , text ": identical loop math, differing only in per-byte bounds & stack-limit guards."
+                ]
+
+        BenchRunning ->
+            p [ Attr.class "bench-note" ] [ text "Compiling & executing adler32_bench.wasm on your CPU..." ]
+
+        BenchError errMsg ->
+            div [ Attr.class "error-banner" ]
+                [ strong [] [ text "Benchmark failed: " ]
+                , text errMsg
+                ]
+
+        BenchDone res ->
+            viewBenchDone res
+
+
+formatTenths : Int -> String
+formatTenths tenths =
+    String.fromInt (tenths // 10) ++ "." ++ String.fromInt (modBy 10 tenths)
+
+
+formatHundredths : Int -> String
+formatHundredths hundredths =
+    let
+        frac : Int
+        frac =
+            modBy 100 hundredths
+
+        pad : String
+        pad =
+            if frac < 10 then
+                "0" ++ String.fromInt frac
+
+            else
+                String.fromInt frac
+    in
+    String.fromInt (hundredths // 100) ++ "." ++ pad
+
+
+viewBenchDone : AdlerBenchResult -> Html Msg
+viewBenchDone res =
+    div [ Attr.class "bench-results" ]
+        [ div [ Attr.class "bench-headline" ]
+            [ span [ Attr.class "verdict-pill verdict-pass" ]
+                [ text ("BCE Speedup: " ++ formatHundredths res.speedupX100 ++ "x") ]
+            , span [ Attr.class "mono-sub" ]
+                [ text (String.fromInt res.totalMiB ++ " MiB scanned") ]
+            ]
+        , div [ Attr.class "metrics-grid" ]
+            [ viewMetric ( "Checked (guards)", String.fromInt res.checkedMBs ++ " MB/s (" ++ formatTenths res.checkedMsX10 ++ " ms)" )
+            , viewMetric ( "BCE (AnTT-proved)", String.fromInt res.bceMBs ++ " MB/s (" ++ formatTenths res.bceMsX10 ++ " ms)" )
+            , viewMetric ( "Wikipedia RFC 1950", res.wikiHex )
+            , viewMetric
+                ( "Bit-Identity & OOB Trap"
+                , if res.checksumMatch && res.oobTrapped then
+                    res.bufHex ++ " · OOB trapped"
+
+                  else
+                    "MISMATCH"
+                )
             ]
         ]
 

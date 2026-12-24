@@ -27,6 +27,11 @@ suite =
                 \_ ->
                     parseSearch "?tab=playground&preset=nonexistent"
                         |> Expect.equal { tab = PlaygroundTab, preset = Nothing }
+            , test "round-trips zlib-space-fail preset through parseSearch" <|
+                \_ ->
+                    routeSearch PlaygroundTab (Just ZlibSpaceFailPreset)
+                        |> parseSearch
+                        |> Expect.equal { tab = PlaygroundTab, preset = Just ZlibSpaceFailPreset }
             , test "round-trips routeSearch through parseSearch" <|
                 \_ ->
                     routeSearch PlaygroundTab (Just BoundsElimPreset)
@@ -76,6 +81,42 @@ suite =
                                         , stderr = "4 declaration(s) admitted"
                                         , elapsedMs = 412
                                         }
+                                    }
+                                )
+                            )
+            , test "decodes BenchDone payload strictly" <|
+                \_ ->
+                    Encode.object
+                        [ ( "tag", Encode.string "BenchDone" )
+                        , ( "payload"
+                          , Encode.object
+                                [ ( "wikiHex", Encode.string "0x11E60398" )
+                                , ( "bufHex", Encode.string "0x59491DE3" )
+                                , ( "checksumMatch", Encode.bool True )
+                                , ( "oobTrapped", Encode.bool True )
+                                , ( "checkedMsX10", Encode.int 337 )
+                                , ( "bceMsX10", Encode.int 138 )
+                                , ( "checkedMBs", Encode.int 949 )
+                                , ( "bceMBs", Encode.int 2319 )
+                                , ( "speedupX100", Encode.int 244 )
+                                , ( "totalMiB", Encode.int 32 )
+                                ]
+                          )
+                        ]
+                        |> Decode.decodeJsInbound
+                        |> Expect.equal
+                            (Ok
+                                (InboundBenchDone
+                                    { wikiHex = "0x11E60398"
+                                    , bufHex = "0x59491DE3"
+                                    , checksumMatch = True
+                                    , oobTrapped = True
+                                    , checkedMsX10 = 337
+                                    , bceMsX10 = 138
+                                    , checkedMBs = 949
+                                    , bceMBs = 2319
+                                    , speedupX100 = 244
+                                    , totalMiB = 32
                                     }
                                 )
                             )
@@ -131,6 +172,28 @@ suite =
                         , \s -> String.contains "pub fits_budget :" s |> Expect.equal True
                         ]
                         src
+            , test "zlib-bounded-pass proves O(1) space and exact traffic by induction" <|
+                \_ ->
+                    let
+                        src : String
+                        src =
+                            (Presets.findPreset ZlibBoundedPassPreset).source
+                    in
+                    Expect.all
+                        [ \s -> String.contains "pub adler32_loop_const_space :" s |> Expect.equal True
+                        , \s -> String.contains "pub adler32_exact_traffic :" s |> Expect.equal True
+                        , \s -> String.contains "pub adler32_fits_const_space :" s |> Expect.equal True
+                        ]
+                        src
+            , test "zlib-space-fail checks O(1)->O(n) stack-space violation" <|
+                \_ ->
+                    let
+                        src : String
+                        src =
+                            (Presets.findPreset ZlibSpaceFailPreset).source
+                    in
+                    String.contains "pub adler_rec_violates_const_space :" src
+                        |> Expect.equal True
             , test "bounds-elim checks vector chunk BCE, scalar tail BCE, and tail overrun trap" <|
                 \_ ->
                     let
