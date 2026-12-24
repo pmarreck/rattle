@@ -133,6 +133,12 @@ refuse Simd 's/ami_neon_alu (a64_op_alu op)/ami_nop/' neon_trip_mem
 refuse Simd '/^         \[ ami_whilelo start width limit, ami_ld1b/s/ami_whilelo start width limit/ami_nop/' sme_trip_mem
 refuse Simd '/^      ami_smstart, ami_dup_z1 \]/s/ami_dup_z1/ami_nop/' sme_prolog_ok
 refuse Simd 's/ami_smstart, ami_dup_z1/ami_smstop, ami_dup_z1/; s/\[ ami_smstop, ami_ldp_d14_d15/[ ami_smstart, ami_ldp_d14_d15/' sme_prolog_ok
+# The caller's d8 to d15. Each keeps the number of instructions, and the bytes in the buffer.
+refuse Simd '/^      ami_ldp_d8_d9, ami_mov_idx_end/s/ami_ldp_d8_d9/ami_ldp_d10_d11/' sme_epilog_loads
+refuse Simd '/^    \[ ami_smstop, ami_ldp_d14_d15/s/ami_ldp_d14_d15/ami_ldp_d10_d11/' sme_epilog_loads
+refuse Simd '/^    \[ ami_stp_d8_d9/s/ami_stp_d14_d15/ami_stp_d12_d13/' sme_prolog_saves
+refuse Simd '/^    \[ ami_neon_add16, ami_neon_cmp, ami_neon_bhi/s/ami_neon_cmp/ami_ldp_d8_d9/' neon_prolog_leaves_d
+refuse Simd '/^         \[ ami_sc_add_addr, ami_sc_strb/s/ami_add_idx/ami_stp_d8_d9/' scalar_trip_leaves_d
 refuse Simd '/^    (a64_simd_insts m4_max_caps 4096 ≡ 470)/s/470/469/' m4_max_4096_witness
 refuse Simd '/^exec_lse_add64 true  old delta =/s/delta % (2 \^ 64)/0/' a64_lse_dispatch_sound
 refuse Simd '/^exec_sha256su0_lane true  w0 w1 =/s/sha256_sigma0 w1/0/' a64_sha256_dispatch_sound

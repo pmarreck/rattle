@@ -95,7 +95,7 @@ echo "=== 1. Checking pb3b contracts ==="
   --output "$work/pb3b.contracts" \
   "$work/src/main.rt"
 
-echo "=== 2. Proving pb3b theorems (roundtrip_256, decode_one_prefix, roundtrip_list, 55/55 #![bounded] library fns) ==="
+echo "=== 2. Prove source theorems and check cost limits ==="
 "$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
   --crate-name pb3b --library-crates core \
   --interface "$CORE_DIR/core.rti" \

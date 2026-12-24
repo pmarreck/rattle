@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# bash run SSH_HOST [instruction|whole|alignment] [WitnessConj77.antt]
+set -euo pipefail
+host=${1:?supply SSH host or local on an Apple M4 Max}
+mode=${2:-instruction}
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf -- "$work" >&2' EXIT
+cp "$here/launch.c" "$work/"
+case "$mode" in
+  instruction)
+    luajit "$here/gen.lua" "$work"
+    cp "$here/collect.c" "$work/" ;;
+  whole)
+    luajit "$here/caller.lua" "$work" "${3:?supply path to WitnessConj77.antt}"
+    cp "$here/caller.c" "$work/" ;;
+  alignment)
+    cp "$here/alignment.c" "$here/alignment.s" "$work/" ;;
+  *) exit 2 ;;
+esac
+
+remote='
+set -euo pipefail
+test "$(uname -sm)" = "Darwin arm64"
+test "$(sysctl -n machdep.cpu.brand_string)" = "Apple M4 Max"
+test "$(sysctl -n hw.optional.arm.FEAT_SME2)" = 1
+work=$(mktemp -d)
+trap '\''cd /; rm -rf -- "$work" >&2'\'' EXIT
+cd "$work"
+ulimit -c 0
+export TMPDIR="$work" CLANG_MODULE_CACHE_PATH="$work/cache"
+tar -xzf -
+flags=(-O2 -fno-modules -Wall -Wextra -Werror)
+clang "${flags[@]}" launch.c -o launch
+os=$(sw_vers -productVersion)
+day=$(date -u +%F)
+if test -f collect.c; then
+  clang "${flags[@]}" collect.c cases.s -o probe
+  ./launch ./probe Apple_M4_Max "$os" "$day"
+elif test -f caller.c; then
+  clang "${flags[@]}" caller.c caller.s -o probe
+  ./launch ./probe "$os" "$day"
+else
+  clang "${flags[@]}" alignment.c alignment.s -o probe
+  for i in 0 1 2; do
+    rc=0
+    ./launch ./probe "$i" || rc=$?
+    echo "test=$i cpu=Apple_M4_Max os=$os date=$day exit=$rc"
+    if [[ $i == 2 ]]; then test "$rc" = 110; else test "$rc" = 0; fi
+  done
+fi
+'
+measure(){
+  if [[ $host == local ]]; then
+    bash -c "$remote"
+  else
+    ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=8 -- "$host" "bash -c $(printf '%q' "$remote")"
+  fi
+}
+mkdir "$work/source"
+# Keep output outside the archive even while the receiver is starting.
+mv "$work/launch.c" "$work/source/"
+for item in cases.s cases.inc collect.c caller.s caller.inc caller.c alignment.s alignment.c; do
+  if [[ -f "$work/$item" ]]; then mv "$work/$item" "$work/source/"; fi
+done
+tar -czf - -C "$work/source" . | measure >"$work/records"
+if [[ $mode == instruction ]]; then
+  test "$(wc -l <"$work/records")" -eq "$(wc -l <"$here/cases.txt")"
+fi
+cat "$work/records"

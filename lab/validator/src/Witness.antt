@@ -12,9 +12,12 @@ from Rules.MemLoop use write_byte
 from Validator.A64Decode use A64DecInst, decode_elf_text
 from Validator.A64Exec use elf_init_state, run_elf_steps
 from Validator.Check use
-    Artifact, CutPoint, ValidatedArtifact, sum_cutpoints_cost, validate, validate_sound
+    Artifact, CutPoint, ValidatedArtifact, sum_cutpoints_cost, validate, validate_sound, worker_of
 from Validator.Elf64 use parse_elf64
-from Validator.MirDecode use decode_mir
+from Validator.MirCore use core_mir
+from Validator.MirDecode use decode_mir, decode_mir_linked
+from Validator.MirRun use agrees, direct_call
+from Validator.Work use Worker
 from Validator.Reader use Bytes
 from native.Bool use eqb
 from native.List use length
@@ -185,10 +188,10 @@ buf_xor_cutpoints = [
 abbrev pub buf_xor_artifact : Artifact
 buf_xor_artifact = record {
   mir_header    = buf_xor_mir_header;
+  mir_core      = core_mir;
   mir_crate     = buf_xor_mir_app;
   elf_image     = buf_xor_elf;
   entry_id      = 12930405624297993497;
-  expected_exit = 20;
   init_sp       = 65536;
   fuel          = 2200;
   cutpoints     = buf_xor_cutpoints;
@@ -254,10 +257,10 @@ check_buf_16 m base i (suc k) key =
 
 -- Run decoded `fill_and_xor` until it returns to sentinel PC `2162976` (we set `x30 = 2162980`?
 -- Even simpler: run until `pc == 2162988` = `svc #0` by setting `x8 = 94` and `x30 = 2162988`!).
-abbrev test_fill_and_xor_key : (vaddr size : ℕ) → List A64DecInst → (key : ℕ) → Bool
-test_fill_and_xor_key vaddr size prog key =
+abbrev test_fill_and_xor_key : Worker → (vaddr size : ℕ) → List A64DecInst → (key : ℕ) → Bool
+test_fill_and_xor_key worker vaddr size prog key =
     let m0 = write_byte (write_byte (λ _. 0) 64999 165) 65016 90 in
-    let st0 = record (elf_init_state 2163144 65536 1024) {
+    let st0 = record (elf_init_state worker.1 65536 1024) {
       regs = λ r. cond (eqb r 0) 65000
                  (cond (eqb r 1) key
                  (cond (eqb r 8) 94
@@ -271,6 +274,10 @@ test_fill_and_xor_key vaddr size prog key =
             | none ↦ false
             | some ret_b ↦
                 eqb ret_b (spec_xor_fold 0 16 key 0)
+                && elim (decode_mir_linked buf_xor_mir_header core_mir buf_xor_mir_app) [
+                     | none ↦ false
+                     | some mir ↦ agrees (direct_call mir.1 worker.0 16 65000 m0 [ key ] 100000) ret_b st.mem 65000
+                   ]
                 && check_buf_16 st.mem 65000 0 16 key
                 && eqb (st.mem 64999 % 256) 165
                 && eqb (st.mem 65016 % 256) 90
@@ -281,15 +288,18 @@ test_fill_and_xor_key vaddr size prog key =
       | _ ↦ false
     ]
 
-abbrev check_keys : (vaddr size : ℕ) → List A64DecInst → List ℕ → Bool
-check_keys _ _ _ [] = true
-check_keys vaddr size prog (k ∷ ks) =
-    test_fill_and_xor_key vaddr size prog k && check_keys vaddr size prog ks
+abbrev check_keys : Worker → (vaddr size : ℕ) → List A64DecInst → List ℕ → Bool
+check_keys _ _ _ _ [] = true
+check_keys worker vaddr size prog (k ∷ ks) =
+    test_fill_and_xor_key worker vaddr size prog k && check_keys worker vaddr size prog ks
 
 pub buf_xor_runtime_keys_guarded :
     (elim (parse_elf64 buf_xor_elf) [
       | some img ↦ elim (decode_elf_text img) [
-          | some prog ↦ check_keys img.text_vaddr img.text_size prog [ 0, 1, 7, 42, 90, 127, 128, 255 ]
+          | some prog ↦ elim (worker_of buf_xor_artifact img prog) [
+              | none ↦ false
+              | some worker ↦ check_keys worker img.text_vaddr img.text_size prog [ 0, 1, 7, 42, 90, 127, 128, 255 ]
+            ]
           | _ ↦ false
         ]
       | _ ↦ false

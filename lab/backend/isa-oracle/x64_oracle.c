@@ -1,11 +1,9 @@
 // Copyright 2026 Peter Marreck / Mecha LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// Per-instruction hardware silicon micro-oracle for x86-64 + 256-bit AVX2.
-// Executes the EXACT raw `.byte` machine encodings verified in
-// `lab/validator/src/X64Decode.antt` on physical x86-64 silicon and asserts
-// bit-for-bit agreement with `X64Exec.antt` across nonuniform edge-case vectors
-// and untouched leading/trailing guard bytes.
+// Runs short AVX2 sequences and one scalar sequence on an x86-64 processor, and compares the buffer
+// and its guard bytes with results computed in C. It doesn't run the AnTT model (`X64Exec.antt`):
+// `lab/validator/silicon` compares that model with a processor, one instruction at a time.
 //
 // Hardware qualification only (outside pure Nix CI).
 
@@ -172,6 +170,6 @@ int main(void) {
         check_buf("x64_scalar_xor1", buf, want, 64);
     }
 
-    printf("x86-64 + AVX2 silicon micro-oracle PASS (6 ops x 6 nonuniform edge keys, 100%% bit-identical to X64Exec.antt)\n");
+    printf("x86-64 + AVX2 buffer test PASS (6 ops x 6 keys, buffers only, compared with C)\n");
     return 0;
 }

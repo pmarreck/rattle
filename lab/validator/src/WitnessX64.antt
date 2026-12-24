@@ -9,10 +9,10 @@
 --     793 bytes of `.text` decoded into exact variable-length x86-64 + AVX2 instructions with
 --     closed-world instruction-boundary branch targets, real `cpuid` + `xgetbv` probe, real
 --     256-bit `ymm0`/`ymm1` registers, and `vzeroupper` (`avx_dirty = false`) enforcement!
---   * Crown Jewel: proves bit-identical exit (`73`), exact buffer traffic (`194`B), and all 8
---     guarded nonuniform runtime keys across ALL SIX hardware profiles decoded directly from
---     real compiled machine bytes (x86-64 AVX2, x86-64 Scalar, ARM64 Linux NEON, Darwin Apple
---     M4 Max FEAT_SME2 `svl=64`, Darwin Short-SVL `svl=32`, and Darwin NEON)!
+--   * Checks exit `73`. Five profiles check 194 bytes of buffer traffic exactly, and Linux NEON
+--     checks at most 196. Separate theorems test 8 runtime keys on a nonuniform buffer, in our instruction models under six hardware profiles, from the bytes of
+--     the compiled binaries (x86-64 AVX2, x86-64 Scalar, ARM64 Linux NEON, Darwin Apple
+--     M4 Max FEAT_SME2 `svl=64`, Darwin Short-SVL `svl=32`, and Darwin NEON).
 
 from Arm64Codegen.SingleFrame use write_u64
 from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
@@ -20,19 +20,22 @@ from Rules.Machine use exec_ok
 from Rules.MemLoop use write_byte
 from Validator.Check use validate
 from Validator.Elf64 use parse_elf64_x64
-from Validator.MirDecode use decode_mir
+from Validator.MirCore use core_mir
+from Validator.MirDecode use decode_mir_linked
+from Validator.MirRun use agrees, direct_call
 from Validator.Reader use Bytes
+from Validator.Work use Worker, main_of, x64_follow, x64_worker
 from Validator.WitnessNeon use
     neon_artifact, neon_mir_app, neon_mir_header, neon_validated
 from Validator.WitnessSme2 use
     sme2_absent_neon_validated, sme2_m4max_validated, sme2_macho,
     sme2_short_svl_fallback_validated, validate_macho_profile
 from Validator.X64Decode use X64Entry, decode_elf_x64
-from Validator.X64Exec use run_x64_steps, x64_init_state
+from Validator.X64Exec use caller_x64, run_x64_steps, x64_init_state
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
 abbrev pub x64_simd_elf : Bytes
@@ -138,22 +141,22 @@ x64_simd_elf = [
 ]
 
 abbrev pub validate_x64_profile :
-    Bytes → Bool → (max_insts exact_buf_bytes max_stack expected_exit fuel : ℕ) → Bool
-validate_x64_profile raw has_avx2 max_insts exact_buf max_stack want fuel =
-    elim (decode_mir neon_mir_header neon_mir_app) [
+    Bytes → Bool → (max_insts exact_buf_bytes max_stack fuel : ℕ) → Bool
+validate_x64_profile raw has_avx2 max_insts exact_buf max_stack fuel =
+    elim (main_of (decode_mir_linked neon_mir_header core_mir neon_mir_app)) [
       | none ↦ false
-      | some _ ↦ elim (parse_elf64_x64 raw) [
+      | some want ↦ elim (parse_elf64_x64 raw) [
           | none ↦ false
           | some img ↦ elim (decode_elf_x64 img) [
               | none ↦ false
               | some prog ↦
                   let st0 = x64_init_state img.entry 65536 max_stack has_avx2 in
-                  elim (run_x64_steps prog fuel st0) [
-                    | exec_ok st ↦
+                  elim (x64_follow prog want.0 fuel want.1 st0) [
+                    | some st ↦
                         elim st.halted [
                           | none ↦ false
                           | some code ↦
-                              eqb code want
+                              eqb code want.0
                               && not st.avx_dirty
                               && leb st.insts_retired max_insts
                               && eqb st.buffer_bytes exact_buf
@@ -180,11 +183,11 @@ pub x64_text_decodes_closed_world :
 x64_text_decodes_closed_world = refl
 
 -- Profile 1: x86-64 Linux AVX2 (`has_avx2 = true`), certified `<= 381` insts, exact `194`B traffic, `<= 544`B stack!
-pub x64_avx2_validated : validate_x64_profile x64_simd_elf true 381 194 544 73 450 ≡ true
+pub x64_avx2_validated : validate_x64_profile x64_simd_elf true 381 194 544 450 ≡ true
 x64_avx2_validated = refl
 
 -- Profile 2: x86-64 Linux Scalar fallback (`has_avx2 = false`), certified `<= 806` insts, exact `194`B traffic, `<= 544`B stack!
-pub x64_scalar_fallback_validated : validate_x64_profile x64_simd_elf false 806 194 544 73 900 ≡ true
+pub x64_scalar_fallback_validated : validate_x64_profile x64_simd_elf false 806 194 544 900 ≡ true
 x64_scalar_fallback_validated = refl
 
 -- Guarded 8-key nonuniform runtime check on x86-64 `_rattle_fn_2` (`app::run` at `0x201221 = 2101793`)
@@ -200,20 +203,27 @@ check_x64_63 m base i (suc k) key =
     eqb (m (base + i) % 256) (bit_xor ((16 + i) % 256) (key % 256))
     && check_x64_63 m base (suc i) k key
 
-abbrev test_x64_key_profile : List X64Entry → Bool → (key : ℕ) → Bool
-test_x64_key_profile prog has_avx2 key =
+-- What `main` calls under this profile.
+abbrev x64_worker_of : (entry : ℕ) → List X64Entry → (has_avx2 : Bool) → Option Worker
+x64_worker_of entry prog has_avx2 = elim (main_of (decode_mir_linked neon_mir_header core_mir neon_mir_app)) [
+  | none ↦ none
+  | some want ↦ x64_worker prog want.0 900 want.1 (x64_init_state entry 65536 1024 has_avx2)
+]
+
+abbrev test_x64_key_profile : Worker → List X64Entry → Bool → (key : ℕ) → Bool
+test_x64_key_profile worker prog has_avx2 key =
     let ret_sent : ℕ = 3735879680 in -- 0xdead0000
     let m0 = write_u64
                (init_nonuniform_64
                  (write_byte (write_byte (write_byte (λ _. 0) 64999 195) 65000 7) 65064 60)
                  65000 1 63)
                65528 ret_sent in
-    let base_st = x64_init_state 2101793 65536 1024 has_avx2 in
+    let base_st = x64_init_state worker.1 65536 1024 has_avx2 in
     let st0 = record base_st {
       regs = λ r. cond (eqb r 4) 65528
-                 (cond (eqb r 5) 65408
                  (cond (eqb r 6) key
-                 (cond (eqb r 7) 65000 0)));
+                 (cond (eqb r 7) 65000 (caller_x64 r)));
+      entry_rsp = 65528;
       bss_cap_val = cond has_avx2 1 0;
       halt_ret = ret_sent;
       mem = m0;
@@ -225,48 +235,57 @@ test_x64_key_profile prog has_avx2 key =
             | none ↦ false
             | some ret_b ↦
                 eqb ret_b want
+                && elim (decode_mir_linked neon_mir_header core_mir neon_mir_app) [
+                     | none ↦ false
+                     | some mir ↦ agrees (direct_call mir.1 worker.0 64 65000 m0 [ key ] 100000) ret_b st.mem 65000
+                   ]
                 && not st.avx_dirty
                 && check_x64_63 st.mem 65000 1 63 key
                 && eqb (st.mem 64999 % 256) 195
                 && eqb (st.mem 65000 % 256) 7
                 && eqb (st.mem 65064 % 256) 60
-                && eqb (st.regs 5) 65408
+                && eqb (st.regs 5) (caller_x64 5)
                 && eqb (st.regs 4) 65536
                 && eqb st.buffer_bytes 129
           ]
       | _ ↦ false
     ]
 
-abbrev check_x64_keys_both_profiles : List X64Entry → List ℕ → Bool
-check_x64_keys_both_profiles _ [] = true
-check_x64_keys_both_profiles prog (k ∷ ks) =
-    test_x64_key_profile prog true k
-    && test_x64_key_profile prog false k
-    && check_x64_keys_both_profiles prog ks
+abbrev check_x64_keys : Option Worker → List X64Entry → (has_avx2 : Bool) → List ℕ → Bool
+check_x64_keys none _ _ _ = false
+check_x64_keys (some _) _ _ [] = true
+check_x64_keys (some worker) prog has_avx2 (k ∷ ks) =
+    test_x64_key_profile worker prog has_avx2 k && check_x64_keys (some worker) prog has_avx2 ks
+
+abbrev check_x64_keys_both_profiles : (entry : ℕ) → List X64Entry → List ℕ → Bool
+check_x64_keys_both_profiles entry prog ks =
+    check_x64_keys (x64_worker_of entry prog true) prog true ks
+    && check_x64_keys (x64_worker_of entry prog false) prog false ks
 
 pub x64_cross_profile_8_keys_guarded :
     (elim (parse_elf64_x64 x64_simd_elf) [
       | some img ↦ elim (decode_elf_x64 img) [
-          | some prog ↦ check_x64_keys_both_profiles prog [ 0, 1, 7, 42, 49, 90, 128, 255 ]
+          | some prog ↦ check_x64_keys_both_profiles img.entry prog [ 0, 1, 7, 42, 49, 90, 128, 255 ]
           | _ ↦ false
         ]
       | _ ↦ false
     ]) ≡ true
 x64_cross_profile_8_keys_guarded = refl
 
--- CROWN JEWEL: 6-profile cross-architecture binary equivalence theorem on real compiled
--- executable bytes for the exact same `simd_nonzero_start.rt` MIR:
+-- Six checks of the whole program, on its fixed input, each held to the same
+-- `simd_nonzero_start.rt` MIR:
 --   (1) x86-64 Linux AVX2 ELF64, (2) x86-64 Linux Scalar ELF64, (3) ARM64 Linux NEON ELF64,
 --   (4) Darwin Mach-O Apple M4 Max FEAT_SME2 (SVL=64), (5) Darwin Short-SVL (SVL=32 -> NEON),
---   (6) Darwin Non-SME2 NEON — ALL proved bit-identical on exit `73`, exact `194`B buffer traffic,
---   and all 8 guarded nonuniform 66-byte runtime keys (48 full executions)!
+--   (6) Darwin Non-SME2 NEON. Each gives exit `73`. Five check 194 bytes of buffer
+--   traffic exactly, and Linux NEON checks at most 196. The separate eight-key tests include 49, the
+--   key of `main`.
 pub six_profile_cross_arch_binary_equivalence :
-    (validate_x64_profile x64_simd_elf true 381 194 544 73 450 ≡ true)
-    × (validate_x64_profile x64_simd_elf false 806 194 544 73 900 ≡ true)
+    (validate_x64_profile x64_simd_elf true 381 194 544 450 ≡ true)
+    × (validate_x64_profile x64_simd_elf false 806 194 544 900 ≡ true)
     × (validate neon_artifact ≡ true)
-    × (validate_macho_profile sme2_macho 1 64 182 194 624 73 ≡ true)
-    × (validate_macho_profile sme2_macho 1 32 302 194 560 73 ≡ true)
-    × (validate_macho_profile sme2_macho 0 0 302 194 560 73 ≡ true)
+    × (validate_macho_profile sme2_macho 1 64 182 194 624 ≡ true)
+    × (validate_macho_profile sme2_macho 1 32 302 194 560 ≡ true)
+    × (validate_macho_profile sme2_macho 0 0 302 194 560 ≡ true)
 six_profile_cross_arch_binary_equivalence =
     ( x64_avx2_validated
     , x64_scalar_fallback_validated

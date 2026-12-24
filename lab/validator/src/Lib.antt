@@ -12,6 +12,9 @@ pub mod A64Exec
 pub mod X64Decode
 pub mod X64Exec
 pub mod MirDecode
+pub mod MirRun
+pub mod Work
+pub mod MirCore
 pub mod Check
 pub mod Witness
 pub mod WitnessSlice

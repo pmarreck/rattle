@@ -1,0 +1,220 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Runs the MIR that `MirDecode` reads from a serialized `MirFile`, so that what a binary has to do
+-- comes from its MIR and not from a number that someone typed in.
+--
+-- The rules are Rattle's own. `RattleMachineTests.Run` finds one run of `RattleMachine` by
+-- computation, with the steps that prove it possible. So a type that doesn't fit, a type that nests
+-- too deeply, an overflow, an unwritten byte and an address outside its block all end as they do in
+-- the semantics that Rattle's proofs are about. It is one run, and nothing here says that it is the
+-- only one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use IntTy, Ty, u16, u32, u64, u8
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Byte, Pointer, Value, byte, int, no_provenance, ptr
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use MayEnd, Outcome, returned, start
+from RattleMachineTests.Run use
+    ScriptState, advance, first_memory, first_state, live, over, placement, run, state_of
+from RattleMachineTests.Script use no_scripts, op_script, ret_script
+from RattleMemory.Memory use Memory, block_id, new_block, pointer_into, stack
+from RattleMemory.Result use Result, done
+from RattleTrees.Proofs.Tree use root-node
+from Rules.MemLoop use ByteMem
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub End : Type 0
+End = Outcome × List Event
+
+-- The call of `main`, which takes nothing and returns the exit code.
+abbrev pub entry : (id : ℕ) → Invocation
+entry id = call (record { id = id; generic_args = [] }) [] (scalar (Ty.int u8))
+
+mod _ (p : Program) (id fuel : ℕ) where
+  abbrev end_from : Result Memory → Option End
+  end_from (done memory) = elim (run p (no_scripts p) fuel [] (first_state p (no_scripts p) (entry id) [] memory)) [
+    | none ↦ none
+    | some found ↦ some found.0
+  ]
+  end_from _ = none
+
+  -- How the whole program ends.
+  abbrev pub mir_end : Option End
+  mir_end = end_from (first_memory p (no_scripts p))
+
+  abbrev Possible : Option End → Type 0
+  Possible none = Unit
+  Possible (some last) = MayEnd p (entry id) last.0 last.1
+
+  possible : (first : Result Memory) → first_memory p (no_scripts p) ≡ first → Possible (end_from first)
+  possible (done memory) is_first =
+      elim (run p (no_scripts p) fuel [] (first_state p (no_scripts p) (entry id) [] memory))
+        as (λ found. Possible (elim found [ none ↦ none | some it ↦ some it.0 ])) [
+          | none ↦ tt
+          | some it ↦ (state_of p (no_scripts p) (first_state p (no_scripts p) (entry id) [] memory),
+              (placement p (no_scripts p), ap (start (entry id)) is_first ∙ rw root-node), it.1 tt)
+        ]
+  possible _ _ = tt
+
+  -- What `mir_end` finds is an ending that Rattle's machine allows.
+  pub mir_may_end : (last : End) → mir_end ≡ some last → MayEnd p (entry id) last.0 last.1
+  mir_may_end last found = subst Possible found (possible (first_memory p (no_scripts p)) refl)
+
+-- The number of a `u8` that a program returned.
+abbrev pub code_of : Option End → Option ℕ
+code_of (some (returned (int u8 (pos n)), [])) = some n
+code_of _ = none
+
+abbrev pub mir_exit : Program → (main fuel : ℕ) → Option ℕ
+mir_exit p main fuel = code_of (mir_end p main fuel)
+
+-- What a call gets, as a binary passes it: a number of some bits, or a pointer to bytes. For a
+-- pointer this has every byte from there to the end of its block, at the call and at the return.
+pub data Passed : Type 0 where
+  number : (bits value : ℕ) → Passed
+  buffer : (before after : List ℕ) → Passed
+
+pub record MainCall : Type 0 where
+  pub callee : ℕ    -- the ID of the function
+  pub inputs : List Passed
+  pub bits   : ℕ    -- the size of its result
+  pub result : ℕ
+
+abbrev byte_number : Byte → Option ℕ
+byte_number (byte n _) = some n
+byte_number _ = none
+
+abbrev bytes_from : (ℕ → Byte) → (address count : ℕ) → Option (List ℕ)
+bytes_from _ _ zero = some []
+bytes_from contents a (suc k) = elim (byte_number (contents a)) [
+  | none ↦ none
+  | some n ↦ elim (bytes_from contents (suc a) k) [ none ↦ none | some ns ↦ some (n ∷ ns) ]
+]
+
+abbrev bytes_at : Memory → Pointer → Option (List ℕ)
+bytes_at memory at = elim (block_id at) [
+  | none ↦ none
+  | some id ↦ elim (get_elem? memory id) [
+      | none ↦ none
+      | some b ↦ bytes_from b.contents at.address (b.addresses.start + b.addresses.size - at.address)
+    ]
+]
+
+abbrev bits_of : IntTy → Option ℕ
+bits_of u8 = some 8
+bits_of u16 = some 16
+bits_of u32 = some 32
+bits_of u64 = some 64
+bits_of _ = none
+
+abbrev passed : (before after : Memory) → Value → Option Passed
+passed _ _ (int t (pos n)) = elim (bits_of t) [ none ↦ none | some b ↦ some (number b n) ]
+passed before after (ptr at) = elim (bytes_at before at) [
+  | none ↦ none
+  | some old ↦ elim (bytes_at after at) [ none ↦ none | some new ↦ some (buffer old new) ]
+]
+passed _ _ _ = none
+
+abbrev all_passed : (before after : Memory) → List Value → Option (List Passed)
+all_passed _ _ [] = some []
+all_passed before after (v ∷ vs) = elim (passed before after v) [
+  | none ↦ none
+  | some x ↦ elim (all_passed before after vs) [ none ↦ none | some xs ↦ some (x ∷ xs) ]
+]
+
+abbrev call_of : (callee : ℕ) → Value → Option (List Passed) → Option MainCall
+call_of callee (int t (pos n)) (some inputs) = elim (bits_of t) [
+  | none ↦ none
+  | some b ↦ some (record { callee = callee; inputs = inputs; bits = b; result = n })
+]
+call_of _ _ _ = none
+
+mod _ (p : Program) where
+  abbrev Threads : Type 0
+  Threads = ScriptState p (no_scripts p)
+
+  abbrev next_state : Threads → Option Threads
+  next_state (live ((script, callers) ∷ []) world) =
+      elim (advance p (no_scripts p) [ (script, callers) ] world 0 0 script callers) [
+        | none ↦ none
+        | some it ↦ some it.0
+      ]
+  next_state _ = none
+
+  -- Follows the program to its end, and collects each call that `main` itself makes, in order.
+  -- `main` runs with one caller, and what it calls with two. `pending` is the call that hasn't
+  -- returned, with its callee and the memory that it got. Anything that has no form here gives `none`.
+  abbrev trace : (fuel : ℕ) → (pending : Option (ℕ × List Value × Memory)) → (seen : List MainCall)
+      → Option Threads → Option (End × List MainCall)
+  trace zero _ _ _ = none
+  trace _ _ _ none = none
+  trace (suc _) none seen (some (over outcome events)) = some ((outcome, events), reverse seen)
+  trace (suc n) none seen (some (live ((op_script (inr (call callee arguments result)) next, caller ∷ []) ∷ []) world)) =
+      trace n (some (callee.id, arguments, world.memory)) seen
+        (next_state (live [ (op_script (inr (call callee arguments result)) next, [ caller ]) ] world))
+  trace (suc n) (some it) seen (some (live ((ret_script value, first ∷ second ∷ []) ∷ []) world)) =
+      elim (call_of it.0 value (all_passed it.2 world.memory it.1)) [
+        | none ↦ none
+        | some c ↦ trace n none (c ∷ seen) (next_state (live [ (ret_script value, [ first, second ]) ] world))
+      ]
+  trace (suc n) pending seen (some state) = trace n pending seen (next_state state)
+
+  -- How the program ends, and what `main` calls on the way.
+  abbrev pub main_trace : (main fuel : ℕ) → Option (End × List MainCall)
+  main_trace main fuel = elim (first_memory p (no_scripts p)) [
+    | done memory ↦ trace fuel none [] (some (first_state p (no_scripts p) (entry main) [] memory))
+    | _ ↦ none
+  ]
+
+  abbrev keys_of : List ℕ → List Value
+  keys_of [] = []
+  keys_of (k ∷ ks) = int u8 (pos k) ∷ keys_of ks
+
+  -- One call of a function on a buffer of `size` bytes that already holds `before`, with these `u8`
+  -- keys, as if `main` had made it.
+  abbrev pub direct_call : (id size address : ℕ) → ByteMem → (keys : List ℕ) → (fuel : ℕ) → Option MainCall
+  direct_call id size address before keys fuel = elim (first_memory p (no_scripts p)) [
+    | done memory ↦
+        let invocation = call (record { id = id; generic_args = [] })
+              (ptr (pointer_into (length memory) address) ∷ keys_of keys) (scalar (Ty.int u8)) in
+        let buffers = memory ++ [ new_block stack (record { start = address; size = size }) (λ a. byte (before a) no_provenance) ] in
+        elim (trace fuel none [] (some (live [ (op_script (inr invocation) ret_script, [ ret_script ]) ]
+                (record { memory = buffers; history = empty_history; sleepers = []; trace = [] })))) [
+          | some (_, c ∷ []) ↦ some c
+          | _ ↦ none
+        ]
+    | _ ↦ none
+  ]
+
+abbrev pub same_bytes : List ℕ → ByteMem → (address : ℕ) → Bool
+same_bytes [] _ _ = true
+same_bytes (b ∷ bs) m a = ltb b 256 && eqb b (m a % 256) && same_bytes bs m (suc a)
+
+-- Whether a compiled call of the same function on a buffer at `address` returned `code` and left
+-- the same bytes there.
+abbrev pub agrees : Option MainCall → (code : ℕ) → ByteMem → (address : ℕ) → Bool
+agrees (some (record { callee = _; inputs = buffer _ new ∷ _; bits = _; result = r })) code after address =
+    eqb r code && same_bytes new after address
+agrees _ _ _ _ = false
+
+code_sound : (last : Option End) (n : ℕ) → code_of last ≡ some n → last ≡ some (returned (int u8 (pos n)), [])
+code_sound (some (returned (int u8 (pos m)), [])) n h = ap (λ k. some (returned (int u8 (pos k)), [])) (some-injective m n h)
+code_sound none _ h = absurd (grind_qf h)
+code_sound _ _ h = absurd (grind_qf h)
+
+-- Rattle's machine allows a run of this program that ends with this exit code.
+pub mir_exit_sound : (p : Program) (main fuel n : ℕ) → mir_exit p main fuel ≡ some n
+    → MayEnd p (entry main) (returned (int u8 (pos n))) []
+mir_exit_sound p main fuel n h = mir_may_end p main fuel _ (code_sound (mir_end p main fuel) n h)

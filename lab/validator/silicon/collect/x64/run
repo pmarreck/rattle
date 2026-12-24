@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export TMPDIR=$PWD
+work=$(mktemp -d)
+trap 'rm -rf -- "$work" >&2' EXIT
+ulimit -c 0
+luajit gen.lua "$work"
+cc -fno-pie -no-pie -O2 -Wall -Wextra -Werror -I"$work" collect.c "$work/measure.s" -o "$work/measure"
+cpu=$(awk -F': ' '/^model name/{print $2;exit}' /proc/cpuinfo |tr -cs 'a-zA-Z0-9.' '_'|sed 's/_$//')
+timeout 5 "$work/measure" "$cpu" "$(uname -r)" "$(date -u +%F)"

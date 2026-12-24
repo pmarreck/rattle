@@ -212,3 +212,18 @@ decode_mir hdr app_bs =
           | some c ↦ some (h.1, c, link x86_64 (record { max_type_depth = h.0 }) (λ _. none) [ c ])
         ]
     ]
+
+-- The same, linked with the functions of `core` that the app calls. `core_bs` holds their records
+-- exactly as the `MirFile` has them, in a crate of their own. `verify-bytes.sh` compares each one.
+abbrev pub decode_mir_linked : Bytes → Bytes → Bytes → Option (ℕ × Program)
+decode_mir_linked hdr core_bs app_bs =
+    elim (whole parse_mir_header hdr) [
+      | none ↦ none
+      | some h ↦ elim (whole parse_mir_crate core_bs) [
+          | none ↦ none
+          | some core ↦ elim (whole parse_mir_crate app_bs) [
+              | none ↦ none
+              | some app ↦ some (h.1, link x86_64 (record { max_type_depth = h.0 }) (λ _. none) (core ∷ app ∷ []))
+            ]
+        ]
+    ]

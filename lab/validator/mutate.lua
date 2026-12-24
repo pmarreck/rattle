@@ -38,6 +38,13 @@ elseif mode == "u32" then
     bytes[off + 2] = math.floor(rep / 256) % 256
     bytes[off + 3] = math.floor(rep / 65536) % 256
     bytes[off + 4] = math.floor(rep / 16777216) % 256
+elseif mode == "copy" then
+    -- Inserts at OFF a copy of PATCH bytes that begin at EXPECT
+    local from, count = tonumber(expect_s), tonumber(patch_s)
+    assert(off <= #bytes and from + count <= #bytes, "copy out of range")
+    local copied = {}
+    for i = 1, count do copied[i] = bytes[from + i] end
+    for i = 1, count do table.insert(bytes, off + i, copied[i]) end
 else
     error("unknown mode: " .. tostring(mode))
 end

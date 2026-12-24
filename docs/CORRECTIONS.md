@@ -4,14 +4,14 @@ Some of our commit messages claim more than their changes support. We don't rewr
 
 ## Binaries, models and emitters
 
-The theorems are about AnTT models. The emitters in `lab/backend/` are separate programs that no theorem covers.
+The theorems are about AnTT models. The emitters in `lab/backend/` are separate programs that no theorem covers. Since these commits, the binary checker also compares the MIR with the binaries, on fixed inputs only.
 
 | Commit | It says | What is true |
 |---|---|---|
 | `754442e79`, `3de1478b0`, `b3e8543eb` | "AnTT binary translation validator", stages 1 to 3 | It parses the compiler's MIR and runs the binary, separately. It validates no translation |
 | `0d5043ecf` | Six runs "on the exact same Rattle MIR" | The runs are not connected to any MIR. The expected results are written by hand |
 | `a9942c1ca` | "4-guarantee conjunction" | It works toward four guarantees and doesn't reach them |
-| `e8b6dae20` | "Complete Codex vertical slice" | The slice isn't complete. The MIR isn't compared with a binary |
+| `e8b6dae20` | "Complete Codex vertical slice" | The slice isn't complete. The MIR wasn't compared with a binary |
 | `00d42826a` | "emit verified" SIMD | The emitters are tested, not verified. `3a797f7ac` later fixed four wrong instruction constants in the ARM64 model |
 | `934cd5d33` | Proves a "compiler-emitted AArch64 backend" | The proofs cover a model of the lowering, and not the emitter |
 | `f69ea5454` | "machine-level x86-64 & AArch64 compiler soundness" | The same, and only for the admitted subset |

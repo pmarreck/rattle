@@ -18,16 +18,19 @@ from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
 from Rules.Machine use exec_ok
 from Rules.MemLoop use write_byte
 from Validator.A64Decode use A64DecInst, decode_macho_text
-from Validator.A64Exec use macho_init_state, run_elf_steps
-from Validator.MachO64 use parse_macho64
-from Validator.MirDecode use decode_mir
+from Validator.A64Exec use caller_x, macho_init_state, run_elf_steps
+from Validator.MachO64 use MachO64Image, parse_macho64
+from Validator.MirCore use core_mir
+from Validator.MirDecode use decode_mir_linked
+from Validator.MirRun use agrees, direct_call
 from Validator.Reader use Bytes
+from Validator.Work use Worker, a64_follow, a64_worker, main_of
 from Validator.WitnessNeon use neon_mir_app, neon_mir_header
 from native.Bool use eqb, leb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
 abbrev pub sme2_macho : Bytes
@@ -129,22 +132,22 @@ sme2_macho = [
 -- Validate real Darwin Mach-O 64-bit binary under a specific hardware capability profile
 -- `(sme2_cap, svl)` and certified ceilings `(max_insts, exact_buf_bytes, max_stack)`.
 abbrev pub validate_macho_profile :
-    Bytes → (sme2_cap svl max_insts exact_buf_bytes max_stack expected_exit : ℕ) → Bool
-validate_macho_profile raw cap svl max_insts exact_buf max_stack want =
-    elim (decode_mir neon_mir_header neon_mir_app) [
+    Bytes → (sme2_cap svl max_insts exact_buf_bytes max_stack : ℕ) → Bool
+validate_macho_profile raw cap svl max_insts exact_buf max_stack =
+    elim (main_of (decode_mir_linked neon_mir_header core_mir neon_mir_app)) [
       | none ↦ false
-      | some _ ↦ elim (parse_macho64 raw) [
+      | some want ↦ elim (parse_macho64 raw) [
           | none ↦ false
           | some img ↦ elim (decode_macho_text img) [
               | none ↦ false
               | some prog ↦
-                  let st0 = macho_init_state img.text_vaddr 65536 max_stack cap svl in
-                  elim (run_elf_steps img.text_vaddr img.text_size prog 400 st0) [
-                    | exec_ok st ↦
+                  let st0 = macho_init_state img.text_vaddr 65536 max_stack img.data_vaddr cap svl in
+                  elim (a64_follow img.text_vaddr img.text_size prog want.0 400 want.1 st0) [
+                    | some st ↦
                         elim st.halted [
                           | none ↦ false
                           | some code ↦
-                              eqb code want
+                              eqb code want.0
                               && not st.streaming
                               && leb st.insts_retired max_insts
                               && eqb st.buffer_bytes exact_buf
@@ -167,15 +170,15 @@ pub sme2_text_233_insts :
 sme2_text_233_insts = refl
 
 -- Profile 1: Apple M4 Max FEAT_SME2 (`sme2_cap = 1, svl = 64`), certified `<= 182` insts, exact `194`B traffic (`<= 196` cert), `<= 624`B stack!
-pub sme2_m4max_validated : validate_macho_profile sme2_macho 1 64 182 194 624 73 ≡ true
+pub sme2_m4max_validated : validate_macho_profile sme2_macho 1 64 182 194 624 ≡ true
 sme2_m4max_validated = refl
 
 -- Profile 2: Short-SVL ARM64 fallback (`sme2_cap = 1, svl = 32` -> `rdsvl < 64` -> NEON), `<= 302` insts, exact `194`B traffic, `<= 560`B stack!
-pub sme2_short_svl_fallback_validated : validate_macho_profile sme2_macho 1 32 302 194 560 73 ≡ true
+pub sme2_short_svl_fallback_validated : validate_macho_profile sme2_macho 1 32 302 194 560 ≡ true
 sme2_short_svl_fallback_validated = refl
 
 -- Profile 3: Non-SME2 ARM64 NEON (`sme2_cap = 0, svl = 0` -> `cbz` -> NEON), `<= 302` insts, exact `194`B traffic, `<= 560`B stack!
-pub sme2_absent_neon_validated : validate_macho_profile sme2_macho 0 0 302 194 560 73 ≡ true
+pub sme2_absent_neon_validated : validate_macho_profile sme2_macho 0 0 302 194 560 ≡ true
 sme2_absent_neon_validated = refl
 
 -- Guarded 8-key nonuniform runtime check on Mach-O `_rattle_fn_2` (`app::run` at `0xc8 = 200`)
@@ -191,18 +194,25 @@ check_sme2_63 m base i (suc k) key =
     eqb (m (base + i) % 256) (bit_xor ((16 + i) % 256) (key % 256))
     && check_sme2_63 m base (suc i) k key
 
-abbrev test_sme2_key_profile : (vaddr size : ℕ) → List A64DecInst → (cap svl key : ℕ) → Bool
-test_sme2_key_profile vaddr size prog cap svl key =
+-- What `main` calls under this profile.
+abbrev sme2_worker : MachO64Image → List A64DecInst → (cap svl : ℕ) → Option Worker
+sme2_worker img prog cap svl = elim (main_of (decode_mir_linked neon_mir_header core_mir neon_mir_app)) [
+  | none ↦ none
+  | some want ↦ a64_worker img.text_vaddr img.text_size prog want.0 400 want.1
+      (macho_init_state img.text_vaddr 65536 1024 img.data_vaddr cap svl)
+]
+
+abbrev test_sme2_key_profile : Worker → (vaddr size : ℕ) → List A64DecInst → (cap svl key : ℕ) → Bool
+test_sme2_key_profile worker vaddr size prog cap svl key =
     let m0 = init_nonuniform_64
                (write_byte (write_byte (write_byte (λ _. 0) 64999 195) 65000 7) 65064 60)
                65000 1 63 in
-    let base_st = macho_init_state 200 65536 1024 cap svl in
+    let base_st = macho_init_state worker.1 65536 1024 0 cap svl in
     let lr_sent = base_st.halt_lr in
     let st0 = record base_st {
       regs = λ r. cond (eqb r 0) 65000
                  (cond (eqb r 1) key
-                 (cond (eqb r 29) 65408
-                 (cond (eqb r 30) lr_sent 0)));
+                 (cond (eqb r 30) lr_sent (caller_x r)));
       mem = m0;
     } in
     let want = (7 + bit_xor 17 (key % 256) + bit_xor 79 (key % 256)) % 256 in
@@ -212,30 +222,39 @@ test_sme2_key_profile vaddr size prog cap svl key =
             | none ↦ false
             | some ret_b ↦
                 eqb ret_b want
+                && elim (decode_mir_linked neon_mir_header core_mir neon_mir_app) [
+                     | none ↦ false
+                     | some mir ↦ agrees (direct_call mir.1 worker.0 64 65000 m0 [ key ] 100000) ret_b st.mem 65000
+                   ]
                 && not st.streaming
                 && check_sme2_63 st.mem 65000 1 63 key
                 && eqb (st.mem 64999 % 256) 195
                 && eqb (st.mem 65000 % 256) 7
                 && eqb (st.mem 65064 % 256) 60
-                && eqb (st.regs 29) 65408
+                && eqb (st.regs 29) (caller_x 29)
                 && eqb st.sp 65536
                 && eqb st.buffer_bytes 129
           ]
       | _ ↦ false
     ]
 
-abbrev check_sme2_keys_all_profiles : (vaddr size : ℕ) → List A64DecInst → List ℕ → Bool
-check_sme2_keys_all_profiles _ _ _ [] = true
-check_sme2_keys_all_profiles vaddr size prog (k ∷ ks) =
-    test_sme2_key_profile vaddr size prog 1 64 k
-    && test_sme2_key_profile vaddr size prog 1 32 k
-    && test_sme2_key_profile vaddr size prog 0 0 k
-    && check_sme2_keys_all_profiles vaddr size prog ks
+abbrev check_sme2_keys : Option Worker → (vaddr size : ℕ) → List A64DecInst → (cap svl : ℕ) → List ℕ → Bool
+check_sme2_keys none _ _ _ _ _ _ = false
+check_sme2_keys (some _) _ _ _ _ _ [] = true
+check_sme2_keys (some worker) vaddr size prog cap svl (k ∷ ks) =
+    test_sme2_key_profile worker vaddr size prog cap svl k
+    && check_sme2_keys (some worker) vaddr size prog cap svl ks
+
+abbrev check_sme2_keys_all_profiles : MachO64Image → List A64DecInst → List ℕ → Bool
+check_sme2_keys_all_profiles img prog ks =
+    check_sme2_keys (sme2_worker img prog 1 64) img.text_vaddr img.text_size prog 1 64 ks
+    && check_sme2_keys (sme2_worker img prog 1 32) img.text_vaddr img.text_size prog 1 32 ks
+    && check_sme2_keys (sme2_worker img prog 0 0) img.text_vaddr img.text_size prog 0 0 ks
 
 pub sme2_cross_profile_8_keys_guarded :
     (elim (parse_macho64 sme2_macho) [
       | some img ↦ elim (decode_macho_text img) [
-          | some prog ↦ check_sme2_keys_all_profiles img.text_vaddr img.text_size prog [ 0, 1, 7, 42, 49, 90, 128, 255 ]
+          | some prog ↦ check_sme2_keys_all_profiles img prog [ 0, 1, 7, 42, 49, 90, 128, 255 ]
           | _ ↦ false
         ]
       | _ ↦ false

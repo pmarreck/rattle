@@ -63,7 +63,7 @@ pub data A64DecInst : Type 0 where
   di_neon_str_q0    : A64DecInst                            -- str q0, [x9, x10] (0x3caa6920)
   di_neon_str_q1    : A64DecInst                            -- str q1, [x9, x10] (0x3caa6921)
   -- Darwin capability probe & 32-bit load/store/branch encodings
-  di_adrp           : (rd : ℕ) → A64DecInst                 -- adrp xd, sym@PAGE
+  di_adrp           : (rd page : ℕ) → A64DecInst            -- adrp xd, page
   di_ldr32          : (rt rn off : ℕ) → A64DecInst          -- ldr wt, [xn, #off]
   di_str32          : (rt rn off : ℕ) → A64DecInst          -- str wt, [xn, #off]
   di_tbnz32         : (rt bit target : ℕ) → A64DecInst      -- tbnz wt, #bit, target
@@ -119,6 +119,15 @@ rel_target pc bits raw =
          (some (pc + raw * 4))
          (let back = (full - raw) * 4 in
           cond (ltb pc back) none (some (pc - back)))
+
+-- The page that `adrp` names: a signed 21-bit number of 4096-byte pages from that of `pc`.
+abbrev page_target : (pc raw : ℕ) → Option ℕ
+page_target pc raw =
+    let here = pc / 4096 in
+    cond (ltb raw 1048576)
+         (some ((here + raw) * 4096))
+         (let back = 2097152 - raw in
+          cond (ltb here back) none (some ((here - back) * 4096)))
 
 abbrev decode_bitmask_64 : (imms : ℕ) → Option ℕ
 decode_bitmask_64 imms =
@@ -271,7 +280,10 @@ decode_a64_word pc w =
           ])
     -- ADRP (`bit31=1, bits[28:24]=10000`)
     (cond (leb 128 top8 && eqb (top8 % 32) 16)
-          (cond (gpr_ok rd) (some (di_adrp rd)) none)
+          (let raw = ((w / 32) % 524288) * 4 + (w / 536870912) % 4 in
+           cond (gpr_ok rd)
+                (elim (page_target pc raw) [ none ↦ none | some page ↦ some (di_adrp rd page) ])
+                none)
     -- STR/LDR 32-bit unsigned offset (`0xb9000000` / `0xb9400000`)
     (cond (eqb top10 740)
           (cond (base_reg_ok rd && base_reg_ok rn) (some (di_str32 rd rn (imm12 * 4))) none)

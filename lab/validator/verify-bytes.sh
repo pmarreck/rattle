@@ -101,7 +101,7 @@ X64_ELF="$work/simd_x64.elf" WITNESS="lab/validator/src/WitnessX64.antt" luajit 
   print(string.format("VERIFIED bit-for-bit match: %s (x64_elf=%dB)", os.getenv("WITNESS"), #elf))
 '
 
-# Stage 5: Verify Complete Codex Vertical Conjunction (`conjunction_77`) MIR + linked ELF64s + MH_EXECUTE!
+# Stage 5: The MIR and linked ELF64s of `conjunction_77`. The linked MH_EXECUTE isn't rebuilt here.
 cp lab/validator/conjunction_77/src/main.rt "$work/main.rt"
 tar --format=ustar --dereference --hard-dereference -cf - -C rattle/library/core src -C "$work" main.rt |
   "$FILTER" mir --library-crates core core=src/lib.rt app=main.rt,core > "$work/c77.mir"
@@ -138,4 +138,29 @@ MIR="$work/c77.mir" X64="$work/c77_x64.elf" NEON="$work/c77_neon.elf" WITNESS="l
   check_sym("c77_x64_elf", read_all(os.getenv("X64")))
   check_sym("c77_neon_elf", read_all(os.getenv("NEON")))
   print("VERIFIED bit-for-bit match: lab/validator/src/WitnessConj77.antt (MIR + x64_elf=2280B + neon_elf=1856B)")
+'
+
+# The functions of `core` that the evaluator runs have to be the ones in the real MirFile.
+MIR="$work/c77.mir" luajit -e '
+  local function read_all(p) local f = assert(io.open(p, "rb")); local s = f:read("*a"); f:close(); return s end
+  local bytes = {}
+  for n in assert(read_all("lab/validator/src/MirCore.antt"):match("core_mir%s*=%s*%[([^%]]*)%]")):gmatch("%d+") do
+    bytes[#bytes + 1] = string.char(tonumber(n))
+  end
+  local function reader(s)
+    local pos, r = 1, {}
+    function r.take(n) assert(pos + n - 1 <= #s, "truncated"); pos = pos + n; return s:sub(pos - n, pos - 1) end
+    function r.u32() local a, b, c, d = r.take(4):byte(1, 4); return a + 256 * (b + 256 * (c + 256 * d)) end
+    function r.count() local n = r.take(1):byte(); return n == 255 and r.u32() or n end
+    function r.record() local from = pos; local id = r.take(8); r.take(r.count()); r.take(r.u32()); return id, s:sub(from, pos - 1) end
+    function r.done() return pos == #s + 1 end
+    return r
+  end
+  local mir = reader(read_all(os.getenv("MIR"))); mir.take(12); assert(mir.count() == 2)
+  local real = {}
+  for _ = 1, mir.count() do local id, record = mir.record(); real[id] = record end
+  local ours = reader(table.concat(bytes)); local n = ours.count(); assert(n > 0)
+  for _ = 1, n do local id, record = ours.record(); assert(real[id] == record, "a core record differs from the MirFile") end
+  assert(ours.take(1) == "\0" and ours.done())
+  print(string.format("VERIFIED %d core functions in lab/validator/src/MirCore.antt", n))
 '

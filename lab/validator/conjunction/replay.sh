@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# Single-Command End-to-End Replay of the Simultaneous Four-Guarantee Conjunction
+# Single-Command Replay of the 64-Byte Program
 # on ONE single Rattle source file (`lab/validator/conjunction/src/main.rt`):
 #
 #   Step 1. Frontend `#![total]` + `#![bounded]` + functional `ensures { result ≡ 73 }`
-#           proved by `rattle contracts` + `rattle theorem`.
-#   Step 2. Frontend MFIC tight `N-1` negative control (`cost mem_bytes { 259 }` fails
-#           with AnTT counterexample `260 <= 259`; lying `ensures { result ≡ 74 }` fails).
+#           `rattle contracts` + `rattle theorem` prove source theorems and check cost limits.
+#   Step 2. Frontend MFIC tight `N-1` negative control (`cost mem_bytes { 259 }` and the false
+#           `ensures { result ≡ 74 }` have to fail).
 #   Step 3. Compiles `conjunction/src/main.rt` through `filter mir` -> `x86_64-emit` &
 #           `arm64-emit` -> `llvm-mc` & `ld.lld` and asserts BIT-FOR-BIT EQUALITY of:
-#             * Serialized `MirFile` (exact SHA-256 `1d5e718b...`)
 #             * Linked x86-64 Linux AVX2 ELF64 (`simd_x64.elf`, 1,952B)
 #             * Linked ARM64 Linux NEON ELF64 (`simd_neon.elf`, 1,616B)
 #             * Darwin Mach-O 64-bit Apple M4 Max FEAT_SME2 (`simd_sme2.o`, 1,824B)
-#           against the exact bytes proved inside `lab/validator/src/Witness{Neon,Sme2,X64}.antt`!
-#   Step 4. Runs offline Nix `.#checks.x86_64-linux.validator` (217/217 AnTT decls proving
-#           `six_profile_cross_arch_binary_equivalence` + 32/32 binary-level mutations!).
+#           against the bytes in `lab/validator/src/Witness{Neon,Sme2,X64}.antt`.
+#   Step 4. Nix binary checker with 56 validator controls.
 #   Step 5. Executes the freshly linked x86-64 Linux AVX2 ELF64 natively on this host
 #           (asserting exit = 73) and optionally links/runs Darwin Mach-O on `--m4max`.
 set -euo pipefail
@@ -153,9 +151,9 @@ CONJ_MIR="$work/conj.mir" CONJ_X64="$work/conj_x64.elf" CONJ_NEON="$work/conj_ne
   print("PASS [3/5]: ALL 3 freshly compiled binaries (x86-64 AVX2 ELF64, ARM64 NEON ELF64, Darwin Mach-O FEAT_SME2) match lab/validator/ witnesses BIT-FOR-BIT!")
 '
 
-echo "=== [4/5] Checking offline Nix 6-profile AnTT binary translation validator (217 decls, 32 binary mutations) ==="
+echo "=== [4/5] Checking offline Nix 6-profile AnTT binary translation validator ==="
 nix build --no-link "$root#checks.x86_64-linux.validator"
-echo "PASS [4/5]: 217/217 AnTT decls + 32/32 binary-level negative controls PROVED!"
+echo "PASS [4/5]: the validator and its negative controls passed"
 
 echo "=== [5/5] Executing freshly compiled x86-64 AVX2 ELF64 natively on host ==="
 exit_code=0

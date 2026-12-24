@@ -13,6 +13,7 @@ from Rules.Simd use
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- AArch64 SIMD & Extension Contract Model (P0-1..P0-4 & Opus P1-1 closed):
@@ -335,6 +336,8 @@ pub record A64SimdState : Type 0 where
   pub pred_len  : ℕ
   pub streaming : Bool
   pub faulted   : Bool
+  pub d         : ℕ → ℕ  -- d0 to d31. A function has to give d8 to d15 back to its caller
+  pub saved     : ℕ → ℕ  -- the 64 bytes that hold them meanwhile, as eight 8-byte slots
 
 abbrev pub a64_init_simd_state : ByteMem → (imm : ℕ) → A64SimdState
 a64_init_simd_state m imm = record {
@@ -351,6 +354,8 @@ a64_init_simd_state m imm = record {
   pred_len  = 0;
   streaming = false;
   faulted   = false;
+  d         = λ r. r + 1;
+  saved     = λ _. 0;
 }
 
 -- Entry precondition: non-streaming, unfaulted, immediate operand loaded in `w7`.
@@ -380,21 +385,39 @@ abbrev load_sec_scalar : (w7 : ℕ) → A64SecondSrc → (idx : ℕ) → ℕ
 load_sec_scalar w7 a64_no_second _ = w7 % 256
 load_sec_scalar _ (a64_second src sbase) idx = src (sbase + idx) % 256
 
+-- Two neighbors change, and the rest stay.
+abbrev set_two : (ℕ → ℕ) → (first : ℕ) → (a b : ℕ) → ℕ → ℕ
+set_two f first a b k = cond (eqb k first) a (cond (eqb k (suc first)) b (f k))
+
 abbrev pub step_a64_micro : A64MicroInst → A64SimdState → A64SimdState
 step_a64_micro ami_stp_d8_d9 st =
-    record st { insts = st.insts + 1; peak_mem = max st.peak_mem 64 }
+    record st { insts = st.insts + 1; peak_mem = max st.peak_mem 64; saved = set_two st.saved 0 (st.d 8) (st.d 9) }
+step_a64_micro ami_stp_d10_d11 st =
+    record st { insts = st.insts + 1; saved = set_two st.saved 2 (st.d 10) (st.d 11) }
+step_a64_micro ami_stp_d12_d13 st =
+    record st { insts = st.insts + 1; saved = set_two st.saved 4 (st.d 12) (st.d 13) }
+step_a64_micro ami_stp_d14_d15 st =
+    record st { insts = st.insts + 1; saved = set_two st.saved 6 (st.d 14) (st.d 15) }
+step_a64_micro ami_ldp_d14_d15 st =
+    record st { insts = st.insts + 1; d = set_two st.d 14 (st.saved 6) (st.saved 7) }
+step_a64_micro ami_ldp_d12_d13 st =
+    record st { insts = st.insts + 1; d = set_two st.d 12 (st.saved 4) (st.saved 5) }
+step_a64_micro ami_ldp_d10_d11 st =
+    record st { insts = st.insts + 1; d = set_two st.d 10 (st.saved 2) (st.saved 3) }
+step_a64_micro ami_ldp_d8_d9 st =
+    record st { insts = st.insts + 1; d = set_two st.d 8 (st.saved 0) (st.saved 1) }
 step_a64_micro ami_smstart st =
     cond st.streaming
          (record st { insts = st.insts + 1; faulted = true })
          (record st {
            insts = st.insts + 1; streaming = true;
-           vec0 = λ _. 0; vec1 = λ _. 0; pred_len = 0;
+           vec0 = λ _. 0; vec1 = λ _. 0; pred_len = 0; d = λ _. 0;
          })
 step_a64_micro ami_smstop st =
     cond st.streaming
          (record st {
            insts = st.insts + 1; streaming = false;
-           vec0 = λ _. 0; vec1 = λ _. 0; pred_len = 0;
+           vec0 = λ _. 0; vec1 = λ _. 0; pred_len = 0; d = λ _. 0;
          })
          (record st { insts = st.insts + 1; faulted = true })
 step_a64_micro ami_dup_z1 st =
@@ -1097,6 +1120,204 @@ neon_prolog_ok op st entry =
     (rw hsm refl, rw hsm omega, rw hsm refl, rw hsm refl, rw hsm refl, rw (hsm, hflt) refl,
      rw hsm hw7, rw hsm (mk_vec1_ready op st.w7 hw7))
 
+-- The caller's d8 to d15, for the instruction sequences of this module. The slots are eight numbers
+-- of their own, and not bytes of the stack, so an overlap with other data isn't covered here. Only
+-- the saves write to the slots, and only the loads and a switch of the
+-- streaming mode write to the registers.
+abbrev leaves_d : A64MicroInst → Bool
+leaves_d ami_stp_d8_d9   = false
+leaves_d ami_stp_d10_d11 = false
+leaves_d ami_stp_d12_d13 = false
+leaves_d ami_stp_d14_d15 = false
+leaves_d ami_ldp_d8_d9   = false
+leaves_d ami_ldp_d10_d11 = false
+leaves_d ami_ldp_d12_d13 = false
+leaves_d ami_ldp_d14_d15 = false
+leaves_d ami_smstart     = false
+leaves_d ami_smstop      = false
+leaves_d _               = true
+
+abbrev SameD : A64SimdState → A64SimdState → Type 0
+SameD new old = (new.d ≡ old.d) × (new.saved ≡ old.saved)
+
+either : (b : Bool) {x y : A64SimdState} (old : A64SimdState) → SameD x old → SameD y old → SameD (cond b x y) old
+either true  _ p _ = p
+either false _ _ q = q
+
+step_leaves_d : (i : A64MicroInst) (st : A64SimdState) → leaves_d i ≡ true → SameD (step_a64_micro i st) st
+step_leaves_d ami_cmp_entry _ _ = (refl, refl)
+step_leaves_d ami_bhs_entry _ _ = (refl, refl)
+step_leaves_d ami_adrp_cap _ _ = (refl, refl)
+step_leaves_d ami_ldr_cap _ _ = (refl, refl)
+step_leaves_d ami_cbz_cap _ _ = (refl, refl)
+step_leaves_d ami_rdsvl _ _ = (refl, refl)
+step_leaves_d ami_movz_64 _ _ = (refl, refl)
+step_leaves_d ami_cmp_svl _ _ = (refl, refl)
+step_leaves_d ami_blo_svl _ _ = (refl, refl)
+step_leaves_d ami_stp_d8_d9 _ h = absurd (grind only (h))
+step_leaves_d ami_stp_d10_d11 _ h = absurd (grind only (h))
+step_leaves_d ami_stp_d12_d13 _ h = absurd (grind only (h))
+step_leaves_d ami_stp_d14_d15 _ h = absurd (grind only (h))
+step_leaves_d ami_smstart _ h = absurd (grind only (h))
+step_leaves_d ami_dup_z1 st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_whilelo _ _ _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_ld1b _ _ _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_sme_alu _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_st1b _ _ _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d ami_add_idx _ _ = (refl, refl)
+step_leaves_d ami_cmp_loop _ _ = (refl, refl)
+step_leaves_d ami_blo_loop _ _ = (refl, refl)
+step_leaves_d ami_smstop _ h = absurd (grind only (h))
+step_leaves_d ami_ldp_d14_d15 _ h = absurd (grind only (h))
+step_leaves_d ami_ldp_d12_d13 _ h = absurd (grind only (h))
+step_leaves_d ami_ldp_d10_d11 _ h = absurd (grind only (h))
+step_leaves_d ami_ldp_d8_d9 _ h = absurd (grind only (h))
+step_leaves_d ami_mov_idx_end _ _ = (refl, refl)
+step_leaves_d ami_b_done _ _ = (refl, refl)
+step_leaves_d ami_neon_add16 _ _ = (refl, refl)
+step_leaves_d ami_neon_cmp _ _ = (refl, refl)
+step_leaves_d ami_neon_bhi _ _ = (refl, refl)
+step_leaves_d ami_dup_v1 st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_ldr_q0 _ _ _ _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_neon_alu _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d (ami_str_q _ _ _ _) st _ = either st.streaming st (refl, refl) (refl, refl)
+step_leaves_d ami_neon_bls _ _ = (refl, refl)
+step_leaves_d ami_tail_cmp _ _ = (refl, refl)
+step_leaves_d ami_tail_bhs _ _ = (refl, refl)
+step_leaves_d ami_sc_add_addr _ _ = (refl, refl)
+step_leaves_d (ami_sc_ldrb _ _ _) _ _ = (refl, refl)
+step_leaves_d (ami_sc_alu _) _ _ = (refl, refl)
+step_leaves_d (ami_sc_strb _ _ _) _ _ = (refl, refl)
+step_leaves_d ami_nop _ _ = (refl, refl)
+
+abbrev all_leave_d : List A64MicroInst → Bool
+all_leave_d [] = true
+all_leave_d (i ∷ is) = leaves_d i && all_leave_d is
+
+first_of_two : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+first_of_two true  _ h = (refl, h)
+first_of_two false _ h = absurd (grind only (h))
+
+then_same : (x y z : A64SimdState) → SameD x y → SameD y z → SameD x z
+then_same _ _ _ p q = (p.0 ∙ q.0, p.1 ∙ q.1)
+
+seq_leaves_d : (is : List A64MicroInst) (st : A64SimdState) → all_leave_d is ≡ true → SameD (run_a64_seq is st) st
+unfolding run_a64_seq
+seq_leaves_d [] _ _ = (refl, refl)
+seq_leaves_d (i ∷ is) st h =
+    let both = first_of_two (leaves_d i) (all_leave_d is) h in
+    then_same (run_a64_seq is (step_a64_micro i st)) (step_a64_micro i st) st
+      (seq_leaves_d is (step_a64_micro i st) both.1) (step_leaves_d i st both.0)
+
+sme_trip_leaves_d : (base start width limit : ℕ) (op : SimdOp) → all_leave_d (a64_sme_trip_code base start width limit op) ≡ true
+sme_trip_leaves_d _ _ _ _ (simd_fill _)      = refl
+sme_trip_leaves_d _ _ _ _ (simd_xor_imm _)   = refl
+sme_trip_leaves_d _ _ _ _ (simd_and_imm _)   = refl
+sme_trip_leaves_d _ _ _ _ (simd_or_imm _)    = refl
+sme_trip_leaves_d _ _ _ _ (simd_add_imm _)   = refl
+sme_trip_leaves_d _ _ _ _ (simd_xor_buf _ _) = refl
+
+neon_trip_leaves_d : (base start : ℕ) (op : SimdOp) → all_leave_d (a64_neon_trip_code base start op) ≡ true
+neon_trip_leaves_d _ _ (simd_fill _)      = refl
+neon_trip_leaves_d _ _ (simd_xor_imm _)   = refl
+neon_trip_leaves_d _ _ (simd_and_imm _)   = refl
+neon_trip_leaves_d _ _ (simd_or_imm _)    = refl
+neon_trip_leaves_d _ _ (simd_add_imm _)   = refl
+neon_trip_leaves_d _ _ (simd_xor_buf _ _) = refl
+
+scalar_trip_leaves_d : (base idx : ℕ) (op : SimdOp) → all_leave_d (a64_scalar_trip_code base idx op) ≡ true
+scalar_trip_leaves_d _ _ (simd_fill _)      = refl
+scalar_trip_leaves_d _ _ (simd_xor_imm _)   = refl
+scalar_trip_leaves_d _ _ (simd_and_imm _)   = refl
+scalar_trip_leaves_d _ _ (simd_or_imm _)    = refl
+scalar_trip_leaves_d _ _ (simd_add_imm _)   = refl
+scalar_trip_leaves_d _ _ (simd_xor_buf _ _) = refl
+
+-- However long the loops run.
+sme_loop_leaves_d : (base start steps width limit : ℕ) (op : SimdOp) (st : A64SimdState) →
+    SameD (run_a64_sme_loop base start steps width limit op st) st
+unfolding run_a64_sme_loop
+sme_loop_leaves_d _ _ zero _ _ _ _ = (refl, refl)
+sme_loop_leaves_d base start (suc s) width limit op st =
+    let code = a64_sme_trip_code base start width limit op in
+    then_same (run_a64_sme_loop base (start + width) s width limit op (run_a64_seq code st)) (run_a64_seq code st) st
+      (sme_loop_leaves_d base (start + width) s width limit op (run_a64_seq code st))
+      (seq_leaves_d code st (sme_trip_leaves_d base start width limit op))
+
+neon_loop_leaves_d : (base start chunks : ℕ) (op : SimdOp) (st : A64SimdState) →
+    SameD (run_a64_neon_loop base start chunks op st) st
+unfolding run_a64_neon_loop
+neon_loop_leaves_d _ _ zero _ _ = (refl, refl)
+neon_loop_leaves_d base start (suc c) op st =
+    let code = a64_neon_trip_code base start op in
+    then_same (run_a64_neon_loop base (start + 16) c op (run_a64_seq code st)) (run_a64_seq code st) st
+      (neon_loop_leaves_d base (start + 16) c op (run_a64_seq code st))
+      (seq_leaves_d code st (neon_trip_leaves_d base start op))
+
+scalar_loop_leaves_d : (base start count : ℕ) (op : SimdOp) (st : A64SimdState) →
+    SameD (run_a64_scalar_loop base start count op st) st
+unfolding run_a64_scalar_loop
+scalar_loop_leaves_d _ _ zero _ _ = (refl, refl)
+scalar_loop_leaves_d base start (suc k) op st =
+    let code = a64_scalar_trip_code base start op in
+    then_same (run_a64_scalar_loop base (suc start) k op (run_a64_seq code st)) (run_a64_seq code st) st
+      (scalar_loop_leaves_d base (suc start) k op (run_a64_seq code st))
+      (seq_leaves_d code st (scalar_trip_leaves_d base start op))
+
+dispatch_leaves_d : (plat : A64Platform) (mode : A64SimdMode) (caps : A64Caps) → all_leave_d (a64_dispatch_code plat mode caps) ≡ true
+dispatch_leaves_d plat mode caps = go (is_darwin plat && is_auto mode) caps.has_sme2
+  where
+    go : (probes has : Bool) → all_leave_d (cond probes
+         (cond has
+               [ ami_cmp_entry, ami_bhs_entry, ami_adrp_cap, ami_ldr_cap, ami_cbz_cap,
+                 ami_rdsvl, ami_movz_64, ami_cmp_svl, ami_blo_svl ]
+               [ ami_cmp_entry, ami_bhs_entry, ami_adrp_cap, ami_ldr_cap, ami_cbz_cap ])
+         [ ami_cmp_entry, ami_bhs_entry ]) ≡ true
+    go true true = refl
+    go true false = refl
+    go false _ = refl
+
+-- The epilog loads each register from the slot into which the prolog stored it.
+sme_epilog_loads : (st : A64SimdState) → st.streaming ≡ true → (r : ℕ) → 8 ≤ r → r ≤ 15 →
+    (run_a64_seq a64_sme_epilog st).d r ≡ st.saved (r - 8)
+unfolding run_a64_seq
+sme_epilog_loads st on r lo hi =
+    let cases : (r ≡ 8) ⊎ ((r ≡ 9) ⊎ ((r ≡ 10) ⊎ ((r ≡ 11) ⊎ ((r ≡ 12) ⊎ ((r ≡ 13) ⊎ ((r ≡ 14) ⊎ (r ≡ 15))))))) =
+        omega (lo, hi) in
+    elim cases [
+      | inl e ↦ rw (e, on) refl
+      | inr (inl e) ↦ rw (e, on) refl
+      | inr (inr (inl e)) ↦ rw (e, on) refl
+      | inr (inr (inr (inl e))) ↦ rw (e, on) refl
+      | inr (inr (inr (inr (inl e)))) ↦ rw (e, on) refl
+      | inr (inr (inr (inr (inr (inl e))))) ↦ rw (e, on) refl
+      | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ rw (e, on) refl
+      | inr (inr (inr (inr (inr (inr (inr e)))))) ↦ rw (e, on) refl
+    ]
+
+sme_prolog_saves : (st : A64SimdState) → st.streaming ≡ false → (r : ℕ) → 8 ≤ r → r ≤ 15 →
+    (run_a64_seq a64_sme_prolog st).saved (r - 8) ≡ st.d r
+unfolding run_a64_seq
+sme_prolog_saves st off r lo hi =
+    let cases : (r ≡ 8) ⊎ ((r ≡ 9) ⊎ ((r ≡ 10) ⊎ ((r ≡ 11) ⊎ ((r ≡ 12) ⊎ ((r ≡ 13) ⊎ ((r ≡ 14) ⊎ (r ≡ 15))))))) =
+        omega (lo, hi) in
+    elim cases [
+      | inl e ↦ rw (e, off) refl
+      | inr (inl e) ↦ rw (e, off) refl
+      | inr (inr (inl e)) ↦ rw (e, off) refl
+      | inr (inr (inr (inl e))) ↦ rw (e, off) refl
+      | inr (inr (inr (inr (inl e)))) ↦ rw (e, off) refl
+      | inr (inr (inr (inr (inr (inl e))))) ↦ rw (e, off) refl
+      | inr (inr (inr (inr (inr (inr (inl e)))))) ↦ rw (e, off) refl
+      | inr (inr (inr (inr (inr (inr (inr e)))))) ↦ rw (e, off) refl
+    ]
+
+neon_prolog_leaves_d : all_leave_d a64_neon_prolog ≡ true
+neon_prolog_leaves_d = refl
+
+tail_guard_leaves_d : all_leave_d a64_tail_guard ≡ true
+tail_guard_leaves_d = refl
+
 pub record A64SimdOutcomeFor (plat : A64Platform) (mode : A64SimdMode) (caps : A64Caps)
     (base len : ℕ) (op : SimdOp) (st : A64SimdState) : Type 0 where
   pub out        : A64SimdState
@@ -1104,6 +1325,7 @@ pub record A64SimdOutcomeFor (plat : A64Platform) (mode : A64SimdMode) (caps : A
   pub clean_exit : (out.streaming ≡ false) × (out.faulted ≡ false)
   pub eq_scalar  : (a : ℕ) → out.mem a ≡ eval_scalar_range st.mem base 0 len (eval_simd_op op) a
   pub outside    : OutsidePreserved st.mem out.mem base len
+  pub keeps_d    : (r : ℕ) → 8 ≤ r → r ≤ 15 → out.d r ≡ st.d r
   pub insts_eq   : out.insts - st.insts ≡ a64_simd_insts_for plat mode caps op len
   pub bytes_le   : out.mem_bytes - st.mem_bytes ≤ len * op_bytes op
   pub peak_eq    : out.peak_mem ≡ max st.peak_mem (a64_simd_peak_mem_for plat mode caps)
@@ -1145,6 +1367,8 @@ a64_simd_sound_for plat mode caps base len op st h64 entry =
     d_ok = dispatch_ok plat mode caps st
     d_entry : A64SimdEntryOk op st_d
     d_entry = (d_ok.4 ∙ entry.0, d_ok.5 ∙ entry.1, d_ok.6 ∙ entry.2)
+    d_kept : SameD st_d st
+    d_kept = seq_leaves_d (a64_dispatch_code plat mode caps) st (dispatch_leaves_d plat mode caps)
     go : (use_sme : Bool) → sme2_selected plat mode caps ≡ use_sme →
          (use_neon : Bool) → neon_selected mode caps ≡ use_neon →
          A64SimdOutcomeFor plat mode caps base len op st
@@ -1179,6 +1403,11 @@ a64_simd_sound_for plat mode caps base len op st h64 entry =
             rw hs (eok.3 ∙ lok.3 ∙ pok.3 ∙ ap (λ p. max p 64) d_ok.3) in
         record {
           out = st_e; ran = rw (h_ok, hs) refl; clean_exit = (eok.4, eok.5);
+          keeps_d = λ r lo hi.
+            sme_epilog_loads st_l lok.4 r lo hi
+              ∙ ap (λ f. f (r - 8)) (sme_loop_leaves_d base 0 trips caps.svl len op st_p).1
+              ∙ sme_prolog_saves st_d d_entry.0 r lo hi
+              ∙ ap (λ f. f r) d_kept.0;
           eq_scalar = eq_sc; outside = out_p;
           insts_eq = hi; bytes_le = hb; peak_eq = hp;
           cost_le = (omega hi, hb, omega);
@@ -1211,6 +1440,11 @@ a64_simd_sound_for plat mode caps base len op st h64 entry =
             rw hs (sok.3 ∙ vok.3 ∙ pok.3 ∙ d_ok.3 ∙ grind_qf) in
         record {
           out = st_f; ran = rw (h_ok, hs, hn) refl; clean_exit = (sok.4, sok.5);
+          keeps_d = λ r _ _. ap (λ f. f r)
+            ((scalar_loop_leaves_d base (chunks * 16) (len % 16) op st_g).0
+              ∙ (seq_leaves_d a64_tail_guard st_v tail_guard_leaves_d).0
+              ∙ (neon_loop_leaves_d base 0 chunks op st_p).0
+              ∙ (seq_leaves_d a64_neon_prolog st_d neon_prolog_leaves_d).0 ∙ d_kept.0);
           eq_scalar = eq_sc; outside = out_p;
           insts_eq = hi; bytes_le = hb; peak_eq = hp;
           cost_le = (omega hi, hb, omega);
@@ -1233,6 +1467,9 @@ a64_simd_sound_for plat mode caps base len op st h64 entry =
             rw hs (sok.3 ∙ d_ok.3 ∙ grind_qf) in
         record {
           out = st_f; ran = rw (h_ok, hs, hn) refl; clean_exit = (sok.4, sok.5);
+          keeps_d = λ r _ _. ap (λ f. f r)
+            ((scalar_loop_leaves_d base 0 len op st_g).0
+              ∙ (seq_leaves_d a64_tail_guard st_d tail_guard_leaves_d).0 ∙ d_kept.0);
           eq_scalar = eq_sc; outside = out_p;
           insts_eq = hi; bytes_le = hb; peak_eq = hp;
           cost_le = (omega hi, hb, omega);

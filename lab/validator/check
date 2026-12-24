@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Check the AnTT Translation Validator (`lab/validator/`) on real serialized
 # MirFile bytes and real linked AArch64 Linux ELF64 binaries (`buf_xor.elf` and
-# `slice_vertical.elf`), then apply 13 binary-level and cost-bound mutations and
-# verify EVERY single mutation is caught at the named theorem.
+# `slice_vertical.elf`), then change a binary, a cost bound or the MIR, and require a refusal at
+# the named theorem each time.
 set -euo pipefail
 set +f
 work=$(mktemp -d)
@@ -15,6 +15,16 @@ ln -s "$PWD/antt" "$PWD/rattle" "$work/"
 ln -s "$PWD/$project/antt-project.json" "$work/$project/"
 ln -s "$PWD/$project"/src/*.antt "$work/$project/src/"
 mutate="$PWD/$project/mutate.lua"
+silicon="$PWD/$project/silicon"
+# What real processors did with single instructions becomes one theorem for each record.
+luajit "$silicon/replay_arm64.lua" "$silicon/arm64_m4_max.txt" "$silicon/arm64_cases.txt" \
+  "$project/src/A64Decode.antt" "$work/$project/src/SiliconArm64.antt"
+luajit "$silicon/replay_x64.lua" "$silicon/x64_amd_zen2.txt" "$silicon/x64_cases.txt" \
+  "$project/src/X64Decode.antt" "$work/$project/src/SiliconX64.antt"
+luajit "$silicon/replay_x64.lua" "$silicon/x64_amd_zen4.txt" "$silicon/x64_cases.txt" \
+  "$project/src/X64Decode.antt" "$work/$project/src/SiliconX64Zen4.antt"
+{ cat "$project/src/Lib.antt"; printf 'pub mod %s\n' SiliconArm64 SiliconX64 SiliconX64Zen4; } >"$work/Lib.antt"
+mv -f -- "$work/Lib.antt" "$work/$project/src/Lib.antt"
 export ANTT_CACHE_DIR="$work/cache"
 cd "$work/$project"
 
@@ -126,7 +136,7 @@ refuse_bin x64_scalar_xor_to_nop WitnessX64 x64_simd_elf u32 0x2a7 0x88c8314c 0x
 refuse_bin x64_exec_gnu_stack WitnessX64 x64_simd_elf byte 0x124 6 7 x64_elf_parses
 refuse_sed x64_avx2_cost_insts_too_low WitnessX64 's/validate_x64_profile x64_simd_elf true 381/validate_x64_profile x64_simd_elf true 200/' x64_avx2_validated
 
-# 33-39. Stage 5 Complete Codex Vertical Conjunction (`WitnessConj77`): real linked 50,096B Darwin
+# 33-39. The 77-byte program (`WitnessConj77`): real linked 50,096B Darwin
 #        `MH_EXECUTE` (W^X + `LC_MAIN` + SME2 `add`/`smstart`), linked x86-64 AVX2 `vpaddb`/scalar
 #        `addq`, and linked ARM64 NEON `add v0.16b` binary-level mutations!
 refuse_bin c77_macho_exec_wx_data WitnessConj77 c77_macho_p1 byte 0x274 3 7 c77_macho_exec_parses_and_decodes
@@ -136,3 +146,234 @@ refuse_bin c77_macho_exec_sme2_smstart_to_nop WitnessConj77 c77_macho_p1 u32 0x5
 refuse_bin c77_x64_vpaddb_to_vpxor WitnessConj77 c77_x64_elf u32 0x31e 0xc1fcfdc5 0xc1effdc5 c77_x64_avx2_validated
 refuse_bin c77_x64_scalar_add_to_xor WitnessConj77 c77_x64_elf u32 0x341 0x88c8014c 0x88c8314c c77_x64_scalar_validated
 refuse_bin c77_neon_add_to_eor WitnessConj77 c77_neon_elf u32 0x264 0x4e218400 0x6e211c00 c77_neon_validated
+
+# 40-45. These test MIR and cutpoint changes. The binaries stay as they are.
+refuse_bin mir_runtime_key WitnessConj77 c77_mir_app byte 879 49 50 c77_x64_avx2_validated
+refuse_bin mir_initial_byte WitnessConj77 c77_mir_app byte 796 7 8 c77_neon_validated
+refuse_bin mir_core_add_to_sub MirCore core_mir byte 111 0 1 buf_xor_validated
+refuse_sed mir_of_another_program WitnessConj77 's/^from Validator.Work use Worker, a64_follow, a64_worker, main_of, x64_follow, x64_worker$/&\nfrom Validator.WitnessNeon use neon_mir_app/; s/core_mir c77_mir_app/core_mir neon_mir_app/' c77_macho_exec_m4max_full_buffer_ok
+refuse_sed cutpoints_empty Witness 's/^  cutpoints     = buf_xor_cutpoints;/  cutpoints     = [];/' buf_xor_validated
+refuse_sed cutpoint_missing WitnessSlice 's/^  record { pc = 2163932; .*$//' slice_validated
+
+
+# 46-50. Found by an outside review. The first three change what the program computes in its buffer or
+#        returns from a call. The last two make the MIR one that Rattle's semantics won't run.
+refuse_bin mir_key_same_exit WitnessNeon neon_mir_app byte 592 49 177 neon_validated
+refuse_bin mir_buffer_only WitnessSlice slice_mir_app byte 383 51 179 slice_runtime_keys_guarded
+refuse_bin mir_fold_return Witness buf_xor_mir_app byte 330 16 15 buf_xor_runtime_keys_guarded
+refuse_bin mir_type_depth Witness buf_xor_mir_header byte 0 128 0 buf_xor_validated
+refuse_bin mir_bool_counter Witness buf_xor_mir_app byte 69 2 1 buf_xor_validated
+
+
+# Changes several words of one binary.
+refuse_words() {
+  local label=$1 module=$2 symbol=$3 theorem=$4
+  shift 4
+  mv "src/$module.antt" original
+  install -m 644 original "src/$module.antt"
+  while (($#)); do luajit "$mutate" "src/$module.antt" "$symbol" u32 "$1" "$2" "$3"; shift 3; done
+  expect_refuse "$label" "$module" "$theorem"
+  mv original "src/$module.antt"
+}
+
+# 51-56. More from that review. The first four keep the exit code: the binary exits before it calls
+#        `run`, calls it with another key, or jumps to it. In the fourth, `main` returns 0. The fifth
+#        leaves no keys to try.
+refuse_words elf_exits_early WitnessNeon neon_elf neon_validated \
+  880 0xf9400fa9 0xd2800920 884 0xf9001ba9 0xd2800bc8 888 0xf9401ba9 0xd4000001
+refuse_words elf_wrong_key WitnessNeon neon_elf neon_validated 896 0xd2800629 0xd2801629
+refuse_words elf_jumps_to_run WitnessNeon neon_elf neon_validated 904 0x97ffff83 0x17ffff83
+# `main` returns 0, and the code that starts it exits with 73 all the same.
+refuse_words elf_main_returns_zero WitnessNeon neon_elf neon_validated \
+  916 0x14000001 0xd2800000 292 0x92401c00 0xd2800920
+refuse_sed keys_emptied WitnessConj77 's/^c77_key_pairs = .*$/c77_key_pairs = []/' c77_five_pairs
+
+# In this MIR `main` calls a copy of `run` that reads another byte at the end. With the input of
+# `main` both give the same. The tests with other keys have to call the copy too, and so they fail.
+refuse_other_function() {
+  local module=WitnessNeon file=src/WitnessNeon.antt edit off exp rep
+  mv "$file" original
+  install -m 644 original "$file"
+  luajit "$mutate" "$file" neon_mir_app copy 405 1 404
+  for edit in '0 2 3' '405 107 108' '419 114 97' '420 117 108' '421 110 116' '754 63 2' '977 107 108'; do
+    read -r off exp rep <<<"$edit"
+    luajit "$mutate" "$file" neon_mir_app byte "$off" "$exp" "$rep"
+  done
+  expect_refuse mir_calls_another_function "$module" neon_runtime_keys_guarded
+  mv original "$file"
+}
+refuse_other_function
+
+
+
+# 57-66. Mach-O programs that compute the right bytes and break a promise to their caller, or name a
+#        wrong address. The checker accepted the first six until it modeled what they break.
+refuse_words macho_restores_wrong_d14 WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x5fc 0x6d433fee 0x6d412fea
+refuse_words macho_never_saves_d14 WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x5d0 0x6d033fee 0x6d012fea
+refuse_words macho_wrong_page WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x5a8 0x9000004b 0x9000002b
+refuse_words macho_sp_not_given_back WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x4c4 0xa8c27bfd 0xa8c37bfd
+refuse_words macho_overwrites_x19 WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x4c0 0x92401c00 0xaa0003f3
+refuse_words macho_misaligned_sp WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x4ac 0x910003fd 0xd10023ff 0x4c0 0x92401c00 0x910023ff
+refuse_words macho_restores_wrong_d12 WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x600 0x6d4237ec 0x6d433fee
+refuse_words macho_restores_wrong_d10 WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x604 0x6d412fea 0x6d4237ec
+refuse_words macho_second_loop_d14 WitnessConj77 c77_macho_p1 c77_macho_exec_m4max_validated \
+  0x6ec 0x6d433fee 0x6d412fea
+refuse_words macho_wrong_entry WitnessConj77 c77_macho_p1 c77_macho_exec_parses_and_decodes \
+  0x410 0x4a8 0x50c
+
+# 67-86. The replays compare what the records say: one bit of one field is changed each time.
+use_arm64() { module=SiliconArm64 replay=replay_arm64.lua set=arm64_m4_max.txt cases=arm64_cases.txt decode=A64Decode prefix=silicon_; }
+use_x64() { module=SiliconX64 replay=replay_x64.lua set=x64_amd_zen2.txt cases=x64_cases.txt decode=X64Decode prefix=silicon_x64_; }
+refuse_record() {
+  local id=$1 field=$2 offset=$3 bit=${4:-1}
+  mv "src/$module.antt" original
+  luajit "$silicon/corrupt.lua" "$silicon/$set" "$id" "$field" "$offset" "$bit" records
+  luajit "$silicon/$replay" records "$silicon/$cases" "src/$decode.antt" "src/$module.antt" >/dev/null
+  expect_refuse "record_${id}_$field" "$module" "$prefix$id"
+  mv original "src/$module.antt"
+}
+use_arm64
+refuse_record nop_initial post_pc 15
+refuse_record nop_initial post_sp 15
+refuse_record nop_initial post_nzcv 0
+refuse_record nop_initial post_x 480
+refuse_record nop_initial post_v 1023
+refuse_record nop_initial post_mem 511
+refuse_record sme_whilelo_p0_empty post_z0 127
+refuse_record sme_whilelo_p0_empty post_z1 127
+refuse_record sme_whilelo_p0_empty post_p0 1
+refuse_record sme_whilelo_p0_empty pre_x 128
+use_x64
+refuse_record nop_initial post_rip 15
+refuse_record nop_initial post_x 255
+refuse_record nop_initial post_flags 2 4 # ZF
+refuse_record nop_initial post_flags 3 1 # CF
+refuse_record nop_initial post_ymm 63
+refuse_record nop_initial post_ymm 127
+refuse_record nop_initial post_mem 511
+refuse_record load_rip_u8_cap pre_mem 97
+refuse_record cpuid_leaf7 post_x 62 2 # AVX2 in rbx
+refuse_record syscall_exit_group pre_x 127
+
+# 87-101. Records that contradict themselves, have a field too few or too many, or are gone, and an
+#         instruction that the decoder accepts and that was never measured.
+refuse_replay() {
+  local label=$1 list=$2 message=$3
+  if luajit "$silicon/$replay" records "$list" "src/$decode.antt" unused >log 2>&1 ||
+    ! grep -Fxq "$message" log; then
+    cat log >&2
+    echo "Expected a refusal of the records: $label" >&2
+    exit 1
+  fi
+  echo "Rejected records: $label"
+}
+refuse_edited() {
+  local label=$1 change=$2 message=$3
+  sed "$change" "$silicon/$set" >records
+  if cmp -s "$silicon/$set" records; then echo "Missing change: $label" >&2; exit 1; fi
+  refuse_replay "$label" "$silicon/$cases" "$message"
+}
+refuse_unmeasured() {
+  local form=$1
+  luajit "$silicon/corrupt.lua" "$silicon/$set" --without "$form" records
+  sed 's/^id=\([^ ]*\) .*/\1/' records >listed
+  refuse_replay "never_measured_$form" listed "No hardware record for: $form"
+}
+use_arm64
+refuse_edited mode_is_two '/^id=nop_initial /s/post_sm=0/post_sm=2/' 'Bad post_sm in nop_initial'
+refuse_edited mode_contradicts_svcr '/^id=nop_initial /s/post_svcr=0/post_svcr=1/' \
+  'post_sm and post_svcr differ in nop_initial'
+refuse_edited vector_outside_mode '/^id=nop_initial /s/post_z0=-/post_z0=00/' 'Bad post_z0 in nop_initial'
+refuse_edited vector_has_two_values '/^id=sme_smstop_leave /s/ pre_v=b/ pre_v=a/' \
+  'pre_v and pre_z0 or pre_z1 differ in sme_smstop_leave'
+refuse_edited other_vector_length '/^id=nop_initial /s/svl=64/svl=32/' 'Vector length 32 in nop_initial'
+refuse_edited short_word '/^id=nop_initial /s/word=d503201f/word=d50320/' 'Bad word in nop_initial'
+refuse_edited field_gone '/^id=nop_initial /s/ post_fpsr=[0-9a-f]*//' 'No post_fpsr in nop_initial'
+refuse_edited field_unknown '/^id=nop_initial /s/$/ post_y=0/' 'Unknown field post_y in nop_initial'
+refuse_edited case_gone '/^id=add_reg_carry /d' 'No record for the case add_reg_carry'
+refuse_unmeasured di_neon_add
+use_x64
+refuse_edited x64_unknown_flag '/^id=nop_initial /s/post_flags=08d5/post_flags=08d7/' 'Bad post_flags in nop_initial'
+refuse_edited x64_other_vector '/^id=nop_initial /s/ post_mem/0 post_mem/' 'Bad post_ymm in nop_initial'
+refuse_edited x64_wrong_kind '/^id=cpuid_leaf1 /s/kind=cpu/kind=step/' 'Bad kind in cpuid_leaf1'
+refuse_edited x64_case_gone '/^id=add_reg_imm_i80 /d' 'No record for the case add_reg_imm_i80'
+refuse_unmeasured xi_avx_vpaddb
+
+# 102-105. Mistakes in the model that the hardware records show. It had all but the first.
+refuse_sed model_keeps_upper_half A64Exec \
+  's/^  set_v (set_v st\.v r (λ l\. cond (ltb l 8) (st\.mem (addr + l) % 256) 0))$/  set_v (set_v st.v r (λ l. cond (ltb l 8) (st.mem (addr + l) % 256) (st.v r l)))/' \
+  silicon_ldp_d14_d15_load
+refuse_sed model_whilelo_flags A64Exec \
+  's/^             negative = ltb idx lim;/             negative = st.flags.negative;/' silicon_sme_whilelo_p0_empty
+refuse_sed model_smstart_always_clears A64Exec \
+  's/v = cond st\.streaming st\.v (λ _ _\. 0);/v = λ _ _. 0;/' silicon_sme_smstart_already
+refuse_sed model_smstop_always_clears A64Exec \
+  's/v = cond st\.streaming (λ _ _\. 0) st\.v;/v = λ _ _. 0;/' silicon_sme_smstop_already
+
+
+
+# 106-109. x86-64. The first compares and then adds 0, which clears the flags on a processor. There
+#          it exits with 90, and the checker accepted it. The next two: a frame of
+#          negative size, and a return without the caller's rbp. Then the first again, with a model
+#          that has the old mistake.
+# The program itself passes, and the hardware records refuse the model.
+refused_by_records_alone() {
+  local label=$1 status=0
+  antt check -j 2 src >error 2>&1 || status=$?
+  grep -E '^[^ ]+: [A-Z][A-Za-z]+: ' error | grep -v ': DependsOnUnadmitted: ' | grep -oE 'in `[^`]+`' |
+    sort -u >refused || true
+  if [[ $status != 1 || ! -s refused ]] || grep -vq '^in `silicon_x64_' refused; then
+    cat error >&2
+    echo "Expected only hardware records to refuse $label" >&2
+    exit 1
+  fi
+  echo "Rejected by the hardware records alone: $label"
+}
+refuse_bytes() {
+  local label=$1 module=$2 symbol=$3 theorem=$4
+  shift 4
+  mv "src/$module.antt" original
+  install -m 644 original "src/$module.antt"
+  while (($#)); do luajit "$mutate" "src/$module.antt" "$symbol" byte "$1" "$2" "$3"; shift 3; done
+  if [[ -n ${also:-} ]]; then
+    mv src/X64Exec.antt original_model
+    sed "$also" original_model >src/X64Exec.antt
+    if cmp -s original_model src/X64Exec.antt; then echo "Missing mutation: $label" >&2; exit 1; fi
+  fi
+  if [[ $theorem == records_alone ]]; then
+    refused_by_records_alone "$label"
+  else
+    expect_refuse "$label" "$module" "$theorem"
+  fi
+  mv original "src/$module.antt"
+  if [[ -n ${also:-} ]]; then mv original_model src/X64Exec.antt; fi
+}
+stale_flags=(0x25c 0x4d 0x4c 0x25d 0x0f 0x39 0x25e 0xb6 0xc6 0x25f 0xc9 0x48 0x260 0x4c 0x83 0x261 0x39 0xc6
+  0x262 0xc6 0x00)
+refuse_bytes x64_stale_flags WitnessConj77 c77_x64_elf c77_x64_avx2_validated "${stale_flags[@]}"
+refuse_bytes x64_negative_frame WitnessConj77 c77_x64_elf c77_x64_avx2_validated 0x1d0 0x60 0xe0
+refuse_bytes x64_loses_rbp WitnessConj77 c77_x64_elf c77_x64_avx2_validated 0x498 0x5d 0x5b
+# Without the flags of `add`, the first program passes again, so the flags are what refuses it. Then
+# only the hardware records show the mistake in the model.
+also='s/zf = eqb (sum % 2 ^ 64) 0; cf = leb (2 ^ 64) sum; //' \
+  refuse_bytes x64_model_without_flags WitnessConj77 c77_x64_elf records_alone "${stale_flags[@]}"
+
+
+
+# 110-113. Mistakes in the x86-64 model that the hardware records show. It had all of them.
+refuse_sed x64_model_unsigned_constant X64Decode \
+  's/^sign8_to_32 b = .*$/sign8_to_32 b = b/' silicon_x64_cmp32_imm_i80
+refuse_sed x64_model_add_keeps_flags X64Exec \
+  's/zf = eqb (sum % 2 ^ 64) 0; cf = leb (2 ^ 64) sum; //' silicon_x64_add_reg_imm_i00
+refuse_sed x64_model_vmovd_one_byte X64Exec \
+  's/ymm1 = λ l\. cond (ltb l 4) .*$/ymm1 = λ l. cond (eqb l 0) (st.regs 9 % 256) 0;/' silicon_x64_avx_vmovd_xmm1_r9_dirty
+refuse_sed x64_model_vzeroupper_keeps X64Exec \
+  's/ymm0 = λ l\. cond (ltb l 16) (st\.ymm0 l) 0;/ymm0 = st.ymm0;/' silicon_x64_avx_vzeroupper_dirty

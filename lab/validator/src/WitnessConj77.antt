@@ -1,7 +1,7 @@
 -- Copyright 2026 Peter Marreck / Mecha LLC
 -- SPDX-License-Identifier: AGPL-3.0-only
 
--- Complete Codex Vertical Conjunction Witness (`lab/validator/conjunction_77/src/main.rt`):
+-- The 77-byte program under six hardware profiles, on fixed inputs (`lab/validator/conjunction_77/src/main.rt`):
 --   * Non-vector-multiple 77-byte nonuniform buffer (`buf[0]=7`, `buf[1..76]=0x10`, `buf[76]=9`)
 --   * Two compositional nonzero-start runtime-key kernels: XOR (`1..77`, `k1`) then ADD (`2..77`, `k2`)
 --   * Real linked x86-64 Linux AVX2 ELF64 (2,280B), real linked ARM64 Linux NEON ELF64 (1,856B),
@@ -13,19 +13,22 @@ from Arm64Codegen.SingleFrame use write_u64
 from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from Rules.Machine use exec_ok
 from Rules.MemLoop use ByteMem
-from Validator.A64Decode use decode_elf_text, decode_macho_exec
-from Validator.A64Exec use elf_init_state, macho_init_state, run_elf_steps
-from Validator.Elf64 use parse_elf64, parse_elf64_x64
-from Validator.MachO64 use ByteChunk, bc_raw, bc_zeros, chunks_length, parse_macho64_chunks
-from Validator.MirDecode use decode_mir
+from Validator.A64Decode use A64DecInst, decode_elf_text, decode_macho_exec
+from Validator.A64Exec use caller_x, elf_init_state, macho_init_state, run_elf_steps
+from Validator.Elf64 use Elf64Image, parse_elf64, parse_elf64_x64
+from Validator.MachO64 use MachO64Image, ByteChunk, bc_raw, bc_zeros, chunks_length, parse_macho64_chunks
+from Validator.MirCore use core_mir
+from Validator.MirDecode use decode_mir, decode_mir_linked
+from Validator.MirRun use MainCall, agrees, direct_call
 from Validator.Reader use Bytes
-from Validator.X64Decode use decode_elf_x64
-from Validator.X64Exec use run_x64_steps, x64_init_state
+from Validator.Work use Worker, a64_follow, a64_worker, main_of, x64_follow, x64_worker
+from Validator.X64Decode use X64Entry, decode_elf_x64
+from Validator.X64Exec use caller_x64, run_x64_steps, x64_init_state
 from native.Bool use eqb, leb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌
-from std.Option use none, some
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
 abbrev pub c77_mir_header : Bytes
@@ -548,21 +551,21 @@ c77_macho_exec_parses_and_decodes = refl
 
 abbrev validate_x64_c77 : (has_avx2 : Bool) → (max_insts max_buf max_stack fuel : ℕ) → Bool
 validate_x64_c77 has_avx2 max_insts max_buf max_stack fuel =
-  elim (decode_mir c77_mir_header c77_mir_app) [
+  elim (main_of (decode_mir_linked c77_mir_header core_mir c77_mir_app)) [
     | none ↦ false
-    | some _ ↦ elim (parse_elf64_x64 c77_x64_elf) [
+    | some want ↦ elim (parse_elf64_x64 c77_x64_elf) [
         | none ↦ false
         | some img ↦ elim (decode_elf_x64 img) [
             | none ↦ false
             | some prog ↦
                 let init_sp : ℕ = 131072 in
                 let st0 = record (x64_init_state img.entry init_sp max_stack has_avx2) { bss_cap_addr = 2106816 } in
-                elim (run_x64_steps prog fuel st0) [
-                  | exec_ok stf ↦
+                elim (x64_follow prog want.0 fuel want.1 st0) [
+                  | some stf ↦
                       elim stf.halted [
                         | none ↦ false
                         | some code ↦
-                            eqb code 171
+                            eqb code want.0
                               && not stf.avx_dirty
                               && leb stf.insts_retired max_insts
                               && leb stf.buffer_bytes max_buf
@@ -582,9 +585,9 @@ c77_x64_scalar_validated = refl
 
 abbrev validate_neon_c77 : (max_insts max_buf max_stack fuel : ℕ) → Bool
 validate_neon_c77 max_insts max_buf max_stack fuel =
-  elim (decode_mir c77_mir_header c77_mir_app) [
+  elim (main_of (decode_mir_linked c77_mir_header core_mir c77_mir_app)) [
     | none ↦ false
-    | some _ ↦ elim (parse_elf64 c77_neon_elf) [
+    | some want ↦ elim (parse_elf64 c77_neon_elf) [
         | none ↦ false
         | some img ↦
             img.gnu_stack_nonexec
@@ -593,12 +596,12 @@ validate_neon_c77 max_insts max_buf max_stack fuel =
                    | some prog ↦
                        let init_sp : ℕ = 131072 in
                        let st0 = elf_init_state img.entry init_sp max_stack in
-                       elim (run_elf_steps img.text_vaddr img.text_size prog fuel st0) [
-                         | exec_ok stf ↦
+                       elim (a64_follow img.text_vaddr img.text_size prog want.0 fuel want.1 st0) [
+                         | some stf ↦
                              elim stf.halted [
                                | none ↦ false
                                | some code ↦
-                                   eqb code 171
+                                   eqb code want.0
                                      && not stf.streaming
                                      && leb stf.insts_retired max_insts
                                      && leb stf.buffer_bytes max_buf
@@ -615,21 +618,21 @@ c77_neon_validated = refl
 
 abbrev validate_macho_exec_c77 : (sme2_cap svl max_insts max_buf max_stack fuel : ℕ) → Bool
 validate_macho_exec_c77 sme2_cap svl max_insts max_buf max_stack fuel =
-  elim (decode_mir c77_mir_header c77_mir_app) [
+  elim (main_of (decode_mir_linked c77_mir_header core_mir c77_mir_app)) [
     | none ↦ false
-    | some _ ↦ elim (parse_macho64_chunks c77_macho_exec_chunks) [
+    | some want ↦ elim (parse_macho64_chunks c77_macho_exec_chunks) [
         | none ↦ false
         | some img ↦ elim (decode_macho_exec img) [
             | none ↦ false
             | some prog ↦
                 let init_sp : ℕ = 131072 in
-                let st0 = macho_init_state img.text_vaddr init_sp max_stack sme2_cap svl in
-                elim (run_elf_steps img.text_vaddr img.text_size prog fuel st0) [
-                  | exec_ok stf ↦
+                let st0 = macho_init_state img.text_vaddr init_sp max_stack img.data_vaddr sme2_cap svl in
+                elim (a64_follow img.text_vaddr img.text_size prog want.0 fuel want.1 st0) [
+                  | some stf ↦
                       elim stf.halted [
                         | none ↦ false
                         | some code ↦
-                            eqb code 171
+                            eqb code want.0
                               && not stf.streaming
                               && leb stf.insts_retired max_insts
                               && leb stf.buffer_bytes max_buf
@@ -682,12 +685,29 @@ check_all_77_bytes buf_ptr k1 k2 (suc m) mem =
   eqb (mem (buf_ptr + m)) (c77_expected_byte k1 k2 m)
     && check_all_77_bytes buf_ptr k1 k2 m mem
 
-abbrev check_full_79_guarded : (buf_ptr k1 k2 ret : ℕ) → ByteMem → Bool
-check_full_79_guarded buf_ptr k1 k2 ret mem =
+abbrev check_full_79_guarded : (id buf_ptr k1 k2 ret : ℕ) → ByteMem → Bool
+check_full_79_guarded id buf_ptr k1 k2 ret mem =
   eqb ret (c77_expected_ret k1 k2)
+    && elim (decode_mir_linked c77_mir_header core_mir c77_mir_app) [
+         | none ↦ false
+         | some mir ↦
+             agrees (direct_call mir.1 id 77 buf_ptr (init_nonuniform_77 buf_ptr) [ k1, k2 ] 100000) ret mem buf_ptr
+       ]
     && eqb (mem (buf_ptr - 1)) 170
     && eqb (mem (buf_ptr + 77)) 85
     && check_all_77_bytes buf_ptr k1 k2 77 mem
+
+-- What a run of the whole program needs from the MIR: the exit code and the calls of `main`.
+abbrev c77_want : Option (ℕ × List MainCall)
+c77_want = main_of (decode_mir_linked c77_mir_header core_mir c77_mir_app)
+
+-- What `main` calls when the whole program runs.
+abbrev c77_x64_worker : Elf64Image → List X64Entry → (has_avx2 : Bool) → Option Worker
+c77_x64_worker img prog has_avx2 = elim c77_want [
+  | none ↦ none
+  | some want ↦ x64_worker prog want.0 1600 want.1
+      (record (x64_init_state img.entry 131072 2048 has_avx2) { bss_cap_addr = 2106816 })
+]
 
 -- Direct full-buffer execution of `_rattle_fn_2` (`run` at `0x201221`) on linked x86-64 ELF64.
 abbrev run_x64_c77_key : (has_avx2 : Bool) → (k1 k2 : ℕ) → Bool
@@ -696,19 +716,22 @@ run_x64_c77_key has_avx2 k1 k2 =
     | none ↦ false
     | some img ↦ elim (decode_elf_x64 img) [
         | none ↦ false
-        | some prog ↦
+        | some prog ↦ elim (c77_x64_worker img prog has_avx2) [
+          | none ↦ false
+          | some worker ↦
             let init_sp : ℕ = 131072 in
             let buf_ptr : ℕ = 130944 in -- 131072 - 128
             let call_sp : ℕ = 130920 in -- push sentinel return address
             let halt_rip : ℕ = 999999999 in
-            let st0 = x64_init_state 2101793 init_sp 2048 has_avx2 in
+            let st0 = x64_init_state worker.1 init_sp 2048 has_avx2 in
             let mem1 = write_u64 (init_nonuniform_77 buf_ptr) call_sp halt_rip in
             let st1 = record st0 {
               regs = λ r. cond (eqb r 4) call_sp
                          (cond (eqb r 7) buf_ptr
                          (cond (eqb r 6) k1
-                         (cond (eqb r 2) k2 0)));
+                         (cond (eqb r 2) k2 (caller_x64 r))));
               min_rsp = call_sp;
+              entry_rsp = call_sp;
               mem = mem1;
               bss_cap_addr = 2106816;
               bss_cap_val = cond has_avx2 1 0;
@@ -718,12 +741,20 @@ run_x64_c77_key has_avx2 k1 k2 =
               | exec_ok stf ↦
                   elim stf.halted [
                     | none ↦ false
-                    | some code ↦ not stf.avx_dirty && check_full_79_guarded buf_ptr k1 k2 code stf.mem
+                    | some code ↦ not stf.avx_dirty && check_full_79_guarded worker.0 buf_ptr k1 k2 code stf.mem
                   ]
               | _ ↦ false
             ]
+        ]
       ]
   ]
+
+-- What `main` calls when the whole program runs.
+abbrev c77_neon_worker : Elf64Image → List A64DecInst → Option Worker
+c77_neon_worker img prog = elim c77_want [
+  | none ↦ none
+  | some want ↦ a64_worker img.text_vaddr img.text_size prog want.0 700 want.1 (elf_init_state img.entry 131072 2048)
+]
 
 -- Direct full-buffer execution of `_rattle_fn_2` (`run` at `0x210194`) on linked ARM64 NEON ELF64.
 abbrev run_neon_c77_key : (k1 k2 : ℕ) → Bool
@@ -732,16 +763,19 @@ run_neon_c77_key k1 k2 =
     | none ↦ false
     | some img ↦ elim (decode_elf_text img) [
         | none ↦ false
-        | some prog ↦
+        | some prog ↦ elim (c77_neon_worker img prog) [
+          | none ↦ false
+          | some worker ↦
             let init_sp : ℕ = 131072 in
             let buf_ptr : ℕ = 130944 in
             let call_sp : ℕ = 130928 in
             let lr_sentinel : ℕ = 999999999 in
-            let st0 = elf_init_state 2163092 init_sp 2048 in
+            let st0 = elf_init_state worker.1 init_sp 2048 in
             let st1 = record st0 {
-              regs = λ r. cond (eqb r 0) buf_ptr (cond (eqb r 1) k1 (cond (eqb r 2) k2 (cond (eqb r 30) lr_sentinel 0)));
+              regs = λ r. cond (eqb r 0) buf_ptr (cond (eqb r 1) k1 (cond (eqb r 2) k2 (cond (eqb r 30) lr_sentinel (caller_x r))));
               sp = call_sp;
               min_sp = call_sp;
+              entry_sp = call_sp;
               halt_lr = lr_sentinel;
               mem = init_nonuniform_77 buf_ptr;
             } in
@@ -749,12 +783,21 @@ run_neon_c77_key k1 k2 =
               | exec_ok stf ↦
                   elim stf.halted [
                     | none ↦ false
-                    | some code ↦ not stf.streaming && check_full_79_guarded buf_ptr k1 k2 code stf.mem
+                    | some code ↦ not stf.streaming && check_full_79_guarded worker.0 buf_ptr k1 k2 code stf.mem
                   ]
               | _ ↦ false
             ]
+        ]
       ]
   ]
+
+-- What `main` calls when the whole program runs.
+abbrev c77_macho_worker : MachO64Image → List A64DecInst → (sme2_cap svl : ℕ) → Option Worker
+c77_macho_worker img prog sme2_cap svl = elim c77_want [
+  | none ↦ none
+  | some want ↦ a64_worker img.text_vaddr img.text_size prog want.0 700 want.1
+      (macho_init_state img.text_vaddr 131072 2048 img.data_vaddr sme2_cap svl)
+]
 
 -- Direct full-buffer execution of `_rattle_fn_2` (`run` at `0x100000570`) on linked Darwin `MH_EXECUTE`.
 abbrev run_macho_exec_c77_key : (sme2_cap svl k1 k2 : ℕ) → Bool
@@ -763,16 +806,19 @@ run_macho_exec_c77_key sme2_cap svl k1 k2 =
     | none ↦ false
     | some img ↦ elim (decode_macho_exec img) [
         | none ↦ false
-        | some prog ↦
+        | some prog ↦ elim (c77_macho_worker img prog sme2_cap svl) [
+          | none ↦ false
+          | some worker ↦
             let init_sp : ℕ = 131072 in
             let buf_ptr : ℕ = 130944 in
             let call_sp : ℕ = 130928 in
             let lr_sentinel : ℕ = 999999999 in
-            let st0 = macho_init_state 4294968688 init_sp 2048 sme2_cap svl in
+            let st0 = macho_init_state worker.1 init_sp 2048 img.data_vaddr sme2_cap svl in
             let st1 = record st0 {
-              regs = λ r. cond (eqb r 0) buf_ptr (cond (eqb r 1) k1 (cond (eqb r 2) k2 (cond (eqb r 30) lr_sentinel 0)));
+              regs = λ r. cond (eqb r 0) buf_ptr (cond (eqb r 1) k1 (cond (eqb r 2) k2 (cond (eqb r 30) lr_sentinel (caller_x r))));
               sp = call_sp;
               min_sp = call_sp;
+              entry_sp = call_sp;
               halt_lr = lr_sentinel;
               mem = init_nonuniform_77 buf_ptr;
             } in
@@ -780,15 +826,20 @@ run_macho_exec_c77_key sme2_cap svl k1 k2 =
               | exec_ok stf ↦
                   elim stf.halted [
                     | none ↦ false
-                    | some code ↦ not stf.streaming && check_full_79_guarded buf_ptr k1 k2 code stf.mem
+                    | some code ↦ not stf.streaming && check_full_79_guarded worker.0 buf_ptr k1 k2 code stf.mem
                   ]
               | _ ↦ false
             ]
+        ]
       ]
   ]
 
 abbrev c77_key_pairs : List (ℕ × ℕ)
 c77_key_pairs = [ (49, 21), (0, 0), (255, 1), (90, 165), (128, 127) ]
+
+-- The list is pinned separately because an empty list would pass the checks below.
+pub c77_five_pairs : c77_key_pairs ≡ [ (49, 21), (0, 0), (255, 1), (90, 165), (128, 127) ]
+c77_five_pairs = refl
 
 abbrev all_pairs_ok : (ℕ → ℕ → Bool) → List (ℕ × ℕ) → Bool
 all_pairs_ok _ [] = true
@@ -813,7 +864,7 @@ pub c77_macho_exec_neon_full_buffer_ok : all_pairs_ok (run_macho_exec_c77_key 0 
 c77_macho_exec_neon_full_buffer_ok = refl
 
 -- =============================================================================
--- 4. CROWN JEWEL: Complete Codex Vertical Conjunction Across ALL 6 Linked Hardware Profiles
+-- 4. Six Whole Runs and Six Sets of Key Tests, Bundled
 -- =============================================================================
 
 pub conj77_six_profile_full_buffer_equivalence :

@@ -43,10 +43,16 @@ pub record X64ExecState : Type 0 where
   pub stack_floor   : ℕ
   pub stack_top     : ℕ
   pub min_rsp       : ℕ
+  pub entry_rsp     : ℕ           -- where the return address was, for direct function tests
   pub insts_retired : ℕ
   pub buffer_bytes  : ℕ
   pub frame_bytes   : ℕ
   pub halted        : Option ℕ
+
+-- What the caller of a function has in its registers. rbx, rbp and rsp are the caller's, as are r12
+-- to r15, which no instruction here can name.
+abbrev pub caller_x64 : ℕ → ℕ
+caller_x64 r = 1311768467463790320 + r
 
 abbrev pub x64_init_state : (entry init_rsp stack_budget : ℕ) → Bool → X64ExecState
 x64_init_state entry init_rsp stack_budget has_avx2 = record {
@@ -65,6 +71,7 @@ x64_init_state entry init_rsp stack_budget has_avx2 = record {
   stack_floor   = init_rsp - stack_budget;
   stack_top     = init_rsp;
   min_rsp       = init_rsp;
+  entry_rsp     = init_rsp;
   insts_retired = 0;
   buffer_bytes  = 0;
   frame_bytes   = 0;
@@ -85,7 +92,7 @@ x64_cond_holds xc_ne st = not st.zf
 x64_cond_holds xc_be st = st.cf || st.zf
 x64_cond_holds xc_a  st = not st.cf && not st.zf
 
-abbrev lookup_x64 : List X64Entry → ℕ → Option X64Entry
+abbrev pub lookup_x64 : List X64Entry → ℕ → Option X64Entry
 lookup_x64 [] _ = none
 lookup_x64 (e ∷ es) pc = cond (eqb e.pc pc) (some e) (lookup_x64 es pc)
 
@@ -125,6 +132,7 @@ step_x64_dec e st =
           (let ret_pc = read_u64 st.mem rsp in
            let nsp = (rsp + 8) % 2 ^ 64 in
            cond (ltb 0 st.halt_ret && eqb ret_pc st.halt_ret)
+                (cond (eqb rsp st.entry_rsp && eqb (st.regs 3) (caller_x64 3) && eqb (st.regs 5) (caller_x64 5))
                 (exec_ok (record st {
                   regs = set_x64 st.regs 4 nsp;
                   rip = ret_pc;
@@ -132,6 +140,7 @@ step_x64_dec e st =
                   frame_bytes = st.frame_bytes + 8;
                   halted = some (st.regs 0 % 256);
                 }))
+                exec_fault)
                 (exec_ok (record st {
                   regs = set_x64 st.regs 4 nsp;
                   rip = ret_pc;
@@ -164,6 +173,8 @@ step_x64_dec e st =
     | xi_align_rsp_16 ↦
         let nsp = (rsp / 16) * 16 in
         exec_ok (record st {
+          zf = eqb nsp 0;
+          cf = false;
           regs = set_x64 st.regs 4 nsp;
           min_rsp = min st.min_rsp nsp;
           rip = npc;
@@ -174,6 +185,8 @@ step_x64_dec e st =
           (let nsp = rsp - n in
            cond (leb st.stack_floor nsp)
                 (exec_ok (record st {
+                  zf = eqb nsp 0;
+                  cf = false;
                   regs = set_x64 st.regs 4 nsp;
                   min_rsp = min st.min_rsp nsp;
                   rip = npc;
@@ -208,11 +221,14 @@ step_x64_dec e st =
         let res = bit_and (st.regs reg % 4294967296) (imm % 4294967296) in
         exec_ok (record st { zf = eqb res 0; cf = false; rip = npc; insts_retired = st.insts_retired + 1 })
     | xi_add_reg dst src ↦
-        exec_ok (record st { regs = set_x64 st.regs dst (st.regs dst + st.regs src); rip = npc; insts_retired = st.insts_retired + 1 })
+        let sum = st.regs dst + st.regs src in
+        exec_ok (record st { regs = set_x64 st.regs dst sum; zf = eqb (sum % 2 ^ 64) 0; cf = leb (2 ^ 64) sum; rip = npc; insts_retired = st.insts_retired + 1 })
     | xi_add_reg_imm dst imm ↦
-        exec_ok (record st { regs = set_x64 st.regs dst (st.regs dst + imm); rip = npc; insts_retired = st.insts_retired + 1 })
+        let sum = st.regs dst + imm in
+        exec_ok (record st { regs = set_x64 st.regs dst sum; zf = eqb (sum % 2 ^ 64) 0; cf = leb (2 ^ 64) sum; rip = npc; insts_retired = st.insts_retired + 1 })
     | xi_xor64_reg dst src ↦
-        exec_ok (record st { regs = set_x64 st.regs dst (bit_xor (st.regs dst) (st.regs src)); rip = npc; insts_retired = st.insts_retired + 1 })
+        let res = bit_xor (st.regs dst) (st.regs src) in
+        exec_ok (record st { regs = set_x64 st.regs dst res; zf = eqb res 0; cf = false; rip = npc; insts_retired = st.insts_retired + 1 })
     | xi_cmp64_reg lhs rhs ↦
         let a = st.regs lhs in
         let b = st.regs rhs in
@@ -317,7 +333,7 @@ step_x64_dec e st =
     | xi_avx_vmovd_xmm1_r9 ↦
         cond st.has_avx2
              (exec_ok (record st {
-               ymm1 = λ l. cond (eqb l 0) (st.regs 9 % 256) 0;
+               ymm1 = λ l. cond (ltb l 4) ((st.regs 9 / 256 ^ l) % 256) 0;
                rip = npc;
                insts_retired = st.insts_retired + 1;
              }))
@@ -404,6 +420,8 @@ step_x64_dec e st =
     | xi_avx_vzeroupper ↦
         cond st.has_avx2
              (exec_ok (record st {
+               ymm0 = λ l. cond (ltb l 16) (st.ymm0 l) 0;
+               ymm1 = λ l. cond (ltb l 16) (st.ymm1 l) 0;
                avx_dirty = false;
                rip = npc;
                insts_retired = st.insts_retired + 1;

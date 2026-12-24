@@ -33,7 +33,7 @@
         <ul>
           <li>CPU and memory limits are checked, and not proved. The compiler's own counting is trusted, and it is too low in at least one case.</li>
           <li>Some loops that never end still get a limit.</li>
-          <li>The binaries are not connected to the compiler's intermediate code. The emitters, assembler and linker are trusted.</li>
+          <li>The binaries are compared with the compiler's intermediate code in selected observations on fixed inputs. We still trust the emitters, assembler and linker.</li>
           <li>The proof checker has known open holes.</li>
         </ul>
         <p>The <a class="footer-link" href="https://github.com/pmarreck/rattle/blob/main/README.md">README</a> has the current status.</p>

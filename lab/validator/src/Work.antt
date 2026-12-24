@@ -1,0 +1,194 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- An exit code says little about a buffer. So this runs a binary once, from its start to its exit,
+-- and matches the ordered direct-call observations from `main` in the MIR: scalar arguments, results
+-- and pointed-to bytes at entry and return. Extra or missing direct calls from `main` are rejected,
+-- and so is a jump in place of a call, a return to another place, or an early exit. `main` also has
+-- to return the same number, whatever the exit code is. Pointer addresses, the identity of what is
+-- called and the calls that it makes in turn are not compared.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleDenotation.Program use Program
+from Rules.Machine use exec_ok
+from Rules.MemLoop use ByteMem
+from Validator.A64Decode use A64DecInst, di_bl, di_ret
+from Validator.A64Exec use ElfExecState, nth_inst, step_a64_dec
+from Validator.MirRun use MainCall, Passed, buffer, code_of, main_trace, number, same_bytes
+from Validator.X64Decode use X64DecInst, X64Entry, xi_call, xi_ret
+from Validator.X64Exec use X64ExecState, lookup_x64, step_x64_dec
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- Whether the registers hold what the call gets. `registers` lists them in the order of arguments.
+abbrev gets : List Passed → (registers : List ℕ) → (ℕ → ℕ) → ByteMem → Bool
+gets [] _ _ _ = true
+gets (_ ∷ _) [] _ _ = false
+gets (number b v ∷ xs) (r ∷ rs) regs m = eqb (regs r % 2 ^ b) v && gets xs rs regs m
+gets (buffer old _ ∷ xs) (r ∷ rs) regs m = same_bytes old m (regs r) && gets xs rs regs m
+
+-- Whether each buffer holds what the call leaves. `regs` are the registers at the call.
+abbrev leaves : List Passed → (registers : List ℕ) → (regs : ℕ → ℕ) → ByteMem → Bool
+leaves [] _ _ _ = true
+leaves (_ ∷ _) [] _ _ = false
+leaves (number _ _ ∷ xs) (_ ∷ rs) regs m = leaves xs rs regs m
+leaves (buffer _ new ∷ xs) (r ∷ rs) regs m = same_bytes new m (regs r) && leaves xs rs regs m
+
+-- Where a call has to return to, and the stack pointer that it has to leave.
+abbrev Frame : Type 0
+Frame = ℕ × ℕ
+
+-- The call of `main` that hasn't returned, and the registers that it began with.
+abbrev Pending : Type 0
+Pending = Option (MainCall × (ℕ → ℕ))
+
+abbrev returns : Pending → (registers : List ℕ) → (result : ℕ) → ByteMem → Bool
+returns none _ _ _ = false
+returns (some it) registers result m =
+    eqb (result % 2 ^ it.0.bits) it.0.result && leaves it.0.inputs registers it.1 m
+
+-- Where the program is. The code that starts it calls `main` once. On x86-64 it first makes one other
+-- call in our SIMD fixtures, which finds out what the processor has. `probes` counts those that are still to come.
+pub data Stage : Type 0 where
+  before_main in_probe : (probes : ℕ) → Stage
+  in_main after_main : Stage
+
+-- A function that `main` called: its ID in the MIR, and where the binary went for that call.
+abbrev pub Worker : Type 0
+Worker = ℕ × ℕ
+
+-- All that is left to do: the calls of `main` that haven't begun, the one that hasn't returned, and
+-- the frames that are open. `workers` has what was called so far, the last one first.
+pub record Left : Type 0 where
+  pub stage   : Stage
+  pub calls   : List MainCall
+  pub pending : Pending
+  pub frames  : List Frame
+  pub workers : List Worker
+
+abbrev all_after : (probes : ℕ) → List MainCall → Left
+all_after probes calls = record { stage = before_main probes; calls = calls; pending = none; frames = []; workers = [] }
+
+abbrev nothing_left : Left → Bool
+nothing_left (record { stage = after_main; calls = []; pending = none; frames = []; workers = _ }) = true
+nothing_left _ = false
+
+-- A call, of what lies at `to`. After any probe, the first one is of `main`, and those that `main`
+-- makes are the ones in the MIR. What those call in turn is their own business, but it has to return
+-- properly too.
+abbrev on_call : Left → (to : ℕ) → Frame → (registers : List ℕ) → (ℕ → ℕ) → ByteMem → Option Left
+on_call (record { stage = before_main (suc n); calls = cs; pending = none; frames = []; workers = ws }) _ at _ _ _ =
+    some (record { stage = in_probe n; calls = cs; pending = none; frames = [ at ]; workers = ws })
+on_call (record { stage = before_main zero; calls = cs; pending = none; frames = []; workers = ws }) _ at _ _ _ =
+    some (record { stage = in_main; calls = cs; pending = none; frames = [ at ]; workers = ws })
+on_call (record { stage = in_main; calls = c ∷ cs; pending = none; frames = m ∷ []; workers = ws }) to at registers regs m0 =
+    cond (gets c.inputs registers regs m0)
+      (some (record { stage = in_main; calls = cs; pending = some (c, regs); frames = at ∷ m ∷ []; workers = (c.callee, to) ∷ ws })) none
+on_call (record { stage = in_main; calls = cs; pending = some c; frames = f ∷ g ∷ fs; workers = ws }) _ at _ _ _ =
+    some (record { stage = in_main; calls = cs; pending = some c; frames = at ∷ f ∷ g ∷ fs; workers = ws })
+on_call _ _ _ _ _ _ = none
+
+-- A return, to `back` with the stack pointer `sp`. `code` is what `main` returns in the MIR.
+abbrev on_return : (code : ℕ) → Left → (back sp : ℕ) → (registers : List ℕ) → (result : ℕ) → ByteMem → Option Left
+on_return _ (record { stage = in_probe n; calls = cs; pending = none; frames = f ∷ []; workers = ws }) back sp _ _ _ =
+    cond (eqb back f.0 && eqb sp f.1)
+      (some (record { stage = before_main n; calls = cs; pending = none; frames = []; workers = ws })) none
+on_return code (record { stage = in_main; calls = []; pending = none; frames = m ∷ []; workers = ws }) back sp _ result _ =
+    cond (eqb back m.0 && eqb sp m.1 && eqb (result % 256) code)
+      (some (record { stage = after_main; calls = []; pending = none; frames = []; workers = ws })) none
+on_return _ (record { stage = in_main; calls = cs; pending = some c; frames = f ∷ m ∷ []; workers = ws }) back sp registers result after =
+    cond (eqb back f.0 && eqb sp f.1 && returns (some c) registers result after)
+      (some (record { stage = in_main; calls = cs; pending = none; frames = m ∷ []; workers = ws })) none
+on_return _ (record { stage = in_main; calls = cs; pending = some c; frames = f ∷ g ∷ h ∷ fs; workers = ws }) back sp _ _ _ =
+    cond (eqb back f.0 && eqb sp f.1)
+      (some (record { stage = in_main; calls = cs; pending = some c; frames = g ∷ h ∷ fs; workers = ws })) none
+on_return _ _ _ _ _ _ _ = none
+
+abbrev only : List Worker → Option Worker
+only (w ∷ []) = some w
+only _ = none
+
+abbrev a64_registers : List ℕ
+a64_registers = [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+
+-- What is left after one instruction. The last return of a Mach-O's start code ends the program.
+abbrev a64_left : (code : ℕ) → Left → ElfExecState → A64DecInst → ElfExecState → Option Left
+a64_left _ left st (di_bl _) after = on_call left after.pc (st.pc + 4, st.sp) a64_registers st.regs st.mem
+a64_left code left _ di_ret after = elim after.halted [
+  | some _ ↦ cond (nothing_left left) (some left) none
+  | none ↦ on_return code left after.pc after.sp a64_registers (after.regs 0) after.mem
+]
+a64_left _ left _ _ _ = some left
+
+mod _ (vaddr size : ℕ) (prog : List A64DecInst) (code : ℕ) where
+  abbrev a64_from : (fuel : ℕ) → Left → ElfExecState → Option (ElfExecState × List Worker)
+  a64_from zero _ _ = none
+  a64_from (suc n) left st = elim st.halted [
+    | some _ ↦ cond (nothing_left left) (some (st, left.workers)) none
+    | none ↦ cond (leb vaddr st.pc && ltb st.pc (vaddr + size) && eqb ((st.pc - vaddr) % 4) 0)
+        (elim (nth_inst prog ((st.pc - vaddr) / 4)) [
+          | none ↦ none
+          | some ins ↦ elim (step_a64_dec ins st) [
+              | exec_ok after ↦ elim (a64_left code left st ins after) [
+                  | none ↦ none
+                  | some now ↦ a64_from n now after
+                ]
+              | _ ↦ none
+            ]
+        ])
+        none
+  ]
+
+  -- The whole run, held to the calls that `main` makes and to what it returns.
+  abbrev pub a64_follow : (fuel : ℕ) → List MainCall → ElfExecState → Option ElfExecState
+  a64_follow fuel calls st = elim (a64_from fuel (all_after 0 calls) st) [ none ↦ none | some it ↦ some it.0 ]
+
+  -- What `main` calls in that same run, if it makes just one call.
+  abbrev pub a64_worker : (fuel : ℕ) → List MainCall → ElfExecState → Option Worker
+  a64_worker fuel calls st = elim (a64_from fuel (all_after 0 calls) st) [ none ↦ none | some it ↦ only it.1 ]
+
+-- rdi, rsi, rdx, rcx, r8 and r9
+abbrev x64_registers : List ℕ
+x64_registers = [ 7, 6, 2, 1, 8, 9 ]
+
+abbrev x64_left : (code : ℕ) → Left → X64ExecState → X64DecInst → (next_pc : ℕ) → X64ExecState → Option Left
+x64_left _ left st (xi_call _) next_pc after = on_call left after.rip (next_pc, st.regs 4) x64_registers st.regs st.mem
+x64_left code left _ xi_ret _ after = on_return code left after.rip (after.regs 4) x64_registers (after.regs 0) after.mem
+x64_left _ left _ _ _ _ = some left
+
+mod _ (prog : List X64Entry) (code : ℕ) where
+  abbrev x64_from : (fuel : ℕ) → Left → X64ExecState → Option (X64ExecState × List Worker)
+  x64_from zero _ _ = none
+  x64_from (suc n) left st = elim st.halted [
+    | some _ ↦ cond (nothing_left left) (some (st, left.workers)) none
+    | none ↦ elim (lookup_x64 prog st.rip) [
+        | none ↦ none
+        | some ins ↦ elim (step_x64_dec ins st) [
+            | exec_ok after ↦ elim (x64_left code left st ins.inst ins.next_pc after) [
+                | none ↦ none
+                | some now ↦ x64_from n now after
+              ]
+            | _ ↦ none
+          ]
+      ]
+  ]
+
+  abbrev pub x64_follow : (fuel : ℕ) → List MainCall → X64ExecState → Option X64ExecState
+  x64_follow fuel calls st = elim (x64_from fuel (all_after 1 calls) st) [ none ↦ none | some it ↦ some it.0 ]
+
+  -- What `main` calls in that same run, if it makes just one call.
+  abbrev pub x64_worker : (fuel : ℕ) → List MainCall → X64ExecState → Option Worker
+  x64_worker fuel calls st = elim (x64_from fuel (all_after 1 calls) st) [ none ↦ none | some it ↦ only it.1 ]
+
+abbrev pub mir_fuel : ℕ
+mir_fuel = 100000
+
+-- What a decoded program has to do: the exit code, and the calls that `main` makes.
+abbrev pub main_of : Option (ℕ × Program) → Option (ℕ × List MainCall)
+main_of none = none
+main_of (some mir) = elim (main_trace mir.1 mir.0 mir_fuel) [
+  | none ↦ none
+  | some found ↦ elim (code_of (some found.0)) [ none ↦ none | some code ↦ some (code, found.1) ]
+]

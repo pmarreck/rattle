@@ -1,12 +1,10 @@
 // Copyright 2026 Peter Marreck / Mecha LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 //
-// Per-instruction hardware silicon micro-oracle for ARM64 NEON + Apple M4 Max FEAT_SME2.
-// Executes the EXACT raw `.inst` 32-bit machine words verified in
-// `lab/backend/arm64/proofs/src/Simd.antt` and `lab/validator/src/A64Decode.antt`
-// on physical Apple M4 Max silicon and asserts bit-for-bit agreement with `A64Exec.antt`
-// across nonuniform edge-case vectors, partial `whilelo` predicate tails, untouched
-// leading/trailing guard bytes, and `d8..d15` callee-save preservation.
+// Runs short NEON and SME2 sequences on an Apple M4 Max, from the `.inst` words that the emitter
+// writes, and compares the buffer and its guard bytes with results computed in C. It doesn't look at
+// the registers, so it would miss a wrong d8 to d15. It doesn't run the AnTT model either:
+// `lab/validator/silicon` compares that model with the processor, one instruction at a time.
 //
 // Hardware qualification only (outside pure Nix CI).
 
@@ -223,7 +221,7 @@ int main(void) {
         }
     }
 
-    printf("ARM64 NEON + Apple M4 Max FEAT_SME2 (svl=%llu) silicon micro-oracle PASS (28 exact 32-bit words, 100%% bit-identical to A64Exec.antt)\n",
+    printf("ARM64 NEON + Apple M4 Max FEAT_SME2 (svl=%llu) buffer test PASS (buffers only, compared with C)\n",
            (unsigned long long)svl);
     return 0;
 }

@@ -33,7 +33,7 @@ pub data X64DecInst : Type 0 where
   xi_cpuid             : X64DecInst
   xi_xgetbv            : X64DecInst
   xi_align_rsp_16      : X64DecInst
-  xi_sub_rsp           : (n : ℕ) → X64DecInst
+  xi_sub_rsp           : (n : ℕ) → X64DecInst             -- subq $n, %rsp. A negative n is refused
   xi_mov_reg           : (dst src : ℕ) → X64DecInst
   xi_mov32_imm         : (dst imm : ℕ) → X64DecInst
   xi_mov64_imm         : (dst imm : ℕ) → X64DecInst
@@ -97,6 +97,13 @@ abbrev rel32_target : (next_pc v : ℕ) → Option ℕ
 rel32_target next_pc v =
   cond (ltb v 2147483648) (some (next_pc + v))
        (let back = 4294967296 - v in cond (ltb next_pc back) none (some (next_pc - back)))
+
+-- The processor extends the sign of an 8-bit constant to the width of the operation.
+abbrev sign8_to_32 : ℕ → ℕ
+sign8_to_32 b = cond (ltb b 128) b (4294967040 + b)
+
+abbrev sign8_to_64 : ℕ → ℕ
+sign8_to_64 b = cond (ltb b 128) b (18446744073709551360 + b)
 
 abbrev neg8 : ℕ → Option ℕ
 neg8 b = cond (ltb 127 b) (some (256 - b)) none
@@ -162,11 +169,11 @@ decode_48 pc (b1 ∷ b2 ∷ r2) =
   (cond (eqb b1 131 && eqb b2 228)
         (elim r2 [ imm ∷ r3 ↦ cond (eqb imm 240) (mk_ent pc 4 xi_align_rsp_16 r3) none | _ ↦ none ])
   (cond (eqb b1 131 && eqb b2 236)
-        (elim r2 [ imm ∷ r3 ↦ mk_ent pc 4 (xi_sub_rsp imm) r3 | _ ↦ none ])
+        (elim r2 [ imm ∷ r3 ↦ cond (ltb imm 128) (mk_ent pc 4 (xi_sub_rsp imm) r3) none | _ ↦ none ])
   (cond (eqb b1 131 && eqb b2 198)
-        (elim r2 [ imm ∷ r3 ↦ mk_ent pc 4 (xi_add_reg_imm 6 imm) r3 | _ ↦ none ])
+        (elim r2 [ imm ∷ r3 ↦ mk_ent pc 4 (xi_add_reg_imm 6 (sign8_to_64 imm)) r3 | _ ↦ none ])
   (cond (eqb b1 129 && eqb b2 236)
-        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ mk_ent pc 7 (xi_sub_rsp (u32_of a b c d)) r6 | _ ↦ none ])
+        (elim r2 [ a ∷ b ∷ c ∷ d ∷ r6 ↦ cond (ltb d 128) (mk_ent pc 7 (xi_sub_rsp (u32_of a b c d)) r6) none | _ ↦ none ])
   (cond (eqb b1 15 && eqb b2 182)
         (elim r2 [
           | b3 ∷ r3 ↦
@@ -264,7 +271,7 @@ decode_vex pc b0 (b1 ∷ b2 ∷ r2) =
 decode_vex _ _ _ = none
 
 -- Top-level fail-closed x86-64 + AVX2 single-instruction decoder at virtual address `pc`.
-abbrev decode_one_x64 : (pc : ℕ) → Bytes → Option (X64Entry × Bytes)
+abbrev pub decode_one_x64 : (pc : ℕ) → Bytes → Option (X64Entry × Bytes)
 decode_one_x64 _ [] = none
 decode_one_x64 pc (b0 ∷ r0) =
   cond (eqb b0 144) (mk_ent pc 1 xi_nop r0)
@@ -298,8 +305,8 @@ decode_one_x64 pc (b0 ∷ r0) =
   (cond (eqb b0 131)
         (elim r0 [
           | b1 ∷ imm ∷ r2 ↦
-              cond (eqb b1 248) (mk_ent pc 3 (xi_cmp32_imm 0 imm) r2)
-              (cond (eqb b1 224) (mk_ent pc 3 (xi_and32_imm 0 imm) r2) none)
+              cond (eqb b1 248) (mk_ent pc 3 (xi_cmp32_imm 0 (sign8_to_32 imm)) r2)
+              (cond (eqb b1 224) (mk_ent pc 3 (xi_and32_imm 0 (sign8_to_32 imm)) r2) none)
           | _ ↦ none
         ])
   (cond (eqb b0 129)

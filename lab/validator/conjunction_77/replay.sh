@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# Single-Command End-to-End Replay of the Complete Codex Vertical Conjunction
+# Single-Command Replay of the 77-Byte Program
 # on ONE single Rattle source file (`lab/validator/conjunction_77/src/main.rt`):
 #   * Non-vector-multiple 77-byte nonuniform buffer (`buf[0]=7`, `buf[1..76]=0x10`, `buf[76]=9`)
 #   * Two compositional nonzero-start runtime-key kernels: XOR (`1..77`, `k1`) then ADD (`2..77`, `k2`)
 #   * Exercises BOTH vector loops AND real scalar/predicated tails on AVX2, NEON, and Apple SME2
 #
 #   Step 1. Frontend `#![total]` + `#![bounded]` + two loop invariants + `ensures { result ≡ 171 }`
-#           proved by `rattle contracts` + `rattle theorem`.
+#           `rattle contracts` + `rattle theorem` prove source theorems and check cost limits.
 #   Step 2. Frontend MFIC tight `N-1` negative controls (`cost steps { 3589 }` on `run` and false
-#           `ensures exact_exit { result ≡ 172 }` on `main` refused by AnTT).
-#   Step 3. Freshly compiles `conjunction_77/src/main.rt` -> serialized `MirFile` (`3bf0cc19...`)
-#           + linked x86-64 AVX2 ELF64 (2,280B) + linked ARM64 NEON ELF64 (1,856B) + Darwin Mach-O
-#           object (`sme2.o`) and verifies BIT-FOR-BIT match against `WitnessConj77.antt`.
-#   Step 4. Offline Nix `.#checks.x86_64-linux.validator` proving full 77-byte + 2 guard-byte
-#           equivalence across ALL 6 linked hardware profiles (including real linked 50,096B Darwin
-#           Apple M4 Max `MH_EXECUTE` with W^X + `LC_MAIN` + `__TEXT,__stubs`) and 39/39 binary
-#           negative controls.
+#           `ensures exact_exit { result ≡ 172 }` on `main` have to fail).
+#   Step 3. Freshly compiles `conjunction_77/src/main.rt` and compares the MIR header, the app
+#           crate and two ELF files with `WitnessConj77.antt`. Builds a separate object for optional
+#           Mac execution.
+#   Step 4. Nix binary checker with 56 validator controls.
 #   Step 5. Executes freshly linked x86-64 AVX2 ELF64 natively on host (`exit = 171`) and optionally
 #           links & executes freshly compiled Darwin Mach-O on physical Apple M4 Max (`--m4max`).
 set -euo pipefail
@@ -163,12 +160,12 @@ CONJ_MIR="$work/c77.mir" CONJ_X64="$work/x64.elf" CONJ_NEON="$work/neon.elf" \
   check_sym("c77_mir_app", mir:sub(app_start, pos - 1))
   check_sym("c77_x64_elf", read_all(os.getenv("CONJ_X64")))
   check_sym("c77_neon_elf", read_all(os.getenv("CONJ_NEON")))
-  print("PASS [3/5]: Fresh MIR, linked x86-64 AVX2 ELF64 (2,280B), and linked ARM64 NEON ELF64 (1,856B) match WitnessConj77.antt BIT-FOR-BIT!")
+  print("PASS [3/5]: Fresh MIR header and app crate, linked x86-64 AVX2 ELF64 (2,280B), and linked ARM64 NEON ELF64 (1,856B) match WitnessConj77.antt BIT-FOR-BIT!")
 '
 
-echo "=== [4/5] Checking offline Nix 6-profile AnTT binary translation validator (incl. linked Darwin MH_EXECUTE + 39 binary mutations) ==="
+echo "=== [4/5] Nix binary checker with 56 validator controls ==="
 nix build --no-link "$root#checks.x86_64-linux.validator"
-echo "PASS [4/5]: ALL AnTT validator decls + 39/39 binary-level negative controls PROVED!"
+echo "PASS [4/5]: the binary checker and its 56 controls passed"
 
 echo "=== [5/5] Executing freshly compiled x86-64 AVX2 ELF64 natively on host ==="
 exit_code=0

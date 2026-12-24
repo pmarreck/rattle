@@ -22,7 +22,7 @@ from Validator.A64Decode use
     di_sme_whilelo_p0, di_stp_d10_d11, di_stp_d12_d13, di_stp_d14_d15, di_stp_d8_d9_pre,
     di_stp_pre, di_str32, di_str64, di_strb, di_sub_imm, di_sub_reg, di_svc0, di_tbnz32
 from native.Bool use eqb, leb, ltb
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
@@ -39,15 +39,14 @@ nth_inst (_ ∷ xs) (suc n) = nth_inst xs n
 
 pub record ElfExecState : Type 0 where
   pub regs          : ℕ → ℕ       -- x0..x30 (31 = sp)
-  pub v0            : ℕ → ℕ       -- 128-bit NEON register v0/q0 (lanes 0..15)
-  pub v1            : ℕ → ℕ       -- 128-bit NEON register v1/q1 (lanes 0..15)
-  pub z0            : ℕ → ℕ       -- SME2 streaming-SVE register z0 (lanes 0..svl-1)
-  pub z1            : ℕ → ℕ       -- SME2 streaming-SVE register z1 (lanes 0..svl-1)
+  pub v             : ℕ → ℕ → ℕ   -- v0..v31, byte lanes 0..15. d8..d15 are the low 8 lanes of v8..v15
+  pub z0            : ℕ → ℕ       -- SME2 streaming-SVE register z0 (lanes 0..svl-1, the first 16 are v0)
+  pub z1            : ℕ → ℕ       -- SME2 streaming-SVE register z1 (lanes 0..svl-1, the first 16 are v1)
   pub p0            : ℕ → Bool    -- SME2 predicate register p0 (lanes 0..svl-1)
   pub streaming     : Bool        -- PSTATE.SM (true strictly between `smstart sm` and `smstop sm`)
   pub sme2_cap      : ℕ           -- memoized `_rattle_sme2_cap` value (0 or 1 in warm steady state)
   pub svl           : ℕ           -- hardware Streaming Vector Length in bytes (64 on M4 Max, 32 short-SVL)
-  pub cap_addr      : ℕ           -- symbolic address of `_rattle_sme2_cap` returned by `adrp`
+  pub cap_addr      : ℕ           -- address of `_rattle_sme2_cap`
   pub halt_lr       : ℕ           -- sentinel return LR for Darwin `_main` (0 = unused on Linux ELF)
   pub sp            : ℕ
   pub pc            : ℕ
@@ -56,23 +55,31 @@ pub record ElfExecState : Type 0 where
   pub stack_floor   : ℕ           -- lowest mapped stack address (`init_sp - stack_budget`)
   pub stack_top     : ℕ           -- highest mapped stack address (`init_sp`)
   pub min_sp        : ℕ           -- lowest `sp` dynamically reached
+  pub entry_sp      : ℕ           -- `sp` at the start, which a return to the caller has to give back
   pub insts_retired : ℕ
   pub buffer_bytes  : ℕ           -- LDRB/STRB/LDR q/STR q/LD1B/ST1B linear buffer byte traffic
   pub frame_bytes   : ℕ           -- STP/LDP/LDR/STR stack frame & d8..d15 callee-save traffic
   pub halted        : Option ℕ    -- `some exit_code` on Linux `exit_group` or Darwin `_main` return
 
+-- What the caller has in its registers. All values differ and none is zero, so that a lost or
+-- swapped register shows.
+abbrev pub caller_x : ℕ → ℕ
+caller_x r = 1311768467463790320 + r
+
+abbrev pub caller_v : ℕ → ℕ → ℕ
+caller_v r l = (r * 8 + l + 1) % 256
+
 abbrev pub elf_init_state : (entry init_sp stack_budget : ℕ) → ElfExecState
 elf_init_state entry init_sp stack_budget = record {
   regs          = λ _. 0;
-  v0            = λ _. 0;
-  v1            = λ _. 0;
+  v             = caller_v;
   z0            = λ _. 0;
   z1            = λ _. 0;
   p0            = λ _. false;
   streaming     = false;
   sme2_cap      = 0;
   svl           = 0;
-  cap_addr      = 268435456; -- 0x10000000
+  cap_addr      = 0;
   halt_lr       = 0;
   sp            = init_sp;
   pc            = entry;
@@ -81,17 +88,19 @@ elf_init_state entry init_sp stack_budget = record {
   stack_floor   = init_sp - stack_budget;
   stack_top     = init_sp;
   min_sp        = init_sp;
+  entry_sp      = init_sp;
   insts_retired = 0;
   buffer_bytes  = 0;
   frame_bytes   = 0;
   halted        = none;
 }
 
-abbrev pub macho_init_state : (entry init_sp stack_budget sme2_cap svl : ℕ) → ElfExecState
-macho_init_state entry init_sp stack_budget sme2_cap svl =
+abbrev pub macho_init_state : (entry init_sp stack_budget cap_addr sme2_cap svl : ℕ) → ElfExecState
+macho_init_state entry init_sp stack_budget cap_addr sme2_cap svl =
   let lr_sentinel : ℕ = 3735879680 in -- 0xdead0000
   record (elf_init_state entry init_sp stack_budget) {
-    regs     = λ r. cond (eqb r 30) lr_sentinel 0;
+    regs     = λ r. cond (eqb r 30) lr_sentinel (caller_x r);
+    cap_addr = cap_addr;
     sme2_cap = sme2_cap;
     svl      = svl;
     halt_lr  = lr_sentinel;
@@ -100,6 +109,48 @@ macho_init_state entry init_sp stack_budget sme2_cap svl =
 abbrev addr_in_stack : ElfExecState → (addr width : ℕ) → Bool
 addr_in_stack st addr width =
     leb st.stack_floor addr && leb (addr + width) st.stack_top
+
+-- `sp` has to be a multiple of 16 when it is the base of an access. Linux and macOS both turn
+-- the check on.
+abbrev sp_aligned : ElfExecState → Bool
+sp_aligned st = eqb (st.sp % 16) 0
+
+abbrev base_ok : ElfExecState → (rn : ℕ) → Bool
+base_ok st rn = cond (eqb rn 31) (sp_aligned st) true
+
+-- What a function has to give back to its caller: `sp`, x19 to x29 and d8 to d15.
+abbrev kept_x : ElfExecState → List ℕ → Bool
+kept_x _ [] = true
+kept_x st (r ∷ rs) = eqb (st.regs r) (caller_x r) && kept_x st rs
+
+abbrev kept_lanes : ElfExecState → (r count : ℕ) → Bool
+kept_lanes _ _ zero = true
+kept_lanes st r (suc l) = eqb (st.v r l) (caller_v r l) && kept_lanes st r l
+
+abbrev kept_d : ElfExecState → List ℕ → Bool
+kept_d _ [] = true
+kept_d st (r ∷ rs) = kept_lanes st r 8 && kept_d st rs
+
+abbrev pub caller_kept : ElfExecState → Bool
+caller_kept st =
+  eqb st.sp st.entry_sp
+    && kept_x st [ 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29 ]
+    && kept_d st [ 8, 9, 10, 11, 12, 13, 14, 15 ]
+
+abbrev set_v : (ℕ → ℕ → ℕ) → ℕ → (ℕ → ℕ) → ℕ → ℕ → ℕ
+set_v v r lanes k l = cond (eqb k r) (lanes l) (v k l)
+
+-- `stp dR, dR+1` and `ldp dR, dR+1`. A load clears the upper half of each register.
+abbrev store_d_pair : ElfExecState → (addr r : ℕ) → ByteMem
+store_d_pair st addr r a =
+  cond (leb addr a && ltb a (addr + 16))
+    (cond (ltb a (addr + 8)) (st.v r (a - addr)) (st.v (r + 1) (a - (addr + 8))))
+    (st.mem a)
+
+abbrev load_d_pair : ElfExecState → (addr r : ℕ) → ℕ → ℕ → ℕ
+load_d_pair st addr r =
+  set_v (set_v st.v r (λ l. cond (ltb l 8) (st.mem (addr + l) % 256) 0))
+    (r + 1) (λ l. cond (ltb l 8) (st.mem (addr + 8 + l) % 256) 0)
 
 -- Count active predicate lanes in `[0, n)` and check bounds for every active lane.
 abbrev count_active : (ℕ → Bool) → ℕ → ℕ
@@ -145,12 +196,12 @@ insert_u16 old imm16 shift =
     lo + (imm16 % 65536) * base + hi * (base * 65536)
 
 -- Single-step operational semantics of ONE decoded AArch64 instruction on flat `ByteMem`.
--- Out-of-bounds memory accesses, unaligned 64-bit frame accesses, or unknown syscalls FAULT.
+-- Out-of-bounds memory accesses, a misaligned `sp` as the base of an access, and unknown syscalls FAULT.
 abbrev pub step_a64_dec : A64DecInst → ElfExecState → ExecResult ElfExecState
 step_a64_dec (di_stp_pre sz) st =
     cond (ltb st.sp sz) exec_fault
       (let new_sp = st.sp - sz in
-       cond (addr_in_stack st new_sp 16)
+       cond (sp_aligned st && addr_in_stack st new_sp 16)
             (let m1 = write_u64 st.mem new_sp (st.regs 29) in
              let m2 = write_u64 m1 (new_sp + 8) (st.regs 30) in
              exec_ok (record st {
@@ -163,7 +214,7 @@ step_a64_dec (di_stp_pre sz) st =
              }))
             exec_fault)
 step_a64_dec (di_ldp_post sz) st =
-    cond (addr_in_stack st st.sp 16)
+    cond (sp_aligned st && addr_in_stack st st.sp 16)
          (let fp_val = read_u64 st.mem st.sp in
           let lr_val = read_u64 st.mem (st.sp + 8) in
           let r1 = set_gpr st.regs 29 fp_val in
@@ -184,7 +235,7 @@ step_a64_dec di_mov_fp_sp st =
     })
 step_a64_dec (di_str64 rt rn off) st =
     let addr = add64 (get_reg st rn) off in
-    cond (addr_in_stack st addr 8)
+    cond (base_ok st rn && addr_in_stack st addr 8)
          (exec_ok (record st {
            mem = write_u64 st.mem addr (st.regs rt);
            pc = st.pc + 4;
@@ -194,7 +245,7 @@ step_a64_dec (di_str64 rt rn off) st =
          exec_fault
 step_a64_dec (di_ldr64 rt rn off) st =
     let addr = add64 (get_reg st rn) off in
-    cond (addr_in_stack st addr 8)
+    cond (base_ok st rn && addr_in_stack st addr 8)
          (exec_ok (record st {
            regs = set_gpr st.regs rt (read_u64 st.mem addr);
            pc = st.pc + 4;
@@ -204,7 +255,7 @@ step_a64_dec (di_ldr64 rt rn off) st =
          exec_fault
 step_a64_dec (di_strb rt rn off) st =
     let addr = add64 (get_reg st rn) off in
-    cond (addr_in_stack st addr 1)
+    cond (base_ok st rn && addr_in_stack st addr 1)
          (exec_ok (record st {
            mem = write_byte st.mem addr (st.regs rt);
            pc = st.pc + 4;
@@ -214,7 +265,7 @@ step_a64_dec (di_strb rt rn off) st =
          exec_fault
 step_a64_dec (di_ldrb rt rn off) st =
     let addr = add64 (get_reg st rn) off in
-    cond (addr_in_stack st addr 1)
+    cond (base_ok st rn && addr_in_stack st addr 1)
          (exec_ok (record st {
            regs = set_gpr st.regs rt (st.mem addr % 256);
            pc = st.pc + 4;
@@ -326,8 +377,8 @@ step_a64_dec (di_bcond cc target) st =
 step_a64_dec di_ret st =
     let lr = st.regs 30 in
     cond (ltb 0 st.halt_lr && eqb lr st.halt_lr)
-         -- Returning from Darwin `_main`: MUST have exited streaming mode (`streaming = false`)!
-         (cond st.streaming exec_fault
+         -- A return to the caller: out of streaming mode, and with everything that is the caller's.
+         (cond (st.streaming || not (caller_kept st)) exec_fault
                (exec_ok (record st {
                  pc = lr;
                  insts_retired = st.insts_retired + 1;
@@ -345,12 +396,12 @@ step_a64_dec di_svc0 st =
          exec_fault
 step_a64_dec di_nop st =
     exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1 })
--- Real 128-bit NEON vector data flow over flat `ByteMem` (`v0`/`v1`, bounds-checked 16B loads/stores).
+-- Real 128-bit NEON vector data flow over flat `ByteMem` (bounds-checked 16B loads/stores).
 -- Illegal inside streaming SVE mode (`st.streaming = true` faults, matching ARMv9 SME).
 step_a64_dec di_neon_dup_v1_w7 st =
     cond st.streaming exec_fault
       (exec_ok (record st {
-        v1 = λ _. st.regs 7 % 256;
+        v = set_v st.v 1 (λ _. st.regs 7 % 256);
         pc = st.pc + 4;
         insts_retired = st.insts_retired + 1;
       }))
@@ -358,7 +409,7 @@ step_a64_dec di_neon_ldr_q0 st =
     let addr = add64 (st.regs 9) (st.regs 10) in
     cond (not st.streaming && addr_in_stack st addr 16)
          (exec_ok (record st {
-           v0 = λ l. st.mem (addr + l) % 256;
+           v = set_v st.v 0 (λ l. st.mem (addr + l) % 256);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
            buffer_bytes = st.buffer_bytes + 16;
@@ -367,28 +418,28 @@ step_a64_dec di_neon_ldr_q0 st =
 step_a64_dec di_neon_eor st =
     cond st.streaming exec_fault
       (exec_ok (record st {
-        v0 = λ l. bit_xor (st.v0 l % 256) (st.v1 l % 256);
+        v = set_v st.v 0 (λ l. bit_xor (st.v 0 l % 256) (st.v 1 l % 256));
         pc = st.pc + 4;
         insts_retired = st.insts_retired + 1;
       }))
 step_a64_dec di_neon_and st =
     cond st.streaming exec_fault
       (exec_ok (record st {
-        v0 = λ l. bit_and (st.v0 l % 256) (st.v1 l % 256);
+        v = set_v st.v 0 (λ l. bit_and (st.v 0 l % 256) (st.v 1 l % 256));
         pc = st.pc + 4;
         insts_retired = st.insts_retired + 1;
       }))
 step_a64_dec di_neon_orr st =
     cond st.streaming exec_fault
       (exec_ok (record st {
-        v0 = λ l. bit_or (st.v0 l % 256) (st.v1 l % 256);
+        v = set_v st.v 0 (λ l. bit_or (st.v 0 l % 256) (st.v 1 l % 256));
         pc = st.pc + 4;
         insts_retired = st.insts_retired + 1;
       }))
 step_a64_dec di_neon_add st =
     cond st.streaming exec_fault
       (exec_ok (record st {
-        v0 = λ l. (st.v0 l + st.v1 l) % 256;
+        v = set_v st.v 0 (λ l. (st.v 0 l + st.v 1 l) % 256);
         pc = st.pc + 4;
         insts_retired = st.insts_retired + 1;
       }))
@@ -396,7 +447,7 @@ step_a64_dec di_neon_str_q0 st =
     let addr = add64 (st.regs 9) (st.regs 10) in
     cond (not st.streaming && addr_in_stack st addr 16)
          (exec_ok (record st {
-           mem = λ a. cond (leb addr a && ltb a (addr + 16)) (st.v0 (a - addr) % 256) (st.mem a);
+           mem = λ a. cond (leb addr a && ltb a (addr + 16)) (st.v 0 (a - addr) % 256) (st.mem a);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
            buffer_bytes = st.buffer_bytes + 16;
@@ -406,16 +457,16 @@ step_a64_dec di_neon_str_q1 st =
     let addr = add64 (st.regs 9) (st.regs 10) in
     cond (not st.streaming && addr_in_stack st addr 16)
          (exec_ok (record st {
-           mem = λ a. cond (leb addr a && ltb a (addr + 16)) (st.v1 (a - addr) % 256) (st.mem a);
+           mem = λ a. cond (leb addr a && ltb a (addr + 16)) (st.v 1 (a - addr) % 256) (st.mem a);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
            buffer_bytes = st.buffer_bytes + 16;
          }))
          exec_fault
 -- Darwin capability probe & 32-bit loads/stores/branches:
-step_a64_dec (di_adrp rd) st =
+step_a64_dec (di_adrp rd page) st =
     exec_ok (record st {
-      regs = set_gpr st.regs rd st.cap_addr;
+      regs = set_gpr st.regs rd page;
       pc = st.pc + 4;
       insts_retired = st.insts_retired + 1;
     })
@@ -427,7 +478,7 @@ step_a64_dec (di_ldr32 rt rn off) st =
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
-         (cond (addr_in_stack st addr 4)
+         (cond (base_ok st rn && addr_in_stack st addr 4)
                (exec_ok (record st {
                  regs = set_gpr st.regs rt (read_u32 st.mem addr);
                  pc = st.pc + 4;
@@ -438,7 +489,7 @@ step_a64_dec (di_ldr32 rt rn off) st =
 step_a64_dec (di_str32 rt rn off) st =
     let addr = add64 (get_reg st rn) off in
     let v = cond (eqb rt 31) 0 (st.regs rt % 4294967296) in
-    cond (addr_in_stack st addr 4)
+    cond (base_ok st rn && addr_in_stack st addr 4)
          (exec_ok (record st {
            mem = write_u32 st.mem addr v;
            pc = st.pc + 4;
@@ -467,8 +518,9 @@ step_a64_dec di_sme_rdsvl_x11 st =
 step_a64_dec di_stp_d8_d9_pre st =
     cond (ltb st.sp 64) exec_fault
       (let new_sp = st.sp - 64 in
-       cond (addr_in_stack st new_sp 64)
+       cond (sp_aligned st && addr_in_stack st new_sp 64)
             (exec_ok (record st {
+              mem = store_d_pair st new_sp 8;
               sp = new_sp;
               min_sp = min st.min_sp new_sp;
               pc = st.pc + 4;
@@ -477,56 +529,60 @@ step_a64_dec di_stp_d8_d9_pre st =
             }))
             exec_fault)
 step_a64_dec di_stp_d10_d11 st =
-    cond (addr_in_stack st (st.sp + 16) 16)
-         (exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
+    cond (sp_aligned st && addr_in_stack st (st.sp + 16) 16)
+         (exec_ok (record st { mem = store_d_pair st (st.sp + 16) 10; pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
          exec_fault
 step_a64_dec di_stp_d12_d13 st =
-    cond (addr_in_stack st (st.sp + 32) 16)
-         (exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
+    cond (sp_aligned st && addr_in_stack st (st.sp + 32) 16)
+         (exec_ok (record st { mem = store_d_pair st (st.sp + 32) 12; pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
          exec_fault
 step_a64_dec di_stp_d14_d15 st =
-    cond (addr_in_stack st (st.sp + 48) 16)
-         (exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
+    cond (sp_aligned st && addr_in_stack st (st.sp + 48) 16)
+         (exec_ok (record st { mem = store_d_pair st (st.sp + 48) 14; pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
          exec_fault
 step_a64_dec di_ldp_d14_d15 st =
-    cond (addr_in_stack st (st.sp + 48) 16)
-         (exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
+    cond (sp_aligned st && addr_in_stack st (st.sp + 48) 16)
+         (exec_ok (record st { v = load_d_pair st (st.sp + 48) 14; pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
          exec_fault
 step_a64_dec di_ldp_d12_d13 st =
-    cond (addr_in_stack st (st.sp + 32) 16)
-         (exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
+    cond (sp_aligned st && addr_in_stack st (st.sp + 32) 16)
+         (exec_ok (record st { v = load_d_pair st (st.sp + 32) 12; pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
          exec_fault
 step_a64_dec di_ldp_d10_d11 st =
-    cond (addr_in_stack st (st.sp + 16) 16)
-         (exec_ok (record st { pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
+    cond (sp_aligned st && addr_in_stack st (st.sp + 16) 16)
+         (exec_ok (record st { v = load_d_pair st (st.sp + 16) 10; pc = st.pc + 4; insts_retired = st.insts_retired + 1; frame_bytes = st.frame_bytes + 16 }))
          exec_fault
 step_a64_dec di_ldp_d8_d9_post st =
-    cond (addr_in_stack st st.sp 16)
+    cond (sp_aligned st && addr_in_stack st st.sp 16)
          (exec_ok (record st {
+           v = load_d_pair st st.sp 8;
            sp = add64 st.sp 64;
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
            frame_bytes = st.frame_bytes + 16;
          }))
          exec_fault
+-- Entering and leaving streaming mode clears the vector registers. Where nothing changes, they stay.
 step_a64_dec di_sme_smstart st =
     cond (ltb 0 st.svl)
          (exec_ok (record st {
            streaming = true;
-           z0 = λ _. 0;
-           z1 = λ _. 0;
-           p0 = λ _. false;
+           v = cond st.streaming st.v (λ _ _. 0);
+           z0 = cond st.streaming st.z0 (λ _. 0);
+           z1 = cond st.streaming st.z1 (λ _. 0);
+           p0 = cond st.streaming st.p0 (λ _. false);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
          exec_fault
 step_a64_dec di_sme_smstop st =
-    cond st.streaming
+    cond (ltb 0 st.svl)
          (exec_ok (record st {
            streaming = false;
-           z0 = λ _. 0;
-           z1 = λ _. 0;
-           p0 = λ _. false;
+           v = cond st.streaming (λ _ _. 0) st.v;
+           z0 = cond st.streaming (λ _. 0) st.z0;
+           z1 = cond st.streaming (λ _. 0) st.z1;
+           p0 = cond st.streaming (λ _. false) st.p0;
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
@@ -535,6 +591,7 @@ step_a64_dec di_sme_dup_z1_w7 st =
     cond (st.streaming && ltb 0 st.svl)
          (exec_ok (record st {
            z1 = λ _. st.regs 7 % 256;
+           v = set_v st.v 1 (λ _. st.regs 7 % 256);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
@@ -545,6 +602,12 @@ step_a64_dec di_sme_whilelo_p0 st =
     cond (st.streaming && ltb 0 st.svl)
          (exec_ok (record st {
            p0 = λ l. ltb l st.svl && ltb (idx + l) lim;
+           flags = record {
+             negative = ltb idx lim;
+             zeroed = not (ltb idx lim);
+             carry = not (ltb (idx + (st.svl - 1)) lim);
+             overflow = false;
+           };
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
@@ -554,6 +617,7 @@ step_a64_dec di_sme_ld1b_z0 st =
     cond (st.streaming && ltb 0 st.svl && lanes_in_stack st addr st.p0 st.svl)
          (exec_ok (record st {
            z0 = λ l. cond (ltb l st.svl && st.p0 l) (st.mem (addr + l) % 256) 0;
+           v = set_v st.v 0 (λ l. cond (ltb l st.svl && st.p0 l) (st.mem (addr + l) % 256) 0);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
            buffer_bytes = st.buffer_bytes + count_active st.p0 st.svl;
@@ -563,6 +627,7 @@ step_a64_dec di_sme_eor st =
     cond (st.streaming && ltb 0 st.svl)
          (exec_ok (record st {
            z0 = λ l. bit_xor (st.z0 l % 256) (st.z1 l % 256);
+           v = set_v st.v 0 (λ l. bit_xor (st.z0 l % 256) (st.z1 l % 256));
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
@@ -571,6 +636,7 @@ step_a64_dec di_sme_and st =
     cond (st.streaming && ltb 0 st.svl)
          (exec_ok (record st {
            z0 = λ l. bit_and (st.z0 l % 256) (st.z1 l % 256);
+           v = set_v st.v 0 (λ l. bit_and (st.z0 l % 256) (st.z1 l % 256));
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
@@ -579,6 +645,7 @@ step_a64_dec di_sme_orr st =
     cond (st.streaming && ltb 0 st.svl)
          (exec_ok (record st {
            z0 = λ l. bit_or (st.z0 l % 256) (st.z1 l % 256);
+           v = set_v st.v 0 (λ l. bit_or (st.z0 l % 256) (st.z1 l % 256));
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))
@@ -587,6 +654,7 @@ step_a64_dec di_sme_add st =
     cond (st.streaming && ltb 0 st.svl)
          (exec_ok (record st {
            z0 = λ l. (st.z0 l + st.z1 l) % 256;
+           v = set_v st.v 0 (λ l. (st.z0 l + st.z1 l) % 256);
            pc = st.pc + 4;
            insts_retired = st.insts_retired + 1;
          }))

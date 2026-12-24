@@ -34,6 +34,8 @@ pub record MachO64Image : Type 0 where
   pub text_bytes  : Bytes
   pub stubs_vaddr : ℕ
   pub stubs_size  : ℕ
+  pub data_vaddr  : ℕ  -- of `__DATA,__data`, which holds the capability word. 0 in an object that isn't linked yet,
+                         -- where `adrp` still names page 0 and the relocations are not checked
   pub entryoff    : ℕ
 
 abbrev MH_MAGIC_64 : ℕ
@@ -79,6 +81,13 @@ parse_mach_hdr64 =
             && (eqb filetype 1 || eqb filetype 2))
            (emit (filetype, ncmds, sizeofcmds))
            fail))))))))
+
+-- `"__data"` and `"__DATA"`
+abbrev name_data_sect : Bytes
+name_data_sect = [ 95, 95, 100, 97, 116, 97, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev name_data_seg : Bytes
+name_data_seg = [ 95, 95, 68, 65, 84, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
 
 -- Parse 80-byte `section_64`.
 abbrev parse_section64 : Read MachO64Section
@@ -255,6 +264,14 @@ find_stubs_sects (s ∷ ss) =
          (s ∷ find_stubs_sects ss)
          (find_stubs_sects ss)
 
+-- The address of the one `__DATA,__data` section.
+abbrev data_address : List MachO64Section → ℕ
+data_address [] = 0
+data_address (s ∷ ss) =
+    cond (bytes_eq s.sectname name_data_sect && bytes_eq s.segname name_data_seg)
+         s.addr
+         (data_address ss)
+
 abbrev pub parse_macho64_chunks : List ByteChunk → Option MachO64Image
 parse_macho64_chunks raw =
     elim (chunks_slice raw 0 32) [
@@ -300,6 +317,7 @@ parse_macho64_chunks raw =
                                                      text_bytes  = text_bs;
                                                      stubs_vaddr = st_info.0;
                                                      stubs_size  = st_info.1;
+                                                     data_vaddr  = cond (eqb filetype 2) (data_address sects) 0;
                                                      entryoff    = elim maybe_eo [ none ↦ 0 | some eo ↦ eo ];
                                                    })
                                                ]
