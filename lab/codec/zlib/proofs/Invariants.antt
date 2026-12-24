@@ -1,0 +1,63 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.zlib_bounded.crate.given use
+    adler32-given, crc32-given, main-given, zlib_compress_stored-given,
+    zlib_decompress_stored-given
+from Rattle.zlib_bounded.specs use adler32_fold, crc32_bits, crc32_fold
+from RattleGenerated.Prelude use
+    bit_xor, drop, length, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub adler32 {𝓁} : adler32-given {𝓁, _}
+adler32 = record {
+  loop-i = λ now.
+    now.i ≤ length now.bytes.now
+      × now.s1 < 65521
+      × now.s2 < 65521
+      × adler32_fold (now.s1, now.s2) (drop now.i now.bytes.now)
+          ≡ adler32_fold (1, 0) now.bytes.now;
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub crc32 {𝓁} : crc32-given {𝓁, _}
+crc32 = record {
+  loop-i = λ now.
+    now.i ≤ length now.bytes.now
+      × crc32_fold now.c (drop now.i now.bytes.now)
+          ≡ crc32_fold 4294967295 now.bytes.now;
+  loop-i-measure = λ now. length now.bytes - now.i;
+  loop-bit = λ now.
+    now.bit ≤ 8
+      × crc32_bits (8 - now.bit) now.c
+          ≡ crc32_bits 8 now.c0;
+  loop-bit-measure = λ now. 8 - now.bit;
+}
+
+abbrev pub zlib_compress_stored {𝓁} : zlib_compress_stored-given {𝓁, _}
+zlib_compress_stored = record {
+  loop-i = λ now.
+    now.i ≤ length now.data.now
+      × now.s1 < 65521
+      × now.s2 < 65521
+      × length now.out.old ≡ length now.args.out.old;
+  loop-i-measure = λ now. length now.data - now.i;
+}
+
+abbrev pub zlib_decompress_stored {𝓁} : zlib_decompress_stored-given {𝓁, _}
+zlib_decompress_stored = record {
+  loop-i = λ now.
+    now.i ≤ length now.stream.now
+      × now.s1 < 65521
+      × now.s2 < 65521
+      × length now.out.old ≡ length now.args.out.old;
+  loop-i-measure = λ now. length now.stream - now.i;
+}
+
+abbrev pub main {𝓁} : main-given {𝓁, _}
+main = record {
+  loop-k = λ now. now.k ≤ 9;
+  loop-k-measure = λ now. 9 - now.k;
+}

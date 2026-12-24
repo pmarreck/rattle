@@ -1,0 +1,93 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.zlib_bounded.crate.needs use
+    adler32-loop-i-preserved-goal, crc32-loop-bit-preserved-goal, crc32-loop-i-preserved-goal
+from Rattle.zlib_bounded.specs use
+    adler32, adler32_fold, adler32_step, crc32, crc32_bit, crc32_bits, crc32_fold, crc32_step
+from RattleGenerated.Prelude use
+    List, Some, [], drop, inl, inr, length, refl, ◌∷◌, ◌≡◌
+from native.List use get_elem?
+from std.Path use ap, sym, ◌∙◌
+
+-- Helper lemmas for `drop` indexing (connects `while i < n { bytes[i] }` to `fold` over `drop i bytes`):
+pub drop_eq_nil : {A : Type 0} → (n : ℕ) → (xs : List A) → length xs ≤ n → drop n xs ≡ []
+drop_eq_nil zero [] _ = refl
+drop_eq_nil (suc _) [] _ = refl
+drop_eq_nil zero (_ ∷ _) h = absurd omega
+drop_eq_nil (suc n) (_ ∷ xs) h = drop_eq_nil n xs omega
+
+drop_step : {A : Type 0} → (xs : List A) → (i : ℕ) → (v : A) →
+  get_elem? xs i ≡ Some v → drop i xs ≡ v ∷ drop (suc i) xs
+drop_step [] zero _ h = absurd (grind_qf only (h))
+drop_step [] (suc _) _ h = absurd (grind_qf only (h))
+drop_step (x ∷ xs) zero v h = ap (λ a. a ∷ xs) (grind_qf only (h))
+drop_step (x ∷ xs) (suc i) v h = drop_step xs i v h
+
+-- RFC 1950 & RFC 1952 golden vector proofs directly on the AnTT specifications:
+pub adler32_wikipedia_spec : adler32 [ 87, 105, 107, 105, 112, 101, 100, 105, 97 ] ≡ 300286872
+adler32_wikipedia_spec = refl
+
+pub crc32_123456789_spec : crc32 [ 49, 50, 51, 52, 53, 54, 55, 56, 57 ] ≡ 3421780262
+crc32_123456789_spec = refl
+
+pub adler32-loop-i-preserved {𝓁} : adler32-loop-i-preserved-goal {𝓁}
+adler32-loop-i-preserved known =
+  let ds : drop known.loop-i.i known.args.bytes.now
+         ≡ known.element-bytes.value ∷ drop (suc known.loop-i.i) known.args.bytes.now =
+    drop_step known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is in
+  let step_eq : adler32_fold (known.s1.result, known.s2.result) (drop known.i.result known.args.bytes.now)
+              ≡ adler32_fold (known.loop-i.s1, known.loop-i.s2) (drop known.loop-i.i known.args.bytes.now) =
+    let p1 : (known.s1.result, known.s2.result)
+           ≡ adler32_step (known.loop-i.s1, known.loop-i.s2) known.element-bytes.value =
+      grind_qf only (known.s1.is, known.s2.is) in
+    let p2 : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
+    ap (λ acc. adler32_fold acc (drop known.i.result known.args.bytes.now)) p1
+      ∙ ap (λ idx. adler32_fold (adler32_step (known.loop-i.s1, known.loop-i.s2) known.element-bytes.value) (drop idx known.args.bytes.now)) p2
+      ∙ sym (ap (adler32_fold (known.loop-i.s1, known.loop-i.s2)) ds) in
+  ( omega (known.i.is, known.loop-i-test.is, known.len-n.ensures.value)
+  , grind_qf only (known.s1.is)
+  , grind_qf only (known.s2.is)
+  , step_eq ∙ known.loop-i.invariant.3 )
+
+pub crc32-loop-bit-preserved {𝓁} : crc32-loop-bit-preserved-goal {𝓁}
+crc32-loop-bit-preserved known =
+  let rem_eq : 8 - known.loop-bit.bit ≡ suc (8 - known.bit.result) =
+    omega (known.loop-bit-test.is, known.bit.is) in
+  let c_eq : known.if-c-eq1.c ≡ crc32_bit known.loop-bit.c =
+    elim known.if-c-eq1.branch
+      [ inl way ↦ grind_qf only (way.if-c-eq1.is, way.c.is, way.c-is)
+      | inr way ↦ grind_qf only (way.if-c-eq1.is, way.c.is, way.c-is) ] in
+  let step_eq : crc32_bits (8 - known.bit.result) known.if-c-eq1.c
+              ≡ crc32_bits (8 - known.loop-bit.bit) known.loop-bit.c =
+    ap (crc32_bits (8 - known.bit.result)) c_eq
+      ∙ sym (ap (λ k. crc32_bits k known.loop-bit.c) rem_eq) in
+  ( omega (known.loop-bit-test.is, known.bit.is)
+  , step_eq ∙ known.loop-bit.invariant.1 )
+
+pub crc32-loop-i-preserved {𝓁} : crc32-loop-i-preserved-goal {𝓁}
+crc32-loop-i-preserved known =
+  let ds : drop known.loop-i.i known.args.bytes.now
+         ≡ known.element-bytes.value ∷ drop (suc known.loop-i.i) known.args.bytes.now =
+    drop_step known.args.bytes.now known.loop-i.i known.element-bytes.value known.element-bytes.is in
+  let zero_rem : 8 - known.loop-bit.bit ≡ 0 =
+    omega (known.loop-bit.invariant.0, known.loop-bit-test.is) in
+  let c_done : known.loop-bit.c ≡ crc32_step known.loop-i.c known.element-bytes.value =
+    sym (ap (λ k. crc32_bits k known.loop-bit.c) zero_rem)
+      ∙ known.loop-bit.invariant.1
+      ∙ ap (crc32_bits 8) known.c0.is in
+  let p2 : known.i.result ≡ suc known.loop-i.i = omega (known.i.is) in
+  let step_eq : crc32_fold known.loop-bit.c (drop known.i.result known.args.bytes.now)
+              ≡ crc32_fold known.loop-i.c (drop known.loop-i.i known.args.bytes.now) =
+    ap (λ acc. crc32_fold acc (drop known.i.result known.args.bytes.now)) c_done
+      ∙ ap (λ idx. crc32_fold (crc32_step known.loop-i.c known.element-bytes.value) (drop idx known.args.bytes.now)) p2
+      ∙ sym (ap (crc32_fold known.loop-i.c) ds) in
+  ( omega (known.i.is, known.loop-i-test.is, known.len-n.ensures.value)
+  , step_eq ∙ known.loop-i.invariant.1 )
+
+pub ruleset default_tactic = (auto)

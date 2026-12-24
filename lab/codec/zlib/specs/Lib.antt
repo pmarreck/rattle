@@ -1,0 +1,49 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- RFC 1950 (zlib / Adler-32) and RFC 1952 (CRC-32 / IEEE 802.3) specifications.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from RattleGenerated.Prelude use Bool, List, [], bit_and, bit_xor, cond, eqb, leb, ◌&&◌, ◌∷◌
+
+-- RFC 1950 Section 2.2: valid deflate zlib header with no preset dictionary (FDICT = 0).
+abbrev pub is_zlib_header : ℕ → ℕ → Bool
+is_zlib_header cmf flg =
+  eqb (cmf % 16) 8
+    && leb (cmf / 16) 7
+    && eqb ((flg / 32) % 2) 0
+    && eqb ((cmf * 256 + flg) % 31) 0
+
+-- RFC 1950 Section 2.2 & 9: Adler-32 over a byte list.
+abbrev pub adler32_step : ℕ × ℕ → ℕ → ℕ × ℕ
+adler32_step sums byte =
+  let s1 = (sums.0 + byte) % 65521 in
+  (s1, (sums.1 + s1) % 65521)
+
+abbrev pub adler32_fold : ℕ × ℕ → List ℕ → ℕ × ℕ
+adler32_fold acc [] = acc
+adler32_fold acc (b ∷ bs) = adler32_fold (adler32_step acc b) bs
+
+abbrev pub adler32 : List ℕ → ℕ
+adler32 bytes =
+  let sums = adler32_fold (1, 0) bytes in
+  sums.1 * 65536 + sums.0
+
+-- RFC 1952 / ISO 3309 / IEEE 802.3: bitwise CRC-32 with reflected polynomial 0xEDB88320 (3988292384).
+abbrev pub crc32_bit : ℕ → ℕ
+crc32_bit c =
+  cond (eqb (bit_and c 1) 1) (bit_xor (c / 2) 3988292384) (c / 2)
+
+abbrev pub crc32_bits : ℕ → ℕ → ℕ
+crc32_bits zero c = c
+crc32_bits (suc k) c = crc32_bits k (crc32_bit c)
+
+abbrev pub crc32_step : ℕ → ℕ → ℕ
+crc32_step c byte = crc32_bits 8 (bit_xor c byte)
+
+abbrev pub crc32_fold : ℕ → List ℕ → ℕ
+crc32_fold acc [] = acc
+crc32_fold acc (b ∷ bs) = crc32_fold (crc32_step acc b) bs
+
+abbrev pub crc32 : List ℕ → ℕ
+crc32 bytes = bit_xor (crc32_fold 4294967295 bytes) 4294967295
