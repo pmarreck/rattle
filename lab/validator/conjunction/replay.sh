@@ -67,7 +67,7 @@ echo "=== [1/5] Proving frontend #![total] + #![bounded] + functional ensures on
   --antt "Invariants.antt=$here/proofs/Invariants.antt" \
   --antt "Lib.antt=$here/proofs/Lib.antt" \
   --output "$work/app.theorem" "$here/src/main.rt"
-echo "PASS [1/5]: frontend #![total] + #![bounded] + ensures { result == 73 } PROVED!"
+echo "PASS [1/5]: #![total] and ensures { result == 73 } proved, and the #![bounded] cost limits checked"
 
 echo "=== [2/5] Frontend MFIC negative controls (tight mem_bytes N-1 = 259 & false exit 74) ==="
 sed 's/cost mem_bytes { 260 }/cost mem_bytes { 259 }/' "$here/src/main.rt" >"$work/bad_mem.rt"
@@ -112,12 +112,16 @@ fi
 echo "PASS [2b/5]: false postcondition result == 74 refused by AnTT!"
 
 echo "=== [3/5] Compiling conjunction/src/main.rt -> MIR + 3 target binaries & verifying bit-for-bit equality ==="
-DET="$(nix build --no-link --print-out-paths "$root#packages.x86_64-linux.deterministic")/bin/deterministic"
-FILTER="$(sed -n 's/.*MIR_FILTER=\([^[:space:]]*\).*/\1/p' "$DET" | head -n 1)"
-A64_EMIT="$(nix build --no-link --print-out-paths "$root#packages.x86_64-linux.arm64-emit")/bin/arm64-emit"
-X64_EMIT="$(nix build --no-link --print-out-paths "$root#packages.x86_64-linux.x86_64-emit")/bin/x86_64-emit"
-LLVM_BIN="$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.llvm)/bin"
-LLD_BIN="$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.lld)/bin"
+# `./test` gives the tools. By hand, Nix builds them.
+if [[ -z ${MIR_FILTER:-} ]]; then
+  DET="$(nix build --no-link --print-out-paths "$root#packages.x86_64-linux.deterministic")/bin/deterministic"
+  MIR_FILTER="$(sed -n 's/.*MIR_FILTER=\([^[:space:]]*\).*/\1/p' "$DET" | head -n 1)"
+fi
+FILTER=$MIR_FILTER
+A64_EMIT="${ARM64_EMIT:-$(nix build --no-link --print-out-paths "$root#packages.x86_64-linux.arm64-emit")/bin/arm64-emit}"
+X64_EMIT="${X64_EMIT:-$(nix build --no-link --print-out-paths "$root#packages.x86_64-linux.x86_64-emit")/bin/x86_64-emit}"
+LLVM_BIN="${LLVM_BIN:-$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.llvm)/bin}"
+LLD_BIN="${LLD_BIN:-$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.lld)/bin}"
 
 cp "$here/src/main.rt" "$work/main.rt"
 tar --format=ustar --dereference --hard-dereference -cf - -C "$root/rattle/library/core" src -C "$work" main.rt |
@@ -152,8 +156,12 @@ CONJ_MIR="$work/conj.mir" CONJ_X64="$work/conj_x64.elf" CONJ_NEON="$work/conj_ne
 '
 
 echo "=== [4/5] Checking offline Nix 6-profile AnTT binary translation validator ==="
-nix build --no-link "$root#checks.x86_64-linux.validator"
-echo "PASS [4/5]: the validator and its negative controls passed"
+if [[ -n ${VALIDATOR_IS_CHECKED:-} ]]; then
+  echo "SKIPPED [4/5]: ./test has already run the validator, as its own check"
+else
+  nix build --no-link "$root#checks.x86_64-linux.validator"
+  echo "PASS [4/5]: the validator and its negative controls passed"
+fi
 
 echo "=== [5/5] Executing freshly compiled x86-64 AVX2 ELF64 natively on host ==="
 exit_code=0

@@ -44,7 +44,7 @@
             ./lab/backend/arm64/dag.rt ./lab/backend/arm64/simd.rt
             ./lab/backend/arm64/mem.rt ./lab/backend/arm64/emit.rt
             ./lab/backend/arm64/main.rt ./lab/backend/arm64/count.c
-            ./lab/backend/arm64/run-native ./lab/backend/arm64/fixtures
+            ./lab/backend/arm64/run-native
             ./lab/backend/x86_64/build ./lab/backend/x86_64/check
             ./lab/backend/x86_64/types.rt ./lab/backend/x86_64/cost.rt
             ./lab/backend/x86_64/bounds.rt ./lab/backend/x86_64/dag.rt
@@ -69,7 +69,11 @@
         bootstrap.antt bootstrap.rattle experiments.bazel experiments.x86
         pkgs.util-linux pkgs.binutils-unwrapped
         pkgs.gawk pkgs.llvmPackages.llvm  # verify_words.sh
+        pkgs.findutils pkgs.gnutar pkgs.stdenv.cc  # lab/separate
       ] ''
+        export MIR_FILTER=${restriction.filter}/bin/filter
+        export ARM64_EMIT=${arm64Emit.compiler}/bin/arm64-emit X64_EMIT=${x64Emit.compiler}/bin/x86_64-emit
+        export LLVM_BIN=${pkgs.llvmPackages.llvm}/bin LLD_BIN=${pkgs.llvmPackages.lld}/bin
         bash lab/check &&
           bash lab/machine && bash lab/verdict "$1"
       '';
@@ -95,7 +99,7 @@
         inherit (restriction) deterministic;
         default = bootstrap.rattle;
       };
-      checks.${system} = units.checks // {
+      checks.${system} = let parts = units.checks // {
         inherit boundaries locks hardening arm64;
         antt-wasm = anttWasm.check;
         site-elm = site.check;
@@ -104,17 +108,11 @@
         native-byte-probe = nativeByte.probe;
         arm64-emit = arm64Emit.check;
         x86_64-emit = x64Emit.check;
+      }; in parts // {
+        # It needs all the others, so `./test` can't leave one out.
         test = pkgs.runCommand "rattle-check" {} ''
           test -s ${boundaries}
-          test -e ${locks}
-          test -e ${hardening}
-          test -e ${arm64}
-          test -e ${restriction.check}
-          test -e ${nativeByte.probe}
-          test -e ${arm64Emit.check}
-          test -e ${x64Emit.check}
-          test -e ${leanModels}
-          for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues units.checks)}; do
+          for check in ${pkgs.lib.escapeShellArgs (builtins.attrValues parts)}; do
             test -e "$check"
           done
           test -x ${bootstrap.rattle}/bin/rattle

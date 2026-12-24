@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Fails if a file in lab/ is named like a check and lab/checks.txt doesn't have it, or if the script that should
+# run it doesn't mention it. `./test` runs this first. It reads names only: it can't see whether a check really
+# runs, and it doesn't know checks with other names.
+#
+# Each line of lab/checks.txt has a script, a tab, and either `by FILE`, where FILE has to name the script, or
+# `not: ` and the reason why `./test` can't run it.
+set -euo pipefail
+set +f
+cd "$(dirname "$0")/.."
+list=lab/checks.txt status=0
+wrong() { echo "lab/listed: $1" >&2; status=1; }
+
+declare -A how
+while IFS=$'\t' read -r script way; do
+  [[ -z $script || $script == \#* ]] && continue
+  [[ -z ${how[$script]:-} ]] || wrong "$script is listed twice"
+  how[$script]=$way
+  [[ -f $script ]] || { wrong "$script is listed and doesn't exist"; continue; }
+  case $way in
+    'by '*)
+      runner=${way#by }
+      # A script may be named by its folder: `cd` or a relative path comes first in some of them.
+      if [[ ! -f $runner ]]; then wrong "$runner, which should run $script, doesn't exist"
+      elif ! grep -vE '^[[:space:]]*(#|--)' "$runner" | grep -qE "(^|[^[:alnum:]_.-])($script|$(basename "$(dirname "$script")")/$(basename "$script"))([^[:alnum:]_.-]|\$)"; then
+        wrong "$runner doesn't run $script"
+      fi ;;
+    'not: '?*) ;;
+    *) wrong "$script needs \`by FILE\` or \`not: REASON\`" ;;
+  esac
+done <"$list"
+
+# Everything in lab/ that looks like a check, by its name: a script or a program that Lua runs.
+files=$(git ls-files --cached --others --exclude-standard lab) && [[ -n $files ]] ||
+  { echo "lab/listed: git can't list the files" >&2; exit 1; }
+while IFS= read -r file; do
+  [[ -n ${how[$file]:-} ]] || wrong "$file isn't in $list, so nothing says who runs it"
+done < <(grep -E '(^|/)(check[^/]*|verify[^/]*|replay[^/]*|run[^/]*|test[^/]*|growth|machine|verdict|separate|listed|probe|instructions|.*[-_]tests?)(\.sh|\.lua)?$' <<<"$files" | grep -vE '\.(antt|rt|rs|md|txt|json|c|s|nix)$')
+((status == 0)) && echo "Each file in lab/ that is named like a check is in $list, and its runner, if it has one, mentions it"
+exit "$status"

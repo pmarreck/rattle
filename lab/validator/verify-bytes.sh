@@ -8,10 +8,13 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 EMIT="${ARM64_EMIT:-$(nix build --no-link --print-out-paths .#packages.x86_64-linux.arm64-emit)/bin/arm64-emit}"
-DET="$(nix build --no-link --print-out-paths .#packages.x86_64-linux.deterministic)/bin/deterministic"
-FILTER="${MIR_FILTER:-$(sed -n 's/.*MIR_FILTER=\([^[:space:]]*\).*/\1/p' "$DET" | head -n 1)}"
-LLVM_BIN="$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.llvm)/bin"
-LLD_BIN="$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.lld)/bin"
+if [[ -z ${MIR_FILTER:-} ]]; then
+  DET="$(nix build --no-link --print-out-paths .#packages.x86_64-linux.deterministic)/bin/deterministic"
+  MIR_FILTER="$(sed -n 's/.*MIR_FILTER=\([^[:space:]]*\).*/\1/p' "$DET" | head -n 1)"
+fi
+FILTER=$MIR_FILTER
+LLVM_BIN="${LLVM_BIN:-$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.llvm)/bin}"
+LLD_BIN="${LLD_BIN:-$(nix build --no-link --print-out-paths nixpkgs#llvmPackages.lld)/bin}"
 
 verify_one() {
   local src=$1 mode=$2 witness=$3 mir_hdr_sym=$4 mir_app_sym=$5 elf_sym=$6

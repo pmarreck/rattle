@@ -2,6 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 mkdir -p .work .nix-out || exit 1
+bash lab/listed || exit 1
 case $(uname -sm) in
   "Darwin arm64") system=aarch64-darwin ;;
   "Linux aarch64") system=aarch64-linux ;;

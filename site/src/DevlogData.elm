@@ -33,7 +33,14 @@ dayThree =
     , headline = "Day 3 — Corrections, 6-Profile Binary Checks, Silicon Oracle & Bounded zlib"
     , intro = "We audited this page and corrected it: several claims said more than our checks show. We also took a step toward four guarantees on a single source (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries that are decoded inside AnTT and executed there on fixed inputs. We compared the instruction models with real processors, and repaired them. We also have zlib with checked cost limits and pb3b stream induction."
     , highlights =
-        [ { commit = "pb3b_bytes"
+        [ { commit = "one_test"
+          , badge = "Testing"
+          , title = "Six of Our Checks Weren't Part of the Main Test. Now They Are"
+          , summary = "This project has one command, ./test, that should run everything before we publish. It didn't. Six checks had to be started by hand. Two of them were the proofs of our PrintableBinary and zlib libraries. If a change had broken one of those proofs, ./test would still have passed. On x86-64 Linux with AVX2, ./test now runs all six."
+          , proofDetail = "This is testing, and it proves nothing new. More is still missing from ./test, such as the 4,450 tests of the Rattle compiler and its libraries, which mostly come from the original project, and the proof checker's own tests. On ARM64 machines, ./test runs only a smaller set of checks."
+          , controlNote = "A list now says which script runs each check. ./test stops at once if a file in our lab folder is named like a check and isn't on the list, or if the script that should run it doesn't mention it. We removed a line from the list, named the wrong script and commented out a check, and it noticed each time. It only reads names. It can't see whether a check really runs, and one with an unusual name could still slip past. A reviewing AI model found that the first version passed when it couldn't list the files at all."
+          }
+        , { commit = "pb3b_bytes"
           , badge = "PrintableBinary"
           , title = "A Wrong Byte Passed the Decoder's Proof and Self-Test. Now It Is Refused"
           , summary = "PrintableBinary writes any bytes as readable text and back. Until today, the contracts of our two buffer functions limited lengths and the position of an error, and never said which bytes to write. If the encoded input was a single valid byte, a changed decoder could write a zero instead, and the proof and the self-test still passed. Now the contracts name the bytes. For every input within the stated size, and with enough room for the output, the encoder writes exactly the specified text. The decoder accepts exactly what the specification accepts, and gives the specified bytes. Both leave the rest of the buffer alone."

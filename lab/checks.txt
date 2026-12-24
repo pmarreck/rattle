@@ -1,0 +1,41 @@
+# Who runs each check in lab/. `lab/listed` compares this with the files that are there.
+# A script, a tab, and `by FILE`, or `not: ` and the reason why `./test` can't run it.
+lab/arm64/check	by nix/arm64.nix
+lab/backend/arm64/check	by nix/arm64-emit.nix
+lab/backend/arm64/proofs/check	by lab/check
+lab/backend/arm64/proofs/verify_words.sh	by lab/backend/arm64/proofs/check
+lab/backend/arm64/run-native	not: It runs the ARM64 test programs on an ARM64 machine.
+lab/backend/isa-oracle/run_m4max.sh	not: It needs an Apple M4 Max.
+lab/backend/isa-oracle/run_x64.sh	by lab/separate
+lab/backend/x86_64/check	by nix/x86_64-emit.nix
+lab/backend/x86_64/proofs/check	by lab/check
+lab/check	by flake.nix
+lab/codec/check	by lab/check
+lab/codec/check.lua	by lab/codec/check
+lab/codec/growth	by flake.nix
+lab/codec/printable_binary/check.sh	by lab/separate
+lab/codec/zlib/check.sh	by lab/separate
+lab/determinism/check.lua	by lab/check
+lab/determinism/domain/check	by lab/check
+lab/determinism/mir/check	by nix/restriction.nix
+lab/determinism/native-byte/check	by lab/check
+lab/determinism/native-byte/probe	by nix/native-byte.nix
+lab/determinism/rules/check	by lab/check
+lab/determinism/runs/check	by lab/check
+lab/determinism/storage/check	by lab/check
+lab/hardening/check	by nix/hardening.nix
+lab/listed	by test
+lab/machine	by flake.nix
+lab/metal/amd64/check	by lab/simd/amd64/instructions
+lab/proofs/check	by lab/check
+lab/separate	by lab/verdict
+lab/simd/amd64/instructions	by lab/verdict
+lab/validator/check	by nix/units.nix
+lab/validator/conjunction_77/replay.sh	by lab/separate
+lab/validator/conjunction/replay.sh	by lab/separate
+lab/validator/silicon/collect/arm64/run	not: It measures an ARM64 processor. The check replays the records that it made.
+lab/validator/silicon/collect/x64/run	not: It measures an x86-64 processor. The check replays the records that it made.
+lab/validator/silicon/replay_arm64.lua	by lab/validator/check
+lab/validator/silicon/replay_x64.lua	by lab/validator/check
+lab/validator/verify-bytes.sh	by lab/separate
+lab/verdict	by flake.nix

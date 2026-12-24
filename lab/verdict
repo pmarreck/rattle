@@ -22,7 +22,7 @@ cd "$work/rattle" || exit 1
 export ANTT_CACHE_DIR="$work/cache"
 opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
 flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
-bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot //packed >"$work/verdict.log" 2>&1 ||
+bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot //packed //library/core >"$work/verdict.log" 2>&1 ||
   { tail -80 "$work/verdict.log" >&2; exit 1; }
 # A normal binary with no requested axioms writes no .verdict.axioms file.
 # Require the actual verdict action as well as an empty allowance.
@@ -35,8 +35,17 @@ for crate in pilot packed; do
   fi
   [[ ! -s bazel-bin/$crate/$crate.verdict.axioms ]] && "bazel-bin/$crate/$crate" || exit 1
 done
+# These checks change copies of their files, so they get a folder of their own, with their files from the checkout.
+# Those have to be the ones that we test. Everything else in it is the snapshot.
+checkout=$(dirname "$(dirname "$work")") staged="$work/checks"
+mkdir -p "$staged/lab/backend/arm64" "$staged/lab/backend/isa-oracle" && ln -s "$root/antt" "$root/rattle" "$staged/" || exit 1
+for part in separate codec validator backend/isa-oracle backend/arm64/fixtures; do
+  mkdir -p "$(dirname "$staged/lab/$part")" && cp -rT "$checkout/lab/$part" "$staged/lab/$part" || exit 1
+  diff -rq "$root/lab/$part" "$staged/lab/$part" || { echo "The checkout isn't what this test began with: lab/$part" >&2; exit 1; }
+done
+(cd "$staged" && bash lab/separate "$work") || exit 1
 binary="$PWD/bazel-bin/packed/packed"
-(cd "$root" && bash "$packed/instructions" "$binary") || exit 1
+(cd "$root" && bash lab/simd/amd64/instructions "$binary") || exit 1
 mv packed/src/main.rt "$work/packed.rt" || exit 1
 sed '0,/^    a \^ b$/s//    a | b/' "$work/packed.rt" >packed/src/main.rt || exit 1
 bazel "${opts[@]}" build "${flags[@]}" //packed >"$work/or.log" 2>&1

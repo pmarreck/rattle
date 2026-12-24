@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# separate WORKSPACE: the checks that need the compiler and the checked proofs of `core` and of the logic,
+# which `lab/verdict` has just built in WORKSPACE. The environment has the emitters and LLVM (flake.nix).
+set -euo pipefail
+set +f
+work=$1/separate
+built=$1/rattle/bazel-bin
+mkdir -p "$work/logic/_main"
+# The folders that `bazel test` would lay out for a test of the prover.
+ln -s "$PWD/antt" "$PWD/rattle/logic" "$work/logic/_main/"
+ln -s "$(realpath "$1/rattle/bazel-rattle/external/+call_table+call_table")" "$work/logic/"
+RATTLE=$(command -v rattle)
+export RATTLE RATTLE_LOGIC_RUNFILES="$work/logic/_main" RATTLE_CORE_DIR="$built/library/core"
+export RATTLE_CHECKED_LOGIC="$built/bazel/checked_linux_logic" RATTLE_LOGIC_HASHES="$built/bazel/linux_logic.hashes"
+export MIR_CORE="$PWD/rattle/library/core"
+export VALIDATOR_IS_CHECKED=1 # `./test` has run lab/validator/check, through nix/units.nix.
+export TMPDIR=$work
+
+checks=(
+  lab/codec/printable_binary/check.sh
+  lab/codec/zlib/check.sh
+  lab/validator/verify-bytes.sh
+  lab/validator/conjunction/replay.sh
+  lab/validator/conjunction_77/replay.sh
+  lab/backend/isa-oracle/run_x64.sh
+)
+# Two at a time. They don't depend on each other, and all have to pass.
+status=0 running=0
+for i in "${!checks[@]}"; do
+  if ((running == 2)); then
+    wait -n || status=1
+    running=$((running - 1))
+  fi
+  (
+    if bash "${checks[i]}" >"$work/$i.log" 2>&1; then
+      echo "Passed: ${checks[i]}"
+    else
+      echo "FAILED: ${checks[i]}" >&2
+      tail -60 "$work/$i.log" >&2
+      exit 1
+    fi
+  ) &
+  running=$((running + 1))
+done
+while ((running > 0)); do
+  wait -n || status=1
+  running=$((running - 1))
+done
+exit "$status"
