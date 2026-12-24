@@ -79,7 +79,7 @@ echo "=== 1. Checking zlib_bounded contracts ==="
   --output "$work/zlib_bounded.contracts" \
   "$work/src/main.rt"
 
-echo "=== 2. Proving zlib_bounded theorems (all 5 library fns #![total] + #![bounded]) ==="
+echo "=== 2. Proving zlib_bounded theorems (all 13 library fns #![total] + #![bounded]) ==="
 "$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
   --crate-name zlib_bounded --library-crates core \
   --interface "$CORE_DIR/core.rti" \
@@ -97,7 +97,7 @@ echo "=== 3. Building & executing zlib_bounded native self-check binary ==="
   "core=$CORE_DIR/core.rti" \
   "zlib_bounded=$work/src/main.rt,core"
 "$work/zlib_bounded"
-echo "zlib_bounded runtime self-check exited 0 (Wikipedia Adler-32, 123456789 CRC-32, stored-block roundtrip & corruption rejection)"
+echo "zlib_bounded runtime self-check exited 0 (Wikipedia Adler-32, 123456789 CRC-32, stored-block roundtrip, real libz.so Fixed-Huffman + LZ77 + RLE decompression & zip-bomb/corruption rejection)"
 
 run_nc() {
   local label=$1 rt=$2 inv=$3 only=$4 needle=$5
@@ -131,7 +131,7 @@ run_nc() {
   echo "Negative control PASS: $label (caught with '$needle', exit=$rc)"
 }
 
-echo "=== 4. MFIC Negative Controls (5 functional & resource-bound mutations) ==="
+echo "=== 4. MFIC Negative Controls (7 functional & resource-bound mutations) ==="
 # NC1: Corrupt RFC 1950 Adler-32 modulus 65521 -> 65520
 sed 's/s1 = (s1 + (bytes\[i\] as u32)) % 65521;/s1 = (s1 + (bytes[i] as u32)) % 65520;/' \
   "$work/src/main.rt" >"$work/nc1.rt"
@@ -177,3 +177,13 @@ run_nc nc4_const_steps_lie "$work/nc4.rt" "$work/proofs/Invariants.antt" adler32
 sed 's/cost mem_bytes { length bytes.now }/cost mem_bytes { 0 }/' \
   "$work/src/main.rt" >"$work/nc5.rt"
 run_nc nc5_zero_mem_bytes_lie "$work/nc5.rt" "$work/proofs/Invariants.antt" adler32 'cost bound violated for `zlib_bounded::adler32` (`cost mem_bytes`)'
+
+# NC6: Lie with constant `cost steps { 1000 }` on O(max_out) `zlib_decompress_fixed` (zip-bomb ceiling!)
+sed 's/cost steps { 18000 \* max_out + 4096 }/cost steps { 1000 }/' \
+  "$work/src/main.rt" >"$work/nc6.rt"
+run_nc nc6_fixed_const_steps_lie "$work/nc6.rt" "$work/proofs/Invariants.antt" zlib_decompress_fixed 'at `max_out` = `1`'
+
+# NC7: Lie with undersized `cost space { 128 }` on `zlib_decompress_fixed`
+sed 's/cost space { 1216 }/cost space { 128 }/' \
+  "$work/src/main.rt" >"$work/nc7.rt"
+run_nc nc7_fixed_space_lie "$work/nc7.rt" "$work/proofs/Invariants.antt" zlib_decompress_fixed '128'

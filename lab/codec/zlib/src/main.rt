@@ -168,6 +168,326 @@ pub fn zlib_decompress_stored(stream: &[u8], out: &mut [u8]) -> usize
     len + 1
 }
 
+// =============================================================================
+// RFC 1951 Section 3.2.5 & 3.2.6 Fixed-Huffman + LZ77 Decompressor (BTYPE = 01)
+// 100% #![total] + #![bounded]: O(1) constant stack space, zero heap, and CPU/memory
+// strictly linear in `out.len()` (compile-time zip-bomb & OOB immunity!).
+// =============================================================================
+
+pub fn read_bit(stream: &[u8], bit_pos: usize) -> u32
+    requires bit_ok { bit_pos / 8 < length stream.now }
+    cost steps { 64 }
+    cost mem_bytes { 1 }
+    cost space { 136 }
+    ensures is_bit { result ≤ 1 }
+{
+    let byte_idx = bit_pos / 8;
+    let shift = (bit_pos % 8) as u32;
+    ((stream[byte_idx] as u32) >> shift) & 1
+}
+
+pub fn read_bits_lsb(stream: &[u8], bit_pos: usize, nbits: u32) -> u32
+    requires nbits_ok { nbits ≤ 13 }
+    requires bits_in_range { bit_pos + nbits ≤ length stream.now * 8 × length stream.now < 100000 }
+    cost steps { 1600 }
+    cost mem_bytes { 13 }
+    cost space { 300 }
+    ensures bound_13 { result < 8192 }
+{
+    let mut val: u32 = 0;
+    let mut pow: u32 = 1;
+    let mut k: u32 = 0;
+    while k < 13 {
+        if pow <= 4096 {
+            if k < nbits {
+                let b = read_bit(stream, bit_pos + (k as usize));
+                val = val + b * pow;
+            }
+            pow = pow * 2;
+        }
+        k = k + 1;
+    }
+    val
+}
+
+pub fn read_bits_msb(stream: &[u8], bit_pos: usize, nbits: u32) -> u32
+    requires nbits_ok { nbits ≤ 7 }
+    requires bits_in_range { bit_pos + nbits ≤ length stream.now * 8 × length stream.now < 100000 }
+    cost steps { 960 }
+    cost mem_bytes { 7 }
+    cost space { 288 }
+    ensures bound_7 { result < 128 }
+{
+    let mut val: u32 = 0;
+    let mut pow: u32 = 1;
+    let mut k: u32 = 0;
+    while k < 7 {
+        if k < nbits {
+            let b = read_bit(stream, bit_pos + (k as usize));
+            val = val * 2 + b;
+        }
+        pow = pow * 2;
+        k = k + 1;
+    }
+    val
+}
+
+pub fn len_base(sym: u32) -> u32
+    requires sym_ok { 257 ≤ sym × sym ≤ 285 }
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures bound_258 { 3 ≤ result × result ≤ 258 }
+{
+    if sym <= 264 { sym - 254 }
+    else if sym == 265 { 11 }
+    else if sym == 266 { 13 }
+    else if sym == 267 { 15 }
+    else if sym == 268 { 17 }
+    else if sym == 269 { 19 }
+    else if sym == 270 { 23 }
+    else if sym == 271 { 27 }
+    else if sym == 272 { 31 }
+    else if sym == 273 { 35 }
+    else if sym == 274 { 43 }
+    else if sym == 275 { 51 }
+    else if sym == 276 { 59 }
+    else if sym == 277 { 67 }
+    else if sym == 278 { 83 }
+    else if sym == 279 { 99 }
+    else if sym == 280 { 115 }
+    else if sym == 281 { 131 }
+    else if sym == 282 { 163 }
+    else if sym == 283 { 195 }
+    else if sym == 284 { 227 }
+    else { 258 }
+}
+
+pub fn len_extra_bits(sym: u32) -> u32
+    requires sym_ok { 257 ≤ sym × sym ≤ 285 }
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures bound_5 { result ≤ 5 }
+{
+    if sym <= 264 || sym == 285 { 0 }
+    else if sym <= 268 { 1 }
+    else if sym <= 272 { 2 }
+    else if sym <= 276 { 3 }
+    else if sym <= 280 { 4 }
+    else { 5 }
+}
+
+pub fn dist_base(dcode: u32) -> u32
+    requires dc_ok { dcode ≤ 29 }
+    cost steps { 256 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures bound_dist { 1 ≤ result × result ≤ 24577 }
+{
+    if dcode <= 3 { dcode + 1 }
+    else if dcode == 4 { 5 }
+    else if dcode == 5 { 7 }
+    else if dcode == 6 { 9 }
+    else if dcode == 7 { 13 }
+    else if dcode == 8 { 17 }
+    else if dcode == 9 { 25 }
+    else if dcode == 10 { 33 }
+    else if dcode == 11 { 49 }
+    else if dcode == 12 { 65 }
+    else if dcode == 13 { 97 }
+    else if dcode == 14 { 129 }
+    else if dcode == 15 { 193 }
+    else if dcode == 16 { 257 }
+    else if dcode == 17 { 385 }
+    else if dcode == 18 { 513 }
+    else if dcode == 19 { 769 }
+    else if dcode == 20 { 1025 }
+    else if dcode == 21 { 1537 }
+    else if dcode == 22 { 2049 }
+    else if dcode == 23 { 3073 }
+    else if dcode == 24 { 4097 }
+    else if dcode == 25 { 6145 }
+    else if dcode == 26 { 8193 }
+    else if dcode == 27 { 12289 }
+    else if dcode == 28 { 16385 }
+    else { 24577 }
+}
+
+pub fn dist_extra_bits(dcode: u32) -> u32
+    requires dc_ok { dcode ≤ 29 }
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+    ensures bound_13 { result ≤ 13 }
+{
+    if dcode <= 3 { 0 }
+    else { (dcode - 2) / 2 }
+}
+
+// RFC 1950 + RFC 1951 single Fixed-Huffman + LZ77 block decompressor (`BFINAL=1, BTYPE=01`):
+// Proved #![total] + #![bounded] with O(1) constant stack space, zero heap, and CPU/memory
+// strictly O(length out.old) — mathematically immune to zip bombs and OOB writes!
+// Returns `decoded_len + 1` on valid stream (verified header + EOB + Adler-32), `0` otherwise.
+pub fn zlib_decompress_fixed(stream: &[u8], out: &mut [u8], max_out: usize) -> usize
+    requires stream_ok { length stream.now < 100000 }
+    requires cap_ok { max_out ≤ length out.old × max_out < 100000 }
+    cost steps { 18000 * max_out + 4096 }
+    cost mem_bytes { 560 * max_out + 32 }
+    cost space { 1216 }
+    ensures valid_bound { result ≤ max_out + 1 }
+    ensures out_len_kept { length out.new ≡ length out.old }
+{
+    let m = stream.len();
+    if m < 7 {
+        return 0;
+    }
+    if !is_zlib_header(stream[0], stream[1]) {
+        return 0;
+    }
+    let data_bits: usize = (m - 4) * 8;
+    let bfinal = read_bit(stream, 16);
+    let btype = read_bit(stream, 17) + read_bit(stream, 18) * 2;
+    if bfinal != 1 || btype != 1 {
+        return 0;
+    }
+    let mut bit_pos: usize = 19;
+    let mut out_pos: usize = 0;
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    let mut done: bool = false;
+    let mut err: bool = false;
+    let mut step: usize = 0;
+    while step < max_out {
+        if !done {
+            if bit_pos + 7 > data_bits {
+                err = true;
+                done = true;
+            } else {
+                let code7 = read_bits_msb(stream, bit_pos, 7);
+                let mut sym: u32 = 286;
+                if code7 <= 23 {
+                    sym = 256 + code7;
+                    bit_pos = bit_pos + 7;
+                } else if bit_pos + 8 > data_bits {
+                    err = true;
+                    done = true;
+                } else {
+                    let b7 = read_bit(stream, bit_pos + 7);
+                    let code8 = code7 * 2 + b7;
+                    if code8 <= 191 {
+                        sym = code8 - 48;
+                        bit_pos = bit_pos + 8;
+                    } else if code8 <= 199 {
+                        sym = 280 + (code8 - 192);
+                        bit_pos = bit_pos + 8;
+                    } else if bit_pos + 9 > data_bits {
+                        err = true;
+                        done = true;
+                    } else {
+                        let b8 = read_bit(stream, bit_pos + 8);
+                        let code9 = code8 * 2 + b8;
+                        if code9 >= 400 && code9 <= 511 {
+                            sym = 144 + (code9 - 400);
+                            bit_pos = bit_pos + 9;
+                        } else {
+                            err = true;
+                            done = true;
+                        }
+                    }
+                }
+                if !done {
+                    if sym < 256 {
+                        if out_pos >= max_out {
+                            err = true;
+                            done = true;
+                        } else {
+                            out[out_pos] = sym as u8;
+                            s1 = (s1 + sym) % 65521;
+                            s2 = (s2 + s1) % 65521;
+                            out_pos = out_pos + 1;
+                        }
+                    } else if sym == 256 {
+                        done = true;
+                    } else if sym <= 285 {
+                        let le = len_extra_bits(sym);
+                        if bit_pos + (le as usize) + 5 > data_bits {
+                            err = true;
+                            done = true;
+                        } else {
+                            let lval = read_bits_lsb(stream, bit_pos, le);
+                            bit_pos = bit_pos + (le as usize);
+                            let mlen_u32 = len_base(sym) + lval;
+                            let dcode = read_bits_msb(stream, bit_pos, 5);
+                            bit_pos = bit_pos + 5;
+                            if dcode > 29 || mlen_u32 > 258 {
+                                err = true;
+                                done = true;
+                            } else {
+                                let de = dist_extra_bits(dcode);
+                                if bit_pos + (de as usize) > data_bits {
+                                    err = true;
+                                    done = true;
+                                } else {
+                                    let dval = read_bits_lsb(stream, bit_pos, de);
+                                    bit_pos = bit_pos + (de as usize);
+                                    let dist = (dist_base(dcode) + dval) as usize;
+                                    let mlen = mlen_u32 as usize;
+                                    if dist == 0 || dist > out_pos || out_pos + mlen > max_out {
+                                        err = true;
+                                        done = true;
+                                    } else {
+                                        let mut k: usize = 0;
+                                        while k < 258 {
+                                            if k < mlen {
+                                                let b = out[out_pos - dist];
+                                                out[out_pos] = b;
+                                                s1 = (s1 + (b as u32)) % 65521;
+                                                s2 = (s2 + s1) % 65521;
+                                                out_pos = out_pos + 1;
+                                            }
+                                            k = k + 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        err = true;
+                        done = true;
+                    }
+                }
+            }
+        }
+        step = step + 1;
+    }
+    if !done {
+        // Exact-fit output buffer: next 7 bits MUST be End-Of-Block (code 0000000 -> sym 256).
+        if bit_pos + 7 <= data_bits && read_bits_msb(stream, bit_pos, 7) == 0 {
+            bit_pos = bit_pos + 7;
+            done = true;
+        } else {
+            err = true;
+        }
+    }
+    if err || !done {
+        return 0;
+    }
+    let next_byte = (bit_pos + 7) / 8;
+    if next_byte + 4 != m {
+        return 0;
+    }
+    let got = s2 * 65536 + s1;
+    let want: u32 = ((stream[next_byte] as u32) << 24)
+        | ((stream[next_byte + 1] as u32) << 16)
+        | ((stream[next_byte + 2] as u32) << 8)
+        | (stream[next_byte + 3] as u32);
+    if got != want {
+        return 0;
+    }
+    out_pos + 1
+}
+
 #[unbounded]
 fn main() -> u8
 {
@@ -213,6 +533,72 @@ fn main() -> u8
     zbuf[5] = zbuf[5] ^ 1;
     if zlib_decompress_stored(&zbuf, &mut dec) != 0 {
         return 7;
+    }
+
+    // RFC 1951 Fixed-Huffman (BTYPE=01) real libz.so vector 1: "Wikipedia" (9B -> 17B)
+    let z_wiki: [u8; 17] = [
+        0x78, 0x9C, 0x0B, 0xCF, 0xCC, 0xCE, 0x2C, 0x48, 0x4D, 0xC9, 0x4C, 0x04, 0x00, 0x11, 0xE6,
+        0x03, 0x98,
+    ];
+    let mut out_wiki: [u8; 9] = [0; 9];
+    if zlib_decompress_fixed(&z_wiki, &mut out_wiki, 9) != 10 {
+        return 8;
+    }
+    let mut w: usize = 0;
+    while w < 9 {
+        if out_wiki[w] != wiki[w] {
+            return 9;
+        }
+        w = w + 1;
+    }
+
+    // RFC 1951 Fixed-Huffman + LZ77 overlapping back-reference real libz.so vector 2:
+    // "Hello, Rattle! Rattle! Rattle!" (30B -> 23B, dist=8 len=15!)
+    let mut z_rattle: [u8; 23] = [
+        0x78, 0x9C, 0xF3, 0x48, 0xCD, 0xC9, 0xC9, 0xD7, 0x51, 0x08, 0x4A, 0x2C, 0x29, 0xC9, 0x49,
+        0x55, 0x44, 0xA7, 0x01, 0x9E, 0x52, 0x0A, 0x28,
+    ];
+    let exp_rattle: [u8; 30] = [
+        0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x2C, 0x20, 0x52, 0x61, 0x74, 0x74, 0x6C, 0x65, 0x21, 0x20,
+        0x52, 0x61, 0x74, 0x74, 0x6C, 0x65, 0x21, 0x20, 0x52, 0x61, 0x74, 0x74, 0x6C, 0x65, 0x21,
+    ];
+    let mut out_rattle: [u8; 32] = [0; 32];
+    if zlib_decompress_fixed(&z_rattle, &mut out_rattle, 32) != 31 {
+        return 10;
+    }
+    let mut r: usize = 0;
+    while r < 30 {
+        if out_rattle[r] != exp_rattle[r] {
+            return 11;
+        }
+        r = r + 1;
+    }
+
+    // Corrupted Adler-32 on Fixed-Huffman stream -> MUST be rejected (returns 0)
+    z_rattle[22] = z_rattle[22] ^ 1;
+    if zlib_decompress_fixed(&z_rattle, &mut out_rattle, 32) != 0 {
+        return 12;
+    }
+
+    // RFC 1951 Fixed-Huffman + overlapping dist=1 RLE real libz.so vector 3:
+    // "AAAAAAAAAAAAAAAAAAAA" (20B -> 11B)
+    let z_rle: [u8; 11] = [0x78, 0x9C, 0x73, 0x74, 0xC4, 0x04, 0x00, 0x35, 0x66, 0x05, 0x15];
+    let mut out_rle: [u8; 20] = [0; 20];
+    if zlib_decompress_fixed(&z_rle, &mut out_rle, 20) != 21 {
+        return 13;
+    }
+    let mut a: usize = 0;
+    while a < 20 {
+        if out_rle[a] != 0x41 {
+            return 14;
+        }
+        a = a + 1;
+    }
+
+    // Zip-bomb / output-overflow control: 20B RLE stream into 10B output cap -> MUST reject (0)!
+    let mut out_small: [u8; 10] = [0; 10];
+    if zlib_decompress_fixed(&z_rle, &mut out_small, 10) != 0 {
+        return 15;
     }
 
     0

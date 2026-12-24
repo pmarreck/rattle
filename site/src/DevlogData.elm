@@ -63,11 +63,11 @@ dayThree =
           , controlNote = "32/32 binary-level MFIC mutations caught at their exact named theorems (including x64_vpxor_to_nop, x64_vzeroupper_to_nop, sme2_smstart_to_nop, sme2_smstop_to_nop, sme2_whilelo_to_nop, sme2_short_svl_uses_neon, neon_alu_to_nop, bitflip_text, byteflip_mir, x18, exec_gnu_stack, and N-1 cost ceilings) + bit-for-bit verify-bytes.sh on all 5 binaries."
           }
         , { commit = "86e730b76"
-          , badge = "Bounded zlib"
-          , title = "100% #![total] + #![bounded] RFC 1950/1951/1952 zlib Core (Zero Heap, O(1) Stack)"
-          , summary = "Upstream rattle/examples/zlib/README.md notes that while #![total] proves termination, 'the only way for them to fail is to run out of heap or stack memory.' lab/codec/zlib/ closes that gap for is_zlib_header, RFC 1950 adler32, RFC 1952 nested-loop crc32, and fused single-pass stored-block zlib_compress_stored / zlib_decompress_stored."
-          , proofDetail = "Every library function simultaneously proves #![total] termination, RFC functional equivalence (golden Wikipedia Adler-32 = 0x11E60398 and 123456789 CRC-32 = 0xCBF43926 proved in AnTT and natively), O(1) constant stack space (128-600 B), exact 1-byte/input-byte traffic on adler32 & crc32, and linear O(n) CPU steps."
-          , controlNote = "5/5 MFIC negative controls in lab/codec/zlib/check.sh: Adler-32 modulus 65521->65520, CRC-32 poly 0xEDB88320->0xEDB88321, O(1)->O(n) recursion violating cost space { 256 } (AnTT counterexample at rem=1), constant steps lie, and zero mem_bytes lie."
+          , badge = "Bounded zlib + LZ77"
+          , title = "100% #![total] + #![bounded] RFC 1950/1951/1952 zlib + Fixed-Huffman LZ77 Decompressor (Zip-Bomb Proof, O(1) Stack)"
+          , summary = "Upstream rattle/examples/zlib/README.md notes that while #![total] proves termination, 'the only way for them to fail is to run out of heap or stack memory.' lab/codec/zlib/ closes that gap across 13 bounded functions: is_zlib_header, RFC 1950 adler32, RFC 1952 crc32, stored-block compress/decompress, AND real RFC 1951 Fixed-Huffman + overlapping LZ77 decompression (zlib_decompress_fixed)."
+          , proofDetail = "Simultaneously proves #![total] termination, RFC functional equivalence, O(1) constant stack space (128-1216 B), zero heap allocation, and O(max_out) zip-bomb-proof CPU/memory ceilings — verified live on real libz.so-compressed streams (Wikipedia, Hello Rattle LZ77 30B->23B, and 20x A RLE 20B->11B) plus 20B->10B zip-bomb overflow rejection."
+          , controlNote = "7/7 MFIC negative controls in lab/codec/zlib/check.sh: Adler-32 modulus 65521->65520, CRC-32 poly, O(1)->O(n) recursion space refusal (rem=1), constant steps lies on adler32 and zlib_decompress_fixed (max_out=1), zero mem_bytes lie, and undersized frame space lie."
           }
         , { commit = "1f3f7af42"
           , badge = "Stream Induction"
