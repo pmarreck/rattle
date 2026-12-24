@@ -4,18 +4,20 @@ Upstream [rattle/examples/zlib/README.md](../../../rattle/examples/zlib/README.m
 
 > *"The crate is marked `#![total]`, so both functions are additionally proven to terminate and to never panic. The only way for them to fail is to run out of heap or stack memory."*
 
-This crate (`zlib_bounded`) closes that gap for the RFC 1950 / 1951 / 1952 streaming checksum and stored-block layer by proving **`#![total]` AND `#![bounded]` simultaneously** on every library function — with **zero heap allocation**, **proved `O(1)` constant stack space**, **exact `O(n)` CPU steps**, and **exact `O(n)` memory traffic**:
+This crate (`zlib_bounded`) adds checked limits. Its library functions have termination proofs under their preconditions, and checked limits on abstract steps, memory traffic and space. They allocate no heap memory. Cost limits are checked and not yet proved: the compiler works out the counts, and AnTT checks only that they fit ([what is missing](../../../docs/plan_context/cost/proving_the_count.md)).
 
-## Verified Library Functions (`src/main.rt`)
+The checksum functions and the header check (without a preset dictionary) agree with the definitions in [specs/Lib.antt](specs/Lib.antt). **No contract of the compressor or the decompressors says which bytes come out.** `zlib_decompress_fixed` supports one final `BTYPE=01` block, with a stream length and `max_out` below 100000.
 
-| Function | Functional Proof (AnTT) | `cost steps` | `cost mem_bytes` | `cost space` |
+## Library Functions (`src/main.rt`)
+
+| Function | What the contract says | `cost steps` | `cost mem_bytes` | `cost space` |
 |---|---|---|---|---|
-| `is_zlib_header(cmf, flg)` | RFC 1950 §2.2 header spec (`specs.is_zlib_header`) | `64` (`O(1)`) | `0` | `128` (`O(1)`) |
-| `adler32(bytes: &[u8])` | RFC 1950 §2.2 & §9 Adler-32 fold (`specs.adler32`), golden `"Wikipedia"` = `0x11E60398` | `48 * len + 48` | `len` (exact 1 B/B) | `256` (`O(1)`) |
-| `crc32(bytes: &[u8])` | RFC 1952 / IEEE 802.3 nested `O(n*8)` bitwise fold (`specs.crc32`), golden `"123456789"` = `0xCBF43926` | `256 * len + 64` | `len` (exact 1 B/B) | `256` (`O(1)`) |
-| `zlib_compress_stored(data, out)` | Fused single-pass RFC 1950/1951 stored-block encoder (`result ≡ len + 11`, `out_len_kept`) | `128 * len + 256` | `2 * len + 11` | `512` (`O(1)`) |
-| `zlib_decompress_stored(stream, out)` | Fused single-pass RFC 1950/1951 stored-block decoder + header/NLEN/Adler-32 validation | `128 * len + 256` | `2 * len + 16` | `600` (`O(1)`) |
-| `zlib_decompress_fixed(stream, out, max_out)` | **RFC 1951 §3.2.5/§3.2.6 Fixed-Huffman + LZ77 overlapping back-reference decompressor** (`BTYPE=01`, 7 `O(1)` bit/table helpers, fused Adler-32, **compile-time zip-bomb immunity**) | `18000 * max_out + 4096` (`O(max_out)`) | `560 * max_out + 32` | `1216` (`O(1)`) |
+| `is_zlib_header(cmf, flg)` | Agrees with `specs.is_zlib_header` (RFC 1950 §2.2) | `64` (`O(1)`) | `0` | `128` (`O(1)`) |
+| `adler32(bytes: &[u8])` | Agrees with `specs.adler32` (RFC 1950 §2.2 & §9). Test value: `"Wikipedia"` = `0x11E60398` | `48 * len + 48` | `len` (exact 1 B/B) | `256` (`O(1)`) |
+| `crc32(bytes: &[u8])` | Agrees with `specs.crc32` (RFC 1952 / IEEE 802.3). Test value: `"123456789"` = `0xCBF43926` | `256 * len + 64` | `len` (exact 1 B/B) | `256` (`O(1)`) |
+| `zlib_compress_stored(data, out)` | The result is the input length + 11, and the output keeps its length | `128 * len + 256` | `2 * len + 11` | `512` (`O(1)`) |
+| `zlib_decompress_stored(stream, out)` | The result is at most the output length + 1, and the output keeps its length | `128 * len + 256` | `2 * len + 16` | `600` (`O(1)`) |
+| `zlib_decompress_fixed(stream, out, max_out)` | The result is at most `max_out` + 1, and the output keeps its length | `18000 * max_out + 4096` (`O(max_out)`) | `560 * max_out + 32` | `1216` (`O(1)`) |
 
 Tested natively against real `libz.so`-compressed streams (`"Wikipedia"` 9B->17B, `"Hello, Rattle! Rattle! Rattle!"` 30B->23B with `dist=8, len=15` overlapping LZ77 back-reference, `"AAAAAAAAAAAAAAAAAAAA"` 20B->11B with `dist=1, len=19` RLE back-reference) plus corrupted Adler-32 and zip-bomb (`20B -> 10B` cap) rejection controls.
 

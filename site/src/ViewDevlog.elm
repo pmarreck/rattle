@@ -62,34 +62,34 @@ viewPlainEnglishHero : Html Msg
 viewPlainEnglishHero =
     section [ Attr.class "card hero-explainer" ]
         [ span [ Attr.class "badge" ] [ text "In Plain English" ]
-        , h2 [ Attr.class "section-title" ] [ text "Compiler-checked resource bounds & cross-architecture SIMD proofs" ]
+        , h2 [ Attr.class "section-title" ] [ text "Compiler-checked resource limits & cross-architecture SIMD models" ]
         , p [ Attr.class "prose" ]
-            [ text "Real binary parsers and codecs still crash, panic, or hang on adversarial inputs (even well-tested C, Rust, and Zig decoders routinely hit panics and infinite loops on malformed 7z, MP4, JPEG, and zlib files). We added compiler-checked resource contracts ("
+            [ text "A parser or codec can crash, panic or hang on hostile input. We added compiler-checked resource contracts ("
             , code [] [ text "#![bounded]" ]
-            , text ") to Rattle and proved that modeled bytewise operations agree across x86-64 and ARM64 vector widths. Our standalone backends emit native code for a restricted subset without per-call stack guards or runtime loop bounds checks and are tested on AMD and Apple Silicon hardware — while we actively connect those proofs to exact linked executables and extend cost checking to loops."
+            , text ") to Rattle and proved that modeled bytewise operations agree across x86-64 and ARM64 vector widths. Our standalone backends emit native code for a restricted subset without per-call stack guards or runtime loop bounds checks and are tested on AMD and Apple Silicon hardware — and no proof connects them to the linked executables yet."
             ]
         , ul [ Attr.class "hero-points" ]
             [ li []
                 [ strong [] [ text "Why proofs and speed align: " ]
                 , text "When "
                 , code [] [ text "AnTT" ]
-                , text " proves loop indices and call-DAG stack frames fit at compile time, our standalone x86-64 AVX2 and ARM64 NEON / Apple M4 SME2 emitters safely omit runtime stack probes and loop bounds checks (with honest separation of warm vs. cold capability-probe assumptions)."
+                , text " proves that an index is in range, a check for it at run time is unnecessary. Our standalone x86-64 AVX2 and ARM64 NEON / Apple M4 SME2 emitters leave out stack probes and loop bounds checks after an analysis of their own. That analysis is tested and not proved, so the emitters are still trusted."
                 ]
             , li []
                 [ strong [] [ text "How we keep proofs honest: " ]
-                , text "Every claim is backed by "
+                , text "We test our claims with "
                 , viewMficLink "Mechanically-Falsifiable Independent Controls (MFIC)"
-                , text " — automated tight N vs N-1 boundaries, llvm-mc word checks, full-buffer differential oracles, and mutation tests that must fail when a proof or emitter is weakened."
+                , text " — automated tight N vs N-1 boundaries, llvm-mc word checks, full-buffer differential oracles, and mutation tests that require selected changes to fail. They catch only what we thought to test, and we correct this page when an audit finds more."
                 ]
             , li []
                 [ strong [] [ text "Live in this browser right now: " ]
                 , text "Run our real "
                 , code [] [ text "antt.wasm" ]
-                , text " proof checker on the "
+                , text " proof checker on a model of "
                 , code [] [ text "zlib" ]
                 , text " "
                 , code [] [ text "#![bounded]" ]
-                , text " O(1) vs O(n) stack-space violation, and execute a real 351-byte WebAssembly Adler-32 benchmark comparing checked vs. bounds-check-eliminated throughput directly on your own CPU."
+                , text " stack space. The browser checks a recurrence for space and traffic, then times two hand-written Wasm loops, one with bounds checks and one without."
                 ]
             ]
         ]
@@ -132,7 +132,7 @@ viewHighlight item =
         , h3 [ Attr.class "card-title" ] [ text item.title ]
         , p [ Attr.class "prose" ] [ text item.summary ]
         , dl [ Attr.class "meta-dl" ]
-            [ dt [] [ text "What is mechanically proved" ]
+            [ dt [] [ text "What was proved or checked" ]
             , dd [] [ text item.proofDetail ]
             , dt []
                 [ viewMficLink "MFIC"
@@ -147,13 +147,13 @@ viewZlibLiveDemoCard : BenchState -> Html Msg
 viewZlibLiveDemoCard benchState =
     section [ Attr.class "card interactive-card" ]
         [ span [ Attr.class "badge" ] [ text "Live Browser Demo · Real WASM" ]
-        , h3 [ Attr.class "card-title" ] [ text "zlib #![bounded] Proof Violation & Live BCE Speedup" ]
+        , h3 [ Attr.class "card-title" ] [ text "Adler-32 Stack-Space Model & Live BCE Speedup" ]
         , p [ Attr.class "prose-compact" ]
             [ text "Watch "
             , code [] [ text "antt.wasm" ]
-            , text " catch an O(1) -> O(n) stack-space bug in "
+            , text " refuse an O(1) stack-space claim for an O(n) model of "
             , code [] [ text "zlib" ]
-            , text " Adler-32, then measure the real speedup of eliminating bounds & stack guards in WebAssembly on your own CPU."
+            , text " Adler-32, then time two hand-written Wasm loops on your own CPU, one with checks and one without."
             ]
         , div [ Attr.class "demo-btn-stack" ]
             [ button
@@ -161,13 +161,13 @@ viewZlibLiveDemoCard benchState =
                 , Attr.class "danger-btn"
                 , Events.onClick (LaunchPresetInWasm ZlibSpaceFailPreset)
                 ]
-                [ text "Break zlib O(1) Space Proof in antt.wasm ->" ]
+                [ text "Break the O(1) Space Model in antt.wasm ->" ]
             , button
                 [ Attr.type_ "button"
                 , Attr.class "secondary-btn"
                 , Events.onClick (LaunchPresetInWasm ZlibBoundedPassPreset)
                 ]
-                [ text "Prove zlib O(1) Space & Traffic in antt.wasm ->" ]
+                [ text "Prove constant space and linear traffic in the model ->" ]
             , button
                 [ Attr.type_ "button"
                 , Attr.class "primary-btn"
@@ -244,7 +244,7 @@ viewBenchDone res =
             ]
         , div [ Attr.class "metrics-grid" ]
             [ viewMetric ( "Checked (guards)", String.fromInt res.checkedMBs ++ " MB/s (" ++ formatTenths res.checkedMsX10 ++ " ms)" )
-            , viewMetric ( "BCE (AnTT-proved)", String.fromInt res.bceMBs ++ " MB/s (" ++ formatTenths res.bceMsX10 ++ " ms)" )
+            , viewMetric ( "Without checks", String.fromInt res.bceMBs ++ " MB/s (" ++ formatTenths res.bceMsX10 ++ " ms)" )
             , viewMetric ( "Wikipedia RFC 1950", res.wikiHex )
             , viewMetric
                 ( "Bit-Identity & OOB Trap"
@@ -289,7 +289,7 @@ viewCostMonoidBuilder demo =
         [ span [ Attr.class "badge" ] [ text "Interactive -> Live antt.wasm" ]
         , h3 [ Attr.class "card-title" ] [ text "Try the #![bounded] Cost Tightness Boundary" ]
         , p [ Attr.class "prose-compact" ]
-            [ text "Slide the budget one step below the sum (N-1) to watch the real WebAssembly proof checker reject an over-budget function, then restore N to watch it pass." ]
+            [ text "Slide the budget one step below the sum (N-1) to watch the proof checker reject a sum that is over budget, then restore N to watch it pass. This checks a sum, and not a Rattle function." ]
         , div [ Attr.class "slider-group" ]
             [ viewSlider "step_a (steps)" demo.stepA 1 10 AdjustStepA
             , viewSlider "step_b (steps)" demo.stepB 1 10 AdjustStepB
@@ -340,7 +340,7 @@ viewWhyNixCard =
         [ span [ Attr.class "badge" ] [ text "Design Philosophy" ]
         , h3 [ Attr.class "card-title" ] [ text "Why Pure Nix Flakes & Proof Depth Matter" ]
         , p [ Attr.class "prose-compact" ]
-            [ text "You cannot claim bit-exact deterministic builds while running your compiler test suite on ambient host Python and mutable Docker layers. Every proof, binary, Lean 4.33.1 reference model, and this entire Elm + antt.wasm site builds offline from one pinned flake.lock." ]
+            [ text "This site, AnTT, the Lean 4.33.1 reference models and the Nix checks are built from one flake with pinned inputs. An independent rebuild on another host is still to be done." ]
         , pre [ Attr.class "code-snippet" ]
             [ code []
                 [ text "nix build .#antt-wasm\nnix build .#checks.x86_64-linux.antt-wasm\nnix build .#checks.x86_64-linux.lean-models\nnix build .#checks.x86_64-linux.x86_64-emit" ]
