@@ -7,7 +7,7 @@ Sends presets and arbitrary visitor `.antt` code through the exact same real `an
 import Html exposing (Html, button, code, div, h2, h3, label, p, pre, section, span, strong, text, textarea)
 import Html.Attributes as Attr
 import Html.Events as Events
-import Model exposing (AnTTCommand, Model, Msg(..), Preset, PresetId, RunResult, RunState(..), WasmState(..), allCommands, commandToLabel)
+import Model exposing (AnTTCommand(..), Model, Msg(..), Preset, PresetId, RunResult, RunState(..), WasmState(..), allCommands, commandToLabel, verdictWord)
 import Presets
 
 
@@ -63,21 +63,21 @@ viewPlayground model =
             ]
         , section [ Attr.class "card terminal-panel" ]
             [ div [ Attr.class "panel-header" ]
-                [ h3 [ Attr.class "terminal-heading" ] [ text "WASI Output & Kernel Verdict" ]
-                , viewRunBadge model.runState
+                [ h3 [ Attr.class "terminal-heading" ] [ text "Output" ]
+                , viewRunBadge model.command model.runState
                 ]
             , viewWasmFailureBanner model.wasmState
             , viewDecodeWarning model.decodeWarning
             , viewRunOutput model.runState
             , div [ Attr.class "tcb-footnote" ]
-                [ strong [] [ text "Honest TCB note: " ]
+                [ strong [] [ text "What you have to trust: " ]
                 , text "This browser build runs the full AnTT elaborator and fast "
                 , code [] [ text "antt-judge" ]
                 , text " kernel in WebAssembly with "
                 , code [] [ text "--arena-nodes 262144 --no-cache" ]
-                , text ". The slower Aeneas-verified "
+                , text ". There is also a slower "
                 , code [] [ text "proved" ]
-                , text " kernel stays fail-closed on wasm32 and runs natively on Linux/macOS via "
+                , text " kernel. Its authors describe a proof about its rules, which they haven't published. It doesn't run in the browser, only on Linux and macOS, from "
                 , code [] [ text "nix build .#antt" ]
                 , text "."
                 ]
@@ -181,8 +181,8 @@ viewCommandButton active cmd =
         [ text (commandToLabel cmd) ]
 
 
-viewRunBadge : RunState -> Html Msg
-viewRunBadge state =
+viewRunBadge : AnTTCommand -> RunState -> Html Msg
+viewRunBadge command state =
     case state of
         NotRunYet ->
             span [ Attr.class "verdict-pill verdict-neutral" ] [ text "Idle" ]
@@ -191,13 +191,24 @@ viewRunBadge state =
             span [ Attr.class "verdict-pill verdict-running" ] [ text ("Running #" ++ String.fromInt reqId) ]
 
         Finished res ->
-            if res.exitCode == 0 then
-                span [ Attr.class "verdict-pill verdict-pass", Attr.id "verdict-badge" ]
-                    [ text ("ADMITTED · exit 0 · " ++ String.fromInt res.elapsedMs ++ " ms") ]
+            let
+                kind : String
+                kind =
+                    case ( command, res.exitCode ) of
+                        ( CheckCmd, 0 ) ->
+                            "verdict-pass"
 
-            else
-                span [ Attr.class "verdict-pill verdict-fail", Attr.id "verdict-badge" ]
-                    [ text ("REJECTED · exit " ++ String.fromInt res.exitCode ++ " · " ++ String.fromInt res.elapsedMs ++ " ms") ]
+                        ( CheckCmd, 3 ) ->
+                            "verdict-neutral"
+
+                        ( _, 0 ) ->
+                            "verdict-neutral"
+
+                        _ ->
+                            "verdict-fail"
+            in
+            span [ Attr.class ("verdict-pill " ++ kind), Attr.id "verdict-badge" ]
+                [ text (verdictWord command res.exitCode ++ " · exit " ++ String.fromInt res.exitCode ++ " · " ++ String.fromInt res.elapsedMs ++ " ms") ]
 
         RunError _ ->
             span [ Attr.class "verdict-pill verdict-fail", Attr.id "verdict-badge" ] [ text "EXECUTION ERROR" ]
@@ -237,7 +248,7 @@ viewRunOutput state =
         NotRunYet ->
             div [ Attr.class "terminal-empty" ]
                 [ p [] [ text "Press \"Run in antt.wasm\" to check /work/src/Lib.antt in WebAssembly." ]
-                , p [ Attr.class "terminal-sub" ] [ text "Cold first run downloads & compiles antt.wasm.gz (~17 MiB gz, ~3-5 s); warm subsequent checks typically complete in ~170-650 ms." ]
+                , p [ Attr.class "terminal-sub" ] [ text "The first run downloads and compiles antt.wasm.gz, about 17 MiB. Later runs are faster." ]
                 ]
 
         Running _ ->

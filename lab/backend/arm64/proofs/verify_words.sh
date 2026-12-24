@@ -183,18 +183,18 @@ echo "Verified all 31 A64ExtWord encodings via llvm-mc disassembly and 28/28 pai
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
+# The unchanged file is read where it is.
 check_mut() {
-  local label=$1 target=$2 sed_expr=$3
-  install -m 644 "$SIMD_ANTT" "$work/Simd.antt"
-  install -m 644 "$INST_RT" "$work/inst.rt"
-  if [[ "$target" == "simd" ]]; then
-    sed -E "$sed_expr" "$SIMD_ANTT" >"$work/Simd.antt"
-    if cmp -s "$SIMD_ANTT" "$work/Simd.antt"; then echo "Missing mutation $label" >&2; exit 1; fi
-  else
-    sed -E "$sed_expr" "$INST_RT" >"$work/inst.rt"
-    if cmp -s "$INST_RT" "$work/inst.rt"; then echo "Missing mutation $label" >&2; exit 1; fi
-  fi
-  if verify_once "$work/Simd.antt" "$work/inst.rt" >/dev/null 2>&1; then
+  local label=$1 target=$2 sed_expr=$3 source changed=$work/changed
+  local -a files=("$SIMD_ANTT" "$INST_RT")
+  case $target in
+    simd) source=$SIMD_ANTT; files[0]=$changed ;;
+    inst) source=$INST_RT; files[1]=$changed ;;
+    *) echo "Unknown target $target" >&2; exit 1 ;;
+  esac
+  sed -E "$sed_expr" "$source" >"$changed"
+  if cmp -s "$source" "$changed"; then echo "Missing mutation $label" >&2; exit 1; fi
+  if verify_once "${files[@]}" >/dev/null 2>&1; then
     echo "FAIL: negative control $label was NOT rejected!" >&2
     exit 1
   fi

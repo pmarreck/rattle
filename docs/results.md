@@ -30,6 +30,8 @@ x86-64 with AVX2. The following are separate checks.
 
 ## Compiler bootstrap
 
+> **Note, 2026-12-24:** these digests are for the sources of December 19, before the fork changed the compiler.
+
 Stage 5 matched the entire stage 4 output directory recursively.
 The installed compiler SHA-256 was
 `d1f3a4fe775e090cf5aea9930d5a35e694679372661772f3e90e0321d9f6937f`.

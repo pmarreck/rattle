@@ -6,7 +6,7 @@ Owner decision, 2026-12-24: the counting itself has to be proved.
 
 `#[total]` has AnTT check that a function ends. A `cost` clause says more: that it ends within E steps, and optionally within B bytes of memory traffic and S bytes of space. The compiler's `bounded.rt` works out those numbers, and AnTT checks only that they fit under the clause. So if `bounded.rt` counts too low, a false limit passes. Audits have found that several times:
 
-- Loops that never end were accepted, five ways in one round.
+- Loops that never end were accepted, five ways in one round, and still are unless the function is `#[total]`.
 - For `u64::saturating_add` the compiler charges 32 bytes of abstract space at a call but computes 80 when checking the body.
 
 Until this is done, public text says that cost limits are **checked**, and never that they are proved.

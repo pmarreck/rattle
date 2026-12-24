@@ -85,11 +85,7 @@ viewPlainEnglishHero =
                 [ strong [] [ text "Live in this browser right now: " ]
                 , text "Run our real "
                 , code [] [ text "antt.wasm" ]
-                , text " proof checker on a model of "
-                , code [] [ text "zlib" ]
-                , text " "
-                , code [] [ text "#![bounded]" ]
-                , text " stack space. The browser checks a recurrence for space and traffic, then times two hand-written Wasm loops, one with bounds checks and one without."
+                , text " proof checker on a small hand-written model of stack space. The browser checks a recurrence for space and traffic, then times two hand-written Wasm loops, one with explicit guards and one without."
                 ]
             ]
         ]
@@ -147,13 +143,11 @@ viewZlibLiveDemoCard : BenchState -> Html Msg
 viewZlibLiveDemoCard benchState =
     section [ Attr.class "card interactive-card" ]
         [ span [ Attr.class "badge" ] [ text "Live Browser Demo · Real WASM" ]
-        , h3 [ Attr.class "card-title" ] [ text "Adler-32 Stack-Space Model & Live BCE Speedup" ]
+        , h3 [ Attr.class "card-title" ] [ text "A Toy Space Model & Two Wasm Loops" ]
         , p [ Attr.class "prose-compact" ]
             [ text "Watch "
             , code [] [ text "antt.wasm" ]
-            , text " refuse an O(1) stack-space claim for an O(n) model of "
-            , code [] [ text "zlib" ]
-            , text " Adler-32, then time two hand-written Wasm loops on your own CPU, one with checks and one without."
+            , text " refuse a false equation about a small hand-written space model, then time two hand-written Wasm loops on your own CPU, one with explicit guards and one without."
             ]
         , div [ Attr.class "demo-btn-stack" ]
             [ button
@@ -192,9 +186,9 @@ viewBenchState state =
     case state of
         BenchIdle ->
             p [ Attr.class "bench-note" ]
-                [ text "Apples-to-apples NMAX=5552 RFC 1950 Adler-32 in 351-byte "
+                [ text "Two hand-written loops for the same checksum (Adler-32), in "
                 , code [] [ text "adler32_bench.wasm" ]
-                , text ": identical loop math, differing only in per-byte bounds & stack-limit guards."
+                , text ". One walks an index and checks bounds and a stack limit on every byte. The other walks a pointer with no explicit guards, though WebAssembly itself still checks its memory. The ratio is not a measurement of Rattle."
                 ]
 
         BenchRunning ->
@@ -238,13 +232,13 @@ viewBenchDone res =
     div [ Attr.class "bench-results" ]
         [ div [ Attr.class "bench-headline" ]
             [ span [ Attr.class "verdict-pill verdict-pass" ]
-                [ text ("BCE Speedup: " ++ formatHundredths res.speedupX100 ++ "x") ]
+                [ text ("Ratio of the two loops: " ++ formatHundredths res.speedupX100 ++ "x") ]
             , span [ Attr.class "mono-sub" ]
                 [ text (String.fromInt res.totalMiB ++ " MiB scanned") ]
             ]
         , div [ Attr.class "metrics-grid" ]
             [ viewMetric ( "Checked (guards)", String.fromInt res.checkedMBs ++ " MB/s (" ++ formatTenths res.checkedMsX10 ++ " ms)" )
-            , viewMetric ( "Without checks", String.fromInt res.bceMBs ++ " MB/s (" ++ formatTenths res.bceMsX10 ++ " ms)" )
+            , viewMetric ( "No explicit guards", String.fromInt res.bceMBs ++ " MB/s (" ++ formatTenths res.bceMsX10 ++ " ms)" )
             , viewMetric ( "Wikipedia RFC 1950", res.wikiHex )
             , viewMetric
                 ( "Bit-Identity & OOB Trap"
@@ -287,7 +281,7 @@ viewCostMonoidBuilder demo =
     in
     section [ Attr.class "card interactive-card" ]
         [ span [ Attr.class "badge" ] [ text "Interactive -> Live antt.wasm" ]
-        , h3 [ Attr.class "card-title" ] [ text "Try the #![bounded] Cost Tightness Boundary" ]
+        , h3 [ Attr.class "card-title" ] [ text "Try an Off-by-One Budget" ]
         , p [ Attr.class "prose-compact" ]
             [ text "Slide the budget one step below the sum (N-1) to watch the proof checker reject a sum that is over budget, then restore N to watch it pass. This checks a sum, and not a Rattle function." ]
         , div [ Attr.class "slider-group" ]
@@ -365,16 +359,16 @@ viewArchitecture model =
     in
     div [ Attr.class "arch-layout" ]
         [ section [ Attr.class "card arch-diagram-card" ]
-            [ h2 [ Attr.class "section-title" ] [ text "Proof Pyramid: Rattle Source -> Verified Machine Bytes" ]
+            [ h2 [ Attr.class "section-title" ] [ text "The Pieces Between Rattle Source and Machine Bytes" ]
             , p [ Attr.class "prose" ]
-                [ text "Select any layer below to inspect what is mechanically verified in AnTT today, its exact "
-                , viewMficLink "MFIC (Mechanically-Falsifiable Independent Control)"
-                , text " suite, and what still sits inside the honest Trusted Computing Base (TCB)."
+                [ text "Select a layer to see what is proved, what is only tested, and what is still trusted. No proof joins layer 1 to layer 2, or layer 2 to the emitted bytes, yet. The tests are "
+                , viewMficLink "MFIC (Mechanically-Falsifiable Independent Controls)"
+                , text ": deliberately broken copies that the checks have to refuse."
                 ]
             , div [ Attr.class "svg-frame" ]
                 [ img
                     [ Attr.src "assets/proof-pyramid.svg"
-                    , Attr.alt "Rattle Fork Proof Pyramid diagram from #![bounded] frontend through MIR determinism and MirToMem refinement to x86-64 AVX2 and ARM64 NEON/SME2 machine code"
+                    , Attr.alt "Diagram of the frontend, the model of its intermediate code, the x86-64 and ARM64 models, and the proof checker, with dashed links where no proof joins them"
                     , Attr.class "pyramid-img"
                     ]
                     []
@@ -390,7 +384,7 @@ viewArchitecture model =
             , div [ Attr.class "metrics-grid" ]
                 (List.map viewMetric activeLayer.metrics)
             , details [ Attr.class "tcb-disclosure", Attr.attribute "open" "open" ]
-                [ summary [ Attr.class "tcb-summary" ] [ text "Honest Trust Boundary & Open Gaps" ]
+                [ summary [ Attr.class "tcb-summary" ] [ text "What Is Trusted, and What Is Missing" ]
                 , p [ Attr.class "prose-compact tcb-text" ] [ text activeLayer.honestGap ]
                 ]
             ]

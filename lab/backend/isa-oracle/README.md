@@ -1,6 +1,6 @@
 # Per-Instruction Hardware Silicon Micro-Oracle (`lab/backend/isa-oracle/`)
 
-Hardware-qualification oracle (strictly outside pure Nix CI, since execution requires physical AMD/Intel AVX2 and Apple Silicon M4 Max `FEAT_SME2` CPUs) that independently validates the raw machine-byte / `.inst` encodings proved in [X64Decode.antt](../../validator/src/X64Decode.antt), [A64Decode.antt](../../validator/src/A64Decode.antt), and [Simd.antt](../arm64/proofs/src/Simd.antt) directly against **real hardware silicon**.
+Hardware-qualification oracle (strictly outside pure Nix CI, since execution requires physical AMD/Intel AVX2 and Apple Silicon M4 Max `FEAT_SME2` CPUs) that runs a hand-picked subset of the encodings used by the decoders ([X64Decode.antt](../../validator/src/X64Decode.antt), [A64Decode.antt](../../validator/src/A64Decode.antt)) and by [Simd.antt](../arm64/proofs/src/Simd.antt) on real hardware, and compares the results with expectations written in C. It does not read or run the AnTT models.
 
 ## What It Checks
 

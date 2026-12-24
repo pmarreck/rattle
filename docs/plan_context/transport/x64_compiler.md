@@ -1,12 +1,14 @@
 # Compiler-emitted zero-guard MIR-to-x86-64 backend & cross-architecture equivalence (`x86_64-emit`, `X64Codegen`, `CrossArch`, `CrossArchMem`)
 
+> **Note, 2026-12-24:** counts of declarations and controls here are as of this milestone. The theorems are about hand-written AnTT models, and not about the emitted binaries or real processors.
+
 This milestone pairs the ARM64 backend with a matching modular fork-owned
 MIR-to-x86-64 compiler (`lab/backend/x86_64/{main,types,bounds,cost,dag,inst,emit}.rt`,
-built via `nix/x86_64-emit.nix`), a machine-level AnTT proof library
-(`X64Codegen`), and genuine **cross-architecture machine equivalence theorems**
+built via `nix/x86_64-emit.nix`), an AnTT proof library about a model of
+the lowering (`X64Codegen`), and theorems that the models of the two machines agree
 (`CrossArch` for scalar call DAGs and `CrossArchMem` for live byte storage,
-bounded loops, and `Cost` bounds) connecting real `X64Inst`/`X64MemInst`
-execution and real `A64Inst`/`A64MemInst` execution across distinct 64-bit
+bounded loops, and `Cost` bounds) about the AnTT models `X64Inst`/`X64MemInst`
+and `A64Inst`/`A64MemInst` of two 64-bit
 targets (`x86_64` 4 KiB pages vs Apple Silicon M4 Max 16 KiB pages).
 
 ## What `x86_64-emit` compiles
@@ -16,13 +18,13 @@ by `rattle mir`:
 
 - Enforces the exact same `Closure.Admitted` + `Rules.Machine.BackendAdmitted`
   subset plus live mutable byte storage (`WithStorage` / `[u8; N]`) and
-  statically bounded `while counter < CONSTANT` loops as `arm64-emit` (sharing
-  the identical sound `types.rt` / `bounds.rt` / `cost.rt` analysis).
-- Eliminates **100% of runtime array bounds checks** (`bounds_checks_eliminated`
+  statically bounded `while counter < CONSTANT` loops as `arm64-emit` (using
+  the same unproved `types.rt` / `bounds.rt` / `cost.rt` analysis).
+- Omits runtime array bounds checks, trusting that analysis (`bounds_checks_eliminated`
   and exact `cmpq` count parity with loop/comparison operations only) and emits
   **zero per-call runtime stack guards** (enforcing `--max-stack`, default
   `65536` bytes, at compile time).
-- Emits verified static **`Cost { steps, mem_bytes, peak_mem }`** certificates
+- Computes static `Cost { steps, mem_bytes, peak_mem }` certificates
   (`x64_max_insts`, `x64_max_mem_bytes`, `x64_entry_max_stack`,
   `bounds_checks_eliminated`) computed directly from the emitted `X64Inst`
   stream (`SetccRax` = 2 instructions, `SubRsp(0)` = 0, overflow-checked `u128`

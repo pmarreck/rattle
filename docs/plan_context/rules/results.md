@@ -1,10 +1,11 @@
 # General MIR rule preservation, whole-program determinism and static DAG stack bounds
 
+> **Note, 2026-12-24:** the backends rely on the same idea when they omit stack guards, but their frame sizes are not connected to this theorem. Counts are as of this milestone.
+
 Library `Rules` under `lab/determinism/rules` lifts the earlier single-program
 proofs (`Witness.shared`) to **arbitrary** admitted call DAGs (`Closure.Admitted`)
-over the upstream `RattleDenotation` semantics, establishes a compile-time
-static call-DAG stack bound theorem that eliminates per-call runtime stack
-guards, and defines the shared 64-bit backend admission & machine-result
+over the upstream `RattleDenotation` semantics, proves that the model evaluator's
+peak stays under a static call-DAG sum of supplied per-function frame costs, and defines the shared 64-bit backend admission & machine-result
 interface (`Rules.Machine`).
 
 ## Proof structure

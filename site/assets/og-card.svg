@@ -18,21 +18,21 @@
 
   <text x="72" y="100" class="kicker">pmarreck/rattle · Pure Nix · Live antt.wasm</text>
   <text x="72" y="162" class="h1">Rattle Fork — Engineering Show &amp; Tell</text>
-  <text x="72" y="208" class="sub">Zero panics, zero hangs, zero runtime bounds checks — proved down to x86-64 &amp; ARM64 bytes.</text>
+  <text x="72" y="208" class="sub">An experiment toward proofs that reach the machine code. Unfinished.</text>
 
   <rect x="72" y="252" width="510" height="122" rx="12" fill="#112233" stroke="#ffc600" stroke-width="2"/>
-  <text x="96" y="294" class="boxt">#![bounded] &amp; cost { steps, mem_bytes, space }</text>
-  <text x="96" y="326" class="boxs">AnTT-verified frontend complexity bounds</text>
-  <text x="96" y="352" class="boxs">33/33 tight N vs N-1 MFIC controls</text>
+  <text x="96" y="294" class="boxt">CPU and memory limits</text>
+  <text x="96" y="326" class="boxs">Written as #![bounded], checked by AnTT</text>
+  <text x="96" y="352" class="boxs">The compiler's counting is still trusted</text>
 
   <rect x="618" y="252" width="510" height="122" rx="12" fill="#112233" stroke="#80ffbb" stroke-width="2"/>
-  <text x="642" y="294" class="boxt">x86-64 AVX2 ≡ ARM64 NEON + M4 SME2</text>
-  <text x="642" y="326" class="boxs">MirToMem + SingleFrame + CrossArchSimd</text>
-  <text x="642" y="352" class="boxs">Qualified on AMD Zen 2/4 &amp; Apple M4 Max</text>
+  <text x="642" y="294" class="boxt">x86-64 and ARM64</text>
+  <text x="642" y="326" class="boxs">Proofs about models of both machines</text>
+  <text x="642" y="352" class="boxs">Emitters, assembler and linker: trusted</text>
 
   <rect x="72" y="398" width="1056" height="108" rx="12" fill="#102030" stroke="#5ec2f2" stroke-width="2"/>
-  <text x="96" y="442" class="boxt">Live In-Browser AnTT Proof Assistant (Real antt.wasm · wasm32-wasip1)</text>
-  <text x="96" y="476" class="boxs">Full elaborator + fast judge kernel + Lean 4.33.1 models · Zero Python · Zero Docker</text>
+  <text x="96" y="442" class="boxt">The AnTT proof checker, running in your browser</text>
+  <text x="96" y="476" class="boxs">Break a small proof, see it refused, and repair it</text>
 
   <text x="72" y="562" class="foot">github.com/pmarreck/rattle · AGPL-3.0-only fork additions over Apache-2.0 upstream</text>
 </svg>

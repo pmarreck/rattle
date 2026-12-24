@@ -8,7 +8,7 @@ nix build --no-update-lock-file --max-jobs 1 --cores 2 .#antt
 ```
 
 The executable is `result/bin/antt`. On ARM, `./test` runs the standalone
-proof check, the [MIR proofs](../domain/results.md) and the native SIMD probe.
+AnTT proof libraries and the native ARM tests listed in the `test` script.
 It forces fresh runs even on Nix cache hits.
 Run it twice to guarantee two fresh runs on a warm store. Each invocation
 of the [proof harness](../../../lab/proofs/check) creates its own working

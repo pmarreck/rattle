@@ -29,15 +29,15 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 | `./dev effects`, `./dev schedules` | Toy effect policy or bounded scheduler |
 | `./dev proofs` | Standalone AnTT checks and negative controls |
 | `./dev domain` | [Scalar and packed MIR proofs](plan_context/domain/results.md) and five negative controls |
-| `./dev rules` | [General MIR rule/DAG determinism (`pointer_size`-only), static stack bounds, `Cost` monoid, `MemLoop` & `Rules.Machine`](plan_context/rules/results.md) (155 decls) and 16 controls |
+| `./dev rules` | [General MIR rule/DAG determinism (`pointer_size`-only), static stack bounds, `Cost` monoid, `MemLoop` & `Rules.Machine`](plan_context/rules/results.md) and controls |
 | `./dev runs` | [Serialized MIR, decoded amd64 execution](plan_context/transport/results.md), [startup bounds](plan_context/transport/launch.md) and 30 controls |
 | `./dev storage` | [Live-byte MIR proof](plan_context/native/storage.md), linked static memory, exact refusal sites and 17 controls |
 | `./dev native-byte` | [Decoded amd64 live-byte proof](plan_context/native/probes.md), executable precheck wrapper and 21 controls |
 | `./dev native-probe` | Independently capture both amd64 live-byte image pairs, check spans/offsets and run 256 stack/canary probes |
-| `./dev arm64-codegen` | [Machine-level AArch64 compiler soundness, byte-storage/bounded-loop & `Cost` proofs](plan_context/arm64/compiler.md) (427 decls) and 67 controls |
-| `./dev arm64-emit` | [Compiler-emitted MIR-to-AArch64 backend](plan_context/arm64/compiler.md) (15 fixtures, Mach-O + ELF, zero BCE/stack guards, `Cost` certs, 18 refusal controls, emitter mutants) |
-| `./dev x64-codegen` | [Machine-level x86-64 compiler soundness, byte-storage/bounded-loop, `Cost` & cross-arch machine equivalence (`CrossArch` + `CrossArchMem`)](plan_context/transport/x64_compiler.md) (249 decls) and 43 controls |
-| `./dev x86_64-emit` | [Compiler-emitted zero-guard MIR-to-x86-64 backend](plan_context/transport/x64_compiler.md) (15 native zero-libc ELFs, zero BCE/stack guards, `Cost` certs, 19 refusal controls, 9 emitter mutants) |
+| `./dev arm64-codegen` | [Proofs about a model of the AArch64 lowering, byte storage, bounded loops and `Cost`](plan_context/arm64/compiler.md) and controls |
+| `nix build .#checks.x86_64-linux.arm64-emit` | [Compiler-emitted MIR-to-AArch64 backend](plan_context/arm64/compiler.md) (tested, not verified: fixtures for Mach-O and ELF, refusal controls and emitter mutants) |
+| `./dev x64-codegen` | [Proofs about a model of the x86-64 lowering, byte storage, bounded loops, `Cost`, and the agreement of the two models (`CrossArch` + `CrossArchMem`)](plan_context/transport/x64_compiler.md) and controls |
+| `nix build .#checks.x86_64-linux.x86_64-emit` | [Compiler-emitted zero-guard MIR-to-x86-64 backend](plan_context/transport/x64_compiler.md) (tested, not verified: native ELFs without libc, refusal controls and emitter mutants) |
 | `./dev metal PATH` | Check both complete amd64 XOR routines in a linked ELF without executing it |
 | `./dev machine` | Two trusted arithmetic examples, native and modeled |
 | `./dev policy` | Build fallback and tool selection tests |
@@ -48,7 +48,7 @@ The pilot and SIMD example use the Rattle compiler selected by `./build`.
 
 For an immutable component check use e.g.
 `nix build --no-update-lock-file --max-jobs 1 --cores 2 --no-link .#checks.x86_64-linux.codec`.
-The commands through `./dev mir` except `./dev metal` have matching Nix check names. Stage new files in
+The commands through `./dev mir` have matching Nix check names, except `metal`, and `native-probe`, whose check is `native-byte-probe`. Stage new files in
 Git before asking Nix to include them. The `boundaries` check tests input
 membership and `locks` exercises both upstream model checks on a mutation.
 
@@ -92,7 +92,7 @@ and follows direct calls before baseline generation. See the
 [scope, refusal cases and timings](plan_context/mir/results.md).
 Use `./dev mir` to test an edit to the rule or the fixtures, or
 `./dev --refresh mir` when its compiler dependencies have changed.
-This tool uses the reference compiler. The release snapshot remains intact.
+This tool uses the reference compiler, built from this fork's sources.
 The standalone `answer.rt` case also checks the linked main, stack guard,
 trap and exit sequence, then rejects a changed conditional branch.
 The [nested-call case](plan_context/transport/results.md) checks the serialized
@@ -107,8 +107,8 @@ Both programs must still be refused with empty output. `./dev storage`
 checks the MIR proofs without rebuilding the compiler. `./dev native-byte`
 checks the decoded amd64 model and funded equivalence against MIR, and
 `./dev native-probe` independently captures the four diagnostic ELFs,
-verifies their spans and offsets against `Image.antt`, and runs the 80
-[amd64 stack probes](plan_context/native/probes.md) showing how the
+verifies their spans and offsets against `Image.antt`, and runs 256
+[amd64 stack probes](plan_context/native/probes.md) (80 unchecked, 176 wrapped) showing how the
 native cutoffs differ.
 
 ## Bootstrapping
@@ -135,9 +135,9 @@ toolchain. A fixed point alone cannot detect a consistently wrong seed.
 
 The original release is r1-3237c1. Verify its identity with
 `git rev-parse 3237c1496bb7566637d2bacf51c67d8c984d4e56^{tree}`
-and compare with the tree recorded in the [plan archive](PLAN_LOG.md). Use `git diff --exit-code
-3237c1496bb7 HEAD -- antt rattle skills x86-model LICENSE NOTICE` to
-check the preserved paths. Never bootstrap over a working tree. Upstream
+and compare with the tree recorded in the [plan archive](PLAN_LOG.md). The fork changes files under
+`antt` and `rattle`, including the prover. Use `git diff --stat 3237c1496bb7 HEAD --
+antt rattle` to list them. Never bootstrap over a working tree. Upstream
 bootstrap.sh clears old stage folders.
 
 The Nix derivations reuse the upstream functions in bootstrap/steps.sh.

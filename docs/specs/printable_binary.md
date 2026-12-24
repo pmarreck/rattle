@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-**PrintableBinary** is a deterministic, bijective byte-to-UTF-8 text codec. It represents arbitrary binary data (`&[u8]`) as visible, copy-paste-safe UTF-8 text without emitting terminal control sequences, while keeping the 66 common identifier/path ASCII bytes (`A–Z`, `a–z`, `0–9`, `.`, `@`, `^`, `_`) mapped to themselves so embedded ASCII remains immediately readable.
+**PrintableBinary** is a deterministic, bijective byte-to-UTF-8 text codec. It represents arbitrary binary data (`&[u8]`) as visible UTF-8 text without emitting terminal control sequences. It does not survive Unicode normalization: NFC changes the glyph for `;` (U+037E) to `;` itself. It keeps the 66 common identifier/path ASCII bytes (`A–Z`, `a–z`, `0–9`, `.`, `@`, `^`, `_`) mapped to themselves so embedded ASCII remains immediately readable.
 
 This standalone specification is self-contained: an implementer should be able to build, test, and formally verify a byte-for-byte compatible PrintableBinary library in Rattle from this document alone.
 

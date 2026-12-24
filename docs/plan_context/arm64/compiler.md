@@ -1,9 +1,11 @@
 # Compiler-emitted MIR-to-AArch64 backend (`arm64-emit` & `Arm64Codegen`)
 
+> **Note, 2026-12-24:** counts of declarations and controls here are as of this milestone. Later commits added modules and controls. The emitter is written to follow the scheme that the proofs model, and nothing checks that it does.
+
 This milestone moves off hand-assembled ARM64 examples to a modular fork-owned
 MIR-to-AArch64 compiler (`lab/backend/arm64/{main,types,bounds,cost,dag,inst,mem,emit}.rt`,
 built via `nix/arm64-emit.nix` against `MIR_BASE` without modifying upstream
-`rattle/`), paired with a machine-level AnTT compiler-soundness proof
+`rattle/`), paired with AnTT proofs about a model of the same lowering
 (`lab/backend/arm64/proofs/`, library `Arm64Codegen`).
 
 ## What `arm64-emit` compiles
@@ -17,11 +19,11 @@ produced by `rattle mir`:
   `while counter < CONSTANT` loops with single-step monotonic progress across
   every back-edge (including nested blocks/continues, outer-counter isolation,
   and block-exit joins).
-- Eliminates **100% of runtime array bounds checks** at compile time via
-  `bounds.rt` (refusing any unproved index with `index out of bounds`) and
-  emits **zero per-call runtime stack guards** (proving exact static peak stack
-  `arm64_entry_max_stack` against `--max-stack`, default `65536` bytes).
-- Emits verified static **`Cost { steps, mem_bytes, peak_mem }`** certificates
+- Omits runtime bounds checks and stack guards on the strength of its own
+  unverified analysis (`bounds.rt`, which refuses an index that it can't bound,
+  and a static peak stack `arm64_entry_max_stack` checked against `--max-stack`,
+  default `65536` bytes).
+- Computes, and does not prove, static `Cost { steps, mem_bytes, peak_mem }` certificates
   (`arm64_max_insts`, `arm64_max_mem_bytes`, `arm64_entry_max_stack`,
   `bounds_checks_eliminated`) computed directly from the emitted `A64Inst`
   stream with overflow-checked `u128` arithmetic.
@@ -58,8 +60,8 @@ produced by `rattle mir`:
     bit-for-bit `SameBuf` & locals, `OutsidePreserved`, exact retired
     instructions, exact linear `mem_bytes`, `peak_mem` scratch slots, and
     `a64_cost_scaled` bridging `Rules.Cost` to retired AArch64 instructions),
-    plus exact `refl` computation and live hardware-fault witnesses on
-    `fill_and_xor_stmt`.
+    plus exact `refl` computation. The example `fill_and_xor_stmt`
+    returns 32 with fuel 17, and the model faults on it with fuel 16.
 - **67/67 strict semantic negative controls** rejected at the named theorem in
   `lab/backend/arm64/proofs/check`.
 

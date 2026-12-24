@@ -1,15 +1,14 @@
 ;; Copyright 2026 Peter Marreck / Mecha LLC
 ;; SPDX-License-Identifier: AGPL-3.0-only
 ;;
-;; Honest apples-to-apples WebAssembly RFC 1950 Adler-32 benchmark comparing:
+;; Two hand-written WebAssembly loops for the same checksum (RFC 1950 Adler-32):
 ;;   1. `adler32_checked(ptr, len, cap, sp, stack_floor)`:
 ;;      runs NMAX=5552 chunked RFC 1950 Adler-32 with explicit per-byte runtime
 ;;      bounds checks (`ptr + i >= cap` -> trap) and per-iteration stack-guard
-;;      checks (`sp < stack_floor` -> trap), modeling unproved runtime guards.
+;;      checks (`sp < stack_floor` -> trap). No emitter here makes that check per byte.
 ;;   2. `adler32_bce(ptr, len)`:
-;;      runs the EXACT SAME NMAX=5552 chunked RFC 1950 Adler-32 loop with runtime
-;;      bounds checks and stack guards eliminated (safe once AnTT proves
-;;      `ptr + len <= cap` and O(1) constant stack space).
+;;      computes the same checksum with a pointer walk and no explicit guards. WebAssembly
+;;      itself still checks each load against its memory. Nothing is proved about either loop, and neither is Rattle output.
 
 (module
   (memory (export "memory") 16) ;; 1 MiB linear memory
@@ -92,7 +91,7 @@
           (loop $inner
             (br_if $inner_done (i32.ge_u (local.get $p) (local.get $chunk_end)))
 
-            ;; Compile-time bounds & stack guards eliminated by AnTT proof
+            ;; No explicit bounds or stack guard here
             (local.set $s1 (i32.add (local.get $s1) (i32.load8_u (local.get $p))))
             (local.set $s2 (i32.add (local.get $s2) (local.get $s1)))
             (local.set $p (i32.add (local.get $p) (i32.const 1)))

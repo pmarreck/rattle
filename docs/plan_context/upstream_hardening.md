@@ -30,13 +30,15 @@ Surveyed active public forks as of 2026-12-21:
 - **`New1Direction/rattle`**: audit AnTT kernel soundness patches (`C93-a`,
   `C93-b`, `C116`) and consider a spec-vacuity gate (like `rattle-gate`) to
   ensure `requires`/`ensures` contracts cannot be satisfied vacuously.
-- **No duplication with our core roadmap**: neither `openrattleorg/rattle`,
+- **No duplication with our core roadmap** (survey of 2026-12-21, not verified again. Our own equivalence proofs are about models, and not about the emitters): neither `openrattleorg/rattle`,
   `xymoxy/rattle` (unproved ARM64), `New1Direction/rattle`, nor
   `davesnx/rattle` (Wasm32) provides proved cross-architecture x86-64 ↔ ARM64
   machine equivalence, zero-guard bounds/stack elimination, `Cost`/`#![bounded]`
   complexity contracts, or Apple SME2 support.
 
 ## 3. Sequencing
+
+> **Note, 2026-12-24:** Phase 2 has begun, and `antt/` and `rattle/` now differ from upstream.
 
 Tracked right ahead of Phase 2 (`#![bounded]` + `cost { ... }` frontend) so
 Phase 1 preserves byte-for-byte upstream cleanliness (`3237c1496bb7`) while

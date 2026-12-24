@@ -10,9 +10,9 @@ This repository is a fork of [anthropics/rattle](https://github.com/anthropics/r
 
 ## Fork Additions and Modifications
 
-All original files, formal proofs, compiler frontend extensions (including `#![bounded]`
-and `cost { steps, mem_bytes, space }`), verified ARM64/x86-64/SIMD backends, Nix build
-definitions, hardening gates, tests, and modifications authored in this fork by
+Unless a file or folder says otherwise, all original files, formal proofs, compiler
+frontend extensions (including `#![bounded]` and `cost { steps, mem_bytes, space }`),
+experimental ARM64/x86-64/SIMD backends (tested, not verified), Nix build definitions, hardening gates, tests, and modifications authored in this fork by
 Peter Marreck / Mecha LLC are licensed under the **GNU Affero General Public License,
 version 3.0 only (`AGPL-3.0-only`)**.
 
@@ -26,6 +26,13 @@ In accordance with Section 7 and the Apache License 2.0 / GPLv3 compatibility te
 - Any redistribution, fork, or network service incorporating this fork's additions must
   comply with `AGPL-3.0-only` (and therefore cannot be re-contributed under a permissive
   Apache-2.0-only inbound/outbound license without separate written permission).
+
+## Work of Others
+
+- [`wasm-model/`](wasm-model) is by the Open Rattle contributors, under the Apache License 2.0.
+  It comes from [openrattleorg/rattle](https://github.com/openrattleorg/rattle).
+- [`lab/codec/`](lab/codec) carries an MIT license.
+- Upstream's third-party code keeps the notices in its folders.
 
 ## Commercial Licensing
 

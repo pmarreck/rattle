@@ -54,12 +54,11 @@ zlibBoundedPassPreset : Preset
 zlibBoundedPassPreset =
     { id = ZlibBoundedPassPreset
     , slug = "zlib-bounded-pass"
-    , label = "zlib O(1) Space Proof (PASS)"
+    , label = "Constant space, toy model (PASS)"
     , expectsPass = True
-    , summary = "Structural induction proving iterative RFC 1950 zlib Adler-32 stays in O(1) constant stack space (loop_space n == 2) with exact 1-byte/byte traffic (loop_mem_bytes n == n) for EVERY input length n."
-    , source = """-- Live #![bounded] zlib Adler-32 O(1) constant stack space + linear traffic proof.
--- Proves that an iterative Adler-32 loop stays within constant O(1) stack space
--- (`loop_space n == n2`) for EVERY input length `n` by structural induction!
+    , summary = "A toy model, and not zlib's code: two hand-written recurrences, one that always equals 2 and one that counts 1 per byte. AnTT proves those two facts for every n."
+    , source = """-- A toy model of a loop's cost. It is written by hand, and it is not zlib's code.
+-- The proof says that `loop_space n` equals 2 for every `n`, by induction.
 
 pub data Nat : Type 0 where
   zero : Nat
@@ -91,7 +90,7 @@ n2 = succ n1
 pub n3 : Nat
 n3 = succ n2
 
--- Iterative zlib Adler-32 loop: reuses the SAME O(1) stack frame for every byte.
+-- The model of a loop that uses the same stack space for every byte.
 pub loop_space : Nat → Nat
 loop_space zero = n2
 loop_space (succ k) = max n2 (loop_space k)
@@ -130,13 +129,12 @@ zlibSpaceFailPreset : Preset
 zlibSpaceFailPreset =
     { id = ZlibSpaceFailPreset
     , slug = "zlib-space-fail"
-    , label = "zlib O(n) Space Violation (FAIL)"
+    , label = "Growing space, toy model (FAIL)"
     , expectsPass = False
-    , summary = "Live #![bounded] MFIC negative control: replacing the O(1)-space Adler-32 loop with O(n) recursion violates constant `cost space` even at n = 1, so real antt.wasm rejects it."
-    , source = """-- Live #![bounded] NEGATIVE CONTROL: O(1) -> O(n) stack-space violation!
--- Replaces the O(1)-space Adler-32 loop with recursive `adler_rec` whose stack
--- grows linearly (`rec_space (succ k) = add n1 (rec_space k)`).
--- Keeping the declared O(1) budget `cost space { n2 }` MUST BE REJECTED by AnTT!
+    , summary = "The same toy model with recursion in place of the loop. Its space grows with n, so the claim that it stays at 2 is false, and AnTT refuses it."
+    , source = """-- A toy model of recursion, written by hand. It is not zlib's code.
+-- Its space grows by 1 for each step (`rec_space (succ k) = add n1 (rec_space k)`).
+-- The claim that it stays within 2 is false, so AnTT has to refuse it.
 
 pub data Nat : Type 0 where
   zero : Nat
@@ -329,9 +327,9 @@ boundsElimPreset : Preset
 boundsElimPreset =
     { id = BoundsElimPreset
     , slug = "bounds-elim"
-    , label = "SIMD Vector/Tail BCE Proof"
+    , label = "Bounds check, fixed numbers"
     , expectsPass = True
-    , summary = "Real Nat address arithmetic proving checked == unchecked accesses across 4-lane vector chunks (start=2, len=10), scalar tail safety (tail_off=8, rem=2), and OOB trap if a vector chunk overruns the tail."
+    , summary = "A toy example on fixed numbers: in a 10-byte buffer, indexes 2 to 5, 8 and 9 pass the bounds check, and index 10 traps."
     , source = """pub data Nat : Type 0 where
   zero : Nat
   succ : Nat → Nat

@@ -41,7 +41,7 @@
             ./lab/determinism/native-byte/probe ./lab/backend/arm64/build
             ./lab/backend/arm64/check ./lab/backend/arm64/types.rt
             ./lab/backend/arm64/bounds.rt ./lab/backend/arm64/cost.rt
-            ./lab/backend/arm64/dag.rt ./lab/backend/arm64/simd.rt ./lab/backend/arm64/inst.rt
+            ./lab/backend/arm64/dag.rt ./lab/backend/arm64/simd.rt
             ./lab/backend/arm64/mem.rt ./lab/backend/arm64/emit.rt
             ./lab/backend/arm64/main.rt ./lab/backend/arm64/count.c
             ./lab/backend/arm64/run-native ./lab/backend/arm64/fixtures
@@ -68,6 +68,7 @@
       suite = runner "suite" [
         bootstrap.antt bootstrap.rattle experiments.bazel experiments.x86
         pkgs.util-linux pkgs.binutils-unwrapped
+        pkgs.gawk pkgs.llvmPackages.llvm  # verify_words.sh
       ] ''
         bash lab/check &&
           bash lab/machine && bash lab/verdict "$1"

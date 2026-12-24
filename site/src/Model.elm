@@ -24,6 +24,7 @@ module Model exposing
     , parseSearch
     , routeSearch
     , routeTitle
+    , verdictWord
     )
 
 {-| Domain types and URL route codecs for the Rattle Show-and-Tell devlog.
@@ -254,6 +255,34 @@ commandToLabel cmd =
 
         FmtCmd ->
             "antt fmt --stdout"
+
+
+{-| What an exit code says about the text. Only `check` gives a verdict on its proofs, with 0 or 1.
+With 3 it met a limit and could not tell, and with 2 it was called incorrectly.
+-}
+verdictWord : AnTTCommand -> Int -> String
+verdictWord cmd exitCode =
+    case ( cmd, exitCode ) of
+        ( CheckCmd, 0 ) ->
+            "ACCEPTED"
+
+        ( CheckCmd, 1 ) ->
+            "REJECTED"
+
+        ( CheckCmd, 3 ) ->
+            "INCONCLUSIVE"
+
+        ( ReportCmd, 0 ) ->
+            "REPORT · not a verdict"
+
+        ( PrintCmd, 0 ) ->
+            "PRINTED · not a verdict"
+
+        ( FmtCmd, 0 ) ->
+            "FORMATTED · not checked"
+
+        _ ->
+            "COMMAND FAILED"
 
 
 routeSearch : Tab -> Maybe PresetId -> String

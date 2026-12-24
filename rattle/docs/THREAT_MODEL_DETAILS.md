@@ -46,7 +46,7 @@ The exact statement about MIR is in [`logic/guarantees`](../logic/guarantees/REA
 In crates that opt in with `#![bounded]` (or on functions marked `#[bounded]` or declaring `cost` clauses), `compiler/proving/prover/src/bounded.rt` statically extracts abstract MIR cost upper bounds (`steps`, `mem_bytes`, and `space`) directly from each bounded function's lowered MIR body and emits AnTT proof obligations (`Rattle.<crate>.crate.cost_checks`) proving `extracted_cost ≤ declared_cost` over the function's parameter scope.
 
 - **What is checked by AnTT:** every `cost` clause expression is type-checked in AnTT (`ℕ` or the 3-field cost record), every constant-callee substitution is verified equal to the callee's AnTT contract, and every `extracted_cost ≤ declared_cost` inequality is discharged by AnTT (including parametric callee composition).
-- **What remains trusted in the frontend:** the MIR-to-cost extraction pass in `bounded.rt` (including counting-loop pattern recognition, decreasing direct self-recursion checks, and the audited `<= 64`-bit scalar `core` slice/int leaf cost table — excluding `u128`/`i128` and `to_le_bytes`/`from_le_bytes`) is trusted compiler code and is NOT yet derived by a single AnTT theorem connecting `RattleLanguage` MIR semantics to `Rules.Cost` (planned: mandatory `#[total]` loop measures plus ghost cost counter invariants so `bounded.rt` leaves the TCB). `mem_bytes` measures explicit linear buffer/slice traffic (excluding stack frame slots and spills). `space` measures abstract MIR parameter/local/storage layout bytes (including alignment, padding, and implicit enum tags) and is not a machine-specific stack bound until refined by a target backend's stack-frame proof. Unrecognized loops, mutual or non-decreasing recursion, indirect/dynamic dispatch, bulk operations, and unbounded OS/memory intrinsics are refused fail-closed.
+- **What remains trusted in the frontend:** the MIR-to-cost extraction pass in `bounded.rt` (including counting-loop pattern recognition, decreasing direct self-recursion checks, and the hand-written `<= 64`-bit scalar `core` slice/int leaf cost table — excluding `u128`/`i128` and `to_le_bytes`/`from_le_bytes`) is trusted compiler code and is NOT yet derived by a single AnTT theorem connecting `RattleLanguage` MIR semantics to `Rules.Cost` (planned: mandatory `#[total]` loop measures plus ghost cost counter invariants so `bounded.rt` leaves the TCB). `mem_bytes` measures explicit linear buffer/slice traffic (excluding stack frame slots and spills). `space` measures abstract MIR parameter/local/storage layout bytes (including alignment, padding, and implicit enum tags) and is not a machine-specific stack bound until refined by a target backend's stack-frame proof. Unrecognized loops, mutual or non-decreasing recursion, indirect/dynamic dispatch, bulk operations, and unbounded OS/memory intrinsics are meant to be refused. **Refusal is incomplete:** a labeled block's early exit can hide a stalled counter, so some endless loops get a limit unless the function is `#[total]`.
 
 ## What the compiler's own proofs say
 
@@ -400,23 +400,27 @@ In December 2026, AI agents then read nearly all of this tree, though not AnTT o
 
 ## Bounded and cost clauses
 
-Crate-level `#![bounded]` and function-level `cost { steps, mem_bytes, space }` clauses are checked by a trusted static MIR cost extractor in `compiler/proving/prover/src/bounded.rt`. The extractor derives symbolic AnTT upper-bound terms for MIR abstract steps, linear memory byte traffic (`mem_bytes`), and transient local/frame space (`space`), and emits AnTT proof obligations (`<= declared`) checked alongside the crate's theorem.
+Crate-level `#![bounded]` and function-level `cost { steps, mem_bytes, space }` clauses are checked by a trusted static MIR cost extractor in `compiler/proving/prover/src/bounded.rt`. The extractor derives symbolic AnTT terms that are meant as upper bounds for MIR abstract steps, linear memory byte traffic (`mem_bytes`), and transient local/frame space (`space`), and emits AnTT proof obligations (`<= declared`) checked alongside the crate's theorem. That the terms are upper bounds is not proved, and `space` is too low for at least one 64-bit `core` function.
 
-### Certified counting loops and decreasing self-recursion
+### Recognized counting loops and decreasing self-recursion
 
-- **Certified counting loops**: Admitted when an unsigned counter (`u8`/`u16`/`u32`/`u64`/`usize`) is initialized cleanly, never has its address taken (`&mut i` refused), compares strictly against a loop-invariant upper bound (constant, immutable parameter, or hoisted slice length `let n = bytes.len(); while i < n`) or counts down (`while i > 0`), strictly advances by `+ 1` / `- 1` on every back-edge path (conditional increments, resets, double-steps, and inner loops mutating outer counters are refused), and exits cleanly on the false branch. Loop costs compose as `L * (H + B) + H + E` for `steps` and `mem_bytes`, and `max(H, B, E)` for transient `space`.
+- **Recognized counting loops**: The recognizer is meant to admit a loop when an unsigned counter (`u8`/`u16`/`u32`/`u64`/`usize`) is initialized cleanly, never has its address taken (`&mut i` refused), compares strictly against a loop-invariant upper bound (constant, immutable parameter, or hoisted slice length `let n = bytes.len(); while i < n`) or counts down (`while i > 0`), advances toward its bound on every back-edge path, by a constant of at least 1 or by a variable stride that a guard shows to be at least 1 (conditional increments, resets, double-steps, and inner loops mutating outer counters are refused), and exits cleanly on the false branch. **It misses one case:** when a labeled block exits early, a counter that stalled can pass as advancing, so an endless loop is admitted. Loop costs compose as `L * (H + B) + H + E` for `steps` and `mem_bytes`, and `max(H, B, E)` for transient `space`.
 - **Decreasing direct self-recursion**: Admitted when an unsigned parameter `p` strictly decreases (`p - k`, `k >= 1`) under an explicit guard (`p != 0`, `p > 0`, `p >= k`, `0 < p`) on every recursive call; strong-induction obligations (`guards -> body_cost[declared(p - k)] <= declared(p)`) are discharged by AnTT (mutual recursion and non-decreasing recursion are refused).
 
-### Audited O(1) `core` leaf primitives
+### Hand-written charges for O(1) `core` functions
 
 Inside `#![bounded]` functions, the following pure O(1) `core` operations are recognized by lang item / exact `core::` path without requiring user-written `cost` clauses on `core`:
 
 | Category | Recognized `core` items | Charged MIR cost (`steps`, `mem_bytes`, `space`) |
 |---|---|---|
-| Slice metadata & deref | `RefSlice`/`MutSlice`: `len`, `is_empty`, `as_ptr`, `as_mut_ptr`; `LangItem::DerefSlice`, `LangItem::DerefSliceMut` | `(1, 0, 0)` |
-| Slice indexing | `RefSlice`/`MutSlice` `Index::index`, `IndexMut::index_mut`, `checked_index` | `(2, sizeof(elem), 0)` |
-| Scalar integer ops | `core::num` `wrapping_{add,sub,mul}`, `saturating_{add,sub,mul}`, `checked_{add,sub,mul}`, `min`, `max`, `{leading,trailing}_zeros`, `count_ones`, `rotate_{left,right}`, `swap_bytes`, `{to,from}_{le,be}_bytes` | `(1, 0, 0)` |
-| Trivial drops | `LangItem::DropForCopy`, `LangItem::DropForMut` | `(0, 0, 0)` |
+| Slice metadata & deref | `RefSlice`/`MutSlice`: `len`, `is_empty`, `as_ptr`, `as_mut_ptr`; `LangItem::DerefSlice`, `LangItem::DerefSliceMut` | `(4, 0, 32)` |
+| Slice indexing | `LangItem::SliceIndex`, `LangItem::SliceIndexMut` | `(8, 0, 48)` |
+| Checked indexing | `LangItem::CheckedIndex`, `LangItem::CheckedIndexMut`, `core::slice::checked_index` | `(12, 0, 48)` |
+| Integer intrinsics on a type's own methods | `LangItem::WrappingAdd`, `LangItem::WrappingSub`, `LangItem::OverflowingMul`, `LangItem::LeadingZeros` | `(4, 0, 32)` |
+| Named integer methods | `core::num` `wrapping_{add,sub,mul}`, `saturating_{add,sub,mul}`, `checked_{add,sub,mul}`, `min`, `max`, `{leading,trailing}_zeros`, `count_ones`, `rotate_{left,right}`, `swap_bytes` | `(8, 0, 32)` |
+| Trivial drops | `LangItem::DropForCopy`, `LangItem::DropForMut` | `(2, 0, 16)` |
+
+Each call adds at least 1 step on top. The traffic of an element is charged at its load or store. The conversions `{to,from}_{le,be}_bytes` are not recognized.
 
 ### Trust boundary
 

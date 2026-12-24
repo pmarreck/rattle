@@ -6,7 +6,7 @@ module Tests exposing (suite)
 import Decode
 import Expect
 import Json.Encode as Encode
-import Model exposing (JsInbound(..), PresetId(..), Tab(..), parseSearch, routeSearch)
+import Model exposing (AnTTCommand(..), JsInbound(..), PresetId(..), Tab(..), allCommands, parseSearch, routeSearch, verdictWord)
 import Presets
 import Test exposing (Test, describe, test)
 
@@ -37,6 +37,22 @@ suite =
                     routeSearch PlaygroundTab (Just BoundsElimPreset)
                         |> parseSearch
                         |> Expect.equal { tab = PlaygroundTab, preset = Just BoundsElimPreset }
+            ]
+        , describe "The verdict on a run"
+            [ test "a check that exits with 0 was accepted" <|
+                \_ -> verdictWord CheckCmd 0 |> Expect.equal "ACCEPTED"
+            , test "a check that finds a fault was rejected" <|
+                \_ -> verdictWord CheckCmd 1 |> Expect.equal "REJECTED"
+            , test "a check that was called incorrectly gives no verdict" <|
+                \_ -> verdictWord CheckCmd 2 |> Expect.equal "COMMAND FAILED"
+            , test "a check that met a limit could not tell" <|
+                \_ -> verdictWord CheckCmd 3 |> Expect.equal "INCONCLUSIVE"
+            , test "no other command gives a verdict" <|
+                \_ ->
+                    allCommands
+                        |> List.filter (\cmd -> cmd /= CheckCmd)
+                        |> List.filter (\cmd -> List.member (verdictWord cmd 0) [ "ACCEPTED", "REJECTED" ])
+                        |> Expect.equal []
             ]
         , describe "Strict JSON decoders"
             [ test "decodes valid Flags" <|

@@ -4,7 +4,7 @@ Upstream [rattle/examples/zlib/README.md](../../../rattle/examples/zlib/README.m
 
 > *"The crate is marked `#![total]`, so both functions are additionally proven to terminate and to never panic. The only way for them to fail is to run out of heap or stack memory."*
 
-This crate (`zlib_bounded`) adds checked limits. Its library functions have termination proofs under their preconditions, and checked limits on abstract steps, memory traffic and space. They allocate no heap memory. Cost limits are checked and not yet proved: the compiler works out the counts, and AnTT checks only that they fit ([what is missing](../../../docs/plan_context/cost/proving_the_count.md)).
+This crate (`zlib_bounded`) is a separate, smaller implementation, and not upstream's. It has checked limits, and it lacks upstream's proof that decompression is correct. Its library functions have termination proofs under their preconditions, and checked limits on abstract steps, memory traffic and space. They allocate no heap memory. Cost limits are checked and not yet proved: the compiler works out the counts, and AnTT checks only that they fit ([what is missing](../../../docs/plan_context/cost/proving_the_count.md)).
 
 The checksum functions and the header check (without a preset dictionary) agree with the definitions in [specs/Lib.antt](specs/Lib.antt). **No contract of the compressor or the decompressors says which bytes come out.** `zlib_decompress_fixed` supports one final `BTYPE=01` block, with a stream length and `max_out` below 100000.
 
@@ -21,7 +21,9 @@ The checksum functions and the header check (without a preset dictionary) agree 
 
 Tested natively against real `libz.so`-compressed streams (`"Wikipedia"` 9B->17B, `"Hello, Rattle! Rattle! Rattle!"` 30B->23B with `dist=8, len=15` overlapping LZ77 back-reference, `"AAAAAAAAAAAAAAAAAAAA"` 20B->11B with `dist=1, len=19` RLE back-reference) plus corrupted Adler-32 and zip-bomb (`20B -> 10B` cap) rejection controls.
 
-## MFIC Negative Controls (`check.sh`)
+## Negative Controls (`check.sh`)
+
+Each control requires the check to fail with a given string in its log. The string does not always pin the reason given here.
 
 1. `nc1_adler_modulus`: corrupting RFC 1950 modulus `65521 -> 65520` fails `adler32-loop-i-preserved`.
 2. `nc2_crc32_poly`: corrupting RFC 1952 polynomial `0xEDB88320 -> 0xEDB88321` fails `crc32-loop-bit-preserved`.
@@ -34,5 +36,7 @@ Tested natively against real `libz.so`-compressed streams (`"Wikipedia"` 9B->17B
 ## Replay Command
 
 ```bash
+# First build the compiler, put `rattle` on PATH, and run in rattle/:
+#   bazel test --jobs=4 //tests/prover:bounded_test
 bash lab/codec/zlib/check.sh
 ```

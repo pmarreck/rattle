@@ -1,5 +1,7 @@
 # Verified Resource & Complexity Contracts for Rattle (`Cost` Monoid & `#![bounded]`)
 
+> **Note, 2026-12-24:** this is the design as approved on 2026-12-21. Not yet true: no backend refines `space` to a real stack, the MIR counts are checked and not proved (`bounded.rt` does the counting and is trusted), `retained` does not exist, and no guard is removed on the strength of a `cost` clause.
+
 ## Motivation
 
 Upstream Rattle's [THREAT_MODEL_DETAILS.md](../../../rattle/docs/THREAT_MODEL_DETAILS.md#L27)

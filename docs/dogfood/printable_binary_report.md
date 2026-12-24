@@ -10,7 +10,7 @@
 
 ## 1. What Was Built, Verified, and Measured
 
-All stages compiled and proved under `#![targets("x86_64-linux")]`, `#![total]`, and `#![bounded]`, with zero axioms, zero `unproved`, linking against `core`.
+Stages 1, 2 and 3B passed `theorem` under `#![targets("x86_64-linux")]`, `#![total]`, and `#![bounded]`, with zero axioms, linking against `core`. Stage 3A timed out. The native runs used `build --unproved`. Only Stage 3B was kept, so the earlier stages can't be replayed from this repository.
 
 | Stage | Scope | `contracts` | `theorem` | `build` + native run | Result / Notes |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -23,6 +23,8 @@ All stages compiled and proved under `#![targets("x86_64-linux")]`, `#![total]`,
 ### Proven Properties in Stage 3B (Permanently Preserved at `lab/codec/printable_binary/`)
 
 > **Reproducibility & Proof Scope (updated 2026-12-23):** The complete Stage 3B (`pb3b`) crate source, specifications, proofs, and replay + negative-control script are permanently committed under [`lab/codec/printable_binary/`](../../lab/codec/printable_binary/README.md) (`bash lab/codec/printable_binary/check.sh`). Note carefully the boundary between what is formally proved in AnTT and what remains open: `roundtrip_256` and `encode_byte_injective` prove single-byte round-trip and single-byte injectivity across all 65,536 ordered pairs of single bytes (`b1, b2 < 256`), whereas **arbitrary-length slice composition** (`∀ slice, decode_slice(encode_slice(slice)) == Ok(slice)`) and formal invalid/truncated UTF-8 rejection theorems on `decode_slice` remain open follow-ups (separate from the exhaustive 65,536 two-byte sequence check in `lab/codec/check.lua`).
+
+> **Note, 2026-12-24:** cost limits are checked, not proved, since the compiler's counting is trusted. The committed crate has 55 functions with cost limits, including the slice functions. Later commits addressed Bugs #1 and #2 and Friction #3 to #5 below.
 
 1. **52 `#[bounded]` functions** (`is_passthrough`, `enc_hi_0..15`, `encode_byte`, `dec2_*`, `dec2`, `dec3_*`, `dec3`, `decode_glyph_raw`, `roundtrip_byte`) verified for `cost steps`, `cost mem_bytes { 0 }`, and `cost space`.
 2. **Exact functional equivalence** to Section 6's 256-byte table (`specs.encode_byte` and `specs.decode_raw`) plus length bounds (`1 ≤ len ≤ 3`).
