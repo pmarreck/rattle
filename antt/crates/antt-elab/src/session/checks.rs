@@ -1577,8 +1577,9 @@ pub(super) fn have_stayed(table: &Table, below: &Lower) -> Result<(), SessionRef
 }
 
 /// The digest of these items: of the name, the interface and the body of each, by the hashes that `antt-export` lists. They see all of a term but
-/// how it shares its subterms and what its bound variables are called. No term is too large for them. The items' text, which this once took, has
-/// no sharing: some modules can't be printed, and those were compared by name alone.
+/// how it shares its subterms and what its bound variables are called. Hashing needs no text, so a term that is too large
+/// to print has them too. The items' text, which this once took, has no sharing: some modules can't be printed, and those were compared by their
+/// name and the number of their items.
 pub(crate) fn digest_of(globals: &antt_terms::Globals, items: &[(&str, antt_terms::globals::ItemRef)]) -> String {
     use antt_terms::globals::ItemRef;
     use antt_text::digest::Hashed as _;

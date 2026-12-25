@@ -200,7 +200,7 @@ These were found in the new elaborator alone, on made-up text, and reached the t
 | R86 | Dec 12 | what the matcher answers at a place turns on what earlier walks have left, so one entry's walk moves the instance that the next entry of `rw` takes | S | open (listed) |
 | R87 | Dec 12 | past a million steps the matcher's clock, which an earlier entry starts, decides the instance that a later entry of `rw` takes | S | open (listed) |
 | R88 | Dec 12 | a path has two meanings in one file, by the place: beside a named block of its first name, or past a second applied line under one name | S | open (listed): narrowed on Dec 12 |
-| R89 | Dec 12 | an operator's chain reads by another fixity in a named block than below it, where the header or a section shares the name | S | open (listed): narrowed on Dec 12 to a `mutual` block, where a fixity line for an operator that a line brought is dropped in silence |
+| R89 | Dec 12 | an operator's chain reads by another fixity in a named block than below it, where the header or a section shares the name | S | open (listed): narrowed on Dec 12 to a `mutual` block, where a fixity line for an operator that a line brought is dropped in silence, and on Dec 25, in this copy, to a `mutual` block that stands above the line that brings the operator: there the fixity line is taken, and holds for the block around it. Below that line it is refused |
 | R90 | Dec 12 | a host that lends a named block lends its whole file | N | open (listed) |
 | R91 | Dec 12 | in a named block a glob is read after the lines below it, and a plain line fixes the levels of a header's name anew | N | Dec 12 |
 | R92 | Dec 12 | in a named block a section's line that brings a constructor is not held against the block's later names, so the name has two meanings | S | open (listed) |
@@ -604,7 +604,7 @@ Outputs of two states of the sources, mixed by a build, are left to the build.
 | E169 | Dec 11 | a tactic in an applied `use` line looks a private instance up | N | Dec 11: gone with the old elaborator |
 | E170 | Dec 11 | a field of `(x → ih)`, or a pun, may be spelled like the function that is being defined | N | open (listed) |
 | E171 | Dec 11 | an unused `where` lemma in a `mutual` block rests on an axiom that is neither accepted nor listed | N | Dec 12 |
-| E172 | Dec 11 | an operator that is brought with two fixities takes the first line's, so the order of `use` lines moves the parse | S | open (listed) |
+| E172 | Dec 11 | an operator that is brought with two fixities takes the first line's, so the order of `use` lines moves the parse | S | fixed in this copy: two lines or globs of one scope that bring it with two fixities are refused |
 | E173 | Dec 11 | a name that an applied `use` line brings means the prelude's on the `module` line below it | S | as specified: such a line is read after the `mod` line |
 | E174 | Dec 11 | the mark `pattern` passes at a record with the labels 0 and 1, though each use is refused | N | open (listed) |
 | E175 | Dec 11 | a plug-in that drops a refused check keeps what it solved outside its call | S | Dec 11: gone with the old elaborator |
