@@ -19,7 +19,7 @@ counters! { next_small: u8, 255; next_large: u16, 65535; }
 
 ## What a `$name` means
 
-AnTT parses the text as it is written, and each `$name` in it is a variable that a `let` binds around the term. So it has to be a whole name, with spaces around it, and can't be in a case's pattern. A binder of that name hides it, and nothing warns of that in the tuple or record pattern of a `let`, a `λ` or a `do`. For a macro `m` that takes `$n` and returns 7, the postcondition `let ($n , rest) : ℕ × ℕ = (7 , 0) in result ≡ $n` checks 7 even for `m!(3)`. So give such patterns other names. Its argument is one of these:
+AnTT parses the text as it is written, and each `$name` in it is a variable that a `let` binds around the term. So it has to be a whole name, with spaces around it, and can't be in a pattern: a case's, or one that takes a tuple or a record apart in a `let`, a `λ` or a `do`. A plain binder of that name, as in `let $n = ..`, hides it. Its argument is one of these:
 
 | Argument | Value |
 |---|---|
