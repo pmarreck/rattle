@@ -1,5 +1,5 @@
 -- Copyright 2026 Peter Marreck / Mecha LLC
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 
 -- RFC 1950 (zlib / Adler-32) and RFC 1952 (CRC-32 / IEEE 802.3) specifications.
 

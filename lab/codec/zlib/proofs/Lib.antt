@@ -1,5 +1,5 @@
 -- Copyright 2026 Peter Marreck / Mecha LLC
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where

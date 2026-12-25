@@ -1,5 +1,5 @@
 // Copyright 2026 Peter Marreck / Mecha LLC
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MIT
 
 // The zlib core of RFC 1950, 1951 and 1952, in part. All 13 library functions are `#![total]` and have
 // cost limits. The self-test `main` opts out. They allocate no heap memory. The limits, on steps, memory
