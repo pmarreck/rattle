@@ -429,7 +429,7 @@ impl<'src> Checker<'src> {
     }
 }
 
-/// What a step of method search goes past, that rustc would have taken.
+/// What a step of method search goes past, that rustc may have taken.
 #[derive(Clone, Copy)]
 pub(super) enum Passed {
     Nothing,

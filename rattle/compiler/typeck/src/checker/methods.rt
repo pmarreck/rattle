@@ -192,7 +192,8 @@ impl<'src> Checker<'src> {
         own != Some(trait_id)
     }
 
-    /// rustc would take an impl that `?Sized` gives. Going on would run another one.
+    /// rustc may take an impl that `?Sized` gives, and going on would run another one. This also refuses some calls where
+    /// rustc goes on, since nothing here tells which types without a size meet a bound of the program.
     #[cold]
     fn reject_skipped(&mut self, span: Span) -> Expr
         ensures { Builds self.old.cx self.new.cx result }

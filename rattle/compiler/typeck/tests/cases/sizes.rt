@@ -179,3 +179,32 @@ fn passes_a_default_method(text: alloc::boxed::Box<str>) -> u8 { text.defaulted(
 // The impl passes it on to the trait's method, and going past it finds the str's own.
 // Unresolved
 fn passes_to_another_method(text: alloc::boxed::Box<str>) -> usize { text.len() }
+
+// Whether a trait of the program that bounds the parameter holds of `str` isn't known, only that some type with no size
+// has it. So a call is refused if the impl may apply. rustc runs the `str`'s own method in the first case, since the
+// bound holds of `[u8]` alone, and the impl's in the second.
+trait OfSlices {}
+
+impl OfSlices for [u8] {}
+
+trait OfText {}
+
+impl OfText for str {}
+
+trait Bounded { fn bounded(&self) -> u8; }
+
+impl Bounded for str { fn bounded(&self) -> u8 { 1 } }
+
+impl<T: ?Sized + OfSlices> Bounded for &T { fn bounded(&self) -> u8 { 2 } }
+
+// Unresolved
+fn refused_though_rustc_goes_past(text: &&str) -> u8 { text.bounded() }
+
+trait Taken { fn taken(&self) -> u8; }
+
+impl Taken for str { fn taken(&self) -> u8 { 1 } }
+
+impl<T: ?Sized + OfText> Taken for &T { fn taken(&self) -> u8 { 2 } }
+
+// Unresolved
+fn refused_since_rustc_takes_the_impl(text: &&str) -> u8 { text.taken() }
