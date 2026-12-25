@@ -604,7 +604,7 @@ Outputs of two states of the sources, mixed by a build, are left to the build.
 | E169 | Dec 11 | a tactic in an applied `use` line looks a private instance up | N | Dec 11: gone with the old elaborator |
 | E170 | Dec 11 | a field of `(x → ih)`, or a pun, may be spelled like the function that is being defined | N | open (listed) |
 | E171 | Dec 11 | an unused `where` lemma in a `mutual` block rests on an axiom that is neither accepted nor listed | N | Dec 12 |
-| E172 | Dec 11 | an operator that is brought with two fixities takes the first line's, so the order of `use` lines moves the parse | S | fixed in this copy: two lines or globs of one scope that bring it with two fixities are refused |
+| E172 | Dec 11 | an operator that is brought with two fixities takes the first line's, so the order of `use` lines moves the parse | S | fixed in this copy: two lines or globs of one scope that bring it with two fixities are refused, unless a fixity line of the block's own decides. An operator that closes itself, such as `⟨◌⟩`, has none to differ in |
 | E173 | Dec 11 | a name that an applied `use` line brings means the prelude's on the `module` line below it | S | as specified: such a line is read after the `mod` line |
 | E174 | Dec 11 | the mark `pattern` passes at a record with the labels 0 and 1, though each use is refused | N | open (listed) |
 | E175 | Dec 11 | a plug-in that drops a refused check keeps what it solved outside its call | S | Dec 11: gone with the old elaborator |

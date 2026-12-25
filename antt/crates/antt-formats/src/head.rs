@@ -203,6 +203,10 @@ impl Stated {
                 }
                 seen.push(key);
             }
+            // (either of the two states the format, so they are two keys for one line)
+            if matches!(key, "antt-checked" | "antt-source-only") && version.is_some() {
+                return Err("two lines that state the format".into());
+            }
             match key {
                 // (checked at once, so that an older format's lines below are not misreported as
                 // malformed)
@@ -1039,6 +1043,11 @@ mod tests {
         assert_eq!(said.err().as_deref(), Some("two digest lines"));
         let other = LINES.replace("module M", "module Other\nmodule M");
         assert_eq!(read(&other).err().as_deref(), Some("two module lines"));
+        // (one line states the format, by either of two keys)
+        for both in ["antt-checked 98\nantt-source-only 98\n", "antt-source-only 98\nantt-checked 98\n"] {
+            assert_eq!(read(both).err().as_deref(), Some("two lines that state the format"));
+        }
+        assert_eq!(read("antt-source-only 98\n").err(), None);
     }
 
     /// What a message repeats of a file can't clear a terminal, go back over a line, hide what follows or turn its direction.
