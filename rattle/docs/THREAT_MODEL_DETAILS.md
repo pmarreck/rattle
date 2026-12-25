@@ -295,7 +295,7 @@ Descriptors 0, 1 and 2 are open when the process starts. Nothing checks that. If
 
 Such a program can get a verdict, which is about the code that runs.
 
-- In either dialect, a call can pick another method, mostly since our library has other methods and impls than the usual one, and no type is unsized. The dialect's README lists [those gotchas](../tests/dialect/README.md#gotchas-in-lookup). A call that may need such an `impl<T: ?Sized>` of your own is refused, unless the impl only passes the call on to the same trait. An impl in the library may still be passed over.
+- In either dialect, a call can pick another method, mostly since our library has other methods and impls than the usual one, and no type is unsized. The dialect's README lists [those gotchas](../tests/dialect/README.md#gotchas-in-lookup). The compiler refuses some calls that may skip an `impl<T: ?Sized>` of yours, such as a call on a `&&str` that `impl<T: ?Sized + Own> Own for &T` would take. It allows certain methods that only pass the call on, and can still pass over an impl of the library.
 - A derived `partial_cmp` calls `cmp`, and a derived `clone` copies, even where `Ord` or `Copy` is derived in another attribute.
 - A derive doesn't ask its trait of a `T::Of<X>` whose `X` needs a derived impl, as `<K as ToOwned>::Owned` can, or of one that a bound fixes, as in `T: Iterator<Item = U>`. So its impl applies more widely, and `(&s).clone()` can clone `s` in place of the reference.
 - A function's name takes a pointer's space in a constant, behind a `dyn`, and if the function is `async` or `unsafe`. A `#[track_caller]` function that is called through a variable, a field or a macro's argument can be given the line that named it.
