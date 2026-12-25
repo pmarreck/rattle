@@ -51,6 +51,7 @@ let
     targetPkgs = p: with p; [
       bash coreutils gawk gcc gnugrep gnused findutils diffutils which
       unzip zip gnutar gzip patch file zlib util-linux
+      glibc.static # for the tests that link static executables
     ];
     runScript = "${executable}";
   };

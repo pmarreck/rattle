@@ -2040,4 +2040,15 @@ pub fn pay<'a>(s: MutSlice<'a, u8>) -> MutSlice<'a, u8> cost steps { 128 } cost 
 END
 refuse_small_core "core_slice_with_a_larger_alignment" '`core::MutSlice` is aligned more than cost limits assume'
 
+# P45 + N69. The rules for costs recurse into nested statements, so a function may nest its MIR's only 32 deep. That
+# is a limit of the compiler, and nothing is wrong with a function that nests them deeper.
+nested_ifs() {
+  local inner=0 level
+  for ((level = $1; level > 0; level--)); do inner="if x > $level { $inner } else { $level }"; done
+  printf '%s\n' "#[bounded] #[total] fn deep(x: u32) -> u32 cost steps { 5000 } cost mem_bytes { 0 } cost space { 20000 } { $inner }" \
+    '#[bounded] fn main() -> u8 cost steps { 6000 } cost mem_bytes { 0 } cost space { 30000 } { let _ = deep(3); 0 }'
+}
+accept_crate "ifs_that_nest_32_deep" "$(nested_ifs 32)"
+refuse_theorem "ifs_that_nest_33_deep" '`app::deep` has statements that nest more than 32 levels deep' "$(nested_ifs 33)"
+
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"

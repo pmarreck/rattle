@@ -12,7 +12,8 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 
 allDays : List DayEntry
 allDays =
-    [ dayThree
+    [ dayFour
+    , dayThree
     , dayTwo
     , dayOne
     ]
@@ -23,7 +24,25 @@ findDay num =
     allDays
         |> List.filter (\entry -> entry.dayNumber == num)
         |> List.head
-        |> Maybe.withDefault dayThree
+        |> Maybe.withDefault dayFour
+
+
+dayFour : DayEntry
+dayFour =
+    { dayNumber = 4
+    , dateLabel = "2026-12-25"
+    , headline = "Day 4 — Three Published Mistakes We Found While Checking the Full Suite"
+    , intro = "We checked the full Bazel suite. That run and the follow-up checks uncovered three mistakes in what we had published, and we fixed them. We also learned of three gaps in the original release that another project, rattlelang/rattle, has fixed and our version still has. In one, a contract can say less than it seems to. Our documents now warn of all three, and those fixes are next."
+    , highlights =
+        [ { commit = "all_tests"
+          , badge = "Testing"
+          , title = "What We Found While Checking the Compiler's Full Test Suite"
+          , summary = "Rattle comes with thousands of tests for its compiler and its libraries. Our own test command leaves out most of them, so we ran them separately. That run and the checks after it found three mistakes in what we had published. The first is about the stack, the memory for calls inside calls. The compiler has to stay within a fixed amount of it, so every function that calls itself needs a recorded limit. In our cost checker, 13 functions called themselves directly, and we had recorded no limits for them. We removed the direct self-calls from eight of those functions and recorded limits for the other five. The second is in the proof checker, which compares the parts of a build. Two steps could read the same declarations in a different order, and it then reported wrongly that something had changed. So it refused some valid programs. The third is in the same comparison. It printed each module as text and compared the texts. Two modules of Rattle's own libraries are too large to print, and for those it compared only the name and the number of items. It compares fingerprints of the contents now, which have no such limit. Before publication, two tests could not build because the compiler could not prove that cleaning up a new field met its promise about running out of memory. We tightened the cleanup contract for that field."
+          , proofDetail = "This is testing, and not a proof. Bazel, the build tool, reported results for all 4,451 test targets. It reused 4,268 cached passes and ran 183 tests here. Of those, 171 passed, bringing the local total to 4,439. The other 12 stopped with an illegal instruction because this processor lacks AVX-512. All 12 passed on a machine with those instructions. ./test, our own test command, passed too. Using the limits that we recorded, the stack test estimates a peak of about 3.6 million bytes for the compiler's baseline build, the one with few optimizations. About 4.2 million are allowed. Nobody has proved the tool behind that test. The proof checker has tests of its own. 6,599 passed and none failed. Of 46 more that are skipped by default, 43 passed when we ran them separately. The other three fail, and they also fail in the original release."
+          , controlNote = "Part of the new limit is a rule for functions with a cost limit. In the compiler's own form of such a function, statements may nest 32 levels deep. Our tests check that 32 are accepted, and that 33 are refused with a message that says why. Deeper nesting alone needn't mean that anything is wrong with the function, but our compiler can't check its cost. Running all of these tests with our own test command is still ahead of us."
+          }
+        ]
+    }
 
 
 dayThree : DayEntry

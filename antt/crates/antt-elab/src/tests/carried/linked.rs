@@ -114,6 +114,47 @@ fn an_edit_of_an_abstract_body_moves_nothing_above_and_the_link_holds_the_steps_
     refused(linked(&[&of_core, &of_a, &later, &of_b]), "two records");
 }
 
+/// Modules are compared by what they hold, and nothing has to be printed for that: this one nests too deeply to be printed on a small stack. Two that
+/// differ only in its depths once had the same digest then, that of the module's name and of the number of its items.
+#[test]
+fn modules_that_cannot_be_printed_are_compared_by_what_they_hold() {
+    antt_terms::with_large_stack(|stack| {
+        let room = Room::new("not-printed");
+        let one = digest_of_a_deep_module(&room, stack, "n", "n");
+        assert_eq!(one, digest_of_a_deep_module(&room, stack, "n", "n"));
+        // (what a bound variable is called is no part of a term)
+        assert_eq!(one, digest_of_a_deep_module(&room, stack, "m", "m"));
+        let other = digest_of_a_deep_module(&room, stack, "z", "n");
+        assert!(one.0 == other.0 && one.1 != other.1);
+    });
+}
+
+/// The number of items and the digest of `Aa.Top`, which can be printed on `large`, the stack of this thread, and not on a small one.
+fn digest_of_a_deep_module(room: &Room, large: antt_terms::StackBudget, innermost: &str, bound: &str) -> (usize, String) {
+    use antt_terms::StackBudget;
+    use antt_terms::globals::ItemRef;
+    // (each level takes more than a hundred bytes of the megabyte that the small stack leaves to the printer)
+    const LEVELS: usize = 10_000;
+    let deep = format!("{}{innermost}{}", "s (".repeat(LEVELS), ")".repeat(LEVELS));
+    let text = format!("{HEAD}\npub deep : N → N\ndeep = λ {bound}. {deep}\n");
+    let _ = std::fs::remove_dir_all(room.0.join("Aa"));
+    let made = step(room, "Aa", &["Aa.Top"], vec![("Aa", vec![("Aa.Top", text)])], &[]);
+    assert!(made.accepted(), "{}", brief(&made));
+    let globals = &made.globals;
+    let named = |it: ItemRef| match it {
+        ItemRef::Def(d) => globals.def(d).map(|it| (&*it.name, ItemRef::Def(d))),
+        ItemRef::Data(x) => globals.data(x).map(|it| (&*it.sorts[0].name, ItemRef::Data(x))),
+        ItemRef::Record(_) => None,
+    };
+    let mut items = Vec::from_iter(globals.item_refs().filter_map(named).filter(|it| it.0.starts_with("Aa.Top.")));
+    items.sort_by_key(|it| it.0);
+    let alone = Vec::from_iter(items.iter().map(|it| it.1));
+    let printed = |stack| antt_text::session::print_items_with_lets(globals, &alone, stack, crate::long::shortened);
+    assert!(printed(large).is_ok_and(|text| text.contains("deep")));
+    assert!(printed(StackBudget::at_thread_entry(2 * StackBudget::MARGIN)).is_err());
+    (items.len(), crate::session::digest_of(globals, &items))
+}
+
 /// C93-a: A host's `FileBelow::Sum` longer than 32 bytes must be distinguished by its whole contents,
 /// not truncated to its last 32 bytes (which otherwise lets two states of `Aa` mix and prove `z ≡ s z`).
 #[test]

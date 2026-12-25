@@ -1576,6 +1576,31 @@ pub(super) fn have_stayed(table: &Table, below: &Lower) -> Result<(), SessionRef
     }
 }
 
+/// The digest of these items: of the name, the interface and the body of each, by the hashes that `antt-export` lists. They see all of a term but
+/// how it shares its subterms and what its bound variables are called. No term is too large for them. The items' text, which this once took, has
+/// no sharing: some modules can't be printed, and those were compared by name alone.
+pub(crate) fn digest_of(globals: &antt_terms::Globals, items: &[(&str, antt_terms::globals::ItemRef)]) -> String {
+    use antt_terms::globals::ItemRef;
+    use antt_text::digest::Hashed as _;
+    const THERE: &str = "the session holds the items that it listed";
+    let mut h = antt_text::hash::Sha256::new();
+    h.str("antt elaborated items");
+    h.u32(u32::try_from(items.len()).expect("the kernel counts items in 32 bits"));
+    for &(name, item) in items {
+        h.str(name);
+        let (kind, hashes) = match item {
+            ItemRef::Def(d) => (0, vec![globals.iface_hash(d), globals.body_hash(d)]),
+            ItemRef::Data(x) => (1, vec![globals.data_hash(x)]),
+            ItemRef::Record(r) => (2, vec![globals.record_hash(r)]),
+        };
+        h.u8(kind);
+        hashes.iter().for_each(|it| h.bytes(&it.expect(THERE).0));
+    }
+    h.finish().to_hex()
+}
+
+type Digests = std::collections::BTreeMap<String, String>;
+
 /// Canonical core-term digests of non-part modules and axioms present in `globals` (`C116` / `E280`).
 #[expect(
     clippy::disallowed_methods,
@@ -1586,14 +1611,8 @@ fn elaborated_digests(
     graph: &DepGraph,
     modules: &[ModuleReport],
     globals: &antt_terms::Globals,
-    stack: antt_terms::StackBudget,
-) -> (
-    std::collections::BTreeMap<String, String>,
-    std::collections::BTreeMap<String, String>,
-) {
+) -> (Digests, Digests) {
     use antt_terms::globals::{DefBody, ItemRef};
-    use antt_text::hash::Sha256;
-    use antt_text::session::print_items_with_lets;
     use std::collections::{BTreeMap, BTreeSet};
 
     let mut all_modules: Vec<(&str, bool)> = graph
@@ -1627,7 +1646,7 @@ fn elaborated_digests(
         (!is_part && full_modules.contains(owner)).then_some(owner)
     };
 
-    let mut by_module: BTreeMap<&str, Vec<ItemRef>> =
+    let mut by_module: BTreeMap<&str, Vec<(&str, ItemRef)>> =
         full_modules.iter().map(|&m| (m, Vec::new())).collect();
     let mut partial_modules: BTreeSet<&str> = BTreeSet::new();
     let mut axioms: BTreeMap<String, String> = BTreeMap::new();
@@ -1642,16 +1661,7 @@ fn elaborated_digests(
                     && !def.name.starts_with("Prim.")
                 {
                     let stated = antt_text::names::stated(&def.name).to_string();
-                    let digest_input = match print_items_with_lets(
-                        globals,
-                        &[item],
-                        stack,
-                        crate::long::shortened,
-                    ) {
-                        Ok(text) => text,
-                        Err(_) => format!("__unprintable_axiom__:{stated}"),
-                    };
-                    axioms.insert(stated, Sha256::digest(digest_input.as_bytes()).to_hex());
+                    axioms.insert(stated, digest_of(globals, &[(&def.name, item)]));
                 }
                 if matches!(def.body, DefBody::Withheld) {
                     if let Some(m) = owner_of(&def.name) {
@@ -1673,21 +1683,18 @@ fn elaborated_digests(
         if let Some(m) = owner_of(name)
             && let Some(list) = by_module.get_mut(m)
         {
-            list.push(item);
+            list.push((name, item));
         }
     }
 
     let mut elaborated: BTreeMap<String, String> = BTreeMap::new();
-    for (m, items) in by_module {
+    for (m, mut items) in by_module {
         if partial_modules.contains(m) {
             continue;
         }
-        let digest_input = match print_items_with_lets(globals, &items, stack, crate::long::shortened)
-        {
-            Ok(text) => text,
-            Err(_) => format!("__unprintable_module__:{m}:{}", items.len()),
-        };
-        elaborated.insert(m.to_string(), Sha256::digest(digest_input.as_bytes()).to_hex());
+        // (by name, since their numbers go by the order in which this step came to them; none is left out)
+        items.sort_by_key(|it| it.0);
+        elaborated.insert(m.to_string(), digest_of(globals, &items));
     }
     (elaborated, axioms)
 }
@@ -2064,8 +2071,7 @@ fn check_modules_once(
         )
     });
     if let Some(met) = table.interfaces() {
-        let (elab_digests, axiom_digests) =
-            elaborated_digests(&graph, &modules, &globals, opts.limits.stack);
+        let (elab_digests, axiom_digests) = elaborated_digests(&graph, &modules, &globals);
         if let Some(Ok(written)) = &carried
             && let Some(checked) = met.checked.get()
         {
@@ -2509,7 +2515,7 @@ fn check_faulted(
     all_was_read(&checked.table, &graph.below)?;
     if let Some(met) = checked.table.interfaces() {
         let (elab_digests, axiom_digests) =
-            elaborated_digests(&graph, &checked.modules, &checked.globals, opts.limits.stack);
+            elaborated_digests(&graph, &checked.modules, &checked.globals);
         if let Err(why) = met.verify_elaborated(&elab_digests, &axiom_digests) {
             return Err(SessionRefused::NotApart(why));
         }

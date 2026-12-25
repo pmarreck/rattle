@@ -21,7 +21,8 @@ fi
 
 # Writing over a copy keeps it executable, even where chmod does nothing.
 for printed in "${runs[@]}"; do
-  cp /usr/bin/true "$TEST_TMPDIR/$(basename "$printed" .stdout)"
+  # Where /usr/bin/true is read-only, a plain copy would be too, and the program couldn't write over it.
+  install -m 755 /usr/bin/true "$TEST_TMPDIR/$(basename "$printed" .stdout)"
 done
 "$program" "$@" | diff -u "$expected" -
 

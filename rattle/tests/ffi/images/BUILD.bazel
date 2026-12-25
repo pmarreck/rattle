@@ -18,10 +18,17 @@ rattle_exports(
     crate = ":images",
 )
 
+# On NixOS the linker doesn't look for the static C library in /usr/lib by itself.
 KINDS = {
-    "fixed": "-no-pie",
-    "static": "-static",
-    "static_movable": "-static-pie",
+    "fixed": ["-no-pie"],
+    "static": [
+        "-static",
+        "-L/usr/lib",
+    ],
+    "static_movable": [
+        "-static-pie",
+        "-L/usr/lib",
+    ],
 }
 
 [
@@ -29,14 +36,11 @@ KINDS = {
         name = kind + "_image",
         srcs = ["main.c"],
         # Bazel may pick gold, which can't link a static movable executable.
-        linkopts = [
-            option,
-            "-fuse-ld=bfd",
-        ],
+        linkopts = options + ["-fuse-ld=bfd"],
         tags = ["manual"],
         deps = [":exports"],
     )
-    for kind, option in KINDS.items()
+    for kind, options in KINDS.items()
 ]
 
 [

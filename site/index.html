@@ -32,7 +32,7 @@
         <p>This fork of Rattle is an experiment toward programs whose promises are proved down to the machine code. It isn't there yet:</p>
         <ul>
           <li>The compiler checks limits on steps in its intermediate code, modeled buffer traffic and abstract stack space. We still trust its counting. These limits give no bound on retired instructions, time or the executable's stack use. A program can still run out of stack.</li>
-          <li>Some loops that never end still get a limit.</li>
+          <li>Earlier versions accepted some endless loops. Functions with cost limits that loop or call themselves now require a termination proof.</li>
           <li>The binaries are compared with the compiler's intermediate code in selected observations on fixed inputs. We still trust the emitters, assembler and linker.</li>
           <li>The proof checker has known open holes.</li>
         </ul>

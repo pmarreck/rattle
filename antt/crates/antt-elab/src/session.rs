@@ -65,6 +65,8 @@ use words::{found, stops, telling, unfolding_help};
 mod admit;
 mod checked;
 mod checks;
+#[cfg(test)]
+pub(crate) use checks::digest_of;
 mod declarations;
 mod files;
 mod functions;

@@ -6,6 +6,6 @@
 set -euo pipefail
 
 # Writing over a copy keeps it executable.
-cp /usr/bin/true "$TEST_TMPDIR/program"
+install -m 755 /usr/bin/true "$TEST_TMPDIR/program"
 echo '1 2 add 7 mul neg' | "$1" > "$TEST_TMPDIR/program"
 [ "$("$TEST_TMPDIR/program")" = -21 ]

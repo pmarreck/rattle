@@ -17,7 +17,7 @@ expect() {
 }
 
 # Writing over a copy keeps it executable, even where chmod does nothing.
-cp /usr/bin/true "$copy"
+install -m 755 /usr/bin/true "$copy"
 "$tracer" instrument "$program" "$copy" "$trace" "${@:3}"
 "$program" > "$TEST_TMPDIR/expected"
 "$copy" | cmp - "$TEST_TMPDIR/expected"

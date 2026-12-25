@@ -20,13 +20,13 @@ ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 use crate::code::antt_name;
 use crate::headers::Headers;
 use crate::Error;
-use antt::{Fields, Location, Module, Term};
+use antt::{Fields, Location, Module, Subterms, Term};
 use base::{ItemId, ItemPath, Name};
 use codegen::Unit;
 use goals::Plan;
 use mir::{
-    BinaryOp, Declaration, Element, Entry, Function, FunctionRef, Generics, Intrinsic, Mode,
-    Operand, Place, Rvalue, Statement, Term as MirTerm, Ty, UnaryOp, VectorOp,
+    AllStatements, BinaryOp, Declaration, Element, Entry, Function, FunctionRef, Generics, Intrinsic, Mode,
+    Operand, Place, Preorder, Rvalue, Statement, Term as MirTerm, Ty, UnaryOp, VectorOp,
 };
 use statements::{Library, Located, Marks, Named, Summaries, Summary, cost_binders, logic};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,14 @@ use types::{ClosedItems, Head, HeadRef, IntTy, KindRef, LangItem, OwnerRef, Scal
 
 const MAX_BRANCH_PATHS: usize = 32;
 const MAX_TERM_NODES: usize = 256;
+
+/// How deep the statements of a function with a cost limit may nest. `analyze_body`, `check_loop_progress` and
+/// `propagate_inner_loop_exits` recurse once for each level, so this bounds the stack that they take. The bounds in
+/// `compiler/cli/tests/recursion/library.txt` follow from it.
+const MAX_NESTED_BODIES: usize = 32;
+
+/// How many levels of a cost an error shows.
+const MAX_SHOWN_LEVELS: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dim {
@@ -417,6 +425,10 @@ pub(crate) fn check_crate(
             ));
             continue;
         }
+        if let Err(err) = check_nesting(loc, named_fn.name().as_str(), mir_fn.body.clone()) {
+            errors.push(err);
+            continue;
+        }
         let dims = declared_dims(summary);
         let (slot_binders, value_binders) = match cost_binders(item, fn_ref, &headers.summaries) {
             Ok(it) => it,
@@ -602,6 +614,7 @@ pub(crate) fn check_crate(
                     this_call_local,
                     param_base,
                     &summary.parameters,
+                    MAX_SHOWN_LEVELS,
                 ));
             }
             let callee_rows = callee_breakdown_rows(
@@ -680,7 +693,11 @@ fn format_cost_term(
     this_call_local: usize,
     param_base: usize,
     param_names: &[Name],
+    levels: usize,
 ) -> String {
+    let Some(below) = levels.checked_sub(1) else {
+        return String::from("...");
+    };
     match term {
         Term::Number(n) => format!("{n}"),
         Term::WideNumber(n) => format!("{n}"),
@@ -695,7 +712,7 @@ fn format_cost_term(
         }
         Term::Project(base, field) => format!(
             "{}.{}",
-            format_cost_term(base, this_call_local, param_base, param_names),
+            format_cost_term(base, this_call_local, param_base, param_names, below),
             field.as_str()
         ),
         Term::Global(_, name) => String::from(name.as_str()),
@@ -706,29 +723,29 @@ fn format_cost_term(
                 if op_name.as_str() == "◌+◌" {
                     return format!(
                         "({} + {})",
-                        format_cost_term(a, this_call_local, param_base, param_names),
-                        format_cost_term(b, this_call_local, param_base, param_names)
+                        format_cost_term(a, this_call_local, param_base, param_names, below),
+                        format_cost_term(b, this_call_local, param_base, param_names, below)
                     );
                 }
                 if op_name.as_str() == "◌*◌" {
                     return format!(
                         "({} * {})",
-                        format_cost_term(a, this_call_local, param_base, param_names),
-                        format_cost_term(b, this_call_local, param_base, param_names)
+                        format_cost_term(a, this_call_local, param_base, param_names, below),
+                        format_cost_term(b, this_call_local, param_base, param_names, below)
                     );
                 }
                 if op_name.as_str() == "◌-◌" {
                     return format!(
                         "({} - {})",
-                        format_cost_term(a, this_call_local, param_base, param_names),
-                        format_cost_term(b, this_call_local, param_base, param_names)
+                        format_cost_term(a, this_call_local, param_base, param_names, below),
+                        format_cost_term(b, this_call_local, param_base, param_names, below)
                     );
                 }
                 if op_name.as_str() == "max" {
                     return format!(
                         "max({}, {})",
-                        format_cost_term(a, this_call_local, param_base, param_names),
-                        format_cost_term(b, this_call_local, param_base, param_names)
+                        format_cost_term(a, this_call_local, param_base, param_names, below),
+                        format_cost_term(b, this_call_local, param_base, param_names, below)
                     );
                 }
             }
@@ -739,7 +756,7 @@ fn format_cost_term(
                 head = inner_f.as_ref();
             }
             args.reverse();
-            let head_str = format_cost_term(head, this_call_local, param_base, param_names);
+            let head_str = format_cost_term(head, this_call_local, param_base, param_names, below);
             let mut shown_args = Vec::new();
             for arg in args {
                 let skip = matches!(arg, Term::Local(idx) if *idx == this_call_local)
@@ -750,6 +767,7 @@ fn format_cost_term(
                         this_call_local,
                         param_base,
                         param_names,
+                        below,
                     ));
                 }
             }
@@ -1358,6 +1376,134 @@ fn branch_guard_terms(
     }
 }
 
+/// What `analyze_body` knows after the statements that it has gone through.
+#[derive(Drop)]
+struct Progress {
+    /// The costs of the paths that go on, and of those that have left the body.
+    live: CostPaths,
+    exited: CostPaths,
+    falls_through: bool,
+    rec: RecCtx,
+}
+
+/// One branch of a conditional, once it is analyzed.
+#[derive(Drop)]
+struct Branch {
+    cost: CostPaths,
+    falls: bool,
+    env: BTreeMap<u32, ValOrigin>,
+    rec: RecCtx,
+}
+
+impl Progress {
+    #[never_panics]
+    fn new(rec: RecCtx) -> Self {
+        Progress { live: CostPaths::zero(), exited: CostPaths::empty(), falls_through: true, rec }
+    }
+
+    #[never_panics]
+    fn stop(&mut self) {
+        self.live = CostPaths::empty();
+        self.falls_through = false;
+    }
+
+    #[never_panics]
+    fn leave_with(&mut self, loc: Location, cost: CostPaths) -> Result<(), Error> {
+        let exited = std::mem::replace(&mut self.exited, CostPaths::empty());
+        self.exited = join_cost_opt(loc, exited, cost)?;
+        Ok(())
+    }
+
+    #[never_panics]
+    fn then(&mut self, loc: Location, cost: CostPaths, falls: bool) -> Result<(), Error> {
+        let next = seq_cost(loc, &self.live, &cost)?;
+        if falls {
+            self.live = next;
+            return Ok(());
+        }
+        self.leave_with(loc, next)?;
+        self.stop();
+        Ok(())
+    }
+
+    #[never_panics]
+    fn then_either(
+        &mut self,
+        loc: Location,
+        env: &mut BTreeMap<u32, ValOrigin>,
+        on_true: Branch,
+        on_false: Branch,
+    ) -> Result<(), Error> {
+        let t_full = seq_cost(loc, &self.live, &on_true.cost)?;
+        let e_full = seq_cost(loc, &self.live, &on_false.cost)?;
+        match (on_true.falls, on_false.falls) {
+            (true, true) => {
+                self.live = join_cost(loc, &t_full, &e_full)?;
+                *env = intersect_env(&on_true.env, &on_false.env);
+            }
+            (true, false) => {
+                self.leave_with(loc, e_full)?;
+                self.live = t_full;
+                *env = on_true.env;
+                self.rec = on_true.rec;
+            }
+            (false, true) => {
+                self.leave_with(loc, t_full)?;
+                self.live = e_full;
+                *env = on_false.env;
+                self.rec = on_false.rec;
+            }
+            (false, false) => {
+                let both = join_cost(loc, &t_full, &e_full)?;
+                self.leave_with(loc, both)?;
+                self.stop();
+            }
+        }
+        Ok(())
+    }
+
+    #[never_panics]
+    fn finish(self, loc: Location) -> Result<(CostPaths, bool), Error> {
+        let Progress { live, exited, falls_through, rec: _ } = self;
+        let cost = if !falls_through {
+            if exited.is_empty() { CostPaths::zero() } else { exited }
+        } else if exited.is_empty() {
+            live
+        } else {
+            join_cost(loc, &exited, &live)?
+        };
+        Ok((cost, falls_through))
+    }
+}
+
+/// What a condition on a parameter says in each branch: a guard, and the least value.
+#[never_panics]
+fn branch_facts(
+    ctx: &FnCtx<'_>,
+    test: Operand,
+    env: &BTreeMap<u32, ValOrigin>,
+    rec: RecCtx,
+) -> ((Option<Term>, u64), (Option<Term>, u64)) {
+    if let Operand::Copy(tloc) = test
+        && let Some(ValOrigin::ParamCmp(p, kind, k)) = env.get(&tloc).copied()
+        && rec.param == Some(p)
+    {
+        return branch_guard_terms(ctx, p, kind, k);
+    }
+    ((None, 0), (None, 0))
+}
+
+/// A branch's cost with the step for the test, and with its guard.
+#[never_panics]
+fn guarded_branch(loc: Location, mut cost: CostPaths, guard: Option<Term>) -> Result<CostPaths, Error> {
+    cost.steps = add_const_to_paths(loc, &cost.steps, 1)?;
+    match guard {
+        Some(g) => attach_guard(loc, cost, &g),
+        None => Ok(cost),
+    }
+}
+
+/// It recurses for each nested body, so all else is in functions of its own, whose frames are gone by then.
 #[never_panics]
 fn analyze_body(
     ctx: &FnCtx<'_>,
@@ -1365,146 +1511,46 @@ fn analyze_body(
     env: &mut BTreeMap<u32, ValOrigin>,
     outer_frames: &[bool],
     outer_counters: &[u32],
-    mut rec: RecCtx,
+    rec: RecCtx,
     const_checks: &mut Vec<ConstCheckReq>,
 ) -> Result<(CostPaths, bool), Error> {
-    let mut live = CostPaths::zero();
-    let mut exited = CostPaths::empty();
-    let mut falls_through = true;
-
+    let mut so_far = Progress::new(rec);
     while let Some(stmt) = body.next() {
-        if !falls_through {
+        if !so_far.falls_through {
             // Still validate unreachable loops/calls fail-closed.
             let mut dead_env = env.clone();
-            let _ = analyze_stmt(
-                ctx,
-                stmt,
-                &mut dead_env,
-                outer_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
+            let _ = analyze_stmt(ctx, stmt, &mut dead_env, outer_frames, outer_counters, so_far.rec, const_checks)?;
             continue;
         }
         match stmt {
             Statement::Cond(test, then_b, else_b) => {
-                let cmp_guard = match test {
-                    Operand::Copy(tloc) => match env.get(&tloc).copied() {
-                        Some(ValOrigin::ParamCmp(p, kind, k)) if rec.param == Some(p) => {
-                            Some(branch_guard_terms(ctx, p, kind, k))
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let ((then_guard, then_min), (else_guard, else_min)) = match cmp_guard {
-                    Some(pair) => pair,
-                    None => ((None, 0), (None, 0)),
-                };
+                let ((then_guard, then_min), (else_guard, else_min)) = branch_facts(ctx, test, env, so_far.rec);
                 let mut then_env = env.clone();
-                let then_rec = rec.raise_min(then_min);
-                let (mut t_cost, t_falls) = analyze_body(
-                    ctx,
-                    then_b,
-                    &mut then_env,
-                    outer_frames,
-                    outer_counters,
-                    then_rec,
-                    const_checks,
-                )?;
-                t_cost.steps = add_const_to_paths(ctx.loc, &t_cost.steps, 1)?;
-                if let Some(g) = then_guard {
-                    t_cost = attach_guard(ctx.loc, t_cost, &g)?;
-                }
+                let then_rec = so_far.rec.raise_min(then_min);
+                let (cost, falls) = analyze_body(ctx, then_b, &mut then_env, outer_frames, outer_counters, then_rec, const_checks)?;
+                let cost = guarded_branch(ctx.loc, cost, then_guard)?;
+                let on_true = Branch { cost, falls, env: then_env, rec: then_rec };
 
                 let mut else_env = env.clone();
-                let else_rec = rec.raise_min(else_min);
-                let (mut e_cost, e_falls) = analyze_body(
-                    ctx,
-                    else_b,
-                    &mut else_env,
-                    outer_frames,
-                    outer_counters,
-                    else_rec,
-                    const_checks,
-                )?;
-                e_cost.steps = add_const_to_paths(ctx.loc, &e_cost.steps, 1)?;
-                if let Some(g) = else_guard {
-                    e_cost = attach_guard(ctx.loc, e_cost, &g)?;
-                }
-
-                let t_full = seq_cost(ctx.loc, &live, &t_cost)?;
-                let e_full = seq_cost(ctx.loc, &live, &e_cost)?;
-
-                match (t_falls, e_falls) {
-                    (true, true) => {
-                        live = join_cost(ctx.loc, &t_full, &e_full)?;
-                        *env = intersect_env(&then_env, &else_env);
-                    }
-                    (true, false) => {
-                        exited = join_cost_opt(ctx.loc, exited, e_full)?;
-                        live = t_full;
-                        *env = then_env;
-                        rec = then_rec;
-                    }
-                    (false, true) => {
-                        exited = join_cost_opt(ctx.loc, exited, t_full)?;
-                        live = e_full;
-                        *env = else_env;
-                        rec = else_rec;
-                    }
-                    (false, false) => {
-                        let both = join_cost(ctx.loc, &t_full, &e_full)?;
-                        exited = join_cost_opt(ctx.loc, exited, both)?;
-                        live = CostPaths::empty();
-                        falls_through = false;
-                    }
-                }
+                let else_rec = so_far.rec.raise_min(else_min);
+                let (cost, falls) = analyze_body(ctx, else_b, &mut else_env, outer_frames, outer_counters, else_rec, const_checks)?;
+                let cost = guarded_branch(ctx.loc, cost, else_guard)?;
+                so_far.then_either(ctx.loc, env, on_true, Branch { cost, falls, env: else_env, rec: else_rec })?;
             }
             other => {
-                let (step_cost, stmt_falls) = analyze_stmt(
-                    ctx,
-                    other,
-                    env,
-                    outer_frames,
-                    outer_counters,
-                    rec,
-                    const_checks,
-                )?;
-                let next_cost = seq_cost(ctx.loc, &live, &step_cost)?;
-                if stmt_falls {
-                    live = next_cost;
-                } else {
-                    exited = join_cost_opt(ctx.loc, exited, next_cost)?;
-                    live = CostPaths::empty();
-                    falls_through = false;
-                }
+                let (cost, falls) = analyze_stmt(ctx, other, env, outer_frames, outer_counters, so_far.rec, const_checks)?;
+                so_far.then(ctx.loc, cost, falls)?;
             }
         }
     }
-
-    let final_cost = if !falls_through {
-        if exited.is_empty() {
-            CostPaths::zero()
-        } else {
-            exited
-        }
-    } else if exited.is_empty() {
-        live
-    } else {
-        join_cost(ctx.loc, &exited, &live)?
-    };
-    Ok((final_cost, falls_through))
+    so_far.finish(ctx.loc)
 }
 
 #[never_panics]
-fn analyze_stmt(
+fn analyze_leaf_stmt(
     ctx: &FnCtx<'_>,
     stmt: Statement<'_>,
     env: &mut BTreeMap<u32, ValOrigin>,
-    outer_frames: &[bool],
-    outer_counters: &[u32],
     rec: RecCtx,
     const_checks: &mut Vec<ConstCheckReq>,
 ) -> Result<(CostPaths, bool), Error> {
@@ -1589,43 +1635,6 @@ fn analyze_stmt(
             },
             true,
         )),
-        Statement::WithStorage(dst, ty, inner) => {
-            let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.whole).map_err(|msg| {
-                Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
-            })?;
-            // Include worst-case alignment padding (`align - 1`) since preceding stack offset is
-            // unknown statically (Opus Issue 7).
-            let aligned_space = layout
-                .size
-                .checked_add(layout.align.saturating_sub(1))
-                .ok_or_else(|| {
-                    Error::NoRule(
-                        ctx.loc,
-                        format!(
-                            "bounded function `{}`: aligned WithStorage size overflows u64",
-                            ctx.name
-                        ),
-                    )
-                })?;
-            invalidate_local(env, dst);
-            let (inner_cost, falls) = analyze_body(
-                ctx,
-                inner,
-                env,
-                outer_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
-            Ok((
-                CostPaths {
-                    steps: add_const_to_paths(ctx.loc, &inner_cost.steps, 1)?,
-                    mem_bytes: inner_cost.mem_bytes,
-                    space: add_const_to_paths(ctx.loc, &inner_cost.space, aligned_space)?,
-                },
-                falls,
-            ))
-        }
         Statement::WithWitness(..) => Err(Error::NoRule(
             ctx.loc,
             format!(
@@ -1633,103 +1642,6 @@ fn analyze_stmt(
                 ctx.name
             ),
         )),
-        Statement::Cond(_, then_b, else_b) => {
-            let mut t_env = env.clone();
-            let mut e_env = env.clone();
-            let (t, t_f) = analyze_body(
-                ctx,
-                then_b,
-                &mut t_env,
-                outer_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
-            let (e, e_f) = analyze_body(
-                ctx,
-                else_b,
-                &mut e_env,
-                outer_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
-            *env = intersect_env(&t_env, &e_env);
-            let joined = join_cost(ctx.loc, &t, &e)?;
-            Ok((
-                CostPaths {
-                    steps: add_const_to_paths(ctx.loc, &joined.steps, 1)?,
-                    mem_bytes: joined.mem_bytes,
-                    space: joined.space,
-                },
-                t_f || e_f,
-            ))
-        }
-        Statement::Switch(_, mut arms, default) => {
-            let mut def_env = env.clone();
-            let (mut best, mut any_falls) = analyze_body(
-                ctx,
-                default,
-                &mut def_env,
-                outer_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
-            let mut out_env = def_env;
-            while let Some(arm) = arms.next() {
-                let mut arm_env = env.clone();
-                let (arm_cost, arm_falls) = analyze_body(
-                    ctx,
-                    arm.body,
-                    &mut arm_env,
-                    outer_frames,
-                    outer_counters,
-                    rec,
-                    const_checks,
-                )?;
-                best = join_cost(ctx.loc, &best, &arm_cost)?;
-                any_falls = any_falls || arm_falls;
-                out_env = intersect_env(&out_env, &arm_env);
-            }
-            *env = out_env;
-            best.steps = add_const_to_paths(ctx.loc, &best.steps, 1)?;
-            Ok((best, any_falls))
-        }
-        Statement::Block(inner) => {
-            let mut inner_frames = outer_frames.to_vec();
-            inner_frames.push(false);
-            let inner_has_exit = body_has_exit_depth(inner.clone(), 0);
-            let mut inner_assigned = BTreeSet::new();
-            collect_assigned_locals(inner.clone(), &mut inner_assigned);
-            let (cost, inner_falls) = analyze_body(
-                ctx,
-                inner,
-                env,
-                &inner_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
-            if inner_has_exit {
-                for &loc in &inner_assigned {
-                    invalidate_local(env, loc);
-                }
-            }
-            Ok((cost, inner_falls || inner_has_exit))
-        }
-        Statement::Loop(inner) => {
-            let cost = analyze_loop(
-                ctx,
-                inner,
-                env,
-                outer_frames,
-                outer_counters,
-                rec,
-                const_checks,
-            )?;
-            Ok((cost, false))
-        }
         Statement::Call(dst, callee, args) => {
             let mut arg_list = Vec::new();
             let mut iter = args;
@@ -1744,19 +1656,137 @@ fn analyze_stmt(
             }
             Ok((cost, true))
         }
+        // `analyze_stmt` takes these.
+        Statement::WithStorage(..)
+        | Statement::Cond(..)
+        | Statement::Switch(..)
+        | Statement::Block(_)
+        | Statement::Loop(_) => Err(Error::NoRule(
+            ctx.loc,
+            format!("bounded function `{}` has a nested statement out of place", ctx.name),
+        )),
     }
 }
 
 #[never_panics]
-fn analyze_loop(
+fn aligned_space_of(ctx: &FnCtx<'_>, ty: Ty) -> Result<u64, Error> {
+        let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.whole).map_err(|msg| {
+            Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
+        })?;
+        // Include worst-case alignment padding (`align - 1`) since preceding stack offset is
+        // unknown statically (Opus Issue 7).
+        let aligned_space = layout
+            .size
+            .checked_add(layout.align.saturating_sub(1))
+            .ok_or_else(|| {
+                Error::NoRule(
+                    ctx.loc,
+                    format!(
+                        "bounded function `{}`: aligned WithStorage size overflows u64",
+                        ctx.name
+                    ),
+                )
+            })?;
+        Ok(aligned_space)
+}
+
+/// The cost of a body inside a statement that takes a step and some space of its own.
+#[never_panics]
+fn cost_around(loc: Location, inner: CostPaths, space: u64) -> Result<CostPaths, Error> {
+    Ok(CostPaths {
+        steps: add_const_to_paths(loc, &inner.steps, 1)?,
+        mem_bytes: inner.mem_bytes,
+        space: add_const_to_paths(loc, &inner.space, space)?,
+    })
+}
+
+#[never_panics]
+fn frames_with(outer_frames: &[bool], is_loop: bool) -> Vec<bool> {
+    let mut inner_frames = outer_frames.to_vec();
+    inner_frames.push(is_loop);
+    inner_frames
+}
+
+/// The locals that a block assigns, if something inside it exits it, and so may have skipped an assignment.
+#[never_panics]
+fn unsure_after_block(inner: mir::Body<'_>) -> Option<BTreeSet<u32>> {
+    if !body_has_exit_depth(inner.clone(), 0) {
+        return None;
+    }
+    let mut assigned = BTreeSet::new();
+    collect_assigned_locals(inner, &mut assigned);
+    Some(assigned)
+}
+
+/// It recurses for each statement with a body, so all else is in functions of its own, whose frames are gone by then.
+#[never_panics]
+fn analyze_stmt(
     ctx: &FnCtx<'_>,
-    loop_body: mir::Body<'_>,
+    stmt: Statement<'_>,
     env: &mut BTreeMap<u32, ValOrigin>,
     outer_frames: &[bool],
     outer_counters: &[u32],
     rec: RecCtx,
     const_checks: &mut Vec<ConstCheckReq>,
-) -> Result<CostPaths, Error> {
+) -> Result<(CostPaths, bool), Error> {
+    match stmt {
+        Statement::WithStorage(dst, ty, inner) => {
+            let space = aligned_space_of(ctx, ty)?;
+            invalidate_local(env, dst);
+            let (cost, falls) = analyze_body(ctx, inner, env, outer_frames, outer_counters, rec, const_checks)?;
+            Ok((cost_around(ctx.loc, cost, space)?, falls))
+        }
+        Statement::Cond(_, then_b, else_b) => {
+            let mut then_env = env.clone();
+            let mut else_env = env.clone();
+            let (then_cost, then_falls) = analyze_body(ctx, then_b, &mut then_env, outer_frames, outer_counters, rec, const_checks)?;
+            let (else_cost, else_falls) = analyze_body(ctx, else_b, &mut else_env, outer_frames, outer_counters, rec, const_checks)?;
+            *env = intersect_env(&then_env, &else_env);
+            let joined = join_cost(ctx.loc, &then_cost, &else_cost)?;
+            Ok((cost_around(ctx.loc, joined, 0)?, then_falls || else_falls))
+        }
+        Statement::Switch(_, mut arms, default) => {
+            let mut out_env = env.clone();
+            let (mut best, mut any_falls) = analyze_body(ctx, default, &mut out_env, outer_frames, outer_counters, rec, const_checks)?;
+            while let Some(arm) = arms.next() {
+                let mut arm_env = env.clone();
+                let (arm_cost, arm_falls) = analyze_body(ctx, arm.body, &mut arm_env, outer_frames, outer_counters, rec, const_checks)?;
+                best = join_cost(ctx.loc, &best, &arm_cost)?;
+                any_falls = any_falls || arm_falls;
+                out_env = intersect_env(&out_env, &arm_env);
+            }
+            *env = out_env;
+            Ok((cost_around(ctx.loc, best, 0)?, any_falls))
+        }
+        Statement::Block(inner) => {
+            let inner_frames = frames_with(outer_frames, false);
+            let unsure = unsure_after_block(inner.clone());
+            let (cost, falls) = analyze_body(ctx, inner, env, &inner_frames, outer_counters, rec, const_checks)?;
+            let has_exit = unsure.is_some();
+            for &loc in unsure.iter().flatten() {
+                invalidate_local(env, loc);
+            }
+            Ok((cost, falls || has_exit))
+        }
+        Statement::Loop(inner) => {
+            let cost = analyze_loop(ctx, inner, env, outer_frames, outer_counters, rec, const_checks)?;
+            Ok((cost, false))
+        }
+        flat => analyze_leaf_stmt(ctx, flat, env, rec, const_checks),
+    }
+}
+
+/// The header of a loop that surely ends, by the rules for its counter. It leaves in `env` what holds in each iteration.
+#[never_panics]
+fn checked_loop_header<'a>(
+    ctx: &FnCtx<'_>,
+    loop_body: mir::Body<'a>,
+    env: &mut BTreeMap<u32, ValOrigin>,
+    outer_frames: &[bool],
+    outer_counters: &[u32],
+    rec: RecCtx,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<LoopHeader<'a>, Error> {
     let mut assigned = BTreeSet::new();
     collect_assigned_locals(loop_body.clone(), &mut assigned);
     for &outer_c in outer_counters {
@@ -1875,47 +1905,31 @@ fn analyze_loop(
             ),
         ));
     }
+    Ok(hdr)
+}
 
-    // Compute exact worst-case single-iteration body cost `B` and exit cost `E`.
-    let mut inner_frames = outer_frames.to_vec();
-    inner_frames.push(true);
+#[never_panics]
+fn counters_with(outer_counters: &[u32], counter: u32, limit_local: Option<u32>) -> Vec<u32> {
     let mut inner_counters = outer_counters.to_vec();
-    inner_counters.push(hdr.counter);
-    if let Some(lim_loc) = hdr.limit_local {
+    inner_counters.push(counter);
+    if let Some(lim_loc) = limit_local {
         inner_counters.push(lim_loc);
     }
+    inner_counters
+}
 
-    let mut body_env = env.clone();
-    let (body_cost, _) = analyze_body(
-        ctx,
-        hdr.on_true,
-        &mut body_env,
-        &inner_frames,
-        &inner_counters,
-        rec,
-        const_checks,
-    )?;
-    let mut exit_env = env.clone();
-    let (exit_cost, _) = analyze_body(
-        ctx,
-        hdr.on_false,
-        &mut exit_env,
-        &inner_frames,
-        &inner_counters,
-        rec,
-        const_checks,
-    )?;
-
+#[never_panics]
+fn loop_cost(ctx: &FnCtx<'_>, limit: Term, header: CostPaths, body: CostPaths, exit: CostPaths) -> Result<CostPaths, Error> {
     // Exact Cost Monoid for counted loop with trip bound `L`:
     //   steps     = L * (H.steps + B.steps) + H.steps + E.steps
     //   mem_bytes = L * (H.mem_bytes + B.mem_bytes) + H.mem_bytes + E.mem_bytes
     //   space     = max(H.space, max(B.space, E.space))
-    let h_steps = fold_max_raw(ctx.loc, &hdr.header_cost.steps)?;
-    let b_steps = fold_max_raw(ctx.loc, &body_cost.steps)?;
-    let e_steps = fold_max_raw(ctx.loc, &exit_cost.steps)?;
+    let h_steps = fold_max_raw(ctx.loc, &header.steps)?;
+    let b_steps = fold_max_raw(ctx.loc, &body.steps)?;
+    let e_steps = fold_max_raw(ctx.loc, &exit.steps)?;
     let iter_steps = nat_add(clone_term(ctx.loc, &h_steps)?, b_steps);
     let total_steps = nat_add(
-        nat_mul(clone_term(ctx.loc, &hdr.limit)?, iter_steps),
+        nat_mul(clone_term(ctx.loc, &limit)?, iter_steps),
         nat_add(h_steps, e_steps),
     );
     if term_nodes(&total_steps) > MAX_TERM_NODES {
@@ -1927,15 +1941,15 @@ fn analyze_loop(
         ));
     }
 
-    let h_mem = fold_max_raw(ctx.loc, &hdr.header_cost.mem_bytes)?;
-    let b_mem = fold_max_raw(ctx.loc, &body_cost.mem_bytes)?;
-    let e_mem = fold_max_raw(ctx.loc, &exit_cost.mem_bytes)?;
+    let h_mem = fold_max_raw(ctx.loc, &header.mem_bytes)?;
+    let b_mem = fold_max_raw(ctx.loc, &body.mem_bytes)?;
+    let e_mem = fold_max_raw(ctx.loc, &exit.mem_bytes)?;
     let iter_mem = nat_add(clone_term(ctx.loc, &h_mem)?, b_mem);
-    let total_mem = nat_add(nat_mul(hdr.limit, iter_mem), nat_add(h_mem, e_mem));
+    let total_mem = nat_add(nat_mul(limit, iter_mem), nat_add(h_mem, e_mem));
 
-    let h_space = fold_max_raw(ctx.loc, &hdr.header_cost.space)?;
-    let b_space = fold_max_raw(ctx.loc, &body_cost.space)?;
-    let e_space = fold_max_raw(ctx.loc, &exit_cost.space)?;
+    let h_space = fold_max_raw(ctx.loc, &header.space)?;
+    let b_space = fold_max_raw(ctx.loc, &body.space)?;
+    let e_space = fold_max_raw(ctx.loc, &exit.space)?;
     let total_space = nat_max(h_space, nat_max(b_space, e_space));
 
     Ok(CostPaths {
@@ -1943,6 +1957,28 @@ fn analyze_loop(
         mem_bytes: vec![plain_term(total_mem)],
         space: vec![plain_term(total_space)],
     })
+}
+
+/// It recurses for each loop inside, so what comes before and after that is in functions of its own, whose frames are gone by then.
+#[never_panics]
+fn analyze_loop(
+    ctx: &FnCtx<'_>,
+    loop_body: mir::Body<'_>,
+    env: &mut BTreeMap<u32, ValOrigin>,
+    outer_frames: &[bool],
+    outer_counters: &[u32],
+    rec: RecCtx,
+    const_checks: &mut Vec<ConstCheckReq>,
+) -> Result<CostPaths, Error> {
+    let hdr = checked_loop_header(ctx, loop_body, env, outer_frames, outer_counters, rec, const_checks)?;
+    // Compute exact worst-case single-iteration body cost `B` and exit cost `E`.
+    let inner_frames = frames_with(outer_frames, true);
+    let inner_counters = counters_with(outer_counters, hdr.counter, hdr.limit_local);
+    let mut inner_env = env.clone();
+    let (body, _) = analyze_body(ctx, hdr.on_true, &mut inner_env, &inner_frames, &inner_counters, rec, const_checks)?;
+    inner_env = env.clone();
+    let (exit, _) = analyze_body(ctx, hdr.on_false, &mut inner_env, &inner_frames, &inner_counters, rec, const_checks)?;
+    loop_cost(ctx, hdr.limit, hdr.header_cost, body, exit)
 }
 
 #[never_panics]
@@ -2833,68 +2869,30 @@ fn propagate_inner_loop_exits(
 }
 
 #[never_panics]
-fn body_has_exit_depth(mut body: mir::Body<'_>, target_depth: usize) -> bool {
-    while let Some(stmt) = body.next() {
-        match stmt {
-            Statement::Exit(d) if d as usize == target_depth => return true,
-            Statement::Block(inner) | Statement::Loop(inner) => {
-                if body_has_exit_depth(inner, target_depth.saturating_add(1)) {
-                    return true;
-                }
-            }
-            Statement::WithStorage(_, _, inner) | Statement::WithWitness(_, _, _, _, inner) => {
-                if body_has_exit_depth(inner, target_depth) {
-                    return true;
-                }
-            }
-            Statement::Cond(_, t, e) => {
-                if body_has_exit_depth(t, target_depth) || body_has_exit_depth(e, target_depth) {
-                    return true;
-                }
-            }
-            Statement::Switch(_, mut arms, default) => {
-                while let Some(arm) = arms.next() {
-                    if body_has_exit_depth(arm.body, target_depth) {
-                        return true;
-                    }
-                }
-                if body_has_exit_depth(default, target_depth) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
+fn body_has_exit_depth(body: mir::Body<'_>, target_depth: usize) -> bool {
+    let mut walk = Preorder::new(body, target_depth);
+    while let Some((stmt, target)) = walk.next() {
+        let inside = match &stmt {
+            Statement::Exit(d) if *d as usize == target => return true,
+            Statement::Block(_) | Statement::Loop(_) => target.saturating_add(1),
+            _ => target,
+        };
+        walk.enter(&stmt, inside);
     }
     false
 }
 
 #[never_panics]
-fn collect_assigned_locals(mut body: mir::Body<'_>, out: &mut BTreeSet<u32>) {
-    while let Some(stmt) = body.next() {
+fn collect_assigned_locals(body: mir::Body<'_>, out: &mut BTreeSet<u32>) {
+    for stmt in AllStatements::new(body) {
         match stmt {
             Statement::Assign(dst, _)
             | Statement::Call(dst, _, _)
             | Statement::Vector(dst, _)
             | Statement::Bulk(dst, _, _)
-            | Statement::ReadConstant(dst, _, _, _) => {
+            | Statement::ReadConstant(dst, _, _, _)
+            | Statement::WithStorage(dst, _, _) => {
                 out.insert(dst);
-            }
-            Statement::WithStorage(dst, _, inner) => {
-                out.insert(dst);
-                collect_assigned_locals(inner, out);
-            }
-            Statement::WithWitness(_, _, _, _, inner)
-            | Statement::Block(inner)
-            | Statement::Loop(inner) => collect_assigned_locals(inner, out),
-            Statement::Cond(_, t, e) => {
-                collect_assigned_locals(t, out);
-                collect_assigned_locals(e, out);
-            }
-            Statement::Switch(_, mut arms, default) => {
-                while let Some(arm) = arms.next() {
-                    collect_assigned_locals(arm.body, out);
-                }
-                collect_assigned_locals(default, out);
             }
             _ => {}
         }
@@ -3202,6 +3200,7 @@ fn leaf_body_cost(
     if fn_ref.get().is_async() || matches!(mir_fn.entry, Entry::Resume(..)) || body_has_loop(mir_fn.body.clone()) {
         return Err(Error::NoRule(loc, format!("`{name}` has a leaf charge, and it is async or has a loop")));
     }
+    check_nesting(loc, name, mir_fn.body.clone())?;
     let (reassigned, addr_taken) = scan_local_writes(mir_fn.body.clone());
     let mut mutated = reassigned.clone();
     for &a in &addr_taken {
@@ -4588,36 +4587,34 @@ fn fold_max_raw(loc: Location, terms: &[GuardedTerm]) -> Result<Term, Error> {
 
 #[never_panics]
 fn term_nodes(term: &Term) -> usize {
-    match term {
-        Term::Apply(f, a) => 1usize
-            .saturating_add(term_nodes(f))
-            .saturating_add(term_nodes(a)),
-        Term::Project(base, _) => 1usize.saturating_add(term_nodes(base)),
-        _ => 1,
+    let mut count = 0usize;
+    for _ in Subterms::of(term) {
+        count = count.saturating_add(1);
     }
+    count
 }
 
 /// Fail-closed clone for synthesized cost terms (Opus L2).
 #[never_panics]
 fn clone_term(loc: Location, term: &Term) -> Result<Term, Error> {
-    match term {
-        Term::Global(path, name) => Ok(Term::Global(path.clone(), name.clone())),
-        Term::Local(idx) => Ok(Term::Local(*idx)),
-        Term::Number(n) => Ok(Term::Number(*n)),
-        Term::WideNumber(n) => Ok(Term::WideNumber(*n)),
-        Term::Apply(f, a) => Ok(Term::Apply(
-            Box::new(clone_term(loc, f)?),
-            Box::new(clone_term(loc, a)?),
-        )),
-        Term::Project(base, field) => Ok(Term::Project(
-            Box::new(clone_term(loc, base)?),
-            field.clone(),
-        )),
-        _ => Err(Error::NoRule(
-            loc,
-            String::from("unexpected term node during cost synthesis"),
-        )),
+    for part in Subterms::of(term) {
+        let is_expected = matches!(
+            part,
+            Term::Global(..)
+                | Term::Local(_)
+                | Term::Number(_)
+                | Term::WideNumber(_)
+                | Term::Apply(..)
+                | Term::Project(..)
+        );
+        if !is_expected {
+            return Err(Error::NoRule(
+                loc,
+                String::from("unexpected term node during cost synthesis"),
+            ));
+        }
     }
+    clone_binder_type(loc, term)
 }
 
 #[never_panics]
@@ -4643,30 +4640,31 @@ fn is_plainly_total(summary: &Summary) -> bool {
 }
 
 #[never_panics]
-fn body_has_loop(mut body: mir::Body<'_>) -> bool {
-    while let Some(stmt) = body.next() {
-        let found = match stmt {
-            Statement::Loop(_) => true,
-            Statement::Block(inner)
-            | Statement::WithStorage(_, _, inner)
-            | Statement::WithWitness(_, _, _, _, inner) => body_has_loop(inner),
-            Statement::Cond(_, on_true, on_false) => {
-                body_has_loop(on_true) || body_has_loop(on_false)
-            }
-            Statement::Switch(_, mut arms, default) => {
-                let mut in_arm = false;
-                while let Some(arm) = arms.next() {
-                    in_arm = in_arm || body_has_loop(arm.body);
-                }
-                in_arm || body_has_loop(default)
-            }
-            _ => false,
-        };
-        if found {
+fn body_has_loop(body: mir::Body<'_>) -> bool {
+    for stmt in AllStatements::new(body) {
+        if matches!(stmt, Statement::Loop(_)) {
             return true;
         }
     }
     false
+}
+
+/// Refuses a body that the recursive rules here could take too much stack for.
+#[never_panics]
+fn check_nesting(loc: Location, name: &str, body: mir::Body<'_>) -> Result<(), Error> {
+    let mut walk = Preorder::new(body, 0usize);
+    while let Some((stmt, level)) = walk.next() {
+        if level > MAX_NESTED_BODIES {
+            return Err(Error::NoRule(
+                loc,
+                format!(
+                    "`{name}` has statements that nest more than {MAX_NESTED_BODIES} levels deep, which cost limits don't support; move some of them to a function of their own"
+                ),
+            ));
+        }
+        walk.enter(&stmt, level.saturating_add(1));
+    }
+    Ok(())
 }
 
 #[never_panics]
@@ -4688,25 +4686,10 @@ fn declared_dims(summary: &Summary) -> Vec<Dim> {
 }
 
 #[never_panics]
-fn collect_direct_callees(mut body: mir::Body<'_>, out: &mut Vec<ItemId>) {
-    while let Some(stmt) = body.next() {
-        match stmt {
-            Statement::Call(_, FunctionRef::Function(id, _), _) => out.push(id),
-            Statement::WithStorage(_, _, inner)
-            | Statement::WithWitness(_, _, _, _, inner)
-            | Statement::Block(inner)
-            | Statement::Loop(inner) => collect_direct_callees(inner, out),
-            Statement::Cond(_, t, e) => {
-                collect_direct_callees(t, out);
-                collect_direct_callees(e, out);
-            }
-            Statement::Switch(_, mut arms, default) => {
-                while let Some(arm) = arms.next() {
-                    collect_direct_callees(arm.body, out);
-                }
-                collect_direct_callees(default, out);
-            }
-            _ => {}
+fn collect_direct_callees(body: mir::Body<'_>, out: &mut Vec<ItemId>) {
+    for stmt in AllStatements::new(body) {
+        if let Statement::Call(_, FunctionRef::Function(id, _), _) = stmt {
+            out.push(id);
         }
     }
 }
@@ -4774,11 +4757,11 @@ fn scan_local_writes(body: mir::Body<'_>) -> (BTreeSet<u32>, BTreeSet<u32>) {
 
 #[never_panics]
 fn scan_writes_body(
-    mut body: mir::Body<'_>,
+    body: mir::Body<'_>,
     reassigned: &mut BTreeSet<u32>,
     addr_taken: &mut BTreeSet<u32>,
 ) {
-    while let Some(stmt) = body.next() {
+    for stmt in AllStatements::new(body) {
         match stmt {
             Statement::Assign(dst, rvalue) => {
                 reassigned.insert(dst);
@@ -4791,25 +4774,9 @@ fn scan_writes_body(
             Statement::Call(dst, _, _)
             | Statement::Vector(dst, _)
             | Statement::Bulk(dst, _, _)
-            | Statement::ReadConstant(dst, _, _, _) => {
+            | Statement::ReadConstant(dst, _, _, _)
+            | Statement::WithStorage(dst, _, _) => {
                 reassigned.insert(dst);
-            }
-            Statement::WithStorage(dst, _, inner) => {
-                reassigned.insert(dst);
-                scan_writes_body(inner, reassigned, addr_taken);
-            }
-            Statement::WithWitness(_, _, _, _, inner)
-            | Statement::Block(inner)
-            | Statement::Loop(inner) => scan_writes_body(inner, reassigned, addr_taken),
-            Statement::Cond(_, t, e) => {
-                scan_writes_body(t, reassigned, addr_taken);
-                scan_writes_body(e, reassigned, addr_taken);
-            }
-            Statement::Switch(_, mut arms, default) => {
-                while let Some(arm) = arms.next() {
-                    scan_writes_body(arm.body, reassigned, addr_taken);
-                }
-                scan_writes_body(default, reassigned, addr_taken);
             }
             _ => {}
         }
@@ -4927,94 +4894,190 @@ fn all_binders_pis(loc: Location, binders: &Named, codomain: Term) -> Result<Ter
     Ok(cloned.into_pis(codomain))
 }
 
-#[never_panics]
-fn clone_fields(loc: Location, fields: &Fields) -> Result<Fields, Error> {
-    match fields {
-        Fields::Empty => Ok(Fields::Empty),
-        Fields::Field(name, value, rest) => Ok(Fields::Field(
-            name.clone(),
-            Box::new(clone_binder_type(loc, value)?),
-            Box::new(clone_fields(loc, rest)?),
-        )),
+/// What is left to do for a copy of a term. A part that has parts of its own is made once those are.
+#[derive(Drop)]
+enum Copying<'t> {
+    Copy(&'t Term),
+    Make(&'t Term),
+}
+
+/// The copies that wait for the term around them, the last one on top.
+#[derive(Drop)]
+struct Copied {
+    loc: Location,
+    terms: Vec<Term>,
+}
+
+impl Copied {
+    #[never_panics]
+    fn last(&mut self) -> Result<Box<Term>, Error> {
+        match self.terms.pop() {
+            Some(it) => Ok(Box::new(it)),
+            None => Err(Error::NoRule(self.loc, String::from("a part is missing from the copy of a term"))),
+        }
+    }
+
+    #[never_panics]
+    fn last_two(&mut self) -> Result<(Box<Term>, Box<Term>), Error> {
+        let second = self.last()?;
+        let first = self.last()?;
+        Ok((first, second))
+    }
+
+    #[never_panics]
+    fn last_fields(&mut self, of: &Fields) -> Result<Box<Fields>, Error> {
+        let mut names = Vec::new();
+        let mut left = of;
+        while let Fields::Field(name, _, rest) = left {
+            names.push(name);
+            left = rest;
+        }
+        let mut made = Fields::Empty;
+        while let Some(name) = names.pop() {
+            made = Fields::Field(name.clone(), self.last()?, Box::new(made));
+        }
+        Ok(Box::new(made))
     }
 }
 
-/// Fail-closed clone for binder types (Opus L2).
+/// Fail-closed clone for binder types (Opus L2). It takes no more stack for a deep term than for a flat one.
 #[never_panics]
 fn clone_binder_type(loc: Location, term: &Term) -> Result<Term, Error> {
-    match term {
-        Term::Global(path, name) => Ok(Term::Global(path.clone(), name.clone())),
-        Term::GlobalAt(path, name, levels) => {
-            Ok(Term::GlobalAt(path.clone(), name.clone(), levels.clone()))
-        }
-        Term::Local(idx) => Ok(Term::Local(*idx)),
-        Term::Innermost(idx) => Ok(Term::Innermost(*idx)),
-        Term::Variable(name) => Ok(Term::Variable(name.clone())),
-        Term::Number(n) => Ok(Term::Number(*n)),
-        Term::WideNumber(n) => Ok(Term::WideNumber(*n)),
-        Term::Apply(f, a) => Ok(Term::Apply(
-            Box::new(clone_binder_type(loc, f)?),
-            Box::new(clone_binder_type(loc, a)?),
-        )),
-        Term::Lambda(n, b) => Ok(Term::Lambda(
-            n.clone(),
-            Box::new(clone_binder_type(loc, b)?),
-        )),
-        Term::Pi(n, d, c) => Ok(Term::Pi(
-            n.clone(),
-            Box::new(clone_binder_type(loc, d)?),
-            Box::new(clone_binder_type(loc, c)?),
-        )),
-        Term::Let(n, v, b) => Ok(Term::Let(
-            n.clone(),
-            Box::new(clone_binder_type(loc, v)?),
-            Box::new(clone_binder_type(loc, b)?),
-        )),
-        Term::LetInstance(v, b) => Ok(Term::LetInstance(
-            Box::new(clone_binder_type(loc, v)?),
-            Box::new(clone_binder_type(loc, b)?),
-        )),
-        Term::InstancePi(n, d, c) => Ok(Term::InstancePi(
-            n.clone(),
-            Box::new(clone_binder_type(loc, d)?),
-            Box::new(clone_binder_type(loc, c)?),
-        )),
-        Term::Opened(inner) => Ok(Term::Opened(Box::new(clone_binder_type(loc, inner)?))),
-        Term::OrElse(a, b) => Ok(Term::OrElse(
-            Box::new(clone_binder_type(loc, a)?),
-            Box::new(clone_binder_type(loc, b)?),
-        )),
-        Term::RecordType(fields) => Ok(Term::RecordType(Box::new(clone_fields(loc, fields)?))),
-        Term::Telescope(fields) => Ok(Term::Telescope(Box::new(clone_fields(loc, fields)?))),
-        Term::Record(fields) => Ok(Term::Record(Box::new(clone_fields(loc, fields)?))),
-        Term::Tactic(name, fields) => Ok(Term::Tactic(
-            name.clone(),
-            Box::new(clone_fields(loc, fields)?),
-        )),
-        Term::Cases(path, fields) => Ok(Term::Cases(
-            path.clone(),
-            Box::new(clone_fields(loc, fields)?),
-        )),
-        Term::Project(base, field) => Ok(Term::Project(
-            Box::new(clone_binder_type(loc, base)?),
-            field.clone(),
-        )),
-        Term::Pair(a, b) => Ok(Term::Pair(
-            Box::new(clone_binder_type(loc, a)?),
-            Box::new(clone_binder_type(loc, b)?),
-        )),
-        Term::Universe(n) => Ok(Term::Universe(*n)),
-        Term::UniverseAboveLevel(n) => Ok(Term::UniverseAboveLevel(*n)),
-        Term::UniverseAt(l) => Ok(Term::UniverseAt(l.clone())),
-        Term::LevelNumber(l) => Ok(Term::LevelNumber(l.clone())),
-        Term::UniverseOfBody => Ok(Term::UniverseOfBody),
-        Term::OwnUniverse => Ok(Term::OwnUniverse),
-        Term::UniverseAboveBothLevels => Ok(Term::UniverseAboveBothLevels),
-        Term::Data(fields) => Ok(Term::Data(Box::new(clone_fields(loc, fields)?))),
-        Term::Declared(fields) => Ok(Term::Declared(Box::new(clone_fields(loc, fields)?))),
-        Term::Snippet(_) => Err(Error::NoRule(
-            loc,
-            String::from("unexpected snippet in cost binder type"),
-        )),
+    let mut left = vec![Copying::Copy(term)];
+    let mut done = Copied { loc, terms: Vec::new() };
+    while let Some(next) = left.pop() {
+        let made = match next {
+            Copying::Copy(it) => match copy_of_leaf(loc, it)? {
+                Some(leaf) => leaf,
+                None => {
+                    left.push(Copying::Make(it));
+                    // The first part has to be copied first, so it goes on top.
+                    let mut parts = parts_of(it);
+                    while let Some(part) = parts.pop() {
+                        left.push(Copying::Copy(part));
+                    }
+                    continue;
+                }
+            },
+            Copying::Make(it) => made_of(loc, it, &mut done)?,
+        };
+        done.terms.push(made);
     }
+    let all = done.last()?;
+    Ok(*all)
+}
+
+/// `None` for a term with terms inside it.
+#[never_panics]
+fn copy_of_leaf(loc: Location, term: &Term) -> Result<Option<Term>, Error> {
+    Ok(Some(match term {
+        Term::Global(path, name) => Term::Global(path.clone(), name.clone()),
+        Term::GlobalAt(path, name, levels) => {
+            Term::GlobalAt(path.clone(), name.clone(), levels.clone())
+        }
+        Term::Local(idx) => Term::Local(*idx),
+        Term::Innermost(idx) => Term::Innermost(*idx),
+        Term::Variable(name) => Term::Variable(name.clone()),
+        Term::Number(n) => Term::Number(*n),
+        Term::WideNumber(n) => Term::WideNumber(*n),
+        Term::Universe(n) => Term::Universe(*n),
+        Term::UniverseAboveLevel(n) => Term::UniverseAboveLevel(*n),
+        Term::UniverseAt(l) => Term::UniverseAt(l.clone()),
+        Term::LevelNumber(l) => Term::LevelNumber(l.clone()),
+        Term::UniverseOfBody => Term::UniverseOfBody,
+        Term::OwnUniverse => Term::OwnUniverse,
+        Term::UniverseAboveBothLevels => Term::UniverseAboveBothLevels,
+        Term::Snippet(_) => {
+            return Err(Error::NoRule(
+                loc,
+                String::from("unexpected snippet in cost binder type"),
+            ));
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// The terms right inside this one, in order.
+#[never_panics]
+fn parts_of(term: &Term) -> Vec<&Term> {
+    let mut parts: Vec<&Term> = Vec::new();
+    match term {
+        Term::Apply(a, b)
+        | Term::Pi(_, a, b)
+        | Term::Let(_, a, b)
+        | Term::LetInstance(a, b)
+        | Term::InstancePi(_, a, b)
+        | Term::OrElse(a, b)
+        | Term::Pair(a, b) => {
+            parts.push(a.as_ref());
+            parts.push(b.as_ref());
+        }
+        Term::Lambda(_, a) | Term::Opened(a) | Term::Project(a, _) => parts.push(a.as_ref()),
+        Term::RecordType(fields)
+        | Term::Telescope(fields)
+        | Term::Record(fields)
+        | Term::Tactic(_, fields)
+        | Term::Cases(_, fields)
+        | Term::Data(fields)
+        | Term::Declared(fields) => {
+            let mut left: &Fields = fields;
+            while let Fields::Field(_, value, rest) = left {
+                parts.push(value.as_ref());
+                left = rest;
+            }
+        }
+        _ => {}
+    }
+    parts
+}
+
+/// The copy of this term, made of the copies of its parts, which it takes off the list.
+#[never_panics]
+fn made_of(loc: Location, term: &Term, done: &mut Copied) -> Result<Term, Error> {
+    Ok(match term {
+        Term::Apply(..) => {
+            let (a, b) = done.last_two()?;
+            Term::Apply(a, b)
+        }
+        Term::Pi(name, _, _) => {
+            let (a, b) = done.last_two()?;
+            Term::Pi(name.clone(), a, b)
+        }
+        Term::Let(name, _, _) => {
+            let (a, b) = done.last_two()?;
+            Term::Let(name.clone(), a, b)
+        }
+        Term::LetInstance(..) => {
+            let (a, b) = done.last_two()?;
+            Term::LetInstance(a, b)
+        }
+        Term::InstancePi(name, _, _) => {
+            let (a, b) = done.last_two()?;
+            Term::InstancePi(name.clone(), a, b)
+        }
+        Term::OrElse(..) => {
+            let (a, b) = done.last_two()?;
+            Term::OrElse(a, b)
+        }
+        Term::Pair(..) => {
+            let (a, b) = done.last_two()?;
+            Term::Pair(a, b)
+        }
+        Term::Lambda(name, _) => Term::Lambda(name.clone(), done.last()?),
+        Term::Opened(_) => Term::Opened(done.last()?),
+        Term::Project(_, field) => Term::Project(done.last()?, field.clone()),
+        Term::RecordType(fields) => Term::RecordType(done.last_fields(fields)?),
+        Term::Telescope(fields) => Term::Telescope(done.last_fields(fields)?),
+        Term::Record(fields) => Term::Record(done.last_fields(fields)?),
+        Term::Tactic(name, fields) => Term::Tactic(name.clone(), done.last_fields(fields)?),
+        Term::Cases(path, fields) => Term::Cases(path.clone(), done.last_fields(fields)?),
+        Term::Data(fields) => Term::Data(done.last_fields(fields)?),
+        Term::Declared(fields) => Term::Declared(done.last_fields(fields)?),
+        _ => {
+            return Err(Error::NoRule(
+                loc,
+                String::from("unexpected term node in cost binder type"),
+            ));
+        }
+    })
 }

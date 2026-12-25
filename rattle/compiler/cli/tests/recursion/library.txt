@@ -30,3 +30,14 @@
 2 alloc::vec::impl-Drop-for-Vec-T-A::drop alloc::vec::impl-Vec-T-A-2::truncate core::option::Option::impl-Drop::drop proof_terms::terms::forms::Borrowed::impl-Drop::drop proof_terms::terms::forms::Form::impl-Drop::drop proof_terms::terms::forms::impl-Drop-for-Instance-a::drop proof_terms::terms::forms::impl-Instance-a::take_parts std::sync::arc::impl-Drop-for-Arc-T::drop
 2 alloc::vec::impl-Drop-for-Vec-T-A::drop alloc::vec::impl-Vec-T-A-2::truncate proof_terms::terms::stored::Part::impl-Drop::drop proof_terms::terms::stored::Stored::impl-Drop::drop proof_terms::terms::stored::impl-Drop-for-Slot::drop proof_terms::terms::stored::impl-Slot::let_go std::sync::arc::impl-Drop-for-Arc-T::drop
 2 alloc::vec::impl-Drop-for-Vec-T-A::drop alloc::vec::impl-Vec-T-A-2::truncate core::option::Option::impl-Drop::drop statements::scope::values::Form::impl-Drop::drop statements::scope::values::Node::impl-Drop::drop statements::scope::values::impl-Drop-for-Value::drop statements::scope::values::impl-Drop-for-Value::drop::block-1::detach statements::scope::values::impl-Node-a::release std::sync::arc::impl-Drop-for-Arc-T::drop
+
+# `check_nesting` lets the statements of a function with a cost limit nest 32 levels deep: 33 bodies, and an empty one.
+34 prover::bounded::analyze_body prover::bounded::analyze_loop prover::bounded::analyze_stmt
+34 prover::bounded::check_loop_progress
+34 prover::bounded::propagate_inner_loop_exits
+
+# It refuses a type that nests more than 32 levels deep.
+34 prover::bounded::ty_layout_depth
+
+# It shows 24 levels of a cost in an error, and `...` for what is deeper.
+25 prover::bounded::format_cost_term

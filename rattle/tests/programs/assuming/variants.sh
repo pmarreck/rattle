@@ -90,7 +90,11 @@ check_assuming() {
 
     edit $source 'fn main' 'const ONE: u16 = 1; fn main'
     edit $source 'ensures { result ≡ x % 256' 'requires { elim (Some x) [ Some ONE ↦ ⊤ | None ↦ ⊥ ] } ensures { result ≡ x % 256'
-    fails assuming "a pattern that binds a constant's name" "isn't the constant"
+    fails assuming "a pattern that binds a constant's name" '`ONE` would match anything in a pattern'
+
+    edit $source 'fn main' '#[allow(non_upper_case_globals)] const one: u16 = 1; fn main'
+    edit $source 'ensures { result ≡ x % 256' 'requires { elim (Some x) [ Some one ↦ ⊤ | None ↦ ⊥ ] } ensures { result ≡ x % 256'
+    fails assuming "one that doesn't look like a constant's" "\`one\` in its contract isn't the constant"
 
     printf 'mod specs (Holds : Type 0) where\nabbrev pub It : Type 0\nIt = Holds\n' > "$here/assuming/specs/Lib.antt"
     edit $source 'fn main' 'ghost { from Rattle.assuming.specs ⊥ use It }; fn main'
