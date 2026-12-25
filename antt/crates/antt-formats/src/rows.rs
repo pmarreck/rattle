@@ -848,3 +848,57 @@ impl<'v> Object<'v> {
             .chain(any(&self.0["derived"]).filter_map(|it| it.get("data")?.as_str()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Fixity, Global, Interface, Kind, Rows, StandsFor};
+    use serde_json::{Value, json};
+
+    /// The places where a row holds a number of 32 bits and `n` is read.
+    fn read_with(n: u64) -> Vec<&'static str> {
+        let takes = json!({"globals": [], "exports": [], "uses": [], "modules": [], "derived": [], "takes": n});
+        let derived = |key: &str, it: Value| {
+            let mut row = json!({"data": "M.D", "sort": 0, "ap": [], "tails": [], "levels": [], "kappa": "k"});
+            row[key] = it;
+            super::Derived::of_json(&row).is_ok()
+        };
+        let block = |k: usize| {
+            let mut at = [0; 3];
+            at[k] = n;
+            let row = json!({
+                "name": "M.x", "kernel": {"def": "M.x"}, "axiom": false, "levels": [], "telescope": [], "determined": [],
+                "set": [], "module": [at], "unfoldable": false, "private": false, "pattern": false,
+            });
+            Global::of_json(&row).is_ok()
+        };
+        let field = json!({"field": 0, "index": n, "fixity": null, "pub": true});
+        let all = [
+            ("a level", Fixity::of_json(&json!(["left", n])).is_ok()),
+            ("a field", Kind::of_json(&field).is_ok()),
+            (
+                "a sort",
+                StandsFor::of_json(&json!({"sort": n, "data": "M.D"})).is_ok(),
+            ),
+            (
+                "a constructor",
+                StandsFor::of_json(&json!({"con": n, "data": "M.D"})).is_ok(),
+            ),
+            ("a block", block(0)),
+            ("its levels", block(1)),
+            ("its parameters", block(2)),
+            ("derived: sort", derived("sort", json!(n))),
+            ("derived: ap", derived("ap", json!([[n, "a"]]))),
+            ("derived: tails", derived("tails", json!([[n, []]]))),
+            ("takes", Interface::of_json(&takes).is_ok()),
+            ("takes, of rows", Rows::from(&takes).takes.is_ok()),
+        ];
+        all.into_iter().filter(|it| it.1).map(|it| it.0).collect()
+    }
+
+    /// 2^32 was read as 0.
+    #[test]
+    fn a_number_past_u32_max_is_refused() {
+        assert_eq!(read_with(u32::MAX.into()).len(), 12);
+        assert_eq!(read_with(1 << 32), <[&str; 0]>::default());
+    }
+}
