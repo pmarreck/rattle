@@ -284,7 +284,7 @@ fn a_word_that_is_no_command_is_named() {
     }
 }
 
-/// A help word after `--version` prints the whole usage text, as it does before it: `--version` is no command, so it has no help of its own.
+/// A help word after `--version` prints the whole usage text: `--version` is no command, so it has no help of its own.
 #[test]
 fn a_help_word_after_version_prints_the_usage() {
     for args in [
