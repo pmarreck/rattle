@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Runs Bazel's tests of programs on another machine over ssh, for programs that this processor can't run (AVX-512).
+# usage: run-elsewhere HOST BAZEL_BIN RATTLE_FOLDER < TARGETS   One a line, as //tests/programs/assembly/floats:floats_test.
+# It sends each test's own script, the program and the expected output, checks their hashes there, and runs the script.
+# Its files stay in a new folder in the other machine's /tmp. It fails if a test does, or if one didn't run.
+set -uo pipefail
+host=$1 bin=$2 source=$3 files=() scripts=()
+while read -r target; do
+  [[ $target ]] || continue
+  path=${target#//}
+  script=${path%%:*}/${path##*:}.sh
+  [[ -f $bin/$script ]] || { echo "run-elsewhere: no script $script" >&2; exit 1; }
+  scripts+=("$script")
+  # The script names each file by its path from the root: the program and, for most tests, the output that it wants.
+  while read -r file; do files+=("$file"); done < <(grep -oE '(^| )tests/[^ ]+' "$bin/$script" | tr -d ' ')
+done
+((${#scripts[@]})) || { echo "run-elsewhere: no targets" >&2; exit 1; }
+here=$(mktemp -d) || exit 1
+trap 'command rm -rf -- "${here:?}"' EXIT
+for file in "${scripts[@]}" "${files[@]}"; do
+  from=$bin/$file
+  [[ -f $from ]] || from=$source/$file
+  [[ -f $from ]] || { echo "run-elsewhere: no file $file" >&2; exit 1; }
+  install -D -m 755 "$from" "$here/sent/$file"
+done
+(cd "$here/sent" && find . -type f ! -name sums -exec sha256sum {} + > sums)
+printf '%s\n' "${scripts[@]}" > "$here/sent/scripts"
+# shellcheck disable=SC2016
+there='set -uo pipefail; d=$(mktemp -d) && cd "$d" && tar -x || exit 1; sha256sum -c --quiet sums || exit 1; failed=0 n=0
+while read -r script; do export TEST_TMPDIR=$d/tmp/$n; mkdir -p "$TEST_TMPDIR"; n=$((n + 1))
+  if said=$(timeout 120 bash "$script" 2>&1 < /dev/null); then echo "ok $script ($said)"; else echo "FAILED $script ($said)"; failed=1; fi
+done < scripts; echo "$n tests ran"; exit $failed'
+tar -C "$here/sent" -c . | ssh -o BatchMode=yes "$host" "bash -c '$there'" | tee "$here/said"
+status=("${PIPESTATUS[@]}")
+grep -qx "${#scripts[@]} tests ran" "$here/said" && [[ ${status[0]} == 0 && ${status[1]} == 0 ]]

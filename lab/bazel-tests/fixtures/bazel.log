@@ -1,0 +1,17 @@
+FAIL: //a:one_test (Exit 1) (see /x/y/test.log)
+[1 / 9] 1 / 6 tests, 1 failed
+FAIL: //a:two_test (Exit 1) (see /x/y/test.log)
+//a:one_test                         FAILED in 3.1s
+//a:two_test                         FAILED in 4.0s
+//b:three_test                       FAILED in 0.2s
+//b:four_test                        TIMEOUT in 600.0s
+//c:five_test                        FAILED in 0.1s
+//c:six_test                         FAILED in 0.1s
+//c:seven_test                       PASSED in 0.1s
+ERROR: /x/tests/p/BUILD.bazel:6:13: Checking the verdict of //p:p failed: (Exit 1): rattle failed: error executing RattleVerdict command
+
+Use --sandbox_debug to see verbose messages
+[31merror: the records that were given do not show one build[0m
+ERROR: /x/tests/q/BUILD.bazel:28:14: Linking q failed: (Exit 1): gcc failed: error executing CppLink command
+/nix/store/abc/bin/ld.bfd: cannot find -lc: No such file or directory
+ERROR: /x/tests/q/BUILD.bazel:28:14: Linking q failed: (Exit 1): gcc failed: error executing CppLink command

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs the proof checker's own Rust tests (about 6,600 for its elaborator), which `./test` doesn't run yet.
+# usage: lab/checker-tests/run [TREE [CARGO_ARGUMENT...]]
+# TREE is a checkout of this repository, by default this one. The arguments replace `-p antt-elab`.
+# Cargo's files go to .work/checker-tests here. Each tree has a build folder of its own: Cargo names a crate's files by its
+# path in the tree and looks at times, so in one folder it takes one tree's crates for another's. JOBS (16) bounds the load.
+set -uo pipefail
+here=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
+tree=$(cd "${1:-$here}" && pwd) || exit 1
+(($#)) && shift
+(($#)) || set -- -p antt-elab
+work=$here/.work/checker-tests
+mkdir -p "$work/home" || exit 1
+target=$work/target-$(printf %s "$tree" | sha256sum | cut -c1-12)
+export CARGO_HOME=$work/home CARGO_TARGET_DIR=$target CARGO_BUILD_JOBS=${JOBS:-16} RUST_TEST_THREADS=${JOBS:-16}
+export RUSTFLAGS='-C link-arg=-Wl,--build-id=sha1' # Some tests compare builds by it.
+cd "$tree/antt" || exit 1
+# The build of the checker names the folder with its dependencies, so the tests use the same ones, without the network.
+# shellcheck disable=SC2016
+exec nix develop --no-update-lock-file "$here#antt" --command bash -c '
+  vendor=$(sed -n "s/^ *directory = \"\(.*\)\"$/\1/p" <<< "$preBuild")
+  [[ -d $vendor ]] || { echo "checker-tests: no folder with dependencies in the build of antt" >&2; exit 1; }
+  printf "[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"%s\"\n" "$vendor" > "$CARGO_HOME/config.$$" &&
+    mv -f "$CARGO_HOME/config.$$" "$CARGO_HOME/config.toml" || exit 1 # Two runs may do this at once.
+  exec cargo test --offline --no-fail-fast "$@"' checker-tests "$@"

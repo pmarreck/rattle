@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Tests triage.lua on six made-up failures, two steps that failed, one pass, two processors and a run without failures. Takes under a second.
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+work=$(mktemp -d) || exit 1
+trap 'rm -rf -- "${work:?}"' EXIT
+
+log() { # TEST TEXT, where TEXT is for printf
+  mkdir -p "$work/$1"
+  printf 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1\nExecuting tests from //x:y\n-----------------------------\n'"$2" > "$work/$1/test.log"
+}
+log a/one_test '+diamond: false\n'
+log a/two_test '-picks: true\n+picks: false\n'
+log b/three_test 'error: `f` costs 47 steps\n --> /x/core.rt:218:1\n'
+log b/four_test ''
+log c/five_test '/x/run.sh\nexited with 132\n'
+printf 'processor\t: 0\nflags\t\t: fpu avx2 bmi2\n' > "$work/without"
+printf 'processor\t: 0\nflags\t\t: fpu avx2 avx512f avx512_vbmi2 bmi2\n' > "$work/with"
+
+got=$(luajit triage.lua fixtures/bazel.log "$work" "$work/without")
+[[ $? == 1 ]] || { echo "failures have to give the status 1"; exit 1; }
+diff fixtures/expected.txt - <<< "$got" || exit 1
+
+# With AVX-512, an illegal instruction isn't the processor's fault.
+got=$(luajit triage.lua fixtures/bazel.log "$work" "$work/with")
+grep -qx '1  last line: exited with N' <<< "$got" || { echo "it blames a processor that has AVX-512"; exit 1; }
+
+got=$(printf '//c:seven_test    PASSED in 0.1s\n' | luajit triage.lua /dev/stdin "$work" "$work/with")
+[[ $? == 0 && $got == "0 tests failed, 0 steps failed, 0 causes" ]] || { echo "a pass was counted as a failure"; exit 1; }
+echo "triage.lua groups failures by cause"

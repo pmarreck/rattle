@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "open": [],
+  "close": [],
+  "show": [],
+  "hide": [],
+  "annotate": [
+    {
+      "path": "lab/bazel-tests",
+      "description": "The compiler's ~4,450 Bazel tests: tools to run them and read their results"
+    },
+    {
+      "path": "lab/bazel-tests/triage-test",
+      "description": "Tests triage.lua on made-up logs"
+    },
+    {
+      "path": "lab/bazel-tests/triage.lua",
+      "description": "Groups failed Bazel tests by cause"
+    }
+  ],
+  "passthrough": []
+}

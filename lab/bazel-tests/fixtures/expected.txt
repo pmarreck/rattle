@@ -1,0 +1,23 @@
+6 tests failed, 2 steps failed, 7 causes
+
+2  a program that the test builds wasn't written: is the file that it writes over read-only?
+     //a:one_test
+     //a:two_test
+
+1  error: `f` costs N steps
+     //b:three_test
+
+1  illegal instruction, and this processor has no AVX-512: run it on one that has (or the program aborted)
+     //c:five_test
+
+1  it printed nothing, or it didn't finish in time
+     //b:four_test
+
+1  no log
+     //c:six_test
+
+1  not built: .../ld.bfd: cannot find -lc: No such file or directory
+     Linking q
+
+1  not built: error: the records that were given do not show one build
+     Checking the verdict of //p:p
