@@ -17,4 +17,4 @@ python3 tools/call-twins/compare.py before.tsv after.tsv                # what m
 
 A sketch STANDS if its status is `has-holes` and it leaves no blank unsolved. One that leaves a blank unsolved beside its hole keeps the status, and antt exits 1 on it.
 
-Each script's head says what it takes and what it writes. `crates/antt/tests/calls_table.rs` runs `twins.py` with `MODES=U` on each gate; the rest is run by hand, `twins.py --cases` too.
+Each script's head says what it takes and what it writes. `crates/antt/tests/calls_table.rs` makes the twins of mode U itself, as `twins.py` does with `MODES=U`, so a change to that mode belongs in both; everything here is run by hand, `twins.py --cases` too.

@@ -6,9 +6,8 @@
 //! antt said in a recorded run. The two differ where antt was at fault, so these are no fixtures of the accept and reject
 //! gates. What is held here: antt says the one or the other, so that nothing gets worse unseen and a cure needs no edit.
 //!
-//! The second test runs the nets of `fixtures/calls/nets`. The third makes a twin of every accept fixture that has a recursive call (`tools/call-twins/twins.py`, mode U):
-//! a blank of a recursive call has its value at the call, so the fixtures as written do not open one. The twins do.
-#![cfg(target_os = "linux")] // (the tool bounds its own memory by a call that Linux has)
+//! The second test runs the nets of `fixtures/calls/nets`. The last makes a twin of every accept fixture that has a recursive call ([`twins`]), and the one before it checks how twins are made.
+//! A twin has an `unfold … in` at the head of such a clause, and is one more spelling of its source (`fixtures/calls/README.md`).
 
 mod common;
 
@@ -158,47 +157,242 @@ fn the_nets_are_judged_as_their_lines_say() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What a twin declares after its header, as in `tools/call-twins/twins.py`.
+const DECLARED: &str = concat!(
+    "data ZZ0 : Type 0 where\n  zz0c : ZZ0\n  zz1c : ZZ0\n\ndata ZZI (a : ZZ0) : ZZ0 → Type 0 where\n  zzrf : ZZI a a\n\nzzdd : ZZ0 → ZZ0\nzzdd x = x\n\n",
+    "abbrev zzidw {ℓ} : {A : Type ℓ} → ZZ0 → A → A\nzzidw zz0c x = x\nzzidw zz1c x = x\n\nabbrev zzsq {ℓ} : {A : Type ℓ} → {b : ZZ0} → A → ZZI b zz0c → A\nzzsq x p = x\n\n",
+    "data ZZJ {ℓ} {A : Type ℓ} (a : A) : A → Type ℓ where\n  zzjr : ZZJ a a\n\nabbrev zzsame {ℓ κ} : {A : Type ℓ} {B : Type κ} → (b x : B) → A → ZZJ b x → A\nzzsame b x r p = r\n\n",
+);
+/// What stands at the head of a twin's clauses, as there.
+const HEAD: &str = "let zz00 : ZZ0 = unfold zzdd in zz0c in ";
+
+/// How many more of `(` and `{` than of `)` and `}` a line has.
+fn opened(line: &str) -> i64 {
+    line.chars().fold(0, |d, c| match c {
+        '(' | '{' => d + 1,
+        ')' | '}' => d - 1,
+        _ => d,
+    })
+}
+
+/// Where the clause's own ` = ` stands: outside every bracket.
+fn own_equals(line: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (i, c) in line.char_indices() {
+        match c {
+            '(' | '{' | '⦃' | '[' => depth += 1,
+            ')' | '}' | '⦄' | ']' => depth -= 1,
+            _ if depth == 0 && line[i..].starts_with(" = ") => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a line of the header begins here: not the blocks `mod _` and `module _`, and not the signature of a name `from`.
+fn begins_a_header_line(line: &str) -> bool {
+    let mut rest = line;
+    while let Some(it) = (rest.strip_prefix("unfoldable ")).or_else(|| rest.strip_prefix("pub ")) {
+        rest = it;
+    }
+    let Some((word, after)) = rest.split_once(' ') else {
+        return false;
+    };
+    let is_a_block = after
+        .strip_prefix('_')
+        .is_some_and(|it| it.is_empty() || it.starts_with([' ', '(', '{']));
+    match word {
+        "from" => !after.starts_with([':', '{']) && !is_a_block,
+        "use" | "mod" | "module" => !is_a_block,
+        _ => false,
+    }
+}
+
+/// The line before which a declaration may be put: after the leading comments and the header's last line, with the lines over which that goes on.
+fn after_the_header(lines: &[&str]) -> usize {
+    let is_said = |l: &str| !l.starts_with("--") && !l.trim().is_empty();
+    let mut after = lines.iter().take_while(|l| !is_said(l)).count();
+    let mut i = after;
+    while i < lines.len() {
+        if begins_a_header_line(lines[i]) && own_equals(lines[i]).is_none() {
+            let mut depth = opened(lines[i]);
+            while i + 1 < lines.len() && (depth > 0 || lines[i + 1].starts_with(' ')) {
+                i += 1;
+                depth += opened(lines[i]);
+            }
+            after = i + 1;
+        } else if is_said(lines[i]) {
+            break;
+        }
+        i += 1;
+    }
+    after
+}
+
+/// Whether `line` is a clause with arguments, whose right-hand side calls the function that it is a clause of.
+fn calls_itself(line: &str) -> bool {
+    let Some((name, rest)) = line.split_once(char::is_whitespace) else {
+        return false;
+    };
+    let Some(at) = own_equals(line) else {
+        return false;
+    };
+    // (`f = …` has no arguments, and its `=` follows the name at once)
+    let rest: Vec<char> = rest.chars().collect();
+    let has_equals =
+        (rest.windows(3)).any(|w| w[0].is_whitespace() && w[1] == '=' && w[2].is_whitespace());
+    if name.is_empty() || name.contains(['=', ':', '(', ')', '{', '}']) || !has_equals {
+        return false;
+    }
+    let right = &line[at + " = ".len()..];
+    right.match_indices(name).any(|(i, _)| {
+        let before = right[..i].chars().next_back();
+        let after = right[i + name.len()..].chars().next();
+        before.is_none_or(|c| c.is_whitespace() || c == '(')
+            && after.is_some_and(char::is_whitespace)
+    })
+}
+
+/// The twin of `text`, as `tools/call-twins/twins.py` makes it in its mode U: [`HEAD`] at the head of each one-line clause with a recursive call.
+/// None if it has no such clause, or is no text to make one of.
+fn twin(text: &str) -> Option<String> {
+    let begins: String = text.chars().take(40).collect();
+    let says_more = |l: &str| !l.trim_start().starts_with("--") && l.contains('?');
+    if text.chars().count() > 12_000
+        || !begins.contains("expect: accept")
+        || text.split('\n').any(says_more)
+        || text.contains("{!")
+        || text.contains("ZZ0")
+    {
+        return None;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut made: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    let mut any = false;
+    for (i, line) in lines.iter().enumerate() {
+        let goes_on = lines.get(i + 1).is_some_and(|l| l.starts_with(' '));
+        if line.starts_with("--") || line.starts_with(' ') || goes_on || !calls_itself(line) {
+            continue;
+        }
+        made[i].insert_str(own_equals(line)? + " = ".len(), HEAD);
+        any = true;
+    }
+    made.insert(after_the_header(&lines), DECLARED.to_string());
+    any.then(|| made.join("\n"))
+}
+
+/// The twins of the texts below `folder`, by the names that `tools/call-twins/twins.py` gives them.
+fn twins(folder: &Path) -> BTreeMap<String, String> {
+    let (mut folders, mut twins) = (vec![folder.to_path_buf()], BTreeMap::new());
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|it| it == "antt") {
+                let Some(twin) = twin(&std::fs::read_to_string(&path).expect("a text")) else {
+                    continue;
+                };
+                let below = path
+                    .strip_prefix(folder)
+                    .expect("below it")
+                    .to_string_lossy();
+                let name = below.replace('/', "__").replace(".antt", "");
+                let skipped = name.chars().count().saturating_sub(90);
+                let name: String = name
+                    .chars()
+                    .skip(skipped)
+                    .chain("--U.antt".chars())
+                    .collect();
+                assert!(
+                    twins.insert(name.clone(), twin).is_none(),
+                    "two twins of one name: {name}"
+                );
+            }
+        }
+    }
+    twins
+}
+
+/// The cases of `tools/call-twins/twins.py --cases`, and what a clause's twin looks like.
+#[test]
+fn a_twin_is_made_where_and_how_it_should_be() {
+    for header in [
+        "use a.B.{\n  c,\n}\nunfoldable pub use a.D.*\nmodule {ℓ}\n    (x : A)\nuse (a.E x) as F",
+        "from a.B use\n    c\nunfoldable pub from a.D use *\nmod M {ℓ}\n    (x : A) where\nuse a.E x as F",
+        "mod C\n\nfrom a.B {x = y} use c",
+    ] {
+        let text = format!("{header}\n\n-- c\nf : A\n");
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(
+            after_the_header(&lines),
+            header.split('\n').count(),
+            "{header}"
+        );
+    }
+    for first in [
+        "module _ (x : A) where",
+        "mod _ (x : A) where",
+        "mod _",
+        "from : A",
+        "from {ℓ} : A",
+        "from x = x",
+    ] {
+        assert_eq!(
+            after_the_header(&["use a.B", first, "  f : A"]),
+            1,
+            "{first}"
+        );
+    }
+    for (line, calls) in [
+        ("f (suc n) = f n", true),
+        ("f (suc n) = (f)", false),
+        ("f (suc n) = g (f n)", true),
+        ("f (suc n) = g ff n", false),
+        ("f = f x", false),
+        ("f {x = y} n = f n x", true),
+    ] {
+        assert_eq!(calls_itself(line), calls, "{line}");
+    }
+    let made =
+        twin("-- expect: accept\nuse a.B\n\nf zero = zero\nf (suc n) = f n\n").expect("a twin");
+    let wanted =
+        format!("-- expect: accept\nuse a.B\n{DECLARED}\n\nf zero = zero\nf (suc n) = {HEAD}f n\n");
+    assert_eq!(made, wanted);
+    assert_eq!(twin("-- expect: accept\nf zero = zero\n"), None);
+    assert_eq!(twin("-- expect: reject\nf (suc n) = f n\n"), None);
+}
+
 /// Every accept fixture with a recursive call in a one-line clause, with an `unfold … in` at the head of each such clause, so that nothing
 /// is carried from the reading of the clause as written. Such a twin is a right text. antt admits it, but for those that
 /// `fixtures/calls/TWINS-REFUSED.tsv` lists with the kind of their refusal: fixtures of what is carried, above all. None ends in a fault or a panic.
 #[test]
 fn the_accept_fixtures_are_admitted_where_nothing_is_carried() {
-    let out = scratch("twins");
-    let _ = std::fs::remove_dir_all(&out);
-    let made = Command::new(common::python3())
-        .arg(antt_root().join("tools/call-twins/twins.py"))
-        .arg(&out)
-        .arg(antt_root().join("fixtures/surface/accept"))
-        .env("MODES", "U")
-        .output()
-        .expect("python3 runs");
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
-    let twins: Vec<String> = (rows(&out.join("MANIFEST.tsv")).into_iter())
-        .map(|r| r[0].clone())
-        .collect();
+    let twins: Vec<(String, String)> =
+        (twins(&antt_root().join("fixtures/surface/accept")).into_iter()).collect();
     assert!(
         twins.len() >= 300,
-        "the tool made {} twins: has the fixtures' form moved?",
+        "{} twins were made: has the fixtures' form moved?",
         twins.len()
     );
     let refused: BTreeMap<String, String> =
         (rows(&antt_root().join("fixtures/calls/TWINS-REFUSED.tsv")).into_iter())
             .map(|r| (r[0].clone(), r[1].clone()))
             .collect();
+    // (the table was written with the names that `twins.py` gave)
+    let unknown: Vec<_> = (refused.keys())
+        .filter(|it| !twins.iter().any(|(twin, _)| twin == *it))
+        .collect();
+    assert!(unknown.is_empty(), "no twin was made of {unknown:?}");
     let workers = 8;
     let wrong: Vec<String> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
             .map(|w| {
-                let (twins, refused, out) = (&twins, &refused, &out);
+                let (twins, refused) = (&twins, &refused);
                 s.spawn(move || {
                     let mut wrong = Vec::new();
-                    for twin in twins.iter().skip(w).step_by(workers) {
-                        let text = std::fs::read_to_string(out.join(twin)).expect("a twin");
-                        let says = verdict(&scratch(&format!("twin-{w}")), &text);
+                    for (twin, text) in twins.iter().skip(w).step_by(workers) {
+                        let says = verdict(&scratch(&format!("twin-{w}")), text);
                         let listed = refused.get(twin).map(String::as_str);
                         if says != "accept" && Some(says.as_str()) != listed {
                             wrong.push(format!("{twin}: antt says `{says}`; listed: {listed:?}"));
@@ -212,6 +406,5 @@ fn the_accept_fixtures_are_admitted_where_nothing_is_carried() {
             .flat_map(|h| h.join().expect("a worker"))
             .collect()
     });
-    let _ = std::fs::remove_dir_all(&out);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

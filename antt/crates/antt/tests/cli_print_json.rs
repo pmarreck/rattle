@@ -758,14 +758,17 @@ fn the_run_goes_on_past_a_refused_file() {
 #[test]
 fn a_subfolder_that_cannot_be_listed_costs_no_other_file() {
     let p = Project::new("deep");
-    // (each step goes down by a short relative name, which the system takes at any depth)
-    let nest = "import os\nos.chdir('cache'); os.mkdir('deep'); os.chdir('deep')\nfor _ in range(25):\n    os.mkdir('a' * 200); os.chdir('a' * 200)\n";
-    let made = (Command::new(common::python3())
-        .current_dir(&p.0)
-        .args(["-c", nest])
-        .status())
-    .expect("python3 runs");
-    assert!(made.success());
+    // (made from the inside out: each step puts the nest so far into a new folder, and names no long path)
+    let cache = p.0.join("cache");
+    let mut nest = cache.join("deep-0");
+    std::fs::create_dir(&nest).expect("the innermost folder");
+    for k in 1..=25 {
+        let around = cache.join(format!("deep-{k}"));
+        std::fs::create_dir(&around).expect("a folder");
+        std::fs::rename(&nest, around.join("a".repeat(200))).expect("one step in");
+        nest = around;
+    }
+    std::fs::rename(&nest, cache.join("deep")).expect("its name");
     let whole = p.antt(&["print", "--json", &p.file("Nat")]).lines();
     let said = p.antt(&["print", "--json", "cache"]);
     let lines = said.lines();

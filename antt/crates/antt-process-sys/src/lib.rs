@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The process-level system calls that std does not offer safely: an exit status in place of an abort where memory runs out
-//! ([`exit_where_memory_ran_out`]), no huge pages ([`no_huge_pages`]), an exit that runs nothing more ([`exit_now`]), and two
-//! questions about processes. Each unsafe block carries its safety argument; nothing here touches antt's own data.
+//! ([`exit_where_memory_ran_out`]), no huge pages ([`no_huge_pages`]), an exit that runs nothing more ([`exit_now`]), a
+//! terminal for a test ([`terminal`]), and two questions about processes. Each unsafe block carries its safety argument; nothing here touches antt's own data.
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
@@ -123,4 +123,60 @@ pub fn pid_alive(pid: u32) -> bool {
         let _ = pid;
         false
     }
+}
+
+/// A new pseudoterminal: the end that a test reads, and the one that a program under test writes to. No program that this
+/// process starts inherits either by accident, since both are closed on exec from the moment that they are opened.
+/// Where the last copy of the second is closed, [`ends_a_terminal`] says so of the error that Linux gives a reader of the first.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn terminal() -> std::io::Result<(std::fs::File, std::fs::File)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    // (std opens with O_CLOEXEC)
+    let open = |path: &std::path::Path| {
+        (std::fs::File::options().read(true).write(true))
+            .custom_flags(libc::O_NOCTTY)
+            .open(path)
+    };
+    let ours = open(std::path::Path::new("/dev/ptmx"))?;
+    // SAFETY: both calls take the number of a file that `ours` keeps open, and touch no memory of ours.
+    if unsafe { libc::grantpt(ours.as_raw_fd()) != 0 || libc::unlockpt(ours.as_raw_fd()) != 0 } {
+        return Err(std::io::Error::last_os_error());
+    }
+    // (into a place of our own: `ptsname` uses one that the whole process shares. macOS writes at most 128 bytes.)
+    let mut name = [0u8; 128];
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the call takes the number of an open file, and writes no more than the length of `name` to it.
+        let error =
+            unsafe { libc::ptsname_r(ours.as_raw_fd(), name.as_mut_ptr().cast(), name.len()) };
+        // (it returns the number, and need not set `errno`)
+        if error != 0 {
+            return Err(std::io::Error::from_raw_os_error(error));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: this request writes 128 bytes, the length of `name`.
+        let got = unsafe {
+            libc::ioctl(
+                ours.as_raw_fd(),
+                libc::TIOCPTYGNAME.into(),
+                name.as_mut_ptr(),
+            )
+        };
+        if got != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    let name = name.split(|&b| b == 0).next().unwrap_or_default();
+    let its = open(std::path::Path::new(std::ffi::OsStr::from_bytes(name)))?;
+    Ok((ours, its))
+}
+
+/// Whether `error`, of reading the first end of a [`terminal`], says that nobody has the second end open any more.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn ends_a_terminal(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::EIO)
 }

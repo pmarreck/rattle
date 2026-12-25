@@ -33,9 +33,9 @@ A DEV BUILD HAS AN EDGE OF ITS OWN. In the dev profile, which the tests run (opt
 sizes: a dev build admitted 266,000 calls and not 267,000. Growth that comes of what a release build inlines it cannot see.
 
 WHO RUNS IT.
-- devloop.sh, before a landing: --cases; and, among the tests, crates/antt/tests/nesting_floor_tool.rs asks the floor of the
+- devloop.sh, before a landing: --cases; and, among the tests, crates/antt/tests/nesting_floor_tool.rs asks the same of the
   dev build under test (two tests). With that slack it sees only large
-  growth. It also sees a change to antt's syntax or messages that breaks this tool's text, its controls or its reading of
+  growth. It also sees a change to antt's syntax or messages that breaks the text, the controls or the reading of
   antt's verdict.
 - Whoever makes the shared release build of trunk after a landing is to run it on that build, with 112000 --edge. devloop.sh
   makes no release build of antt, which takes minutes. Nothing runs it there yet.

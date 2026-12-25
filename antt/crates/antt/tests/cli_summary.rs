@@ -170,9 +170,10 @@ fn an_errors_advice_is_printed_after_what_it_found() {
         "data ℕ : Type 0 where\n  zero : ℕ\n\nabbrev t : ℕ\nt = let k = (zero , zero) in zero\n",
     )
     .expect("write");
+    // (by a short name: in a line without room for both, as with a long path, the advice goes first)
     let out = Command::new(common::antt_program())
-        .arg("check")
-        .arg(&file)
+        .current_dir(&dir)
+        .args(["check", "Advice.antt"])
         .output()
         .expect("antt runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
