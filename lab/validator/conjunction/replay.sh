@@ -12,7 +12,7 @@
 #             * Linked ARM64 Linux NEON ELF64 (`simd_neon.elf`, 1,616B)
 #             * Darwin Mach-O 64-bit Apple M4 Max FEAT_SME2 (`simd_sme2.o`, 1,824B)
 #           against the bytes in `lab/validator/src/Witness{Neon,Sme2,X64}.antt`.
-#   Step 4. Nix binary checker with 56 validator controls.
+#   Step 4. Nix binary checker with its negative controls.
 #   Step 5. Executes the freshly linked x86-64 Linux AVX2 ELF64 natively on this host
 #           (asserting exit = 73) and optionally links/runs Darwin Mach-O on `--m4max`.
 set -euo pipefail
@@ -107,6 +107,11 @@ rc=0
   --output "$work/bad_exit.theorem" "$work/bad_exit.rt" >"$work/bad_exit.log" 2>&1 || rc=$?
 if [[ $rc -eq 0 ]]; then
   echo "ERROR: false postcondition result == 74 was unexpectedly admitted!" >&2
+  exit 1
+fi
+if ! grep -qF 'main-ensures-exact_exit' "$work/bad_exit.log"; then
+  echo "ERROR: the false exit was refused for another reason:" >&2
+  cat "$work/bad_exit.log" >&2
   exit 1
 fi
 echo "PASS [2b/5]: false postcondition result == 74 refused by AnTT!"

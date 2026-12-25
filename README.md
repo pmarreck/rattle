@@ -4,16 +4,19 @@
 
 ## Goals of this fork
 
-We are working toward four simultaneous guarantees in the same compiler pipeline, for the same admitted programs: **mechanically verified functional correctness down to executable machine bytes**, **bit-identical determinism across x86-64 and ARM64 (including SIMD)**, **compile-time CPU and memory resource ceilings enabling safe check elimination**, and **fully reproducible Nix builds**.
+We are working toward four simultaneous guarantees in the same compiler pipeline, for the same admitted programs: **mechanically verified functional correctness down to executable machine bytes**, **bit-identical determinism across x86-64 and ARM64 (including SIMD)**, **compile-time limits on counted steps, modeled buffer traffic and abstract stack space**, and **fully reproducible Nix builds**.
+
+The compiler checks limits on steps in its intermediate code, modeled buffer traffic and abstract stack space. We still trust its counting. These limits give no bound on retired instructions, time or the executable's stack use. A program can still run out of stack.
+
 Read [why we are building this fork](INTENT.md) and see the main steps, and what each one trusts, in [docs/VERIFICATION_MATRIX.md](docs/VERIFICATION_MATRIX.md).
 
 **Current status (2026-12-24)**: One Rattle program ([`lab/validator/conjunction/`](lab/validator/conjunction/README.md)) has a proved result (`result == 73`), proved termination and checked cost bounds. Three binaries built from it, for x86-64 AVX2, ARM64 NEON and Apple Mach-O, are decoded inside AnTT and executed there in our instruction models under six hardware profiles. On the fixed inputs we chose, all six give the exit code we expect. A [replay script](lab/validator/conjunction/replay.sh) rebuilds two ELF executables and a Mach-O object and compares them with the checked bytes. It tests the x86-64 exit locally and, with `--m4max`, links and tests a fresh Darwin executable on a Mac. Those runs are tests, separate from the theorems.
 
 **What that does not show yet:**
 - The [binary checker](lab/validator/README.md) runs the compiler's MIR by Rattle's own machine semantics and each binary in our instruction models. It matches the ordered direct-call observations from `main`, including scalar arguments, results and pointed-to bytes at entry and return, and the exit code. It does that only on the inputs we chose. For any other input, the emitters, assembler and linker are still trusted.
-- Cost limits are checked and not proved. The compiler does the counting, and AnTT checks only that the counts fit. Its counts can be too low: for `u64::saturating_add` the compiler charges 32 bytes of abstract space at a call but computes 80 when checking the body. Some functions of `core` are trusted by their names.
-- `#![bounded]` accepts some loops that never end, when a labeled block exits before the counter advances. `#[total]` rules out the endless loop, but it does not validate the cost count.
-- Our copy of the AnTT proof checker has known soundness holes. The [soundness record](antt/docs/soundness-record.md) lists them. We tested two of the open ones on 2026-12-24. With E302, AnTT accepted two statements that are false as written. Our copy also failed a regression test for C125, which asks AnTT to refuse a check when old parts can't be removed. Fixes for both are in testing.
+- Cost limits are checked and not proved. The compiler does the counting, and AnTT checks only that the counts fit. Until December 24, 2026 its fixed charges for 187 functions of `core` were too low, and because of it two limits that we published were below what it counts now ([what was wrong](docs/plan_context/cost/proving_the_count.md#where-we-are)). The compiler now refuses `core` if a function's body costs more than its charge, by the same trusted counting.
+- A function with a cost limit and a loop, or that calls itself, also has to be `#[total]`, so AnTT checks a proof that it ends on every input that meets its `requires`. That doesn't validate the cost count.
+- Our copy of the AnTT proof checker has known soundness holes. The [soundness record](antt/docs/soundness-record.md) lists them. We fixed two of them, C125 and E302, on 2026-12-24.
 - The [zlib](lab/codec/zlib/README.md) decompressors are proved to terminate under their preconditions, have checked cost limits, and are tested against zlib. Their contracts do not yet say what they decode.
 
 The [audit record](docs/plan_context/audit/round2.md) has reproductions for the binary checker, the loops and zlib. The [verification matrix](docs/VERIFICATION_MATRIX.md) lists what each step proves and trusts. [Corrections](docs/CORRECTIONS.md) to our own commit messages are listed separately.

@@ -2,22 +2,22 @@
 #![total]
 #![bounded]
 
-// Complete Codex Vertical Conjunction Showcase (All 4 Simultaneous Guarantees on ONE Source File):
-//   * Non-vector-multiple length 77 (not a multiple of 16, 32, or 64 -> forces BOTH vector loops
-//     AND scalar/predicated tails on AVX2 2*32+13/12/11, NEON 4*16+13/12/11, and SME2 1*64+13/12/11)
-//   * Nonuniform initial buffer (`buf[0] = 7`, `buf[1..76] = 0x10`, `buf[76] = 9`)
-//   * Two compositional nonzero-start runtime-key bytewise kernels:
+// An example that works toward four guarantees on one source file. ../README.md says which hold:
+//   * They change 76 and 75 bytes, no multiple of 16, 32 or 64, so the vector loops and the scalar or
+//     predicated tails both run: 12 and 11 bytes are left after AVX2's 2*32, NEON's 4*16 and SME2's 64.
+//   * The first buffer isn't uniform (`buf[0] = 7`, `buf[1..76] = 0x10`, `buf[76] = 9`)
+//   * Two kernels that start past 0. `run` takes their keys, and `main` passes 0x31 and 0x15:
 //       Kernel 1: `i = 1..77`, `buf[i] = buf[i] ^ k1`         (vpxor / eor v0.16b / eor z0.b)
 //       Kernel 2: `j = 2..77`, `buf[j] = buf[j].wrapping_add(k2)` (vpaddb / add v0.16b / add z0.b)
-//   * Proved `#![total]` + `#![bounded]` + per-byte functional `ensures` + `ensures exact_exit { result ≡ 171 }`
-//   * Compiles via contract erasure to the EXACT serialized `MirFile` and 3 real linked binaries
-//     (x86-64 AVX2 ELF64, ARM64 Linux NEON ELF64, and real linked Darwin Apple M4 Max `MH_EXECUTE`)
-//     decoded & proved bit-identical across ALL 6 hardware profiles inside `lab/validator/`!
+//   * Proved: both functions end, `run` returns a value made of the old bytes 0, 1, 2 and 76, and
+//     `main` returns 171. The cost limits are checked by the compiler's own counting, not proved.
+//   * `lab/validator/` runs the compiled programs in an instruction model, under six hardware
+//     profiles and on fixed inputs only.
 
 fn run(buf: &mut [u8; 77], k1: u8, k2: u8) -> u8
-    cost steps { 3590 }
-    cost mem_bytes { 320 }
-    cost space { 256 }
+    cost steps { 2186 }
+    cost mem_bytes { 312 }
+    cost space { 288 }
     ensures spec {
         result ≡
           (((specs.at buf.old 0 + bit_xor (specs.at buf.old 1) k1) % 256
@@ -39,9 +39,9 @@ fn run(buf: &mut [u8; 77], k1: u8, k2: u8) -> u8
 }
 
 fn main() -> u8
-    cost steps { 4500 }
-    cost mem_bytes { 480 }
-    cost space { 512 }
+    cost steps { 2350 }
+    cost mem_bytes { 468 }
+    cost space { 541 }
     ensures exact_exit { result ≡ 171 }
 {
     let mut buf: [u8; 77] = [0x10; 77];

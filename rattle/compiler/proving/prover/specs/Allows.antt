@@ -13,6 +13,7 @@ abbrev pub allowances : List (String × Allowance)
 allowances = [
   ("", allocations),
   ("bounded::CostBreakdown::impl-Drop::drop", fallible_allocations),
+  ("bounded::ExitFacts::impl-Drop::drop", fallible_allocations),
   ("bounded::StepFrame::impl-Drop::drop", fallible_allocations),
   ("closures::Made::impl-Drop::drop", fallible_allocations),
   ("closures::inferred::Uses::impl-Drop::drop", fallible_allocations),

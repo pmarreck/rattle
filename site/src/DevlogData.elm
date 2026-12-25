@@ -33,12 +33,12 @@ dayThree =
     , headline = "Day 3 — Corrections, 6-Profile Binary Checks, Silicon Oracle & Bounded zlib"
     , intro = "We audited this page and corrected it: several claims said more than our checks show. We also took a step toward four guarantees on a single source (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries that are decoded inside AnTT and executed there on fixed inputs. We compared the instruction models with real processors, and repaired them. We also have zlib with checked cost limits and pb3b stream induction."
     , highlights =
-        [ { commit = "two_limits"
-          , badge = "Correction"
-          , title = "Two Limits We Published Are Too Low. The Fix Isn't Out Yet"
-          , summary = "A Rattle function can promise a limit on the space it needs. The compiler estimates the most space in use at once and checks that it fits the limit. For the smallest library functions, such as adding two numbers, it uses a fixed price list, and 187 prices on it are too low. So two limits in our 77-byte example passed that shouldn't have. One function promises at most 256 bytes. With revised prices, the compiler counts 288. The other promises 512, and the compiler counts 541."
-          , proofDetail = "This entry corrects only the text. The published compiler still has the old prices and still accepts both limits. A fix is being tested, and we will publish it once every test passes. The space is the compiler's own abstract count of bytes, and not the memory that a real processor uses. The counting is checked by nothing else yet, so other limits could be wrong too."
-          , controlNote = "We found this by comparing each price with what the compiler itself counts for that function. The limits of our zlib and PrintableBinary libraries and of the 64-byte example still pass with the revised prices. The proofs of what the 77-byte program computes, and that it ends, don't use these limits."
+        [ { commit = "core_prices"
+          , badge = "Audit & Correction"
+          , title = "Two Limits We Published Were Wrong. The Compiler's Price List Was Too Low"
+          , summary = "A Rattle function can promise a limit on its work and on the space it needs. To check that, the compiler counts the steps, and the most space in use at once. For the smallest library functions, such as adding two numbers, it looks up a fixed price. The compiler never compared those prices with the functions themselves. We made it do that, and 187 were too low. So two limits that we published were too low, both in our 77-byte example. One function promised at most 256 bytes, and with revised prices the compiler counts 288. The other promised 512, and it counts 541. We corrected both. The limits of our zlib and PrintableBinary libraries and of the 64-byte example still pass with the revised prices."
+          , proofDetail = "These limits are checked, not proved. The compiler now compares every price with the function's body, and refuses its own library if a price is too low. But the same compiler does both counts, so a mistake in its rules could still hide in both. Proving the counting is still ahead of us. The space is an abstract count of bytes, and not the memory that a real processor uses."
+          , controlNote = "With the old price list, the new comparison refuses the library, and it found each of those 187 functions. In the 77-byte example, each of the six limits is now just what the compiler counts: lowered by one, it is refused. In the same update, a function with a limit that loops or calls itself has to come with a proof that it ends, because we had accepted some endless loops. We also fixed two known holes in the proof checker, with tests from the Open Rattle project."
           }
         , { commit = "one_test"
           , badge = "Testing"
@@ -71,15 +71,15 @@ dayThree =
         , { commit = "corrections"
           , badge = "Audit & Correction"
           , title = "What This Page Got Wrong"
-          , summary = "Audits by two AI models on December 24 found that this page claimed too much. A second review the same day read every page, image and document, and found more, which this entry's corrections include. Our binary checker decoded the compiler's MIR and then ignored it. Cost limits are checked and not proved, because the compiler's own counting is trusted, and that counting is too low for at least one 64-bit function. Some endless loops still get a cost limit. The zlib decompressors have no proof yet of what they decode, and one library function of the PrintableBinary codec, decode_glyph, opts out of cost limits."
+          , summary = "Audits by two AI models on December 24 found that this page claimed too much. A second review the same day read every page, image and document, and found more, which this entry's corrections include. Our binary checker decoded the compiler's MIR and then ignored it. Cost limits are checked and not proved, because the compiler's own counting is trusted, and that counting was too low for at least one 64-bit function. Some endless loops still got a cost limit. The zlib decompressors have no proof yet of what they decode, and one library function of the PrintableBinary codec, decode_glyph, opts out of cost limits."
           , proofDetail = "Nothing new is proved here. The entries below were corrected in place. The proof checker has open soundness holes too, and antt/docs/soundness-record.md lists them. We ran Open Rattle's regression tests for two of them against our copy. AnTT accepted two statements that are false as written (E302). It also failed a test for refusing a check when old parts can't be removed (C125)."
-          , controlNote = "Our negative controls missed all of this. The entries above have the fix for the binary checker. Fixes for the endless loops and both soundness holes are in testing and are not published yet. Proving the cost counting is a commitment in our plan."
+          , controlNote = "Our negative controls missed all of this. The entries above have the fix for the binary checker. The December 24 entry on the compiler's price list has the fixes for the counting, the endless loops and both soundness holes. Proving the cost counting is a commitment in our plan."
           }
         , { commit = "2515be00c"
           , badge = "Compiler Stage 1->5"
           , title = "Self-Hosted #![bounded] Frontend Upgrade: Guarded Variable-Stride Loops, &mut [T].len(), and Slice-Copy Callee Costs"
           , summary = "Upgraded rattle/compiler/proving/prover/src/bounded.rt and verified it through the full Stage 1->5 self-hosting fixed point (stage4 == stage5): added path-sensitive guarded variable-stride loop certification (Mode::Strict add/sub with non-aliased >= 1 guards and unsigned widening casts), &mut [T].len() reborrow tracking, and slice-param copy propagation into parametric callee cost clauses."
-          , proofDetail = "bounded.sh tests positive and negative examples, including N40-N43. The new rules admit variable-stride decoders, mutable-slice lengths and helpers that take slices. A later audit found that some endless loops are still accepted when a labeled block exits early. The fix is in progress."
+          , proofDetail = "bounded.sh tests positive and negative examples, including N40-N43. The new rules admit variable-stride decoders, mutable-slice lengths and helpers that take slices. A later audit found that some endless loops were still accepted when a labeled block exits early. Since then, a function with a limit and a loop has to come with a proof that it ends."
           , controlNote = "4 new MFIC negative controls (N40-N43) refuse unguarded variable-stride loops, wrapping variable-stride loops (wrapping_add(step)), Opus-style stall-branch loops (if k > 0 { k -= 1 } else { pos += 1 }), and lying cost mem_bytes { 0 } on &mut [u8].len() loops."
           }
         , { commit = "e8b6dae20"
@@ -172,7 +172,7 @@ dayOne =
     { dayNumber = 1
     , dateLabel = "2026-12-22"
     , headline = "Day 1 — From Bare Bootstrap to Native #![bounded], Cross-Arch SIMD, and Live antt.wasm"
-    , intro = "Foundation day: native compile-time CPU/memory complexity contracts in Rattle, compiler-emitted x86-64 AVX2 and ARM64 NEON/SME2 backends with zero runtime stack/bounds guards, hardened AnTT/parser TCB, pure Nix flakes (zero Python, zero Docker), and full AnTT running live in WebAssembly."
+    , intro = "Foundation day: compile-time contracts on counted steps and modeled buffer traffic in Rattle, compiler-emitted x86-64 AVX2 and ARM64 NEON/SME2 backends with zero runtime stack/bounds guards, hardened AnTT/parser TCB, pure Nix flakes (zero Python, zero Docker), and full AnTT running live in WebAssembly."
     , highlights =
         [ { commit = "e16aa28b5"
           , badge = "Language + Prover"
@@ -217,8 +217,8 @@ proofLayers =
             , ( "Diagnostics", "Per-callee breakdown + counterexample" )
             , ( "Dogfooded", "pb3b single-byte codec (52 leaves)" )
             ]
-      , explanation = "Bounded functions declare step limits and optionally traffic and space limits, in abstract steps and bytes of the MIR. The compiler works out symbolic MIR costs and asks AnTT to prove that they fit under the declared bounds. The counting itself is trusted for now, and it is known to be too low for at least one 64-bit function. Proving it is a commitment in our plan."
-      , honestGap = "MIR abstract steps are distinct from retired target instructions and wall-clock time; connecting frontend #![bounded] MIR bounds directly to emitted machine-instruction certificates on the same program is an active milestone. Some loops that never end are still accepted unless the function is #[total]."
+      , explanation = "Bounded functions declare step limits and optionally traffic and space limits, in abstract steps and bytes of the MIR. The compiler works out symbolic MIR costs and asks AnTT to prove that they fit under the declared bounds. The counting itself is trusted for now. Proving it is a commitment in our plan."
+      , honestGap = "MIR abstract steps are distinct from retired target instructions and wall-clock time; connecting frontend #![bounded] MIR bounds directly to emitted machine-instruction certificates on the same program is an active milestone."
       }
     , { id = MirLayer
       , title = "2. MIR Semantics & Refinement (Rules + MirToMem)"

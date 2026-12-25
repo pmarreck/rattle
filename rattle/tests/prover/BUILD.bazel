@@ -25,6 +25,7 @@ _CORE = ["//library/core:core_files"]
         ("claims", "large", _CORE),
         ("collisions", "medium", _CORE),
         ("contract_strength", "medium", []),
+        ("core_prices", "medium", _CORE),
         ("cutoff", "large", []),
         ("doubled", "large", []),
         ("facts", "large", []),

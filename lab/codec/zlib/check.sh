@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproducible verification & MFIC negative-control replay for `lab/codec/zlib/`
-# (100% #![total] + #![bounded] RFC 1950/1951/1952 zlib core — ZERO #[unbounded] escape hatches!).
+# (parts of RFC 1950, 1951 and 1952: 13 total library functions with cost limits, and an unbounded self-test).
 set -euo pipefail
 set +f
 

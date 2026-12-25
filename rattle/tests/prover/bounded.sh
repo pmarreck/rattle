@@ -252,29 +252,6 @@ fn main() -> u8
 }
 '
 
-# N8. Decreasing recursion with a lying constant step bound is refused by AnTT strong induction.
-refuse_theorem "recursive_bounded_fn" "cost bound violated for \`app::rec\` (\`cost steps\`)" '
-#![bounded]
-
-fn rec(n: u64) -> u64
-    requires { n < 100 }
-    cost steps { 100 }
-    cost mem_bytes { 0 }
-    cost space { 256 }
-{
-    if n == 0 { 0 } else { rec(n - 1) }
-}
-
-fn main() -> u8
-    cost steps { 200 }
-    cost mem_bytes { 0 }
-    cost space { 512 }
-{
-    let _ = rec(3);
-    0
-}
-'
-
 # N9. Uncertified loop (infinite `loop {}`) inside bounded function is refused fail-closed.
 refuse_theorem "loop_in_bounded_fn" "contains a loop" '
 #![bounded]
@@ -424,39 +401,6 @@ fn take(s: Big) -> Chunk64
     let Big { c, tag } = s;
     let _ = tag;
     c
-}
-fn main() -> u8
-    cost steps { 16 }
-    cost mem_bytes { 0 }
-    cost space { 64 }
-{
-    0
-}
-'
-
-# N20 (Opus Issue 3). `async fn` with `cost` clause or bare in `#![bounded]` crate is refused fail-closed!
-refuse_contracts "async_fn_cost_refused" "async" '
-#![bounded]
-async fn spin() -> u8
-    cost steps { 100 }
-    cost mem_bytes { 0 }
-    cost space { 128 }
-{
-    loop {}
-}
-fn main() -> u8
-    cost steps { 16 }
-    cost mem_bytes { 0 }
-    cost space { 64 }
-{
-    0
-}
-'
-
-refuse_contracts "async_fn_bare_in_bounded_crate_refused" "async" '
-#![bounded]
-async fn spin() -> u8 {
-    loop {}
 }
 fn main() -> u8
     cost steps { 16 }
@@ -714,12 +658,64 @@ refuse_theorem_with_tactic() {
   echo "PASS bounded negative (theorem): $label"
 }
 
+# A loop in a bounded function has to come with a measure that AnTT checks. These take the
+# definitions that belong in Invariants.antt as their third argument.
+write_invariants() {
+  printf 'from RattleGenerated.Prelude use ThisTarget, ◌-◌, ◌≤◌\nmod invariants ⦃this_target : ThisTarget⦄ where\n%s\n' "$1" > "$work/Invariants.antt"
+}
+
+accept_crate_with_measures() {
+  local label="$1"
+  write_invariants "$2"
+  printf '%s\n' "$3" > "$work/main.rt"
+  step_app contracts
+  step_app theorem --contracts "$work/contracts" --antt "Invariants.antt=$work/Invariants.antt" --antt "Lib.antt=$work/default_proofs.antt"
+  echo "PASS bounded positive: $label"
+}
+
+refuse_theorem_with_measures() {
+  local label="$1"
+  local expected="$2"
+  write_invariants "$3"
+  printf '%s\n' "$4" > "$work/main.rt"
+  step_app contracts
+  if ! fails step_app theorem --contracts "$work/contracts" --antt "Invariants.antt=$work/Invariants.antt" --antt "Lib.antt=$work/default_proofs.antt" || ! grep -qF -- "$expected" "$work/errors"; then
+    echo "FAIL bounded negative ($label): expected theorem error with: $expected"
+    cat "$work/errors" || true
+    exit 1
+  fi
+  echo "PASS bounded negative (theorem): $label"
+}
+
 # P22. Certified counting loops: exact constant N=27, parametric `while i < n`,
 #      countdown `while i > 0`, nested O(n * m) loop with O(1) space, and
 #      decreasing direct self-recursion `rec_xor(n - 1)`.
-accept_crate_with_tactic "certified_loops_nested_countdown_and_decreasing_rec" '
+accept_crate_with_measures "certified_loops_nested_countdown_and_decreasing_rec" '
+use Rattle.app.crate.given as given
+from Rattle.app.crate.given use countdown-given, nested-given, sum_const_exact-given, sum_param-given
+
+abbrev pub sum_const_exact {𝓁} : sum_const_exact-given {𝓁, _}
+sum_const_exact = record { loop-i = λ now. now.i ≤ 5; loop-i-measure = λ now. 5 - now.i; }
+
+abbrev pub sum_param {𝓁} : sum_param-given {𝓁, _}
+sum_param = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+
+abbrev pub countdown {𝓁} : countdown-given {𝓁, _}
+countdown = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.i; }
+
+abbrev pub nested {𝓁} : nested-given {𝓁, _}
+nested = record {
+  loop-i = λ now. now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now. now.j ≤ now.m;
+  loop-j-measure = λ now. now.m - now.j;
+}
+abbrev pub rec_xor-size {𝓁} : given.rec_xor-size-type {𝓁}
+rec_xor-size n = n
+' '
 #![bounded]
 
+#[total]
 fn sum_const_exact() -> u64
     cost steps { 27 }
     cost mem_bytes { 0 }
@@ -734,6 +730,7 @@ fn sum_const_exact() -> u64
     acc
 }
 
+#[total]
 fn sum_param(n: u64) -> u64
     requires { n < 1000000 }
     cost steps { 12 * n + 32 }
@@ -749,6 +746,7 @@ fn sum_param(n: u64) -> u64
     acc
 }
 
+#[total]
 fn countdown(n: u64) -> u64
     cost steps { 12 * n + 32 }
     cost mem_bytes { 0 }
@@ -763,6 +761,7 @@ fn countdown(n: u64) -> u64
     acc
 }
 
+#[total]
 fn nested(n: u64, m: u64) -> u64
     requires { n < 1000 }
     requires { m < 1000 }
@@ -783,6 +782,7 @@ fn nested(n: u64, m: u64) -> u64
     acc
 }
 
+#[total]
 fn rec_xor(n: u64) -> u64
     cost steps { 20 * n + 20 }
     cost mem_bytes { 0 }
@@ -804,9 +804,65 @@ fn main() -> u8
 }
 '
 
-# N23. Tight N - 1 = 26 steps on certified loop `sum_const_exact` MUST fail!
-refuse_theorem_with_tactic "loop_tight_steps_n_minus_1_fails" "cost bound violated for \`app::sum_const_exact\` (\`cost steps\`)" '
+# N8. Decreasing recursion with a lying constant step bound is refused by AnTT strong induction.
+refuse_theorem_with_measures "recursive_bounded_fn" "cost bound violated for \`app::rec\` (\`cost steps\`)" '
+use Rattle.app.crate.given as given
+abbrev pub rec-size {𝓁} : given.rec-size-type {𝓁}
+rec-size n = n
+' '
 #![bounded]
+
+#[total]
+fn rec(n: u64) -> u64
+    requires { n < 100 }
+    cost steps { 100 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    if n == 0 { 0 } else { rec(n - 1) }
+}
+
+fn main() -> u8
+    cost steps { 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = rec(3);
+    0
+}
+'
+
+# N57. A recursive function that the recognizer accepts still has to be proved to end.
+refuse_theorem_with_tactic "recursion_without_total_refused" "calls itself, so it has to be" '
+#![bounded]
+
+fn rec(n: u64) -> u64
+    requires { n < 100 }
+    cost steps { 10 * n + 10 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    if n == 0 { 0 } else { rec(n - 1) }
+}
+
+fn main() -> u8
+    cost steps { 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let _ = rec(3);
+    0
+}
+'
+
+# N23. Tight N - 1 = 26 steps on certified loop `sum_const_exact` MUST fail!
+refuse_theorem_with_measures "loop_tight_steps_n_minus_1_fails" "cost bound violated for \`app::sum_const_exact\` (\`cost steps\`)" '
+from Rattle.app.crate.given use sum_const_exact-given
+abbrev pub sum_const_exact {𝓁} : sum_const_exact-given {𝓁, _}
+sum_const_exact = record { loop-i = λ now. now.i ≤ 5; loop-i-measure = λ now. 5 - now.i; }
+' '
+#![bounded]
+#[total]
 fn sum_const_exact() -> u64
     cost steps { 26 }
     cost mem_bytes { 0 }
@@ -934,8 +990,64 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 END
 
+refuse_core_contracts() {
+  local label="$1"
+  local expected="$2"
+  printf '%s\n' "$3" > "$work/main.rt"
+  if ! fails "$RATTLE" contracts --crate-name app --library-crates core --threads 8 --output "$work/refused.c" \
+    "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
+    --interface "$work/core.interface" --contracts "$work/core.contracts" "$work/main.rt" || ! grep -qF -- "$expected" "$work/errors"; then
+    echo "FAIL bounded negative ($label): expected contracts error with: $expected"
+    cat "$work/errors" || true
+    exit 1
+  fi
+  echo "PASS bounded negative (contracts): $label"
+}
+
+# N20 (Opus Issue 3). `async fn` with `cost` clause or bare in `#![bounded]` crate is refused fail-closed!
+refuse_core_contracts "async_fn_cost_refused" "are not yet supported on async functions" '
+#![bounded]
+async fn spin() -> u8
+    cost steps { 100 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    loop {}
+}
+fn main() -> u8
+    cost steps { 16 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    0
+}
+'
+
+refuse_core_contracts "async_fn_bare_in_bounded_crate_refused" "(async functions are not yet cost-checked)" '
+#![bounded]
+async fn spin() -> u8 {
+    loop {}
+}
+fn main() -> u8
+    cost steps { 16 }
+    cost mem_bytes { 0 }
+    cost space { 64 }
+{
+    0
+}
+'
+
+write_invariants '
+from RattleGenerated.Prelude use length
+from Rattle.app.crate.given use adler_like-given
+abbrev pub adler_like {𝓁} : adler_like-given {𝓁, _}
+adler_like = record { loop-i = λ now. now.i ≤ length now.args.bytes.now; loop-i-measure = λ now. now.n - now.i; }
+'
+install -m 644 "$work/Invariants.antt" "$work/slice_invariants.antt"
+
 cat > "$work/slice_ok.rt" <<'END'
 #![bounded]
+#[total]
 fn adler_like(bytes: &[u8]) -> u64
     requires { length bytes.now < 1000000 }
     cost steps { 40 * (length bytes.now) + 40 }
@@ -959,7 +1071,7 @@ END
 "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/slice_ok.t" \
   "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
   --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/slice_ok.c" \
-  --antt "Lib.antt=$work/core_proofs.antt" "$work/slice_ok.rt"
+  --antt "Invariants.antt=$work/slice_invariants.antt" --antt "Lib.antt=$work/core_proofs.antt" "$work/slice_ok.rt"
 echo "PASS bounded positive: core_slice_adler_exact_mem_bytes"
 
 sed 's/cost mem_bytes { length bytes.now }/cost mem_bytes { 0 }/' "$work/slice_ok.rt" > "$work/slice_bad.rt"
@@ -969,7 +1081,7 @@ sed 's/cost mem_bytes { length bytes.now }/cost mem_bytes { 0 }/' "$work/slice_o
 if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/slice_bad.t" \
   "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
   --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/slice_bad.c" \
-  --antt "Lib.antt=$work/core_proofs.antt" "$work/slice_bad.rt" || \
+  --antt "Invariants.antt=$work/slice_invariants.antt" --antt "Lib.antt=$work/core_proofs.antt" "$work/slice_bad.rt" || \
   ! grep -qF -- "cost bound violated for \`app::adler_like\` (\`cost mem_bytes\`)" "$work/errors"; then
   echo "FAIL bounded negative (core_slice_adler_mem_bytes_0): expected mem_bytes violation"
   cat "$work/errors" || true
@@ -1108,6 +1220,397 @@ fn f(n: u64, k: u64) -> u64
 fn main() -> u8 cost steps { 2000 } cost mem_bytes { 0 } cost space { 512 } { let _ = f(3, 0); 0 }
 '
 
+# ---------------------------------------------------------------------------
+# A labeled block keeps only the facts that all of its exits share. Each loop below runs forever
+# when `k` is 0, although the path that reaches the end of the block advances the counter.
+# ---------------------------------------------------------------------------
+
+# P24. Every exit advances the counter, so the merged facts still certify the loop.
+accept_crate_with_measures "break_block_every_exit_advances" '
+from Rattle.app.crate.given use f-given
+abbrev pub f {𝓁} : f-given {𝓁, _}
+f = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+' '
+#![bounded]
+#[total]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = i + 1; break '\''b; } t = i + 1; }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3, 0); 0 }
+'
+
+# N44. The early exit leaves `t = i`. Only the other path sets `t = i + 1`.
+refuse_theorem_with_tactic "break_block_stale_step_up_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = i; break '\''b; } t = i + 1; }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3, 0); 0 }
+'
+
+# N45. The same, through a block's value.
+refuse_theorem_with_tactic "break_block_value_stale_step_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        i = '\''b: { if k == 0 { break '\''b i; } i + 1 };
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3, 0); 0 }
+'
+
+# N46. The same, counting down.
+refuse_theorem_with_tactic "break_block_stale_step_down_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = n;
+    while i > 0 {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = i; break '\''b; } t = i - 1; }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3, 0); 0 }
+'
+
+# N47. The same, from a `match` arm.
+refuse_theorem_with_tactic "break_block_match_stale_step_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { match k { 0 => { t = i; break '\''b; } _ => {} } t = i + 1; }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3, 0); 0 }
+'
+
+# N48. The early exit moves the counter back to 0.
+refuse_theorem_with_tactic "break_block_reset_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = 0; break '\''b; } t = i + 1; }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3, 0); 0 }
+'
+
+# N49. A loop that the recognizer accepts still has to be proved to end.
+refuse_theorem_with_tactic "loop_without_total_refused" "contains a loop, so it has to be" '
+#![bounded]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n { i = i + 1; }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3); 0 }
+'
+
+# N50. `total_if` replaces what `#![total]` says, so together they prove too little.
+refuse_theorem_with_measures "loop_with_weakened_total_refused" "contains a loop, so it has to be" '
+from Rattle.app.crate.given use f-given
+abbrev pub f {𝓁} : f-given {𝓁, _}
+f = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+' '
+#![bounded]
+#![total]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+    total_if { ⊥ }
+{
+    let mut i: u64 = 0;
+    while i < n { i = i + 1; }
+    i
+}
+#[partial]
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3); 0 }
+'
+
+# N56. So does `panics_only_if`, which lets it panic.
+refuse_theorem_with_measures "loop_that_may_panic_refused" "contains a loop, so it has to be" '
+from Rattle.app.crate.given use f-given
+abbrev pub f {𝓁} : f-given {𝓁, _}
+f = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+' '
+#![bounded]
+#![total]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+    panics_only_if { ⊤ }
+{
+    let mut i: u64 = 0;
+    while i < n { i = i + 1; }
+    i
+}
+#[partial]
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3); 0 }
+'
+
+# N51. AnTT refuses a measure that doesn't fall.
+refuse_theorem_with_measures "loop_with_constant_measure_refused" "loop-i-smaller" '
+from Rattle.app.crate.given use f-given
+abbrev pub f {𝓁} : f-given {𝓁, _}
+f = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n; }
+' '
+#![bounded]
+#[total]
+fn f(n: u64) -> u64
+    requires { n < 1000 }
+    cost steps { 200 * n + 200 }
+    cost mem_bytes { 0 }
+    cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n { i = i + 1; }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 } { let _ = f(3); 0 }
+'
+
+# P25. Exits that all advance the counter, in ways that the merged facts have to keep: two breaks
+# with no fallthrough, strides and conditions set on each path, unequal advances, and `k + i`.
+accept_crate_with_measures "merged_exit_facts_keep_sound_loops" '
+from RattleGenerated.Prelude use ◌+◌
+from Rattle.app.crate.given use both_break-given, counter_on_the_right-given, either_stride-given, kept_condition-given, unequal_advances-given
+abbrev pub both_break {𝓁} : both_break-given {𝓁, _}
+both_break = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+abbrev pub either_stride {𝓁} : either_stride-given {𝓁, _}
+either_stride = record { loop-i = λ now. now.i ≤ now.n + 1; loop-i-measure = λ now. now.n - now.i; }
+abbrev pub kept_condition {𝓁} : kept_condition-given {𝓁, _}
+kept_condition = record { loop-i = λ now. now.i ≤ now.n + now.k; loop-i-measure = λ now. now.n - now.i; }
+abbrev pub unequal_advances {𝓁} : unequal_advances-given {𝓁, _}
+unequal_advances = record { loop-i = λ now. now.i ≤ now.n + 1; loop-i-measure = λ now. now.n - now.i; }
+abbrev pub counter_on_the_right {𝓁} : counter_on_the_right-given {𝓁, _}
+counter_on_the_right = record { loop-i = λ now. now.i ≤ now.n + now.k + 1; loop-i-measure = λ now. now.n - now.i; }
+' '
+#![bounded]
+#[total]
+fn both_break(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = i + 1; break '\''b; } t = i + 1; break '\''b; }
+        i = t;
+    }
+    i
+}
+
+#[total]
+fn either_stride(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut d: u64 = 0;
+        '\''b: { if k == 0 { d = 1; break '\''b; } d = 2; }
+        i = i + d;
+    }
+    i
+}
+
+#[total]
+fn kept_condition(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut ok = false;
+        '\''b: { if n == 3 { ok = k != 0; break '\''b; } ok = k != 0; }
+        if !ok { return i; }
+        i = i + k;
+    }
+    i
+}
+
+#[total]
+fn unequal_advances(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = i + 2; break '\''b; } t = i + 1; }
+        i = t;
+    }
+    i
+}
+
+#[total]
+fn counter_on_the_right(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 1;
+    while i < n {
+        if i == 0 { return i; }
+        '\''b: { if n == 2 { break '\''b; } }
+        if k == 0 { return i; }
+        i = k + i;
+    }
+    i
+}
+
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 4096 } {
+    let _ = both_break(3, 0);
+    let _ = either_stride(3, 0);
+    let _ = kept_condition(3, 1);
+    let _ = unequal_advances(3, 1);
+    let _ = counter_on_the_right(3, 1);
+    0
+}
+'
+
+# N52. Two breaks and no fallthrough. The last one advances, and the first doesn't.
+refuse_theorem_with_tactic "two_breaks_one_stale_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t: u64 = 0;
+        '\''b: { if k == 0 { t = i; break '\''b; } t = i + 1; break '\''b; }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 }
+{ if f(3, 0) == 3 { 0 } else { 1 } }
+'
+
+# N53. An inner loop resets the temporary before it leaves the block.
+refuse_theorem_with_tactic "inner_loop_resets_step_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut t = i + 1;
+        '\''b: {
+            let mut j: u64 = 0;
+            while j < 1 { if k == 0 { t = i; break '\''b; } j = j + 1; }
+            t = i + 1;
+        }
+        i = t;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 }
+{ if f(3, 0) == 3 { 0 } else { 1 } }
+'
+
+# N54. One exit makes the stride 0.
+refuse_theorem_with_tactic "exit_with_zero_stride_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut d: u64 = 1;
+        '\''b: { if k == 0 { d = 0; break '\''b; } d = 1; }
+        i = i + d;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 }
+{ if f(3, 0) == 3 { 0 } else { 1 } }
+'
+
+# N55. One exit sets the flag without testing the stride.
+refuse_theorem_with_tactic "exit_with_stale_condition_refused" "does not strictly advance its counter on every path" '
+#![bounded]
+fn f(n: u64, k: u64) -> u64
+    requires { n < 1000 × k < 1000 }
+    cost steps { 200 * n + 200 } cost mem_bytes { 0 } cost space { 512 }
+{
+    let mut i: u64 = 0;
+    while i < n {
+        let mut ok = k != 0;
+        '\''b: { if n == 3 { ok = true; break '\''b; } ok = k != 0; }
+        if !ok { return i; }
+        i = i + k;
+    }
+    i
+}
+fn main() -> u8 cost steps { 200000 } cost mem_bytes { 0 } cost space { 2048 }
+{ if f(3, 0) == 3 { 0 } else { 1 } }
+'
+
 # N38 (Opus P1-3a). `u128::to_le_bytes` MUST be refused (not in audited <= 64-bit leaf table).
 cat > "$work/u128_bytes.rt" <<'END'
 #![bounded]
@@ -1162,9 +1665,25 @@ echo "PASS bounded negative (theorem): opus_p1_3_u128_saturating_add_refused"
 
 # P23. Path-sensitive guarded variable-stride loops, `&mut [T].len()` reborrow loop bounds,
 #      and slice-param copy propagation into parametric bounded callees!
+write_invariants '
+from RattleGenerated.Prelude use length
+from Rattle.app.crate.given use sum_slice-given, var_stride_ret-given, var_stride_widen-given, zero_mut_slice-given
+abbrev pub var_stride_ret {𝓁} : var_stride_ret-given {𝓁, _}
+var_stride_ret = record { loop-pos = λ now. now.pos ≤ now.n + now.step; loop-pos-measure = λ now. now.n - now.pos; }
+abbrev pub var_stride_widen {𝓁} : var_stride_widen-given {𝓁, _}
+var_stride_widen = record { loop-pos = λ now. now.pos ≤ now.n + 255; loop-pos-measure = λ now. now.n - now.pos; }
+abbrev pub zero_mut_slice {𝓁} : zero_mut_slice-given {𝓁, _}
+zero_mut_slice = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+abbrev pub sum_slice {𝓁} : sum_slice-given {𝓁, _}
+sum_slice = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+'
+sed -i 's/, ◌-◌, ◌≤◌/, ◌+◌, ◌-◌, ◌≤◌/' "$work/Invariants.antt"
+install -m 644 "$work/Invariants.antt" "$work/stride_invariants.antt"
+
 cat > "$work/var_stride_mut_slice.rt" <<'END'
 #![bounded]
 
+#[total]
 fn var_stride_ret(n: u64, step: u64) -> u64
     requires { n < 1000 × step < 100 }
     cost steps { 32 * n + 32 }
@@ -1181,6 +1700,7 @@ fn var_stride_ret(n: u64, step: u64) -> u64
     pos
 }
 
+#[total]
 fn var_stride_widen(n: usize, step8: u8) -> usize
     requires { n < 1000 }
     cost steps { 32 * n + 32 }
@@ -1199,6 +1719,7 @@ fn var_stride_widen(n: usize, step8: u8) -> usize
     pos
 }
 
+#[total]
 fn zero_mut_slice(out: &mut [u8]) -> usize
     requires { length out.old < 10000 }
     cost steps { 32 * (length out.old) + 64 }
@@ -1214,6 +1735,7 @@ fn zero_mut_slice(out: &mut [u8]) -> usize
     n
 }
 
+#[total]
 fn sum_slice(data: &[u8]) -> u64
     requires { length data.now < 10000 }
     cost steps { 32 * (length data.now) + 64 }
@@ -1256,7 +1778,7 @@ END
 "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/vsm.t" \
   "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
   --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/vsm.c" \
-  --antt "Lib.antt=$work/core_proofs.antt" "$work/var_stride_mut_slice.rt"
+  --antt "Invariants.antt=$work/stride_invariants.antt" --antt "Lib.antt=$work/core_proofs.antt" "$work/var_stride_mut_slice.rt"
 echo "PASS bounded positive (P23): guarded variable-stride, &mut [u8].len(), and slice-copy callee propagation"
 
 # N40. Unguarded variable-stride (`step` could be 0) MUST be refused!
@@ -1335,8 +1857,16 @@ fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { let
 '
 
 # N43. Lying `cost mem_bytes { 0 }` on `&mut [u8].len()` loop MUST be refused!
+write_invariants '
+from Rattle.app.crate.given use zero_mut_bad-given
+abbrev pub zero_mut_bad {𝓁} : zero_mut_bad-given {𝓁, _}
+zero_mut_bad = record { loop-i = λ now. now.i ≤ now.n; loop-i-measure = λ now. now.n - now.i; }
+'
+install -m 644 "$work/Invariants.antt" "$work/mut_invariants.antt"
+
 cat > "$work/mut_slice_bad_mem.rt" <<'END'
 #![bounded]
+#[total]
 fn zero_mut_bad(out: &mut [u8]) -> usize
     requires { length out.old < 10000 }
     cost steps { 32 * (length out.old) + 32 }
@@ -1359,12 +1889,155 @@ END
 if ! fails "$RATTLE" theorem --crate-name app --library-crates core --threads 8 --output "$work/msbm.t" \
   "${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic" --untracked \
   --interface "$work/core.interface" --contracts "$work/core.contracts" --contracts "$work/msbm.c" \
-  --antt "Lib.antt=$work/core_proofs.antt" "$work/mut_slice_bad_mem.rt" || \
+  --antt "Invariants.antt=$work/mut_invariants.antt" --antt "Lib.antt=$work/core_proofs.antt" "$work/mut_slice_bad_mem.rt" || \
   ! grep -qF -- "cost bound violated for \`app::zero_mut_bad\` (\`cost mem_bytes\`)" "$work/errors"; then
   echo "FAIL bounded negative (mut_slice_bad_mem): expected refusal"
   cat "$work/errors" || true
   exit 1
 fi
 echo "PASS bounded negative (theorem): mut_slice_bad_mem_refused"
+
+# The fixed charges are compared with the bodies in a crate that is named `core`, so these are small ones.
+# `slice::element` is charged 8 steps.
+krate=core
+core_theorem() {
+  "$RATTLE" contracts --crate-name $krate --library-crates $krate --threads 8 --output "$work/small_core.c" \
+    "${libraries[@]}" --logic-hashes "$hashes" --untracked "$work/small_core.rt"
+  status=0
+  "$RATTLE" theorem --crate-name $krate --library-crates $krate --threads 8 --output "$work/small_core.t" \
+    "${libraries[@]}" --logic-hashes "$hashes" --untracked --contracts "$work/small_core.c" "$@" \
+    "$work/small_core.rt" 2> "$work/errors" || status=$?
+}
+
+small_core() {
+  cat > "$work/small_core.rt" <<END
+#![targets("x86_64-linux")]
+#![total]
+pub mod slice {
+$1
+}
+pub fn pay(x: u32) -> u32 cost steps { 10 } { slice::element(x) }
+END
+}
+
+refuse_small_core() {
+  local label="$1"
+  local expected="$2"
+  core_theorem "${@:3}"
+  if [[ $status != 1 ]] || ! grep -qF -- "$expected" "$work/errors"; then
+    echo "FAIL bounded negative ($label): expected a refusal with: $expected"
+    cat "$work/errors" || true
+    exit 1
+  fi
+  echo "PASS bounded negative (core charge): $label"
+}
+ten_steps='let a = x ^ 1; let b = a ^ 2; let c = b ^ 3; let d = c ^ 4; let e = d ^ 5;
+        let f = e ^ 6; let g = f ^ 7; let h = g ^ 8; let i = h ^ 9; i ^ 10'
+
+# P26. A body that costs no more than its charge.
+small_core '    pub fn element(x: u32) -> u32 { x ^ 1 }'
+core_theorem
+if [[ $status != 0 ]]; then
+  echo "FAIL bounded positive (core_charge_that_holds)"
+  cat "$work/errors"
+  exit 1
+fi
+echo "PASS bounded positive: core_charge_that_holds"
+
+# N58. A body that costs more. N59. The same when `--only` picks just its caller.
+small_core "    pub fn element(x: u32) -> u32 { $ten_steps }"
+too_low='`core::slice::element` costs 11 steps, 0 mem_bytes'
+refuse_small_core "core_charge_too_low" "$too_low"
+refuse_small_core "core_charge_too_low_with_only" "$too_low" --only pay
+
+# N60. A function that is named like the one that ends a panic, and that returns, isn't free.
+small_core "    pub fn element(x: u32) -> u32 { out_of_bounds(x) }
+    pub fn out_of_bounds(x: u32) -> u32 { $ten_steps }"
+refuse_small_core "core_out_of_bounds_that_returns" \
+  'calls unbounded function `core::slice::out_of_bounds`, which has no `cost` clause'
+
+# N61. A charged function that may run forever, here through the function that ends a panic. N62. The same, where
+# that one calls itself. N63. It is generic and marked total, which only assumes that its bounds' methods end.
+# N64. The same with no parameter. N65. One that is marked total can't hide it, since AnTT asks for the proof.
+endless_core() {
+  cat > "$work/small_core.rt" <<END
+#[lang = "prelude"] pub mod prelude {}
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+pub mod slice {
+    pub trait Spin { fn spin() -> !; }
+    impl Spin for u32 { fn spin() -> ! { loop {} } }
+    $1
+    pub fn element(x: u32) -> u32 $2 { if x == 0 { $3 } else { x } }
+    $4
+}
+#[bounded]
+pub fn pay(x: u32) -> u32 cost steps { 10 } { slice::element(x) }
+END
+}
+unproved='`core::slice::element` has a leaf charge, and nothing proves that it ends'
+endless_core '' '' 'out_of_bounds()' 'pub fn out_of_bounds() -> ! { loop {} }'
+refuse_small_core "core_charge_of_an_endless_loop" "$unproved"
+endless_core '' '' 'out_of_bounds()' 'pub fn out_of_bounds() -> ! { out_of_bounds() }'
+refuse_small_core "core_charge_of_endless_recursion" "$unproved"
+endless_core '' '' 'out_of_bounds::<u32>()' '#[total] pub fn out_of_bounds<T: Spin>() -> ! { T::spin() }'
+refuse_small_core "core_charge_behind_a_generic" "$unproved"
+where_clause='#[total] pub fn out_of_bounds() -> ! where u32: Spin { u32::spin() }'
+endless_core '' '' 'out_of_bounds()' "$where_clause"
+refuse_small_core "core_charge_behind_a_where_clause" "$unproved"
+cat > "$work/small_core.rt" <<END
+#![total]
+#[lang = "prelude"] pub mod prelude {}
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+pub mod slice {
+    pub trait Spin { fn spin() -> !; }
+    impl Spin for u32 { #[partial] fn spin() -> ! { loop {} } }
+    pub fn element(x: u32) -> u32 panics_only_if { ⊤ } { if x == 0 { out_of_bounds() } else { x } }
+    pub fn out_of_bounds() -> ! where u32: Spin panics_only_if { ⊤ } { u32::spin() }
+}
+END
+refuse_small_core "core_charge_of_a_total_function_that_may_not_end" 'goal out_of_bounds-ends'
+
+# N66. A bound on the charged function itself. Its proof would only assume that the bound's methods end.
+cat > "$work/small_core.rt" <<END
+#[lang = "prelude"] pub mod prelude {}
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+pub mod slice {
+    pub trait Spin { fn spin() -> !; }
+    impl Spin for u32 { fn spin() -> ! { loop {} } }
+    #[total] pub fn element(x: u32) -> u32 where u32: Spin { if x == 0 { out_of_bounds() } else { x } }
+    #[total] pub fn out_of_bounds() -> ! where u32: Spin { u32::spin() }
+}
+#[bounded]
+pub fn pay(x: u32) -> u32 cost steps { 10 } { slice::element(x) }
+END
+refuse_small_core "core_charge_of_a_function_with_a_bound" "$unproved"
+
+# N67. Another library's function that is marked as one of `core`'s has no charge.
+cat > "$work/small_core.rt" <<END
+#[lang = "prelude"] pub mod prelude {}
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+#[lang = "non_null"] pub struct NonNull<T>;
+#[lang = "mut_slice"] pub struct MutSlice<'a, T> { start: NonNull<T>, len: usize }
+#[lang = "checked_index_mut"]
+pub fn idx<'a, T>(slice: &'a mut [T], index: usize) -> &'a mut T { loop {} }
+#[bounded]
+pub fn pay<'a>(slice: &'a mut [u8]) -> &'a mut u8 cost steps { 200 } { idx(slice, 0) }
+END
+krate=alloc
+refuse_small_core "charge_by_another_librarys_lang_item" 'function `alloc::idx`, which has no `cost` clause'
+krate=core
+
+# N68. `core`'s slices are taken to have 16 bytes, so an alignment that makes them larger is refused.
+cat > "$work/small_core.rt" <<END
+#[lang = "prelude"] pub mod prelude {}
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+#[lang = "non_null"] pub struct NonNull<T>;
+#[repr(align(1024))]
+#[lang = "mut_slice"] pub struct MutSlice<'a, T> { start: NonNull<T>, len: usize }
+pub mod slice { #[total] pub fn element(x: u32) -> u32 { x } }
+#[bounded]
+pub fn pay<'a>(s: MutSlice<'a, u8>) -> MutSlice<'a, u8> cost steps { 128 } cost space { 128 } { s }
+END
+refuse_small_core "core_slice_with_a_larger_alignment" '`core::MutSlice` is aligned more than cost limits assume'
 
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"

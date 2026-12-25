@@ -224,7 +224,7 @@ impl Below {
 
     /// Whether this is the output of a lower step of a build, and not a cache of the host's own, whose files are judged as the check's own are.
     pub(crate) fn is_a_steps(&self) -> bool {
-        self.archive.is_some() || self.dir.join(CARRIED).is_dir() || step_is_running(&self.dir)
+        self.archive.is_some() || self.dir.join(CARRIED).is_dir() || step_is_running(&self.dir).unwrap_or(true)
     }
 
     /// To be asked of a step's alone: a plain directory answers yes too.
@@ -749,10 +749,16 @@ fn beside_the_parts(dir: &std::path::Path, which: &str) -> std::path::PathBuf {
 
 /// Takes the folder of parts out of `dir` by one rename, so that its sum never lies over only some of its files.
 pub(crate) fn remove_the_parts(dir: &std::path::Path) -> std::io::Result<()> {
-    let old = beside_the_parts(dir, "old");
-    match std::fs::rename(dir.join(CARRIED), &old) {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let (folder, old) = (dir.join(CARRIED), beside_the_parts(dir, "old"));
+    let absent = || {
+        let missing = |e: std::io::Error| matches!(e.kind(), NotFound | NotADirectory);
+        std::fs::symlink_metadata(&folder).is_err_and(missing)
+    };
+    match std::fs::rename(&folder, &old) {
         Ok(()) => std::fs::remove_dir_all(old),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == NotFound => Ok(()),
+        Err(e) if e.kind() == NotADirectory && absent() => Ok(()),
         Err(e) => Err(e),
     }
 }
@@ -1188,27 +1194,41 @@ impl Listed {
     }
 }
 
-/// Advisory lock file held exclusively in a build step's output directory while the step is running (`C93`).
+/// The file that is locked where a file system can't lock a folder. [`lock_running_step`] says when.
 pub(crate) const STEP_LOCK: &str = ".step.lock";
 
-/// Whether a build step is actively writing into `dir` right now.
-pub(crate) fn step_is_running(dir: &std::path::Path) -> bool {
-    let Ok(file) = std::fs::File::open(dir.join(STEP_LOCK)) else {
-        return false;
+/// Whether a build step is actively writing into `dir` right now. `Err` where that can't be told.
+fn step_is_running(dir: &std::path::Path) -> Result<bool, String> {
+    Ok(is_held(dir)? || step_file_is_held(dir)?)
+}
+
+fn step_file_is_held(dir: &std::path::Path) -> Result<bool, String> {
+    is_held(&dir.join(STEP_LOCK))
+}
+
+/// No writer holds what isn't there, or what this file system can't lock.
+fn is_held(path: &std::path::Path) -> Result<bool, String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let said = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Ok(false),
+        Err(e) => return Err(said(e)),
     };
     match file.try_lock_shared() {
         Ok(()) => {
             let _ = file.unlock();
-            false
+            Ok(false)
         }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(std::fs::TryLockError::Error(_)) => false,
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) if can_never_lock(&e) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(said(e)),
     }
 }
 
-/// Refuse if a build step is actively running in `dir` (`C93`).
+/// Refuse if a build step is actively running in `dir`, or may be (`C93`).
 pub(crate) fn ensure_step_not_running(dir: &std::path::Path) -> Result<(), String> {
-    if step_is_running(dir) {
+    if step_is_running(dir)? {
         return Err(format!(
             "{} is the output of a build step that is still running",
             dir.display()
@@ -1217,11 +1237,42 @@ pub(crate) fn ensure_step_not_running(dir: &std::path::Path) -> Result<(), Strin
     Ok(())
 }
 
-/// Acquire an exclusive advisory lock on `dir/.step.lock` while a build step writes into `dir` (`C93`).
+/// Whether a lock failed because this file system can never give it, so that every step is told the same.
+/// Linux says EBADF of a folder on NFS, where an exclusive lock wants a file that is open for writing. The
+/// other errors can pass, as ENOLCK does when the kernel is out of lock records, and a step that is told so
+/// must not go on with another lock than the step before it took.
+fn can_never_lock(error: &std::io::Error) -> bool {
+    const EBADF: i32 = 9;
+    error.kind() == std::io::ErrorKind::Unsupported
+        || cfg!(target_os = "linux") && error.raw_os_error() == Some(EBADF)
+}
+
+/// Holds an exclusive advisory lock on `dir` while a build step writes into it (`C93`). The lock is on
+/// the folder itself, so a step's output gets no file that isn't part of it. Some network file systems
+/// lock only what is open for writing, which a folder can't be. There it is on `dir/.step.lock`, for every
+/// step ([`can_never_lock`]).
+///
+/// Any other error refuses the step, since another one may hold the lock that this one can't see. An older
+/// antt locks only the file and doesn't look at the folder, so the two mustn't write to one folder at once.
 pub(crate) fn lock_running_step(
     dir: &std::path::Path,
 ) -> Result<std::sync::Arc<std::fs::File>, String> {
+    use std::fs::TryLockError::{Error, WouldBlock};
+    let running = || {
+        format!(
+            "{} is already being written by another running build step",
+            dir.display()
+        )
+    };
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let folder = std::fs::File::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    match folder.try_lock() {
+        Ok(()) if step_file_is_held(dir)? => return Err(running()),
+        Ok(()) => return Ok(std::sync::Arc::new(folder)),
+        Err(WouldBlock) => return Err(running()),
+        Err(Error(e)) if can_never_lock(&e) => {}
+        Err(Error(e)) => return Err(format!("{}: {e}", dir.display())),
+    }
     let lock_path = dir.join(STEP_LOCK);
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -1232,11 +1283,8 @@ pub(crate) fn lock_running_step(
         .map_err(|e| format!("{}: {e}", lock_path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(std::sync::Arc::new(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
-            "{} is already being written by another running build step",
-            dir.display()
-        )),
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", lock_path.display())),
+        Err(WouldBlock) => Err(running()),
+        Err(Error(e)) => Err(format!("{}: {e}", lock_path.display())),
     }
 }
 
@@ -1291,6 +1339,95 @@ mod tests {
             assert_eq!(names(&dir.join(super::CARRIED)), [left]);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An error that can pass must not send a step to the file's lock while another one holds the folder's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_an_error_that_stays_sends_a_step_to_the_files_lock() {
+        let of = |code| super::can_never_lock(&std::io::Error::from_raw_os_error(code));
+        let (ebadf, enosys, eopnotsupp) = (9, 38, 95);
+        assert!([ebadf, enosys, eopnotsupp].map(of) == [true; 3]);
+        let (eintr, eio, enomem, eacces, einval, enolck) = (4, 5, 12, 13, 22, 37);
+        assert!([eintr, eio, enomem, eacces, einval, enolck].map(of) == [false; 6]);
+    }
+
+    /// A step that can't look at the folder's lock is refused, and doesn't go on with the file's.
+    #[cfg(unix)]
+    #[test]
+    fn a_step_is_refused_if_it_cannot_open_its_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("antt-step-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = super::lock_running_step(&dir).expect("the first step runs");
+        assert!(super::lock_running_step(&dir).is_err());
+
+        let mode = |bits| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(bits));
+        mode(0o300).expect("chmod");
+        let is_enforced = std::fs::File::open(&dir).is_err();
+        let second = super::lock_running_step(&dir);
+        let reader = super::ensure_step_not_running(&dir);
+        mode(0o700).expect("chmod");
+        if is_enforced {
+            assert!(second.is_err() && reader.is_err());
+            assert!(!dir.join(super::STEP_LOCK).exists());
+        }
+
+        drop(first);
+        assert!(super::lock_running_step(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Removing old parts succeeds when none exist (including beneath a regular file) and fails
+    /// when existing parts cannot be moved away or deleted.
+    #[test]
+    fn remove_the_parts_refuses_unremovable_parts_and_ignores_missing_dirs() {
+        let root = std::env::temp_dir().join(format!("antt-remove-parts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("a directory");
+
+        assert!(super::remove_the_parts(&root.join("missing")).is_ok());
+        let blocker = root.join("blocker");
+        std::fs::write(&blocker, "not a directory").expect("written");
+        assert!(super::remove_the_parts(&blocker).is_ok());
+        assert!(super::remove_the_parts(&blocker.join("cache")).is_ok());
+
+        let normal = root.join("normal");
+        std::fs::create_dir_all(normal.join(super::CARRIED)).expect("a folder");
+        std::fs::write(normal.join(super::CARRIED).join("sum"), "old").expect("written");
+        assert!(super::remove_the_parts(&normal).is_ok());
+        assert!(!normal.join(super::CARRIED).exists());
+
+        let bad = root.join("bad");
+        std::fs::create_dir_all(&bad).expect("a directory");
+        std::fs::write(bad.join(super::CARRIED), "not a folder").expect("written");
+        assert!(super::remove_the_parts(&bad).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro = std::fs::Permissions::from_mode(0o555);
+            let rw = std::fs::Permissions::from_mode(0o755);
+            let probe = root.join("probe");
+            std::fs::create_dir_all(&probe).expect("a directory");
+            std::fs::write(probe.join("a"), "").expect("written");
+            std::fs::set_permissions(&probe, ro.clone()).expect("chmod");
+            let enforced = std::fs::rename(probe.join("a"), probe.join("b")).is_err();
+            std::fs::set_permissions(&probe, rw.clone()).expect("chmod");
+            if enforced {
+                let locked = root.join("locked");
+                let parts = locked.join(super::CARRIED);
+                std::fs::create_dir_all(&parts).expect("a folder");
+                std::fs::write(parts.join("sum"), "old").expect("written");
+                std::fs::set_permissions(&locked, ro).expect("chmod");
+                let removed = super::remove_the_parts(&locked);
+                std::fs::set_permissions(&locked, rw).expect("chmod");
+                assert!(removed.is_err());
+                assert!(parts.exists());
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The index gives what a look at each directory gives, in the order asked for.

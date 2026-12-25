@@ -112,7 +112,7 @@ pub(crate) struct Wholes {
     ends_in: std::sync::OnceLock<Set<usize>>,
     /// the modules or named blocks that declare the definitions at which a hash has ended
     ended_in: std::sync::Mutex<BTreeSet<String>>,
-    /// exclusive advisory OS lock held on `cache.dir/.step.lock` while a build step is actively running (`C93`)
+    /// exclusive advisory OS lock held on `cache.dir` while a build step is actively running (`C93`)
     step_lock: std::sync::Mutex<Option<std::sync::Arc<std::fs::File>>>,
 }
 

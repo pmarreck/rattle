@@ -4,10 +4,14 @@ Owner decision, 2026-12-24: the counting itself has to be proved.
 
 ## Where we are
 
-`#[total]` has AnTT check that a function ends. A `cost` clause says more: that it ends within E steps, and optionally within B bytes of memory traffic and S bytes of space. The compiler's `bounded.rt` works out those numbers, and AnTT checks only that they fit under the clause. So if `bounded.rt` counts too low, a false limit passes. Audits have found that several times:
+`#[total]` has AnTT check that a function ends, on every input that meets its `requires`. A `cost` clause says more: that it ends within E steps, and optionally within B bytes of memory traffic and S bytes of space. The compiler's `bounded.rt` works out those numbers, and AnTT checks only that they fit under the clause. So if `bounded.rt` counts too low, a false limit passes. Audits have found that several times:
 
-- Loops that never end were accepted, five ways in one round, and still are unless the function is `#[total]`.
-- The published compiler undercounts abstract space for 187 functions of `core`. For example, it charges 32 bytes for `u64::saturating_add` and counts 80 in its body. Because of such charges, both `cost space` limits in `lab/validator/conjunction_77` passed though they are too low: 256 where the compiler counts 288 with revised charges, and 512 where it counts 541. The revision isn't published yet.
+- Loops that never end were accepted, five ways in one round. Now a function with a `cost` clause that loops or calls itself has to be `#[total]`, so a mistake in the loop rules can't admit one that is endless on an input that meets its `requires`.
+- The compiler had a fixed charge for each of the small functions of `core` that it knows. For 187 of them the charge was lower than what the compiler itself computes from the body: all 187 in abstract space, and 26 of them also in steps. For `checked_index_mut` the compiler charged 12 steps and counted 100 in the body, and that count still used some of the low charges. The charge is 102 now.
+
+The second mistake let two published limits pass that the corrected compiler refuses, both in `lab/validator/conjunction_77`. `run` promised at most 256 bytes of abstract space, and the compiler now counts 288. `main` promised 512, and it counts 541. The limits of the 64-byte example, the zlib library and the PrintableBinary library still pass with the corrected charges.
+
+The compiler now compares each charge with the body when it checks `core`, and refuses `core` if one is too low. That is still the compiler's own counting. A mistake in its rules would be in both numbers, and the comparison wouldn't show it.
 
 Until this is done, public text says that cost limits are **checked**, and never that they are proved.
 

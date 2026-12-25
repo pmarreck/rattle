@@ -7,12 +7,12 @@
 --   * Mach-O SHA256: 16f660d5c81106d6068a2c8213a61fc14e0a7b5cf7f3ba132e970747d570e036
 --   * Real 1,824-byte Darwin arm64 Mach-O 64-bit object (`arm64-emit darwin` -> `llvm-mc`):
 --     233 decoded AArch64 + SME2 + NEON instructions containing ALL THREE dispatch paths
---     in the exact same executable binary:
---       1. Apple M4 Max FEAT_SME2 (`sme2_cap = 1, svl = 64`): `<= 182` insts, `196`B traffic, `<= 624`B stack
---       2. Short-SVL fallback (`sme2_cap = 1, svl = 32` -> `b.lo` to NEON): `<= 302` insts, `196`B traffic
---       3. Non-SME2 ARM64 NEON (`sme2_cap = 0, svl = 0` -> `cbz` to NEON): `<= 302` insts, `196`B traffic
+--     in one object, which isn't linked here (each run checks exactly 194 bytes of buffer traffic):
+--       1. Apple M4 Max FEAT_SME2 (`sme2_cap = 1, svl = 64`): `<= 182` insts, `<= 624`B stack
+--       2. Short-SVL fallback (`sme2_cap = 1, svl = 32` -> `b.lo` to NEON): `<= 302` insts
+--       3. Non-SME2 ARM64 NEON (`sme2_cap = 0, svl = 0` -> `cbz` to NEON): `<= 302` insts
 --     All three profiles execute directly from the decoded Mach-O `__TEXT,__text` section
---     and produce bit-identical exit `73` and all 8 guarded nonuniform runtime keys!
+--     and exit with 73. Separate calls check the buffer and two guards for 8 keys.
 
 from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
 from Rules.Machine use exec_ok

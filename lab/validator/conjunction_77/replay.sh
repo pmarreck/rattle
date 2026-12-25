@@ -7,12 +7,12 @@
 #
 #   Step 1. Frontend `#![total]` + `#![bounded]` + two loop invariants + `ensures { result ≡ 171 }`
 #           `rattle contracts` + `rattle theorem` prove source theorems and check cost limits.
-#   Step 2. Frontend MFIC tight `N-1` negative controls (`cost steps { 3589 }` on `run` and false
+#   Step 2. Frontend MFIC negative controls (each of the six limits lowered by one, and false
 #           `ensures exact_exit { result ≡ 172 }` on `main` have to fail).
 #   Step 3. Freshly compiles `conjunction_77/src/main.rt` and compares the MIR header, the app
 #           crate and two ELF files with `WitnessConj77.antt`. Builds a separate object for optional
 #           Mac execution.
-#   Step 4. Nix binary checker with 56 validator controls.
+#   Step 4. Nix binary checker with its negative controls.
 #   Step 5. Executes freshly linked x86-64 AVX2 ELF64 natively on host (`exit = 171`) and optionally
 #           links & executes freshly compiled Darwin Mach-O on physical Apple M4 Max (`--m4max`).
 set -euo pipefail
@@ -69,27 +69,36 @@ echo "=== [1/5] Proving frontend #![total] + #![bounded] + 2 loop invariants + e
   --output "$work/app.theorem" "$here/src/main.rt"
 echo "PASS [1/5]: #![total] and ensures { result == 171 } proved, and the #![bounded] cost limits checked"
 
-echo "=== [2/5] Frontend MFIC negative controls (tight steps N-1 = 3589 & false exit 172) ==="
-sed 's/cost steps { 3590 }/cost steps { 3589 }/' "$here/src/main.rt" >"$work/bad_steps.rt"
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name app --library-crates core \
-  --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$here/specs/Lib.antt" \
-  --output "$work/bad_steps.contracts" "$work/bad_steps.rt"
-rc=0
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name app --library-crates core \
-  --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/bad_steps.contracts" \
-  --antt "Invariants.antt=$here/proofs/Invariants.antt" \
-  --antt "Lib.antt=$here/proofs/Lib.antt" \
-  --output "$work/bad_steps.theorem" "$work/bad_steps.rt" >"$work/bad_steps.log" 2>&1 || rc=$?
-if [[ $rc -eq 0 ]] || ! grep -qF 'cost bound violated for `app::run` (`cost steps`)' "$work/bad_steps.log"; then
-  echo "ERROR: tight N-1 steps=3589 control did not fail as expected!" >&2
-  cat "$work/bad_steps.log" >&2
-  exit 1
-fi
-echo "PASS [2a/5]: tight N-1 steps=3589 refused by AnTT!"
+echo "=== [2/5] Frontend MFIC negative controls (each limit lowered by one & false exit 172) ==="
+for limit in 'run steps 2186' 'run mem_bytes 312' 'run space 288' \
+  'main steps 2350' 'main mem_bytes 468' 'main space 541'; do
+  read -r name kind exact <<<"$limit"
+  bad="$work/bad_${name}_$kind"
+  sed "s/cost $kind { $exact }/cost $kind { $((exact - 1)) }/" "$here/src/main.rt" >"$bad.rt"
+  if cmp -s "$here/src/main.rt" "$bad.rt"; then
+    echo "ERROR: main.rt has no limit of $exact $kind" >&2
+    exit 1
+  fi
+  "$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
+    --crate-name app --library-crates core \
+    --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts" \
+    --antt "Lib.antt=$here/specs/Lib.antt" \
+    --output "$bad.contracts" "$bad.rt"
+  rc=0
+  "$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
+    --crate-name app --library-crates core \
+    --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts" \
+    --contracts "$bad.contracts" \
+    --antt "Invariants.antt=$here/proofs/Invariants.antt" \
+    --antt "Lib.antt=$here/proofs/Lib.antt" \
+    --output "$bad.theorem" "$bad.rt" >"$bad.log" 2>&1 || rc=$?
+  if [[ $rc -eq 0 ]] || ! grep -qF "cost bound violated for \`app::$name\` (\`cost $kind\`)" "$bad.log"; then
+    echo "ERROR: $((exact - 1)) $kind for $name wasn't refused as expected" >&2
+    cat "$bad.log" >&2
+    exit 1
+  fi
+done
+echo "PASS [2a/5]: each of the six limits, lowered by one, is refused"
 
 sed 's/ensures exact_exit { result ≡ 171 }/ensures exact_exit { result ≡ 172 }/' "$here/src/main.rt" >"$work/bad_exit.rt"
 "$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
@@ -107,6 +116,11 @@ rc=0
   --output "$work/bad_exit.theorem" "$work/bad_exit.rt" >"$work/bad_exit.log" 2>&1 || rc=$?
 if [[ $rc -eq 0 ]]; then
   echo "ERROR: false postcondition result == 172 was unexpectedly admitted!" >&2
+  exit 1
+fi
+if ! grep -qF 'main-ensures-exact_exit' "$work/bad_exit.log"; then
+  echo "ERROR: the false exit was refused for another reason:" >&2
+  cat "$work/bad_exit.log" >&2
   exit 1
 fi
 echo "PASS [2b/5]: false postcondition result == 172 refused by AnTT!"
@@ -167,7 +181,7 @@ CONJ_MIR="$work/c77.mir" CONJ_X64="$work/x64.elf" CONJ_NEON="$work/neon.elf" \
   print("PASS [3/5]: Fresh MIR header and app crate, linked x86-64 AVX2 ELF64 (2,280B), and linked ARM64 NEON ELF64 (1,856B) match WitnessConj77.antt BIT-FOR-BIT!")
 '
 
-echo "=== [4/5] Nix binary checker with 56 validator controls ==="
+echo "=== [4/5] Nix binary checker with its negative controls ==="
 if [[ -n ${VALIDATOR_IS_CHECKED:-} ]]; then
   echo "SKIPPED [4/5]: ./test has already run the validator, as its own check"
 else

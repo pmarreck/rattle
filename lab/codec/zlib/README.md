@@ -13,8 +13,8 @@ The checksum functions and the header check (without a preset dictionary) agree 
 | Function | What the contract says | `cost steps` | `cost mem_bytes` | `cost space` |
 |---|---|---|---|---|
 | `is_zlib_header(cmf, flg)` | Agrees with `specs.is_zlib_header` (RFC 1950 §2.2) | `64` (`O(1)`) | `0` | `128` (`O(1)`) |
-| `adler32(bytes: &[u8])` | Agrees with `specs.adler32` (RFC 1950 §2.2 & §9). Test value: `"Wikipedia"` = `0x11E60398` | `48 * len + 48` | `len` (exact 1 B/B) | `256` (`O(1)`) |
-| `crc32(bytes: &[u8])` | Agrees with `specs.crc32` (RFC 1952 / IEEE 802.3). Test value: `"123456789"` = `0xCBF43926` | `256 * len + 64` | `len` (exact 1 B/B) | `256` (`O(1)`) |
+| `adler32(bytes: &[u8])` | Agrees with `specs.adler32` (RFC 1950 §2.2 & §9). Test value: `"Wikipedia"` = `0x11E60398` | `48 * len + 48` | `len` (1 byte for each) | `256` (`O(1)`) |
+| `crc32(bytes: &[u8])` | Agrees with `specs.crc32` (RFC 1952 / IEEE 802.3). Test value: `"123456789"` = `0xCBF43926` | `256 * len + 64` | `len` (1 byte for each) | `256` (`O(1)`) |
 | `zlib_compress_stored(data, out)` | The result is the input length + 11, and the output keeps its length | `128 * len + 256` | `2 * len + 11` | `512` (`O(1)`) |
 | `zlib_decompress_stored(stream, out)` | The result is at most the output length + 1, and the output keeps its length | `128 * len + 256` | `2 * len + 16` | `600` (`O(1)`) |
 | `zlib_decompress_fixed(stream, out, max_out)` | The result is at most `max_out` + 1, and the output keeps its length | `18000 * max_out + 4096` (`O(max_out)`) | `560 * max_out + 32` | `1216` (`O(1)`) |

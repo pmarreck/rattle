@@ -19,14 +19,16 @@ The theorems are about AnTT models. The emitters in `lab/backend/` are separate 
 | `e1aec61eb` | "proved cross-arch SIMD/determinism" | Proved for models |
 | `a9c1f59f5`, `78d69a471` | Close the refinement of MIR | `MirStmt` is a small hand-written language. The compiler's MIR isn't converted to it |
 
-## Limits on CPU and memory
+## Limits on steps and memory
+
+Until December 24, 2026, our README, the site and the verification matrix called these CPU limits. They limit steps in the compiler's intermediate code. The compiler's check doesn't tie them to processor instructions or time.
 
 `cost` limits are checked, and not proved. The compiler does the counting, and it is trusted.
 
 | Commit | It says | What is true |
 |---|---|---|
-| `9a6883709` | "certified counting loops, audited O(1) core ... leaves" | The loop rules accepted endless loops. `7f3127044` fixed some, and a hole remains. The charge for at least one `core` function is too low |
-| `7f3127044` | "Addresses every remaining finding" | The next audit found another endless loop that was accepted, and the low charge |
+| `9a6883709` | "certified counting loops, audited O(1) core ... leaves" | The loop rules accepted endless loops. `7f3127044` fixed some. The charges for 187 `core` functions were too low ([details](plan_context/cost/proving_the_count.md#where-we-are)) |
+| `7f3127044` | "Addresses every remaining finding" | The next audit found another endless loop that was accepted, and a low charge |
 | `c34fcae0a` | "add spec-vacuity gate" | It is one example. It doesn't check our own contracts |
 | `5079282f2` | "zlib #![bounded] violation & real Wasm Adler-32 BCE speedup" | The violation is in a hand-written AnTT model. The two loops are hand-written WebAssembly, and not Rattle's output |
 

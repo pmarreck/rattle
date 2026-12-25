@@ -1,10 +1,10 @@
 // Copyright 2026 Peter Marreck / Mecha LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// 100% #![total] + #![bounded] RFC 1950/1951/1952 zlib core (ZERO #[unbounded] escape hatches):
-// closes the exact "only way for them to fail is to run out of heap or stack memory" gap noted
-// in upstream rattle/examples/zlib/README.md by proving O(1) constant stack space, zero heap
-// allocation, exact O(n) CPU steps & memory traffic, and functional RFC equivalence in AnTT.
+// The zlib core of RFC 1950, 1951 and 1952, in part. All 13 library functions are `#![total]` and have
+// cost limits. The self-test `main` opts out. They allocate no heap memory. The limits, on steps, memory
+// traffic and space, are checked by the compiler's own counting and not proved. The checksums and the
+// header check agree with their definitions in specs/. No contract says which bytes the others write.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -23,7 +23,7 @@ pub fn is_zlib_header(cmf: u8, flg: u8) -> bool
     cm == 8 && cinfo <= 7 && fdict == 0 && check == 0
 }
 
-// RFC 1950 Adler-32: O(1) constant stack space, exact 1 byte/input-byte traffic, RFC spec proof!
+// RFC 1950 Adler-32, proved equal to its definition in specs/. Its space limit doesn't depend on the input.
 pub fn adler32(bytes: &[u8]) -> u32
     requires len_ok { length bytes.now < 1000000 }
     cost steps { 48 * (length bytes.now) + 48 }
@@ -43,8 +43,8 @@ pub fn adler32(bytes: &[u8]) -> u32
     s2 * 65536 + s1
 }
 
-// RFC 1952 / IEEE 802.3 CRC-32 (polynomial 0xEDB88320): nested O(n * 8) counting loop,
-// O(1) constant stack space, exact 1 byte/input-byte traffic, bitwise RFC spec proof!
+// RFC 1952 / IEEE 802.3 CRC-32 (polynomial 0xEDB88320), one bit at a time. Proved equal to its
+// definition in specs/. Its space limit doesn't depend on the input.
 pub fn crc32(bytes: &[u8]) -> u32
     requires len_ok { length bytes.now < 1000000 }
     cost steps { 256 * (length bytes.now) + 64 }
@@ -74,8 +74,8 @@ pub fn crc32(bytes: &[u8]) -> u32
 
 // RFC 1950 + RFC 1951 single stored-block zlib encoder (`len <= 65535`):
 // writes 2B header (`0x78 0x01`) + 1B BFINAL=1/BTYPE=00 (`0x01`) + 2B LEN + 2B NLEN
-// + raw payload + 4B big-endian Adler-32 = `len + 11` bytes in ONE single fused pass,
-// O(1) constant stack space, and exact `2 * len + 11` bytes memory traffic!
+// + raw payload + 4B big-endian Adler-32 = `len + 11` bytes in one pass, with limits of
+// `2 * len + 11` bytes on memory traffic and 512 on space. No contract says which bytes it writes.
 pub fn zlib_compress_stored(data: &[u8], out: &mut [u8]) -> usize
     requires len_u16 { length data.now ≤ 65535 }
     requires buf_fits { length data.now + 11 ≤ length out.old }
@@ -113,9 +113,9 @@ pub fn zlib_compress_stored(data: &[u8], out: &mut [u8]) -> usize
     n + 11
 }
 
-// RFC 1950 + RFC 1951 stored-block zlib decoder with full header, LEN/NLEN, and fused Adler-32 check:
-// returns `len + 1` on valid stored-block stream (`0` on any malformed/corrupted stream),
-// in ONE single fused pass with O(1) constant stack space!
+// Decoder for a zlib stream of one final stored block (byte 2 is exactly 0x01, no preset dictionary).
+// It returns `len + 1` if header, LEN, NLEN and Adler-32 are right and `out` has room, and 0 otherwise.
+// That is tested. The contract gives only limits on the length.
 pub fn zlib_decompress_stored(stream: &[u8], out: &mut [u8]) -> usize
     requires stream_ok { length stream.now < 100000 }
     cost steps { 128 * (length stream.now) + 256 }
@@ -170,8 +170,8 @@ pub fn zlib_decompress_stored(stream: &[u8], out: &mut [u8]) -> usize
 
 // =============================================================================
 // RFC 1951 Section 3.2.5 & 3.2.6 Fixed-Huffman + LZ77 Decompressor (BTYPE = 01)
-// 100% #![total] + #![bounded]: O(1) constant stack space, zero heap, and CPU/memory
-// strictly linear in `out.len()` (compile-time zip-bomb & OOB immunity!).
+// `#![total]` and `#![bounded]`. The limits on steps and memory traffic grow with the room for the
+// output, and not with what the stream claims, and the space limit is constant.
 // =============================================================================
 
 pub fn read_bit(stream: &[u8], bit_pos: usize) -> u32
@@ -326,9 +326,9 @@ pub fn dist_extra_bits(dcode: u32) -> u32
 }
 
 // RFC 1950 + RFC 1951 single Fixed-Huffman + LZ77 block decompressor (`BFINAL=1, BTYPE=01`):
-// Proved #![total] + #![bounded] with O(1) constant stack space, zero heap, and CPU/memory
-// strictly O(length out.old) — mathematically immune to zip bombs and OOB writes!
-// Returns `decoded_len + 1` on valid stream (verified header + EOB + Adler-32), `0` otherwise.
+// Its checked limits grow with `max_out`, and not with what the stream claims. The contract gives only
+// limits on the length of the output. It returns `decoded_len + 1` if header, end of block and Adler-32
+// are right and the output fits in `max_out`, and 0 otherwise, also for any other kind of block. Tested, not proved.
 pub fn zlib_decompress_fixed(stream: &[u8], out: &mut [u8], max_out: usize) -> usize
     requires stream_ok { length stream.now < 100000 }
     requires cap_ok { max_out ≤ length out.old × max_out < 100000 }

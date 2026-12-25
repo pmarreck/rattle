@@ -3,11 +3,12 @@
 
 -- The 77-byte program under six hardware profiles, on fixed inputs (`lab/validator/conjunction_77/src/main.rt`):
 --   * Non-vector-multiple 77-byte nonuniform buffer (`buf[0]=7`, `buf[1..76]=0x10`, `buf[76]=9`)
---   * Two compositional nonzero-start runtime-key kernels: XOR (`1..77`, `k1`) then ADD (`2..77`, `k2`)
+--   * Two kernels that start past 0 and take their keys as arguments: XOR (`1..77`, `k1`) then ADD (`2..77`, `k2`)
 --   * Real linked x86-64 Linux AVX2 ELF64 (2,280B), real linked ARM64 Linux NEON ELF64 (1,856B),
---     AND real linked Darwin Apple M4 Max `MH_EXECUTE` (50,096B, W^X, `LC_MAIN`, `__TEXT,__stubs`)!
---   * Proves full 77-byte + 2 guard-byte equivalence across ALL 6 hardware profiles directly
---     from raw executable bytes inside AnTT!
+--     and a linked Darwin Apple M4 Max `MH_EXECUTE` (50,096B, W^X, `LC_MAIN`, `__TEXT,__stubs`),
+--     whose linker is trusted. Its runs start from a warm capability word.
+--   * One run of `main` for each profile gives the exit, and separate calls of `run` check 77 bytes and
+--     two guards for five pairs of keys. All of it is on fixed inputs, in our instruction models.
 
 from Arm64Codegen.SingleFrame use write_u64
 from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌

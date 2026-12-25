@@ -5,7 +5,7 @@
 -- connecting exact serialized `MirFile` bytes to exact linked AArch64 Linux ELF64
 -- machine bytes inside AnTT.
 --
--- Everything is parsed, decoded, checked, and proved INSIDE AnTT from the raw file bytes:
+-- AnTT parses, decodes and runs the raw bytes of the files, on fixed inputs:
 --   1. `decode_mir_linked` parses `a.mir_header`, `a.mir_core` and `a.mir_crate` into a
 --      `RattleLanguage.Program`, and `MirRun` runs it by Rattle's own semantics. That run alone
 --      says how the ELF has to end, and which calls its `main` has to make, with which inputs,
@@ -14,13 +14,14 @@
 --      single executable `PT_LOAD`, and valid aligned `e_entry`).
 --   3. `decode_elf_text` decodes 100% of `.text` (forbidding `x18`, unknown opcodes,
 --      indirect branches, and out-of-range branch targets).
---   4. `check_cutpoints` decodes every declared basic block `[pc, pc + 4*count)` straight
+--   4. `sum_cutpoints_cost` decodes every declared basic block `[pc, pc + 4*count)` straight
 --      from the ELF bytes, verifies its decoded `(insts, buffer_bytes, frame_bytes)` cost,
 --      and checks the block-visit cost sum `Σ visits(B) * block_cost(B) <= claim`. The
 --      aggregate block costs must cover the measured totals. Individual block visits are not checked.
 --   5. `a64_follow` executes the decoded ELF once, holding it to those calls, from `img.entry` to Linux `exit_group`
---      (`svc #0` with `x8 = 94`) on flat bounded stack memory (`stack_budget = claim.max_stack`)
---      with ZERO runtime stack guards and ZERO runtime bounds checks, proving:
+--      (`svc #0` with `x8 = 94`) on flat bounded stack memory (`stack_budget = claim.max_stack`).
+--      The emitter reports that it left out the bounds checks and stack guards, which isn't checked here.
+--      The validator checks these properties of this run:
 --        * the exit code that the MIR gives,
 --        * `insts_retired <= claim.max_insts`,
 --        * `buffer_bytes  <= claim.max_buffer_bytes`,

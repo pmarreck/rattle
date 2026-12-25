@@ -2,15 +2,15 @@
 #![total]
 #![bounded]
 
-// Single Vertical Conjunction Showcase (All 4 Simultaneous Guarantees on ONE Source File):
-//   1. Frontend #![total] + #![bounded] + functional postconditions (`ensures { result ≡ 73 }`,
-//      exact per-byte XOR & untouched `buf[0]`) proved by `rattle theorem`.
-//   2. Compiles to BYTE-FOR-BYTE IDENTICAL serialized MIR (`sha256: 1d5e718b...`) as
-//      `simd_nonzero_start.rt`, producing the exact 3 real compiled binaries (`simd_x64.elf`,
-//      `simd_neon.elf`, Darwin Mach-O `simd_sme2.o`) decoded & proved bit-identical across ALL 6
-//      hardware profiles inside `lab/validator/` (zero trust in emitters, assembler, or linker).
-//   3. Zero per-call stack guards & 6/6 runtime bounds checks eliminated at compile time.
-//   4. 100% reproducible offline Nix replay + live execution on physical AMD x86-64 & Apple M4 Max!
+// An example that works toward four guarantees on one source file. ../README.md says which hold:
+//   1. Proved: both functions end, `run` returns a value made of the old bytes 0, 1 and 63, and
+//      `main` returns 73. The cost limits are checked by the compiler's own counting, not proved.
+//   2. The replay checks that this compiles to the bytes that are embedded in `lab/validator/src/`.
+//      It doesn't compare the MIR. The binaries that `lab/validator/` runs in an instruction model are `simd_x64.elf`,
+//      `simd_neon.elf` and the Mach-O object `simd_sme2.o`. It does so on fixed inputs only, so the
+//      emitters, the assembler and the linker are still trusted for all others.
+//   3. The emitters report that they leave out all 6 bounds checks and the stack guards.
+//   4. `../replay.sh` repeats all of this, and can also run the program on an Apple M4 Max.
 
 fn run(buf: &mut [u8; 64], key: u8) -> u8
     cost steps { 1500 }
