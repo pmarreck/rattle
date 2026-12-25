@@ -1,6 +1,6 @@
 # Versions
 
-This crate reads, writes and compares version numbers as [Semantic Versioning 2.0.0](https://semver.org) defines them. It uses only `core` and allocates nothing.
+This crate reads and writes the syntax of [Semantic Versioning 2.0.0](https://semver.org), with 64 bits for each of the three numbers. `compare` refines its precedence: it breaks ties by the build metadata. It uses only `core` and allocates nothing.
 
 ```rattle
 let old = versions::read(b"1.0.0-rc.1")?;
@@ -31,5 +31,5 @@ To see a proof fail, let `src/read.rt` accept a zero in front of a number, as in
 ## What isn't
 
 - **That the definition is the standard's.** Compare them yourself. The proofs check it against eight examples from section 11, and the tests against a few more.
-- **The order of build metadata.** The standard gives versions that differ only in that no order. Here they have one, as in the Rust crate [semver](https://github.com/dtolnay/semver), so that equal versions are the same version.
+- **The order of build metadata.** By the standard, versions that differ only in that have equal precedence, as `1.0.0+a` and `1.0.0+b`. Here one comes first, as in the Rust crate [semver](https://github.com/dtolnay/semver), so that equal versions are the same version.
 - **Names that aren't valid.** `write` takes them, and then its contract says nothing about the text.

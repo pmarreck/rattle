@@ -1,6 +1,6 @@
 # JSON strings
 
-This crate reads and writes the strings of JSON, as section 7 of [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259#section-7) defines them. It uses only `core` and allocates nothing. The rest of JSON isn't here.
+This crate reads and writes the content of JSON strings, after section 7 of [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259#section-7). It assumes that raw text is valid UTF-8, and it refuses escapes of lone surrogates, which the RFC's grammar admits. It uses only `core` and allocates nothing. The rest of JSON isn't here.
 
 ```rattle
 let mut quoted = [0; 32];
@@ -31,4 +31,5 @@ To see a proof fail, let `src/read.rt` accept the control character `0x1f`.
 ## What isn't
 
 - **That the definition is the standard's.** Compare them yourself. The proofs check it against ten examples, and the tests against more.
-- **UTF-8.** Bytes from 128 on are copied and not checked. If the input isn't valid UTF-8, neither is the text.
+- **Half of a surrogate pair.** The standard's grammar admits one alone, as in `"\uD800"`, and warns that readers differ on it. `read` refuses it.
+- **UTF-8.** Bytes from 128 on are copied and not checked. If the bytes before the first quote that isn't escaped aren't valid UTF-8, neither is the text. `read` doesn't look at what follows that quote.

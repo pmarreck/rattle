@@ -55,7 +55,7 @@ has_zero [] = false
 has_zero (b ∷ _) = eqb b 48
 
 -- Numbers come before other names, and go by their value. If that is the same, the one with fewer
--- zeros in front comes first, which the standard leaves open. Other names go by their bytes.
+-- zeros in front comes first. Only a number in build metadata can have any. Other names go by their bytes.
 abbrev pub if_number : (List ℕ → ℕ) → List ℕ → ℕ
 if_number of name = cond (is_number name) (of name) 0
 

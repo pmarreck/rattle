@@ -1,6 +1,6 @@
 # SHA-256
 
-This crate is proved to compute what FIPS 180-4 defines, for every text below 2^61 bytes. It uses only `core`.
+This crate is proved to compute SHA-256 as [`specs/Lib.antt`](specs/Lib.antt) defines it, for every text below 2^61 bytes. We compared that definition with FIPS 180-4 by reading. `finish` trusts the caller's total length. An inconsistent length falls outside the guarantee that the result is the message digest. It uses only `core`.
 
 ```rattle
 let digest: [u8; 32] = sha256::digest(text);
