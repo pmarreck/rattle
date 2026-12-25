@@ -33,7 +33,14 @@ dayThree =
     , headline = "Day 3 — Corrections, 6-Profile Binary Checks, Silicon Oracle & Bounded zlib"
     , intro = "We audited this page and corrected it: several claims said more than our checks show. We also took a step toward four guarantees on a single source (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries that are decoded inside AnTT and executed there on fixed inputs. We compared the instruction models with real processors, and repaired them. We also have zlib with checked cost limits and pb3b stream induction."
     , highlights =
-        [ { commit = "one_test"
+        [ { commit = "two_limits"
+          , badge = "Correction"
+          , title = "Two Limits We Published Are Too Low. The Fix Isn't Out Yet"
+          , summary = "A Rattle function can promise a limit on the space it needs. The compiler estimates the most space in use at once and checks that it fits the limit. For the smallest library functions, such as adding two numbers, it uses a fixed price list, and 187 prices on it are too low. So two limits in our 77-byte example passed that shouldn't have. One function promises at most 256 bytes. With revised prices, the compiler counts 288. The other promises 512, and the compiler counts 541."
+          , proofDetail = "This entry corrects only the text. The published compiler still has the old prices and still accepts both limits. A fix is being tested, and we will publish it once every test passes. The space is the compiler's own abstract count of bytes, and not the memory that a real processor uses. The counting is checked by nothing else yet, so other limits could be wrong too."
+          , controlNote = "We found this by comparing each price with what the compiler itself counts for that function. The limits of our zlib and PrintableBinary libraries and of the 64-byte example still pass with the revised prices. The proofs of what the 77-byte program computes, and that it ends, don't use these limits."
+          }
+        , { commit = "one_test"
           , badge = "Testing"
           , title = "Six of Our Checks Weren't Part of the Main Test. Now They Are"
           , summary = "This project has one command, ./test, that should run everything before we publish. It didn't. Six checks had to be started by hand. Two of them were the proofs of our PrintableBinary and zlib libraries. If a change had broken one of those proofs, ./test would still have passed. On x86-64 Linux with AVX2, ./test now runs all six."
