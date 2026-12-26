@@ -294,6 +294,10 @@ input:focus-visible {
   .highlights-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .highlights-grid > :only-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .card-top {
@@ -500,40 +504,53 @@ input:focus-visible {
 }
 
 .controls-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  margin: 0.75rem 0;
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.controls-bar [role="status"] {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.show-output {
+  padding: 0.35rem 0;
+  text-align: left;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  text-decoration: underline;
+  color: var(--accent);
+}
+
+.show-output:hover {
+  color: var(--text);
 }
 
 .cmd-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.35rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.45rem;
 }
 
 .cmd-btn {
-  padding: 0.35rem 0.65rem;
+  min-height: 44px;
+  padding: 0.45rem;
   border-radius: 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: #0d1b2a;
-  color: var(--text-muted);
+  color: var(--text);
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
 }
 
+.cmd-btn:hover:not(:disabled),
 .cmd-btn-active {
   border-color: #5ec2f2;
   color: #5ec2f2;
   background: rgba(94, 194, 242, 0.14);
   font-weight: 700;
-}
-
-.run-btn {
-  width: auto;
-  min-width: 11rem;
 }
 
 .editor-label {

@@ -2,6 +2,7 @@ module DevlogData exposing
     ( allDays
     , findDay
     , findProofLayer
+    , latestDay
     )
 
 {-| Ground-truth chronological Show-and-Tell devlog data and Proof Pyramid architecture specs.
@@ -12,7 +13,8 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 
 allDays : List DayEntry
 allDays =
-    [ dayFour
+    [ latestDay
+    , dayFour
     , dayThree
     , dayTwo
     , dayOne
@@ -24,7 +26,25 @@ findDay num =
     allDays
         |> List.filter (\entry -> entry.dayNumber == num)
         |> List.head
-        |> Maybe.withDefault dayFour
+        |> Maybe.withDefault latestDay
+
+
+latestDay : DayEntry
+latestDay =
+    { dayNumber = 5
+    , dateLabel = "2026-12-26"
+    , headline = "Run a Proof With One Click"
+    , intro = "The playground had four command buttons that looked like they did nothing. They selected a command and waited for you to click Run. Now each button runs its command on the text in the editor."
+    , highlights =
+        [ { commit = "playground"
+          , badge = "Try it"
+          , title = "Which Button Checks the Proof?"
+          , summary = "Open the playground and click antt check. Then try antt report for JSON, antt print for the core language or antt fmt for a formatted copy. The result appears beside the controls. Select it to see the full output."
+          , proofDetail = "We ran all four commands in Chromium with the browser build of AnTT. Only check gives a proof verdict. A formatter can succeed without checking any proofs."
+          , controlNote = "Try the growing space example. Click antt check to see the rejection, then antt fmt to see the same source formatted. The editor keeps your original text."
+          }
+        ]
+    }
 
 
 dayFour : DayEntry

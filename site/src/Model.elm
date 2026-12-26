@@ -185,9 +185,10 @@ type Msg
     | SelectLayer ProofLayerId
     | SelectPreset PresetId
     | LaunchPresetInWasm PresetId
-    | SelectCommand AnTTCommand
     | UpdateSource String
-    | RunPlayground
+    | RunPlayground AnTTCommand
+    | ShowOutput
+    | OutputFocused
     | RunAdlerBenchClicked
     | PreloadWasmClicked
     | AdjustStepA Int

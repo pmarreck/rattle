@@ -1,10 +1,12 @@
-port module Main exposing (main)
+port module Main exposing (init, main, update)
 
 {-| Root Elm application for the Rattle Fork Engineering Show-and-Tell & Live AnTT WASM Playground.
 -}
 
 import Browser
+import Browser.Dom
 import Decode
+import DevlogData
 import Html exposing (Html, a, div, footer, h1, header, main_, nav, p, span, text)
 import Html.Attributes as Attr
 import Html.Events as Events
@@ -30,6 +32,7 @@ import Model
         , routeTitle
         )
 import Presets
+import Task
 import ViewDevlog
 import ViewPlayground
 
@@ -75,7 +78,7 @@ init rawFlags =
         initialModel : Model
         initialModel =
             { activeTab = parsed.tab
-            , selectedDay = 4
+            , selectedDay = DevlogData.latestDay.dayNumber
             , selectedLayer = FrontendLayer
             , activePreset = Just initialPreset.id
             , command = CheckCmd
@@ -202,9 +205,6 @@ update msg model =
             , sendRunAdlerBench
             )
 
-        SelectCommand cmd ->
-            ( { model | command = cmd, runState = NotRunYet }, Cmd.none )
-
         UpdateSource newSource ->
             ( { model
                 | source = newSource
@@ -217,7 +217,13 @@ update msg model =
         PreloadWasmClicked ->
             ( { model | wasmState = WasmLoading }, sendPreloadWasm )
 
-        RunPlayground ->
+        ShowOutput ->
+            ( model, Browser.Dom.focus "antt-output" |> Task.attempt (always OutputFocused) )
+
+        OutputFocused ->
+            ( model, Cmd.none )
+
+        RunPlayground command ->
             let
                 reqId : Int
                 reqId =
@@ -233,12 +239,13 @@ update msg model =
                             WasmLoading
             in
             ( { model
-                | nextRequestId = reqId + 1
+                | command = command
+                , nextRequestId = reqId + 1
                 , runState = Running reqId
                 , wasmState = nextWasmState
                 , decodeWarning = Nothing
               }
-            , sendRunAnTT reqId model.command model.source
+            , sendRunAnTT reqId command model.source
             )
 
         AdjustStepA val ->

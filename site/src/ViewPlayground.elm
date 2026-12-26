@@ -29,23 +29,11 @@ viewPlayground model =
             , div [ Attr.class "preset-bar" ]
                 (List.map (viewPresetButton model.activePreset) Presets.allPresets)
             , div [ Attr.class "controls-bar" ]
-                [ div [ Attr.class "cmd-group" ]
-                    (List.map (viewCommandButton model.command) allCommands)
-                , button
-                    [ Attr.type_ "button"
-                    , Attr.class "primary-btn run-btn"
-                    , Attr.id "run-antt-btn"
-                    , Attr.disabled (isRunning model.runState)
-                    , Events.onClick RunPlayground
-                    ]
-                    [ text
-                        (if isRunning model.runState then
-                            "Checking in antt.wasm..."
-
-                         else
-                            "Run in antt.wasm"
-                        )
-                    ]
+                [ strong [] [ text "Run on the current source" ]
+                , div [ Attr.class "cmd-group" ]
+                    (List.map (viewCommandButton model) allCommands)
+                , div [ Attr.attribute "role" "status" ]
+                    [ viewCommandStatus model ]
                 ]
             , label [ Attr.class "editor-label", Attr.for "antt-source-editor" ]
                 [ text "/work/src/Lib.antt"
@@ -61,7 +49,7 @@ viewPlayground model =
                 ]
                 []
             ]
-        , section [ Attr.class "card terminal-panel" ]
+        , section [ Attr.class "card terminal-panel", Attr.id "antt-output", Attr.tabindex -1 ]
             [ div [ Attr.class "panel-header" ]
                 [ h3 [ Attr.class "terminal-heading" ] [ text "Output" ]
                 , viewRunBadge model.command model.runState
@@ -160,25 +148,41 @@ viewPresetButton activePreset preset =
         [ text preset.label ]
 
 
-viewCommandButton : AnTTCommand -> AnTTCommand -> Html Msg
-viewCommandButton active cmd =
-    let
-        isSelected : Bool
-        isSelected =
-            active == cmd
-    in
+viewCommandButton : Model -> AnTTCommand -> Html Msg
+viewCommandButton model cmd =
     button
         [ Attr.type_ "button"
-        , Attr.class
-            (if isSelected then
-                "cmd-btn cmd-btn-active"
-
-             else
-                "cmd-btn"
-            )
-        , Events.onClick (SelectCommand cmd)
+        , Attr.classList
+            [ ( "cmd-btn", True )
+            , ( "cmd-btn-active", model.command == cmd && model.runState /= NotRunYet )
+            ]
+        , Attr.disabled (isRunning model.runState)
+        , Attr.attribute "aria-controls" "antt-output"
+        , Events.onClick (RunPlayground cmd)
         ]
         [ text (commandToLabel cmd) ]
+
+
+viewCommandStatus : Model -> Html Msg
+viewCommandStatus model =
+    let
+        name : String
+        name =
+            commandToLabel model.command
+    in
+    case model.runState of
+        NotRunYet ->
+            text "Only antt check gives a proof verdict."
+
+        Running _ ->
+            text ("Running " ++ name ++ "…")
+
+        Finished result ->
+            button [ Attr.type_ "button", Attr.class "show-output", Events.onClick ShowOutput ]
+                [ text (name ++ " · " ++ verdictWord model.command result.exitCode ++ " · View output") ]
+
+        RunError _ ->
+            button [ Attr.type_ "button", Attr.class "show-output", Events.onClick ShowOutput ] [ text (name ++ " failed · View error") ]
 
 
 viewRunBadge : AnTTCommand -> RunState -> Html Msg
@@ -247,8 +251,8 @@ viewRunOutput state =
     case state of
         NotRunYet ->
             div [ Attr.class "terminal-empty" ]
-                [ p [] [ text "Press \"Run in antt.wasm\" to check /work/src/Lib.antt in WebAssembly." ]
-                , p [ Attr.class "terminal-sub" ] [ text "The first run downloads and compiles antt.wasm.gz, about 17 MiB. Later runs are faster." ]
+                [ p [] [ text "Choose antt check to check the proofs. Use report, print or fmt to inspect the source." ]
+                , p [ Attr.class "terminal-sub" ] [ text "Opening the playground loads AnTT, about 17 MiB. The first run may take a moment." ]
                 ]
 
         Running _ ->

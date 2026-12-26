@@ -4,17 +4,45 @@ module Tests exposing (suite)
 -}
 
 import Decode
+import DevlogData
 import Expect
 import Json.Encode as Encode
-import Model exposing (AnTTCommand(..), JsInbound(..), PresetId(..), Tab(..), allCommands, parseSearch, routeSearch, verdictWord)
+import Main
+import Model exposing (AnTTCommand(..), JsInbound(..), Msg(..), PresetId(..), RunState(..), Tab(..), allCommands, parseSearch, routeSearch, verdictWord)
 import Presets
 import Test exposing (Test, describe, test)
+import Test.Html.Event as Event
+import Test.Html.Query as Query
+import Test.Html.Selector as Selector
+import ViewPlayground
 
 
 suite : Test
 suite =
     describe "Rattle Show-and-Tell site"
-        [ describe "URL route parsing and round-trip"
+        [ describe "Devlog navigation"
+            [ test "opens the newest entry first and falls back to it for an unknown day" <|
+                \_ ->
+                    let
+                        numbers : List Int
+                        numbers =
+                            List.map .dayNumber DevlogData.allDays
+
+                        newest : Int
+                        newest =
+                            DevlogData.latestDay.dayNumber
+                    in
+                    Expect.equal
+                        ( Just newest, Just newest, newest )
+                        ( List.head numbers, List.maximum numbers, (DevlogData.findDay -1).dayNumber )
+            , test "every day button selects the corresponding entry" <|
+                \_ ->
+                    DevlogData.allDays
+                        |> List.map (\day -> DevlogData.findDay day.dayNumber)
+                        |> Expect.equal DevlogData.allDays
+            ]
+        , commandTests
+        , describe "URL route parsing and round-trip"
             [ test "defaults to DevlogTab on empty search" <|
                 \_ ->
                     parseSearch ""
@@ -226,3 +254,59 @@ suite =
                         src
             ]
         ]
+
+
+commandTests : Test
+commandTests =
+    let
+        start : Model.Model
+        start =
+            Main.init
+                (Encode.object
+                    [ ( "search", Encode.string "?tab=playground" )
+                    , ( "wasmUrl", Encode.string "wasm/antt.wasm.gz" )
+                    ]
+                )
+                |> Tuple.first
+
+        step : Msg -> Model.Model -> Model.Model
+        step msg model =
+            Main.update msg model |> Tuple.first
+
+        clickTest : AnTTCommand -> Test
+        clickTest command =
+            test (Model.commandToLabel command ++ " starts a run on the edited source in one click") <|
+                \_ ->
+                    let
+                        edited : Model.Model
+                        edited =
+                            step (UpdateSource "def two : Nat := 2") start
+                    in
+                    ViewPlayground.viewPlayground edited
+                        |> Query.fromHtml
+                        |> Query.find [ Selector.tag "button", Selector.containing [ Selector.text (Model.commandToLabel command) ] ]
+                        |> Event.simulate Event.click
+                        |> Event.toResult
+                        |> Result.map (\msg -> step msg edited)
+                        |> Result.map (\model -> ( model.command, model.runState, model.source ))
+                        |> Expect.equal (Ok ( command, Running edited.nextRequestId, edited.source ))
+    in
+    describe "Playground commands"
+        (List.map clickTest [ CheckCmd, ReportCmd, PrintCmd, FmtCmd ]
+            ++ [ test "an older check cannot overwrite a new report after editing" <|
+                    \_ ->
+                        let
+                            report : Model.Model
+                            report =
+                                start
+                                    |> step (RunPlayground CheckCmd)
+                                    |> step (UpdateSource "new source")
+                                    |> step (RunPlayground ReportCmd)
+
+                            late : Msg
+                            late =
+                                ReceivedFromJs (Ok (InboundRunFailed { requestId = start.nextRequestId, invocation = "antt check", message = "old" }))
+                        in
+                        Expect.equal (Running (start.nextRequestId + 1)) (step late report).runState
+               ]
+        )
