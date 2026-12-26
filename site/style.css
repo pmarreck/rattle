@@ -90,9 +90,15 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 1.1rem clamp(1rem, 3vw, 2.5rem);
+  padding: 1.1rem max(clamp(1rem, 3vw, 2.5rem), (100vw - 90rem) / 2);
   background: linear-gradient(135deg, #0d1b2a 0%, #152b40 100%);
   border-bottom: 1px solid var(--border);
+}
+
+.brand-block {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
 }
 
 .brand-kicker {
@@ -899,4 +905,293 @@ input:focus-visible {
   border-radius: 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
+}
+
+/* One example before the project log. */
+.intro {
+  max-width: 90rem;
+  margin: 0 auto;
+  font-size: clamp(1rem, 1.28vw, 1.3rem);
+  line-height: 1.62;
+}
+
+.intro-stage {
+  display: grid;
+  align-items: center;
+  gap: clamp(2rem, 5vw, 7rem);
+  padding: clamp(1.5rem, 7vh, 7rem) 0;
+}
+
+.intro-lead,
+.roundtrip {
+  min-width: 0;
+}
+
+.intro-lead p {
+  max-width: 46ch;
+  color: #bfd1e2;
+}
+
+.intro-lead p:last-child {
+  margin-bottom: 0;
+}
+
+.intro-lead strong {
+  color: white;
+  font-weight: 620;
+}
+
+.intro-lead .intro-label {
+  margin: 0 0 1.2rem;
+  font: 600 0.82em var(--font-mono);
+  color: var(--accent);
+}
+
+.intro-lead h2 {
+  font-size: clamp(2.3rem, 4.3vw, 4.6rem);
+  letter-spacing: -0.045em;
+  line-height: 1.06;
+  max-width: 17ch;
+  margin: 0 0 0.45em;
+  text-wrap: balance;
+}
+
+.intro-lead h2 span {
+  color: var(--accent);
+}
+
+.intro-lead code {
+  white-space: nowrap;
+  color: #fff;
+  font-size: 0.9em;
+}
+
+.roundtrip {
+  border-radius: 1.2rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  padding: clamp(1.25rem, 2.5vw, 2.5rem);
+  box-shadow: 0 16px 56px #030d1766;
+  font-size: 0.95em;
+}
+
+.sample-title,
+.byte-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sample-title {
+  flex-wrap: wrap;
+  margin-bottom: 1.25em;
+}
+
+.sample-title h3,
+.proof-notes h3 {
+  margin: 0;
+  font-size: 1.25em;
+  line-height: 1.2;
+}
+
+.sample-title span,
+.backup-status,
+.checker-transcript {
+  font-size: 0.88em;
+  color: #b3c9dc;
+}
+
+.byte-diagram {
+  padding: 1.05em 1.25em;
+  background: #091925;
+  border-radius: 0.75rem;
+}
+
+.byte-row {
+  padding: 0.38em 0;
+  font-size: 0.92em;
+  color: #bed1e3;
+}
+
+.byte-values {
+  display: flex;
+  gap: 0.4em;
+}
+
+.byte-row code {
+  display: grid;
+  place-items: center;
+  width: 2.5em;
+  aspect-ratio: 1;
+  font-size: 1.05em;
+  font-weight: 600;
+  background: #1c3852;
+  border: 1px solid #365874;
+  border-radius: 0.38rem;
+  color: #d5eaff;
+}
+
+.byte-row .zero-byte {
+  border-color: #ffc60099;
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.repaired .byte-row:last-child .zero-byte {
+  background: #103c3c;
+  border-color: #4fb69e;
+  color: #96f4dc;
+}
+
+.example-explained {
+  margin: 1.1em 0;
+  line-height: 1.5;
+}
+
+.proof-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6em;
+}
+
+.proof-actions button {
+  font: inherit;
+  font-weight: 650;
+  border-radius: 0.45rem;
+  min-height: 48px;
+  padding: 0.7em 0.35em;
+  background: transparent;
+  border: 1px solid #6085a4;
+  color: #eef6ff;
+}
+
+.proof-actions button:first-child,
+.repaired .proof-actions button:last-child {
+  background: var(--accent);
+  color: #0a141f;
+  border-color: var(--accent);
+}
+
+.repaired .proof-actions button:first-child {
+  background: transparent;
+  color: #eef6ff;
+  border-color: #6085a4;
+}
+
+.proof-actions button:hover:not(:disabled) {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+}
+
+.backup-status {
+  margin-top: 1em;
+  min-height: 3em;
+  overflow-wrap: anywhere;
+}
+
+.proof-refused {
+  color: #ff9fb8;
+}
+
+.proof-accepted {
+  color: #96f4dc;
+}
+
+.intro summary,
+.intro a {
+  color: #86d7ff;
+  text-underline-offset: 0.2em;
+}
+
+.intro summary:hover,
+.intro a:hover {
+  color: white;
+}
+
+.intro summary {
+  padding: 0.6em 0;
+}
+
+.intro pre {
+  font-size: 0.86em;
+  padding: 1rem;
+  max-height: 42vh;
+  overflow: auto;
+  background: var(--bg-page);
+  border-radius: 0.5rem;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.proof-notes {
+  border-top: 1px solid var(--border);
+  padding: 2.25em 0;
+  font-size: 0.9em;
+}
+
+.proof-notes p {
+  max-width: 70ch;
+  color: #b3c9dc;
+}
+
+@media (min-width: 960px) {
+  .intro-stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 67vh;
+  }
+}
+
+@media (max-width: 959px) {
+  .intro {
+    max-width: 37rem;
+  }
+
+  .intro-lead h2 {
+    max-width: 20ch;
+  }
+
+  .intro-lead .intro-label {
+    display: none;
+  }
+
+  .intro-stage {
+    gap: 1.5rem;
+    padding-top: 0.75rem;
+  }
+}
+
+@media (max-width: 520px) {
+  .top-header {
+    padding: 0.9rem 1rem;
+    gap: 0.65rem;
+  }
+
+  .top-nav {
+    justify-content: space-between;
+    width: 100%;
+    gap: 0.3rem;
+  }
+
+  .nav-link {
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    padding: 0.45rem 0.33rem;
+  }
+
+  .roundtrip {
+    padding: 1rem;
+  }
+
+  .byte-diagram {
+    padding: 0.5em 0.75em;
+  }
+
+  .byte-row code {
+    width: 2.1em;
+  }
+
+  .proof-actions button {
+    font-size: 0.91em;
+  }
 }

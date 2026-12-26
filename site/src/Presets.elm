@@ -9,12 +9,14 @@ module Presets exposing
 Every preset below has been checked against the real `antt.wasm` binary.
 -}
 
-import Model exposing (CostDemo, Preset, PresetId(..))
+import Model exposing (BackupMode(..), CostDemo, Preset, PresetId(..))
 
 
 allPresets : List Preset
 allPresets =
-    [ zlibBoundedPassPreset
+    [ backupPreset Original
+    , backupPreset Fixed
+    , zlibBoundedPassPreset
     , zlibSpaceFailPreset
     , costPassPreset
     , costFailPreset
@@ -31,6 +33,9 @@ defaultPreset =
 findPreset : PresetId -> Preset
 findPreset target =
     case target of
+        BackupPreset mode ->
+            backupPreset mode
+
         CostPassPreset ->
             costPassPreset
 
@@ -48,6 +53,82 @@ findPreset target =
 
         BoundsElimPreset ->
             boundsElimPreset
+
+
+backupPreset : BackupMode -> Preset
+backupPreset mode =
+    let
+        ( slug, label, zeroRule ) =
+            case mode of
+                Original ->
+                    ( "backup-original", "Backup · original", "save rest" )
+
+                Fixed ->
+                    ( "backup-fixed", "Backup · fixed", "put nul (put nul (save rest))" )
+    in
+    { id = BackupPreset mode
+    , slug = slug
+    , label = label
+    , expectsPass = mode == Fixed
+    , summary = "Does restoring a saved file give back the original bytes?"
+    , source = """-- A tiny backup format. Zero is an escape byte.
+-- A nonzero byte is represented by its value minus one.
+-- The proof also covers values larger than 255.
+pub data Nat : Type 0 where
+  zero : Nat
+  succ : Nat → Nat
+
+pub data Byte : Type 0 where
+  nul : Byte
+  other : Nat → Byte
+
+pub data File : Type 0 where
+  empty : File
+  put : Byte → File → File
+
+pub save : File → File
+save empty = empty
+save (put nul rest) = """ ++ zeroRule ++ """
+save (put (other n) rest) = put (other n) (save rest)
+
+pub restore : File → File
+restore empty = empty
+restore (put nul empty) = empty
+restore (put nul (put _ rest)) = put nul (restore rest)
+restore (put (other n) rest) = put (other n) (restore rest)
+
+pub data Same (x : File) : File → Type 0 where
+  same : Same x x
+
+-- A single test. Both versions pass on 01 02.
+pub ordinary : File
+ordinary = put (other zero) (put (other (succ zero)) empty)
+
+pub example : Same (restore (save ordinary)) ordinary
+unfolding ordinary save restore
+example = same
+
+-- Putting the same byte before two equal files keeps them equal.
+pub keep : (b : Byte) → (x y : File) → Same x y → Same (put b x) (put b y)
+keep b x _ same = same
+
+-- Promise for every finite file. Consider an empty file,
+-- then each possible first byte followed by the rest of the file.
+pub round_trip : (xs : File) → Same (restore (save xs)) xs
+unfolding save restore
+round_trip empty = same
+round_trip (put nul rest) = keep nul (restore (save rest)) rest (round_trip rest)
+round_trip (put (other n) rest) = keep (other n) (restore (save rest)) rest (round_trip rest)
+
+-- The three bytes 01 00 02 in the illustration.
+pub tiny : File
+tiny = put (other zero) (put nul (put (other (succ zero)) empty))
+
+pub middle_byte : Same (restore (save tiny)) tiny
+unfolding tiny save restore
+middle_byte = same
+"""
+    }
 
 
 zlibBoundedPassPreset : Preset

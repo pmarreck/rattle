@@ -8,19 +8,22 @@ import DevlogData
 import Expect
 import Json.Encode as Encode
 import Main
-import Model exposing (AnTTCommand(..), JsInbound(..), Msg(..), PresetId(..), RunState(..), Tab(..), allCommands, parseSearch, routeSearch, verdictWord)
+import Model exposing (AnTTCommand(..), BackupMode(..), JsInbound(..), Msg(..), PresetId(..), RunState(..), Tab(..), allCommands, parseSearch, routeSearch, verdictWord)
 import Presets
 import Test exposing (Test, describe, test)
 import Test.Html.Event as Event
 import Test.Html.Query as Query
 import Test.Html.Selector as Selector
+import ViewIntro
 import ViewPlayground
 
 
 suite : Test
 suite =
     describe "Rattle Show-and-Tell site"
-        [ describe "Devlog navigation"
+        [ backupTests
+        , introTests
+        , describe "Devlog navigation"
             [ test "opens the newest entry first and falls back to it for an unknown day" <|
                 \_ ->
                     let
@@ -43,9 +46,13 @@ suite =
             ]
         , commandTests
         , describe "URL route parsing and round-trip"
-            [ test "defaults to DevlogTab on empty search" <|
+            [ test "defaults to IntroTab on empty search" <|
                 \_ ->
                     parseSearch ""
+                        |> Expect.equal { tab = IntroTab, preset = Nothing }
+            , test "keeps direct links to the project log" <|
+                \_ ->
+                    parseSearch "?tab=devlog"
                         |> Expect.equal { tab = DevlogTab, preset = Nothing }
             , test "parses playground tab and preset slug" <|
                 \_ ->
@@ -310,3 +317,82 @@ commandTests =
                         Expect.equal (Running (start.nextRequestId + 1)) (step late report).runState
                ]
         )
+
+
+backupTests : Test
+backupTests =
+    describe "Backup model"
+        [ test "both examples can be opened as editable playground sources" <|
+            \_ ->
+                [ Original, Fixed ]
+                    |> List.map (\mode -> parseSearch (routeSearch PlaygroundTab (Just (BackupPreset mode))))
+                    |> Expect.equal (List.map (\mode -> { tab = PlaygroundTab, preset = Just (BackupPreset mode) }) [ Original, Fixed ])
+        , test "the fix changes only the rule for saving zero" <|
+            \_ ->
+                (Presets.findPreset (BackupPreset Original)).source
+                    |> String.replace "save (put nul rest) = save rest" "save (put nul rest) = put nul (put nul (save rest))"
+                    |> Expect.equal (Presets.findPreset (BackupPreset Fixed)).source
+        ]
+
+
+introTests : Test
+introTests =
+    let
+        initial : Model.Model
+        initial =
+            Main.init
+                (Encode.object
+                    [ ( "search", Encode.string "" )
+                    , ( "wasmUrl", Encode.string "wasm/antt.wasm.gz" )
+                    ]
+                )
+                |> Tuple.first
+
+        step : Msg -> Model.Model -> Model.Model
+        step msg model =
+            Main.update msg model |> Tuple.first
+
+        checkClick : String -> BackupMode -> Test
+        checkClick label mode =
+            test (label ++ " starts the chosen proof and preserves the playground") <|
+                \_ ->
+                    let
+                        edited : Model.Model
+                        edited =
+                            step (UpdateSource "visitor draft") initial
+                    in
+                    ViewIntro.view edited
+                        |> Query.fromHtml
+                        |> Query.find [ Selector.tag "button", Selector.containing [ Selector.text label ] ]
+                        |> Event.simulate Event.click
+                        |> Event.toResult
+                        |> Result.map (\msg -> step msg edited)
+                        |> Result.map (\model -> ( model.backupMode, model.backupState, model.source ))
+                        |> Expect.equal (Ok ( mode, Running edited.nextRequestId, edited.source ))
+
+        failed : Msg
+        failed =
+            ReceivedFromJs (Ok (InboundRunFailed { requestId = initial.nextRequestId, invocation = "antt check", message = "no download" }))
+    in
+    describe "First page"
+        [ checkClick "Check original" Original
+        , checkClick "Check the fix" Fixed
+        , test "a missing checker gives no verdict and a retry starts another run" <|
+            \_ ->
+                let
+                    afterFailure : Model.Model
+                    afterFailure =
+                        initial |> step (CheckBackup Fixed) |> step failed
+                in
+                Expect.equal
+                    ( RunError { invocation = "antt check", message = "no download" }, Running (initial.nextRequestId + 1) )
+                    ( afterFailure.backupState, (step (CheckBackup Fixed) afterFailure).backupState )
+        , test "late replies go only to the matching panel" <|
+            \_ ->
+                let
+                    afterBoth : Model.Model
+                    afterBoth =
+                        initial |> step (RunPlayground PrintCmd) |> step (CheckBackup Original) |> step failed
+                in
+                Expect.equal ( Running (initial.nextRequestId + 1), PrintCmd ) ( afterBoth.backupState, afterBoth.command )
+        ]

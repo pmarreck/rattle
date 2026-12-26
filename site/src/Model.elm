@@ -1,6 +1,7 @@
 module Model exposing
     ( AdlerBenchResult
     , AnTTCommand(..)
+    , BackupMode(..)
     , BenchState(..)
     , CostDemo
     , DayEntry
@@ -32,9 +33,15 @@ module Model exposing
 
 
 type Tab
-    = DevlogTab
+    = IntroTab
+    | DevlogTab
     | PlaygroundTab
     | ArchitectureTab
+
+
+type BackupMode
+    = Original
+    | Fixed
 
 
 type PresetId
@@ -44,6 +51,7 @@ type PresetId
     | ZlibSpaceFailPreset
     | BoolInvolPreset
     | BoundsElimPreset
+    | BackupPreset BackupMode
 
 
 type AnTTCommand
@@ -171,6 +179,8 @@ type alias Model =
     , source : String
     , wasmUrl : String
     , wasmState : WasmState
+    , backupState : RunState
+    , backupMode : BackupMode
     , runState : RunState
     , benchState : BenchState
     , nextRequestId : Int
@@ -187,6 +197,7 @@ type Msg
     | LaunchPresetInWasm PresetId
     | UpdateSource String
     | RunPlayground AnTTCommand
+    | CheckBackup BackupMode
     | ShowOutput
     | OutputFocused
     | RunAdlerBenchClicked
@@ -200,7 +211,7 @@ type Msg
 
 allTabs : List Tab
 allTabs =
-    [ DevlogTab, PlaygroundTab, ArchitectureTab ]
+    [ IntroTab, PlaygroundTab, DevlogTab, ArchitectureTab ]
 
 
 allCommands : List AnTTCommand
@@ -216,6 +227,9 @@ allProofLayerIds =
 tabToSlug : Tab -> String
 tabToSlug tab =
     case tab of
+        IntroTab ->
+            "intro"
+
         DevlogTab ->
             "devlog"
 
@@ -304,8 +318,11 @@ routeSearch tab maybePreset =
 routeTitle : Tab -> String
 routeTitle tab =
     case tab of
+        IntroTab ->
+            "Will your backup restore every byte? · Rattle fork"
+
         DevlogTab ->
-            "Rattle Fork — Engineering Show & Tell"
+            "Project log · Rattle fork"
 
         PlaygroundTab ->
             "Live AnTT WASM Playground — Rattle Fork"
@@ -332,6 +349,12 @@ presetIdToSlug presetId =
         BoolInvolPreset ->
             "bool-invol"
 
+        BackupPreset Original ->
+            "backup-original"
+
+        BackupPreset Fixed ->
+            "backup-fixed"
+
         BoundsElimPreset ->
             "bounds-elim"
 
@@ -353,6 +376,12 @@ slugToPresetId slug =
 
         "bool-invol" ->
             Just BoolInvolPreset
+
+        "backup-original" ->
+            Just (BackupPreset Original)
+
+        "backup-fixed" ->
+            Just (BackupPreset Fixed)
 
         "bounds-elim" ->
             Just BoundsElimPreset
@@ -400,8 +429,11 @@ parseSearch rawSearch =
                 Just "architecture" ->
                     ArchitectureTab
 
-                _ ->
+                Just "devlog" ->
                     DevlogTab
+
+                _ ->
+                    IntroTab
 
         preset : Maybe PresetId
         preset =

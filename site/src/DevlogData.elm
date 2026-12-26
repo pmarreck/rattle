@@ -33,10 +33,17 @@ latestDay : DayEntry
 latestDay =
     { dayNumber = 5
     , dateLabel = "2026-12-26"
-    , headline = "Run a Proof With One Click"
-    , intro = "The playground had four command buttons that looked like they did nothing. They selected a command and waited for you to click Run. Now each button runs its command on the text in the editor."
+    , headline = "Will Your Backup Restore Every Byte?"
+    , intro = "We put a small proof on the first page. You can follow one byte from the original file to the backup and back. The playground had four command buttons that looked like they did nothing. They selected a command and waited for you to click Run. Now each button runs its command on the text in the editor."
     , highlights =
-        [ { commit = "playground"
+        [ { commit = "backup"
+          , badge = "Start here"
+          , title = "A File That Comes Back One Byte Short"
+          , summary = "The new first page shows a backup that loses a zero byte. Both versions pass the same test on a file without zeros. You can check the original, try the fix, and edit the proof in the playground."
+          , proofDetail = "AnTT accepts a proof that the fixed model restores every finite file it saves. The model represents zero separately and lets the other byte values go beyond 255. The promise concerns files made by this model’s save function. A disk error or a damaged file is outside it."
+          , controlNote = "The two programs differ in one line. The original skips zero bytes. AnTT rejects the claim about all files and the claim about the three bytes 01 00 02. The fix writes each zero twice, and restore turns the pair back into one zero."
+          }
+        , { commit = "playground"
           , badge = "Try it"
           , title = "Which Button Checks the Proof?"
           , summary = "Open the playground and click antt check. Then try antt report for JSON, antt print for the core language or antt fmt for a formatted copy. The result appears beside the controls. Select it to see the full output."
@@ -51,12 +58,12 @@ dayFour : DayEntry
 dayFour =
     { dayNumber = 4
     , dateLabel = "2026-12-25"
-    , headline = "Day 4 — Three Published Mistakes We Found While Checking the Full Suite"
-    , intro = "We checked the full Bazel suite. That run and the follow-up checks uncovered three mistakes in what we had published, and we fixed them. We also learned of three gaps in the original release that another project, rattlelang/rattle, has fixed and our version still has. In one, a contract can say less than it seems to. Our documents now warn of all three, and those fixes are next."
+    , headline = "Stack Limits and Two Fixes to the Proof Checker"
+    , intro = "Our usual project checks and the compiler’s Bazel tests run separately. Running the Bazel suite and following up on the results led us to correct three mistakes we had published. We also learned of three gaps in the original release that another project, rattlelang/rattle, has fixed and our version still has. In one, a contract can say less than it seems to. Our documents now warn of all three, and those fixes are next."
     , highlights =
         [ { commit = "all_tests"
           , badge = "Testing"
-          , title = "What We Found While Checking the Compiler's Full Test Suite"
+          , title = "Why the Checker Refused Some Valid Programs"
           , summary = "Rattle comes with thousands of tests for its compiler and its libraries. Our own test command leaves out most of them, so we ran them separately. That run and the checks after it found three mistakes in what we had published. The first is about the stack, the memory for calls inside calls. The compiler has to stay within a fixed amount of it, so every function that calls itself needs a recorded limit. In our cost checker, 13 functions called themselves directly, and we had recorded no limits for them. We removed the direct self-calls from eight of those functions and recorded limits for the other five. The second is in the proof checker, which compares the parts of a build. Two steps could read the same declarations in a different order, and it then reported wrongly that something had changed. So it refused some valid programs. The third is in the same comparison. It printed each module as text and compared the texts. Two modules of Rattle's own libraries are too large to print, and for those it compared only the name and the number of items. It compares fingerprints of the contents now, which have no such limit. Before publication, two tests could not build because the compiler could not prove that cleaning up a new field met its promise about running out of memory. We tightened the cleanup contract for that field."
           , proofDetail = "This is testing, and not a proof. Bazel, the build tool, reported results for all 4,451 test targets. It reused 4,268 cached passes and ran 183 tests here. Of those, 171 passed, bringing the local total to 4,439. The other 12 stopped with an illegal instruction because this processor lacks AVX-512. All 12 passed on a machine with those instructions. ./test, our own test command, passed too. Using the limits that we recorded, the stack test estimates a peak of about 3.6 million bytes for the compiler's baseline build, the one with few optimizations. About 4.2 million are allowed. Nobody has proved the tool behind that test. The proof checker has tests of its own, and we ran those of its largest part, the elaborator: 6,599 passed and none failed. Of 46 more that are skipped by default, 43 passed when we ran them separately. The other three fail, and they also fail in the original release. Correction, later the same day: this entry first gave those numbers as all of the checker's own tests. The 6,599 passes and the 46 tests skipped by default were for AnTT's elaborator alone. We had not run the full checker suite on this version."
           , controlNote = "Part of the new limit is a rule for functions with a cost limit. In the compiler's own form of such a function, statements may nest 32 levels deep. Our tests check that 32 are accepted, and that 33 are refused with a message that says why. Deeper nesting alone needn't mean that anything is wrong with the function, but our compiler can't check its cost. Running all of these tests with our own test command is still ahead of us. Our plan incorrectly described the termination rule as a local change. We had already published it in 7876ba338. If a function with a cost limit contains a loop or calls itself directly, the checker requires the full #[total] promise. The function must finish without panicking for every input its contract allows. That promise doesn't cover running out of stack or memory. The plan also called our cost limits and our ARM64 and SIMD work proved. The compiler checks the limits, and we still need to prove its counting. The ARM64 and SIMD proofs cover models of the instructions that we wrote by hand."

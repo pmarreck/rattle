@@ -7,7 +7,7 @@ import Browser
 import Browser.Dom
 import Decode
 import DevlogData
-import Html exposing (Html, a, div, footer, h1, header, main_, nav, p, span, text)
+import Html exposing (Html, a, div, footer, h1, header, main_, nav, p, text)
 import Html.Attributes as Attr
 import Html.Events as Events
 import Json.Decode as JsonDecode
@@ -15,6 +15,7 @@ import Json.Encode as Encode
 import Model
     exposing
         ( AnTTCommand(..)
+        , BackupMode(..)
         , BenchState(..)
         , JsInbound(..)
         , Model
@@ -34,6 +35,7 @@ import Model
 import Presets
 import Task
 import ViewDevlog
+import ViewIntro
 import ViewPlayground
 
 
@@ -90,6 +92,8 @@ init rawFlags =
 
                 else
                     WasmIdle
+            , backupMode = Original
+            , backupState = NotRunYet
             , runState = NotRunYet
             , benchState = BenchIdle
             , nextRequestId = 1
@@ -177,12 +181,7 @@ update msg model =
 
                 nextWasmState : WasmState
                 nextWasmState =
-                    case model.wasmState of
-                        WasmReady info ->
-                            WasmReady info
-
-                        _ ->
-                            WasmLoading
+                    loadingUnlessReady model.wasmState
             in
             ( { model
                 | activeTab = PlaygroundTab
@@ -223,6 +222,22 @@ update msg model =
         OutputFocused ->
             ( model, Cmd.none )
 
+        CheckBackup mode ->
+            let
+                reqId : Int
+                reqId =
+                    model.nextRequestId
+            in
+            ( { model
+                | backupMode = mode
+                , backupState = Running reqId
+                , nextRequestId = reqId + 1
+                , wasmState = loadingUnlessReady model.wasmState
+                , decodeWarning = Nothing
+              }
+            , sendRunAnTT reqId CheckCmd (Presets.findPreset (Model.BackupPreset mode)).source
+            )
+
         RunPlayground command ->
             let
                 reqId : Int
@@ -231,12 +246,7 @@ update msg model =
 
                 nextWasmState : WasmState
                 nextWasmState =
-                    case model.wasmState of
-                        WasmReady info ->
-                            WasmReady info
-
-                        _ ->
-                            WasmLoading
+                    loadingUnlessReady model.wasmState
             in
             ( { model
                 | command = command
@@ -284,12 +294,7 @@ update msg model =
 
                 nextWasmState : WasmState
                 nextWasmState =
-                    case model.wasmState of
-                        WasmReady info ->
-                            WasmReady info
-
-                        _ ->
-                            WasmLoading
+                    loadingUnlessReady model.wasmState
             in
             ( { model
                 | activeTab = PlaygroundTab
@@ -314,6 +319,28 @@ update msg model =
             handleInbound inbound model
 
 
+loadingUnlessReady : WasmState -> WasmState
+loadingUnlessReady state =
+    case state of
+        WasmReady _ ->
+            state
+
+        _ ->
+            WasmLoading
+
+
+completeRun : Int -> RunState -> Model -> ( Model, Cmd Msg )
+completeRun requestId result model =
+    if model.backupState == Running requestId then
+        ( { model | backupState = result }, Cmd.none )
+
+    else if model.runState == Running requestId then
+        ( { model | runState = result }, Cmd.none )
+
+    else
+        ( model, Cmd.none )
+
+
 handleInbound : JsInbound -> Model -> ( Model, Cmd Msg )
 handleInbound inbound model =
     case inbound of
@@ -322,48 +349,22 @@ handleInbound inbound model =
 
         InboundWasmFailed errMsg ->
             let
-                nextRunState : RunState
-                nextRunState =
-                    case model.runState of
+                failed : RunState -> RunState
+                failed state =
+                    case state of
                         Running _ ->
                             RunError { invocation = "antt.wasm", message = errMsg }
 
-                        other ->
-                            other
+                        _ ->
+                            state
             in
-            ( { model | wasmState = WasmLoadError errMsg, runState = nextRunState }, Cmd.none )
+            ( { model | wasmState = WasmLoadError errMsg, runState = failed model.runState, backupState = failed model.backupState }, Cmd.none )
 
         InboundRunFinished payload ->
-            case model.runState of
-                Running activeId ->
-                    if payload.requestId == activeId then
-                        ( { model | runState = Finished payload.result }, Cmd.none )
-
-                    else
-                        ( model, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
+            completeRun payload.requestId (Finished payload.result) model
 
         InboundRunFailed payload ->
-            case model.runState of
-                Running activeId ->
-                    if payload.requestId == activeId then
-                        ( { model
-                            | runState =
-                                RunError
-                                    { invocation = payload.invocation
-                                    , message = payload.message
-                                    }
-                          }
-                        , Cmd.none
-                        )
-
-                    else
-                        ( model, Cmd.none )
-
-                _ ->
-                    ( model, Cmd.none )
+            completeRun payload.requestId (RunError { invocation = payload.invocation, message = payload.message }) model
 
         InboundBenchDone result ->
             ( { model | benchState = BenchDone result }, Cmd.none )
@@ -454,6 +455,9 @@ view model =
         [ viewHeader model
         , main_ [ Attr.class "app-main" ]
             [ case model.activeTab of
+                IntroTab ->
+                    ViewIntro.view model
+
                 DevlogTab ->
                     ViewDevlog.viewDevlog model
 
@@ -471,8 +475,8 @@ viewHeader : Model -> Html Msg
 viewHeader model =
     header [ Attr.class "top-header" ]
         [ div [ Attr.class "brand-block" ]
-            [ span [ Attr.class "brand-kicker" ] [ text "pmarreck/rattle · Pure Nix · AGPL-3.0 + Apache-2.0" ]
-            , h1 [ Attr.class "brand-title" ] [ text "Rattle Fork — Engineering Show & Tell" ]
+            [ h1 [ Attr.class "brand-title" ] [ text "Rattle" ]
+            , a [ Attr.class "brand-kicker", Attr.href "https://github.com/anthropics/rattle" ] [ text "A fork of Anthropic’s Rattle" ]
             ]
         , nav [ Attr.class "top-nav", Attr.attribute "aria-label" "Primary sections" ]
             (List.map (viewTabLink model.activeTab model.activePreset) allTabs)
@@ -489,14 +493,17 @@ viewTabLink activeTab activePreset tab =
         labelText : String
         labelText =
             case tab of
+                IntroTab ->
+                    "Start"
+
                 DevlogTab ->
-                    "Show & Tell Log"
+                    "Project log"
 
                 PlaygroundTab ->
-                    "Live antt.wasm Playground"
+                    "Playground"
 
                 ArchitectureTab ->
-                    "Proof Pyramid & TCB"
+                    "Trust"
 
         hrefVal : String
         hrefVal =

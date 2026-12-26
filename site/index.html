@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground</title>
-  <meta name="description" content="An experiment toward programs whose promises are proved down to the machine code: checked limits on counted steps and modeled buffer traffic, proofs about models of x86-64 and ARM64, and a proof checker that runs in the browser.">
-  <meta property="og:title" content="Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground">
+  <title>Will your backup restore every byte? · Rattle fork</title>
+  <meta name="description" content="A backup can pass its tests and still lose a byte. Try a small proof, change the code and run Rattle’s proof checker in your browser.">
+  <meta property="og:title" content="Will your backup restore every byte? · Rattle fork">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://pmarreck.github.io/rattle/">
-  <meta property="og:description" content="An experiment toward programs whose promises are proved down to the machine code, with a proof checker that runs in your browser.">
+  <meta property="og:description" content="A backup can pass its tests and still lose a byte. Try a small proof, change the code and run Rattle’s proof checker in your browser.">
   <meta property="og:image" content="https://pmarreck.github.io/rattle/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Rattle fork: an unfinished experiment toward proofs that reach the machine code">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Rattle Fork — Engineering Show &amp; Tell + Live antt.wasm Playground">
-  <meta name="twitter:description" content="An experiment toward programs whose promises are proved down to the machine code, with a proof checker that runs in your browser.">
+  <meta name="twitter:title" content="Will your backup restore every byte? · Rattle fork">
+  <meta name="twitter:description" content="A backup can pass its tests and still lose a byte. Try a small proof, change the code and run Rattle’s proof checker in your browser.">
   <meta name="twitter:image" content="https://pmarreck.github.io/rattle/assets/og-card.png">
   <meta name="twitter:image:alt" content="Rattle fork: an unfinished experiment toward proofs that reach the machine code">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -27,7 +27,8 @@
   <div id="app">
     <noscript>
       <main class="noscript-fallback">
-        <h1>Rattle Fork — Engineering Show &amp; Tell</h1>
+        <h1>Will your backup restore every byte?</h1>
+        <p>A backup that skips zero bytes passes a test on <code>01 02</code>. Try <code>01 00 02</code> and a byte goes missing. The demo checks a proof that a small backup model restores every finite file unchanged.</p>
         <p>JavaScript is disabled, so the interactive Elm UI and live <code>antt.wasm</code> WebAssembly proof checker cannot run here.</p>
         <p>This fork of Rattle is an experiment toward programs whose promises are proved down to the machine code. It isn't there yet:</p>
         <ul>
