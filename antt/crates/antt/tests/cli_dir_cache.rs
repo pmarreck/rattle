@@ -940,7 +940,8 @@ fn a_file_in_part_that_one_root_wrote_is_met_by_the_other() {
         let out = Command::new(common::antt_program())
             .env("ANTT_CACHE_DIR", &cache)
             .arg("check")
-            .arg(dir.join(root))
+            .current_dir(&dir)
+            .arg(root)
             .output()
             .expect("antt runs");
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
