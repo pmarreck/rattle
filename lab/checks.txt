@@ -12,7 +12,7 @@ lab/backend/x86_64/proofs/check	by lab/check
 lab/bazel-tests/run-elsewhere	not: It needs a second machine, one with AVX-512.
 lab/bazel-tests/triage-test	by lab/check
 lab/check	by flake.nix
-lab/checker-tests/run	not: Its 6,600 tests need the checker's debug build and several minutes. It runs by hand until `./test` has them.
+lab/checker-tests/run	not: The full Rust workspace needs a separate debug build. Run it by hand until `./test` includes it.
 lab/codec/check	by lab/check
 lab/codec/check.lua	by lab/codec/check
 lab/codec/growth	by flake.nix
