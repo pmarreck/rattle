@@ -12,6 +12,10 @@ let
   # even in the reference stage. Proof modules are still Bazel inputs.
   compiler = difference r (unions [
     (r + "/examples") (r + "/tests") (r + "/tools") (r + "/docs")
+    # Library tests run from the full Bazel checkout. They are separate
+    # programs, outside the crates used to bootstrap the compiler.
+    (r + "/library/arena/tests") (r + "/library/bump/tests")
+    (r + "/library/core/tests") (r + "/library/heap/tests") (r + "/library/std/tests")
   ]);
   profile = r + "/compiler/cli/rattle/profile.txt";
   theory = unions [ (a + "/lib") (a + "/port") (a + "/third_party") ];

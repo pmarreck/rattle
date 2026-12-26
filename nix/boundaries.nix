@@ -83,6 +83,13 @@ let
     "lab/verdict" = [ "pilot" ];
     "rattle/compiler/cli/rattle/profile.txt" = [ "late" ];
     "rattle/compiler/mir/src/body.rt" = compiler;
+    "rattle/library/core/src/lib.rt" = compiler;
+    "rattle/library/std/src/lib.rt" = compiler;
+    "rattle/library/arena/tests" = [];
+    "rattle/library/bump/tests" = [];
+    "rattle/library/core/tests" = [];
+    "rattle/library/heap/tests" = [];
+    "rattle/library/std/tests" = [];
     "rattle/tests" = [];
     "rattle/examples" = [];
     "rattle/docs" = [];
