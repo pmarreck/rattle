@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use asks, faults, picks
+from Labels.Threads use LoggedStep, calls_one, has_room, picks_one, picks_silently, returns_one
+from Labels.Meaning use Event, Priced, do_call
+from Labels.Threads use Logged, LoggedNode, arrive, label_of, do_enter, body_for
+from Cost.Calls use See, Rate
+from Cost.Cover use raise, together
+from Cost.Prefix use Fits
+from Cost.Frame use rooms
+from Cost.Rank use Due, price
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use Invocation, RequestAnswer, on_world, reserve, call, Room, for_frame
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Value use Value
+from RattleTrees.Node use ret, op, choose, fault
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, sym, subst, ◌∙◌
+
+abbrev pub Stack : Type 0
+Stack = List (Value → Priced Value)
+
+mod _ (rate : Rate) where
+  abbrev pub Look : ℕ → LoggedNode → ℕ → Type 0
+  Look j v n = See rate j (λ _. 0) v n
+
+  pub shorter : (j : ℕ) (v : LoggedNode) (n : ℕ) → Look (suc j) v n → Look j v n
+  shorter zero _ _ _ = tt
+  shorter (suc _) (ret _) _ p = p
+  shorter (suc _) (op (_, faults) _) _ p = p
+  shorter (suc j) (op (_, asks (inr _)) k) n (i, m, l, (h, u, p, q)) =
+      (i, m, l, (h, u, p, λ v. shorter j (root (k v)) l (q v)))
+  shorter (suc _) (op (_, asks (inl _)) _) _ p = absurd p
+  shorter (suc _) (op (_, picks _) _) _ p = absurd p
+  shorter (suc _) fault _ p = absurd p
+  shorter (suc _) (choose _ _) _ p = absurd p
+
+mod _ (P : Program) where
+  -- On arrival the log already includes the label of this node.
+  abbrev pub Future : ℕ → LoggedNode → ℕ → Type 0
+  Future _ (ret _) _ = Unit {0}
+  Future _ (op (_, faults) _) _ = Unit {0}
+  Future _ (op (_, asks (inl (reserve _))) k) n =
+      (r : ℕ) × (rs : List Room) × Due (price P r) rs (k tt) n
+  Future j (op (_, asks (inr inv)) k) n = (r m l : ℕ) ×
+      ((m + l ≤ n) × price P r inv m × ((a : Value) → Look (price P r) j (root (k a)) l))
+  Future j (op (_, asks (inl (on_world req))) k) n =
+      (r : ℕ) × ((a : RequestAnswer req) → Look (price P r) j (root (k a)) n)
+  Future _ _ _ = ⊥
+
+  abbrev pub Saved : ℕ → Stack → ℕ → Type 0
+  Saved _ [] _ = Unit {0}
+  Saved j (k ∷ ks) n = (r l t : ℕ) × ((l + t ≤ n)
+      × ((a : Value) → Look (price P r) j (root (k a)) l) × Saved j ks t)
+
+  pub pop : (j : ℕ) (ks : Stack) (n : ℕ) → Saved (suc j) ks n → Saved j ks n
+  pop _ [] _ _ = tt
+  pop j (k ∷ ks) n (r, l, t, (h, q, p)) =
+      (r, l, t, (h, λ a. shorter (price P r) j (root (k a)) l (q a), pop j ks t p))
+
+  abbrev pub Stock : ℕ → Logged → ℕ → Type 0
+  Stock j it n = (i m l : ℕ) ×
+      ((i + m + l ≤ n) × Fits it.log i × Future j it.now m × Saved j it.callers l)
+
+  abbrev pub Open : ℕ → LoggedNode → ℕ → Type 0
+  Open j v n = (i m : ℕ) × ((i + m ≤ n) × Fits (label_of v) i × Future j v m)
+
+  pub spend : (j r : ℕ) (v : LoggedNode) (n : ℕ) → Look (price P r) (suc j) v n → Open j v n
+  spend _ _ (ret _) n p = (n, 0, (omega, (p.0, (p.1.0, omega p.1.1)), tt))
+  spend _ _ (op (_, faults) _) n p = (n, 0, (omega, p, tt))
+  spend _ r (op (_, asks (inr _)) _) n (i, m, l, (h, u, p, q)) =
+      (i, m + l, (omega u.0, (i, (h, omega)), (r, m, l, (omega, p, q))))
+  spend _ _ (op (_, asks (inl _)) _) _ p = absurd p
+  spend _ _ (op (_, picks _) _) _ p = absurd p
+  spend _ _ fault _ p = absurd p
+  spend _ _ (choose _ _) _ p = absurd p
+
+  pub fresh : (j r : ℕ) (rs : List Room) (t : Priced Value) (n : ℕ)
+      → Due (price P r) rs t n → Open j (root t) n
+  fresh j r [] t n p = spend j r (root t) n (p (suc j))
+  fresh j r (x ∷ rs) t n (es, next, (h, free, p)) =
+      let law = ap root h ∙ root-node (op (es, asks (inl (reserve x))) λ _. next) in
+      subst (λ v. Open j v n) (sym law)
+        (0, n, (omega, (0, (free, omega)), (r, rs, p)))
+
+  pub enter : (j r : ℕ) (inv : Invocation) (n : ℕ)
+      → price P r inv n → Open j (root (do_enter P inv)) n
+  enter _ zero _ _ p = absurd p
+  enter j (suc r) (call name args res) n (generic, (f, (is, p))) =
+      let law = ap (λ a. body_for P a (call name args res)) is
+            ∙ ap (λ ts. do_call P.declarations f ts args res) generic in
+      subst (λ t. Open j (root t) n) (sym law)
+        (fresh j r (for_frame ∷ rooms (builds_tables f))
+          (do_call P.declarations f [] args res) n (p args res).1)
+
+  pub move : (j : ℕ) (log : List Event) (t : Priced Value) (ks : Stack) (i m l n : ℕ)
+      → i + m + l ≤ n → Fits log i → Open j (root t) m → Saved j ks l
+      → Stock j (arrive log t ks) n
+  move j log t ks i m l n enough paid (a, b, (bound, events, next)) tail =
+      (i + a, b, l, (omega (enough, bound),
+        together log (label_of (root t)) i a paid events, next, tail))
+
+  pub paid : (j : ℕ) (it : Logged) (n : ℕ) → Stock j it n → Fits it.log n
+  paid j it n (i, m, l, (h, ok, _, _)) = raise it.log i n (omega h) ok
+
+  pub advance : {it then : Logged} → LoggedStep P it then →
+      (j n : ℕ) → Stock (suc j) it n → Stock j then n
+  advance (picks_silently _ _ _ _ _) _ _ (_, _, _, (_, _, p, _)) = absurd p
+  advance (picks_one _ _ _ _ _ _) _ _ (_, _, _, (_, _, p, _)) = absurd p
+  advance (has_room _ _ next ks log) j n (i, m, l, (h, past, (r, rs, ready), later)) =
+      move j log (next tt) ks i m l n h past
+        (fresh j r rs (next tt) m ready) (pop j ks l later)
+  advance (calls_one _ inv next ks log) j n (i, m, l, (h, past, (r, a, b, (u, q, k)), later)) =
+      move j log (do_enter P inv) (next ∷ ks) i a (b + l) n (omega (h, u)) past
+        (enter j r inv a q)
+        (r, b, l, (omega, λ v. shorter (price P r) j (root (next v)) b (k v), pop j ks l later))
+  advance (returns_one _ v next ks log) j n (i, m, l, (h, past, _, (r, a, b, (u, k, later)))) =
+      move j log (next v) ks i a b n (omega (h, u)) past
+        (spend j r (root (next v)) a (k v)) (pop j ks b later)

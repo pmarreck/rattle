@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, suc
+from Cost.Rank use All, price
+from Cost.Plan use Prices, Available
+from Cost.Enter use compute, charged
+from Cost.Frame use starts
+from RattleDenotation.Program use Program
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Declarations
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, true, false
+from std.List use []
+from std.Option use Option, some
+from std.Path use ◌≡◌, subst, refl
+
+mod _ (P : Program) (r : ℕ) where
+  abbrev pub Proof : ℕ → Function → ℕ → Type 0
+  Proof id f n = (P.functions id ≡ some f) × All (price P r) P.declarations f n
+
+  abbrev pub Charge : ℕ → Type 0
+  Charge id = (n : ℕ) × Available P r id n
+
+  abbrev pub select : (id i : ℕ) → Charge i → Option (Charge id)
+      → (b : Bool) → eqb i id ≡ b → Option (Charge id)
+  select id i p rest false _ = rest
+  select id i p _ true h = some (subst Charge ((eqb-eq-true_iff i id).0 h) p)
+
+  abbrev pub item : (i n : ℕ) (f : Function) → Proof i f n → Prices P r → Prices P r
+  item i n f proof tail id = select id i (n, (f, proof)) (tail id) (eqb i id) refl
+
+  mod _ (id : ℕ) (f : Function) (n : ℕ) (book : Prices P r) where
+    pub call : (d : Declarations) → d ≡ P.declarations →
+        P.functions id ≡ some f →
+        compute P r f book (context_of d f []) ≡ some n →
+        starts f (context_of d f []) ≡ true →
+        ((P.functions id ≡ some f) × All (price P (suc r)) P.declarations f n)
+    call d agrees h p q = (h, charged P r f book n
+        (subst (λ a. compute P r f book (context_of a f []) ≡ some n) agrees p)
+        (subst (λ a. starts f (context_of a f []) ≡ true) agrees q))

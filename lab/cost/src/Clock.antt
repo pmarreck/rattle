@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Threads use Logged, bare_thread
+from Labels.Steps use Then, begins, takes, goes, goes_beside, ends
+from Labels.Runs use
+    Along, Effect, Kept, Saves, bare_state, bare-starts, carries_exact, empty, found,
+    going, more, over, starts
+from Labels.Done use done
+from Cost.Bundle use Proof
+from Cost.Log use Look
+from Cost.Meter use After, Ready, safe, amount, left
+from Cost.Rank use price
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌, ◌*◌
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use
+    State, Step, Steps, StepBy, schedules, wakes_up, pauses, running, first_step, no_steps
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use ret
+from RattleTrees.Tree use root
+from native.List use get_elem?, set
+from std.List use List, [], map, ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use sym, subst, refl, ◌≡◌
+
+mod _ (P : Program) where
+  -- Count internal moves on the original steps, before transporting
+  -- the selected thread and its step to the version with logs.
+  abbrev pub weight : {a b : State} → Step P a b → ℕ
+  weight (schedules _ _ _ _ _ _ s) = amount P s
+  weight (wakes_up _ _ _ _) = 0
+  weight (pauses _) = 0
+
+  abbrev pub count : {a b : State} → Steps P a b → ℕ
+  count (no_steps _) = 0
+  count (first_step s rest) = weight s + count rest
+
+  abbrev All : ℕ → List Logged → Type 0
+  All _ [] = ⊥
+  All b (it ∷ []) = Ready P b it
+  All _ (_ ∷ _ ∷ _) = ⊥
+
+  abbrev Stable : ℕ → Kept → Type 0
+  Stable b (going threads _) = All b threads
+  Stable _ (over _ _ _) = Unit {0}
+
+  get : (ts : List Logged) (i : ℕ) (it : Logged)
+      → get_elem? ts i ≡ some it → (n : ℕ) → All n ts → Ready P n it
+  get [] _ it h _ _ = absurd (none-ne-some it h)
+  get (x ∷ []) zero it h n p = subst (Ready P n) (some-injective x it h) p
+  get (_ ∷ []) (suc _) it h _ _ = absurd (none-ne-some it h)
+  get (_ ∷ _ ∷ _) _ _ _ _ p = absurd p
+
+  replace : (ts : List Logged) (i : ℕ) (it new : Logged) → get_elem? ts i ≡ some it →
+      (n b : ℕ) → All n ts → Ready P b new → All b (set ts i new)
+  replace [] _ it _ h _ _ _ _ = absurd (none-ne-some it h)
+  replace (_ ∷ []) zero _ _ _ _ _ _ q = q
+  replace (_ ∷ []) (suc _) it _ h _ _ _ _ = absurd (none-ne-some it h)
+  replace (_ ∷ _ ∷ _) _ _ _ _ _ _ p _ = absurd p
+
+  abbrev Saved : ℕ → ℕ → Kept → Type 0
+  Saved n k next = (k ≤ n) × Stable (left n k) next
+
+  out : (ts : List Logged) (me : ℕ) (it : Logged) → get_elem? ts me ≡ some it →
+      (a : Then) (next : Kept) (n k : ℕ)
+      → All n ts → After P n k a → Saves ts me a next → Saved n k next
+  out ts me it is (goes x w) next n k p q h = (q.0, subst (Stable (left n k)) (sym h)
+      (replace ts me it x is n (left n k) p q.1))
+  out _ _ _ _ (goes_beside _ _ _) _ _ _ _ q _ = absurd q
+  out _ _ _ _ (ends _ _) _ n k _ p h = (p, subst (Stable (left n k)) (sym h) tt)
+
+  keep : (now : Kept) {a : State} (s : Step P (bare_state now) a) (next : Kept)
+      → Effect P now s next → (n : ℕ) → Stable n now → Saved n (weight s) next
+  keep (going ts w) {a} (schedules _ _ me thread is _ step) next h n p =
+      let it = found ts me thread is in
+      let q = get ts me it.0 it.1 n p in
+      let threads = map bare_thread ts in
+      let b = subst (λ t. StepBy P threads w me t a) (sym it.2) step in
+      let law : amount P step ≡ amount P b =
+            λ i. amount P (coe 0 i (j. StepBy P threads w me (sym it.2 j) a) step) in
+      subst (λ k. Saved n k next) (sym law)
+        (out ts me it.0 it.1 (takes P threads w me it.0 b).0 next n (amount P b)
+          p (safe P n threads w me it.0 b q) h.1)
+  keep (going _ _) (wakes_up _ _ _ _) _ h n p = (omega, subst (Stable n) (sym h) p)
+  keep (going _ _) (pauses _) _ h n p = (omega, subst (Stable n) (sym h) p)
+  keep (over _ _ _) (pauses _) _ h n p = (omega, subst (Stable n) (sym h) p)
+
+  join : (n k l : ℕ) → k ≤ n → l ≤ left n k → k + l ≤ n
+  join n zero l _ h = omega h
+  join n (suc k) l p h = omega (p, h)
+
+  pub keeps : {now last : Kept} {a b : State} {eq : bare_state now ≡ a} {steps : Steps P a b}
+      → Along P now eq steps last → (n : ℕ) → Stable n now → count steps ≤ n
+  keeps (empty _ _) _ _ = omega
+  keeps (more {now} {next} {b = b} {eq = eq} {step = step} {rest = tail} _ effect rest) n p =
+      let s = subst (λ x. Step P x b) (sym eq) step in
+      let law : weight step ≡ weight s = λ i. weight (coe 0 i (j. Step P (sym eq j) b) step) in
+      let h = subst (λ k. Saved n k next) (sym law) (keep now s next effect n p) in
+      join n (weight step) (count tail) h.0 (keeps rest (left n (weight step)) h.1)
+
+  blank : (r : ℕ) (a : Value) (j : ℕ) → Look (price P r) j (root (done [] a)) 0
+  blank _ _ zero = tt
+  blank r a (suc j) = subst (λ v. Look (price P r) (suc j) v 0)
+      (sym (root-node (ret ([], a)))) (0, (refl, omega))
+
+  abbrev pub Runs : ℕ → Invocation → Type 0
+  Runs n inv = (w : World) (a : State) (steps : Steps P (running [ new_thread inv ] w) a) →
+      count steps ≤ 4 * (1 + n)
+
+  pub run : (n r : ℕ) (inv : Invocation) → price P r inv n → Runs n inv
+  run n r inv p w a steps =
+      let now = starts inv w in
+      let eq = bare-starts inv w in
+      let ticket : Ready P (4 * (1 + n)) (begins inv) = λ j.
+            (4 * (1 + n), 0, (omega, (r, n, 0, (omega, p, λ x. blank r x j)), tt)) in
+      keeps (carries_exact P now eq steps) (4 * (1 + n)) ticket
+
+  abbrev pub Entry : ℕ → ℕ → Type 0
+  Entry n id = (args : List Value) (res : Concrete) →
+      Runs n (call (record { id = id; generic_args = [] }) args res)
+
+  pub real : (n r id : ℕ) (f : Function) → Proof P r id f n → Entry n id
+  real n r id f h args res =
+      run n (suc r) (call (record { id = id; generic_args = [] }) args res) (refl, (f, h))

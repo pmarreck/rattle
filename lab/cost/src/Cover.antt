@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use Marked, also, faults, asks, picks, noting, plain, root-lift, lift, ◌>>>◌
+from Labels.Meaning use Event, Priced, quietly
+from Labels.Done use lift-pure
+from Cost.Prices use steps_of, total
+from Cost.Prefix use Fits, parts
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Denotation use or_fault
+from RattleDenotation.Operations use Call, Op
+from RattleLanguage.Options use bind
+from RattleTrees.Node use Node, choose, fault, graft, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-bind, root-node
+from RattleTrees.Tree use node, root
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A fragment with no external requests. The model turns a fault into
+-- a marked operation without a reply. Its events count too.
+abbrev pub View : Type 0 → Type 0
+View A = Node (Marked (Op ⊕ Call) Event) (List Event × A) (Priced A)
+
+abbrev pub Within : {A : Type 0} → View A → ℕ → Type 0
+Within (ret (es, _)) n = Fits es n
+Within (op (es, faults) _) n = Fits es n
+Within _ _ = ⊥
+
+abbrev pub Covers : {A : Type 0} → Priced A → ℕ → Type 0
+Covers t = Within (root t)
+
+pub append : (es fs : List Event) (m n : ℕ)
+    → total es ≡ some m → total fs ≡ some n → total (es ++ fs) ≡ some (m + n)
+append [] fs m n h k = subst (λ i. total fs ≡ some (i + n))
+    (some-injective 0 m h) (k ∙ ap some omega)
+append (e ∷ es) fs m n h k =
+    let p = parts (steps_of e) (total es) m h in
+    let q = append es fs p.1 n p.2.1.0 k in
+    ap (λ t. bind t λ a. bind (total (es ++ fs)) λ b. some (a + b)) p.2.0
+      ∙ ap (λ t. bind t λ b. some (p.0 + b)) q
+      ∙ ap some (omega p.2.1.1)
+
+pub together : (es fs : List Event) (m n : ℕ) → Fits es m → Fits fs n → Fits (es ++ fs) (m + n)
+together es fs m n a b =
+    (a.0 + b.0, (append es fs a.0 b.0 a.1.0 b.1.0, omega (a.1.1, b.1.1)))
+
+pub raise : (es : List Event) (m n : ℕ) → m ≤ n → Fits es m → Fits es n
+raise es m n h p = (p.0, (p.1.0, omega (h, p.1.1)))
+
+mod _ {A : Type 0} where
+  more : (t : View A) (m n : ℕ) → m ≤ n → Within t m → Within t n
+  more (ret (es, _)) m n h p = raise es m n h p
+  more (op (es, faults) _) m n h p = raise es m n h p
+  more (op (_, asks _) _) _ _ _ p = absurd p
+  more (op (_, picks _) _) _ _ _ p = absurd p
+  more fault _ _ _ p = absurd p
+  more (choose _ _) _ _ _ p = absurd p
+
+  pub room : (t : Priced A) (m n : ℕ) → m ≤ n → Covers t m → Covers t n
+  room t = more (root t)
+
+  extend : (es : List Event) (t : View A) (m n : ℕ)
+      → Fits es m → Within t n → Within (noting es t) (m + n)
+  extend es (ret (fs, _)) m n p q = together es fs m n p q
+  extend es (op (fs, faults) _) m n p q = together es fs m n p q
+  extend _ (op (_, asks _) _) _ _ _ q = absurd q
+  extend _ (op (_, picks _) _) _ _ _ q = absurd q
+  extend _ fault _ _ _ q = absurd q
+  extend _ (choose _ _) _ _ _ q = absurd q
+
+  pub pay : (es : List Event) (t : Priced A) (m n : ℕ)
+      → Fits es m → Covers t n → Covers (also es t) (m + n)
+  pay es t m n p q =
+      subst (λ v. Within v (m + n)) (sym (root-node (noting es (root t)))) (extend es (root t) m n p q)
+
+  pub free : (a : Option A) → Covers (quietly (or_fault a)) 0
+  free (some x) = subst (λ t. Within t 0)
+      (sym (ap root (lift-pure x) ∙ root-node (ret ([], x)))) (0, (refl, omega))
+  free none = subst (λ t. Within t 0)
+      (sym (root-lift (node fault) ∙ ap (plain lift) (root-node fault))) (0, (refl, omega))
+
+mod _ {A B : Type 0} (k : A → Priced B) (m n : ℕ) where
+  pushed : (v : View A) → Within v m → ((a : A) → Covers (k a) n)
+      → Within (graft (λ it. root (also it.0 (k it.1))) (λ t. t >>> k) v) (m + n)
+  pushed (ret (es, a)) p q = pay es (k a) m n p (q a)
+  pushed (op (es, faults) _) p _ = raise es m (m + n) omega p
+  pushed (op (_, asks _) _) p _ = absurd p
+  pushed (op (_, picks _) _) p _ = absurd p
+  pushed fault p _ = absurd p
+  pushed (choose _ _) p _ = absurd p
+
+  pub chain : (t : Priced A) → Covers t m → ((a : A) → Covers (k a) n) → Covers (t >>> k) (m + n)
+  chain t p q = subst (λ v. Within v (m + n))
+      (sym (root-bind t λ it. also it.0 (k it.1))) (pushed (root t) p q)

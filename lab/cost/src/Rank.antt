@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use asks, erase
+from Labels.Meaning use Priced, Event, do_call
+from Cost.Calls use Rate, Allows
+from Cost.Frame use rooms
+from Cost.Prices use total
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use call, Room, reserve, for_frame
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from RattleTrees.Node use op
+from RattleTrees.Tree use node
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ◌≡◌
+
+mod _ (rate : Rate) where
+  abbrev pub Due : List Room → Priced Value → ℕ → Type 0
+  Due [] t n = Allows rate (λ _. 0) t n
+  Due (r ∷ rs) t n = (events : List Event) × (next : Priced Value) ×
+      ((t ≡ node (op (events, asks (inl (reserve r))) λ _. next))
+        × (total events ≡ some 0) × Due rs next n)
+
+  abbrev pub All : Declarations → Function → ℕ → Type 0
+  All d f n = (args : List Value) (res : Concrete) →
+      (erase (do_call d f [] args res) ≡ denotation d f [] args res) ×
+      Due (for_frame ∷ rooms (builds_tables f)) (do_call d f [] args res) n
+
+mod _ (P : Program) where
+  abbrev pub price : ℕ → Rate
+  price zero _ _ = ⊥
+  price (suc r) (call name _ _) n =
+      (name.generic_args ≡ []) × ((f : Function) ×
+        ((P.functions name.id ≡ some f) × All (price r) P.declarations f n))

@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Run from the root of the repository with its antt on PATH.
+set -euo pipefail
+set +f
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+export ANTT_CACHE_DIR="$work/cache"
+ln -s "$PWD/antt" "$work/antt"
+ln -s "$PWD/rattle" "$work/rattle"
+mkdir -p "$work"/lab/cost/{src,labels}
+# Read the sources in place and write only the edited one: in ./test they are a read-only Nix snapshot.
+given=$PWD/lab/cost
+ln -s "$given/antt-project.json" "$work/lab/cost/"
+ln -s "$given"/labels/{antt-project.json,src} "$work/lab/cost/labels/"
+ln -s "$given"/src/*.antt "$work/lab/cost/src/"
+cd "$work/lab/cost"
+
+check_library() {
+  local status=0
+  antt check -j 2 src >log 2>&1 || status=$?
+  cat log
+  [[ $status == 0 ]] && grep -q ' 0 not, in ' log &&
+    ! grep -Eq 'warning:|[1-9][0-9]* with holes' log
+}
+(cd labels && check_library)
+check_library
+
+refused=0
+# A rejection has to reach the intended obligation.
+refuse() {
+  local file="src/$1.antt" edit=$2 target="src/$3.antt" lemma=$4 status=0
+  sed "$edit" "$given/$file" >edited
+  if cmp -s "$given/$file" edited; then echo "No change in $file" >&2; exit 1; fi
+  mv -f edited "$file"
+  antt check -j 2 "$target" >log 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -E "^$target:[0-9]+:[0-9]+: (TypeMismatch|TacticRefused):" log |
+      grep -F "in \`$lemma\`" >/dev/null; then
+    echo "Expected refusal in $3.$lemma (exit $status)" >&2
+    cat log >&2
+    exit 1
+  fi
+  ln -sf "$given/$file" "$file"
+  refused=$((refused + 1))
+  echo "AnTT refused $edit in $3.$lemma"
+}
+
+# Event prices and worst-case continuations.
+refuse Prices 's/steps_of (turns _) = some 1/steps_of (turns _) = some 0/' Count one
+refuse Log 's/((m + l ≤ n)/((m ≤ n)/' Log advance
+refuse Log 's/((m + l ≤ n)/((l ≤ n)/' Log advance
+refuse Log 's/((i + m + l ≤ n) × Fits it.log/((m + l ≤ n) × Fits it.log/' Log paid
+refuse Log 's/(l + t ≤ n)/(l ≤ n)/' Log advance
+refuse Log 's/((i + m ≤ n) × Fits (label_of v)/((i ≤ n) × Fits (label_of v)/' Log move
+refuse Move 's/After (goes_beside _ _ _) = ⊥/After (goes_beside _ _ _) = Unit {0}/' Run out
+
+# The four units for a call cover entry, up to two reservations and a return.
+refuse Calls 's/(1 + m + l ≤ n)/(m + l ≤ n)/' Fuel spend
+refuse Calls 's/invoked : 1 ≤ d/invoked : 0 ≤ d/' Calls invoked
+refuse Fuel 's/(2 + 4 \* n)/(1 + 4 * n)/g' Fuel enter
+refuse Fuel 's/1 + pending rs +/pending rs +/' Fuel advance
+refuse Fuel 's/1 + 4 \* l + t ≤ b/4 * l + t ≤ b/' Fuel advance
+refuse Clock 's/count steps ≤ 4 \* (1 + n)/count steps ≤ 4 * n/' Clock run
+refuse Clock 's/weight (pauses _) = 0/weight (pauses _) = 1/' Clock keep
+refuse Meter 's/amount (moves _) = 1/amount (moves _) = 2/' Meter safe
+refuse Meter '/amount (moves _) = 1/a\  amount (cleans_up _ _ _ _) = 1' Meter safe
+
+# Cleanup, resource exhaustion and faults are real limits to the result.
+refuse Traffic 's/Quiet (suc k) (op (inl (reserve _)) next) = Quiet k (root (next tt))/Quiet (suc k) (op (inl (reserve _)) next) = ⊥/' Traffic clean
+refuse Before 's/Until (cleans_up _ _ _ _) _ = Unit {0}/Until (cleans_up _ _ _ _) next = next/' Before take
+refuse Before 's/Until (moves _) next = next/Until (moves _) next = ⊥/' Before take
+refuse Before 's/Until (exhausts _ _) next = next/Until (exhausts _ _) next = ⊥/' Before take
+refuse Finish 's/inr (_, returns v k ks)/inl (inl (v, refl))/' Finish progress
+refuse Finish 's/ending 0 t ≡ some faulted/ending 0 t ≡ some stopped/;s/faulted, returned/stopped, returned/' Finish progress
+refuse Finish 's/Finishes (4 \* (1 + n))/Finishes (4 * n)/' Finish real
+refuse Finish 's/1 + count P ss ≤ n/2 + count P ss ≤ n/' Finish pay
+
+# The calculation must include the helper, the overhead and what follows.
+refuse Plan 's/(paid.0 + t.0)/(0 + t.0)/' Plan certify
+refuse Plan 's/m.0 + (paid.0 + t.0)/(paid.0 + t.0)/' Plan certify
+refuse Plan 's/m.0 + (paid.0 + t.0)/m.0 + paid.0/' Plan certify
+refuse Plan 's/1 + max a.0 b.0/max a.0 b.0/' Plan certify
+refuse Plan 's/max a.0 r.0/a.0/' Plan all
+refuse Plan 's/1 + out depth/1/' Plan certify
+
+# The helper must be the right one, at a strictly lower rank.
+refuse Rank 's/P.functions name.id/P.functions 0/' NoCycle closer
+refuse Rank 's/price zero _ _ = ⊥/price zero _ _ = Unit {0}/' NoCycle impossible
+refuse NoCycle 's/P.functions id ≡ some f →/P.functions (suc id) ≡ some f →/' NoCycle closer
+refuse NoCycle 's/member dest × Requests P dest/member id × Requests P dest/' NoCycle onward
+refuse NoCycle 's/price P (suc r)) dest → (m/price P (suc (suc r))) dest → (m/' NoCycle link
+
+echo "lab/cost/check passed with $refused expected refusals"

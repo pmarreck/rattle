@@ -1,0 +1,357 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Cost.Rank use All, price
+from RattleDenotation.Program use Program
+from std.Logic use inr
+from Labels.Labeled use also, ◌>>>◌
+from Labels.Meaning use Event, Priced, do_arms, do_body, do_statement, go_on, quietly, runs
+from native.List use get_elem?
+from Cost.Calls use Allows, add, fail, exact, room_for, spend, through, invoked
+from Cost.Prefix use Fits
+from Cost.Prices use total, overhead, built, copied, steps_of, type_of
+from Prim.Native.Nat use ℕ, suc, zero, max, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Context, as_bits, as_bool, concrete, gives
+from RattleDenotation.Denotation use
+    Flow, after_block, exiting, finish_with, normally, or_fault, returning, run_action, write
+from RattleDenotation.Expressions use Locals, read, read_as, gives_in
+from RattleDenotation.Operations use Call, Op, call
+from RattleLanguage.Operators use unary_mode, binary_mode, unary_value, binary_value
+from RattleLanguage.Options use traverse, bind, find, is_some
+from RattleLanguage.Syntax use Function, function, extract, construct, BinaryOp, UnaryOp, Mode, strict, wrapping, saturating, any_nan, unary, binary, Arms, arm, block, exit, otherwise, switch, Body, Operand, Statement, Ty, assign, operand, return, skip, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value, aggregate, from_values, to_values
+from RattleTrees.Node use fault, graft, ◌⊕◌
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node, root_injective
+from RattleTrees.Tree use trigger, Tree, node, root, ◌>>=◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some, none-ne-some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A failed operand read has no successor. The assignment's event
+-- is still charged on that path.
+faulted : (k : Value → Tree (Op ⊕ Call) Flow)
+    → (node fault >>= k) ≡ node fault
+faulted k = root_injective (
+    root-bind (node fault) k
+    ∙ ap (graft (λ a. root (k a)) (λ t. t >>= k)) (root-node fault)
+    ∙ sym (root-node fault))
+
+one : (e : Event) (n : ℕ) → steps_of e ≡ some n → Fits [ e ] n
+one e n h = (n, (ap (λ p. bind p λ i. some (i + 0)) h ∙ ap some omega, omega))
+
+-- j is the price of the fall-through path. On a labeled exit the
+-- depth selects the price after the destination block instead.
+abbrev pub Jumps : Type 0
+Jumps = ℕ → ℕ
+
+abbrev pub fee : ℕ → Jumps → Flow → ℕ
+fee j out (normally _) = j
+fee j out (returning _) = 0
+fee j out (exiting d _) = out d
+
+abbrev pub push : ℕ → Jumps → Jumps
+push j _ zero = j
+push j out (suc d) = out d
+
+abbrev pub none_due : Jumps
+none_due _ = 0
+
+
+abbrev pub Available : Program → ℕ → ℕ → ℕ → Type 0
+Available P rank id m = (f : Function) × ((P.functions id ≡ some f) × All (price P rank) P.declarations f m)
+
+abbrev pub Prices : Program → ℕ → Type 0
+Prices P rank = (id : ℕ) → Option ((m : ℕ) × Available P rank id m)
+
+mod _ (P : Program) (rank : ℕ) (costs : Prices P rank) where
+  mod _ (u : ℕ) (out : Jumps) where
+    pub carry : (rest : Locals → Priced Flow) (j : ℕ)
+        → ((ls : Locals) → Allows (price P (suc rank)) (fee u out) (rest ls) j)
+        → (flow : Flow) → Allows (price P (suc rank)) (fee u out) (go_on rest flow) (fee j out flow)
+    carry rest j h (normally ls) = h ls
+    carry rest j h (returning v) = exact (price P (suc rank)) (fee u out) (returning v)
+    carry rest j h (exiting d ls) = exact (price P (suc rank)) (fee u out) (exiting d ls)
+
+    pub leave : (v : Flow) → Allows (price P (suc rank)) (fee u out)
+        (quietly (or_fault (some (after_block v)))) (fee u (push u out) v)
+    leave (normally ls) = exact (price P (suc rank)) (fee u out) (normally ls)
+    leave (returning v) = exact (price P (suc rank)) (fee u out) (returning v)
+    leave (exiting zero ls) = exact (price P (suc rank)) (fee u out) (normally ls)
+    leave (exiting (suc d) ls) = exact (price P (suc rank)) (fee u out) (exiting d ls)
+
+    pub larger : (x y : Priced Flow) (i j : ℕ)
+        → Allows (price P (suc rank)) (fee u out) x i → Allows (price P (suc rank)) (fee u out) y j
+        → (b : Bool) → Allows (price P (suc rank)) (fee u out) (cond b x y) (max i j)
+    larger x y i j h k true = room_for (price P (suc rank)) (fee u out) x i (max i j) omega h
+    larger x y i j h k false = room_for (price P (suc rank)) (fee u out) y j (max i j) omega k
+
+    pub returned : (a : Option Value)
+        → Allows (price P (suc rank)) (fee u out) (quietly (or_fault (bind a λ x. some (returning x)))) 0
+    returned none = fail (price P (suc rank)) (fee u out) 0
+    returned (some x) = exact (price P (suc rank)) (fee u out) (returning x)
+
+  pub read_first : {A : Type 0} (a : Option A) (n : ℕ)
+      → Allows (price P (suc rank)) (λ (_ : A). n) (quietly (or_fault a)) n
+  read_first none n = fail (price P (suc rank)) (λ _. n) n
+  read_first (some x) n = exact (price P (suc rank)) (λ _. n) x
+
+  -- The mode that can ask for a choice of NaN bits is out of scope.
+  abbrev pub direct : (m : Mode) → Option (gives_in m ≡ gives)
+  direct strict = some refl
+  direct wrapping = some refl
+  direct saturating = some refl
+  direct any_nan = none
+
+  mod _ (c : Context) (ts : List Ty) where
+    abbrev pub Safe : Body → ℕ → Jumps → ℕ → Type 0
+    Safe b u out n = (ls : Locals) → Allows (price P (suc rank)) (fee u out) (do_body c ts b ls) n
+
+    abbrev pub AllArms : Arms → ℕ → Jumps → ℕ → Type 0
+    AllArms arms u out n = (bits : ℕ) (ls : Locals) → Allows (price P (suc rank)) (fee u out) (do_arms c ts arms bits ls) n
+
+    pub assigned : (j : ℕ) (out : Jumps) (a : Option Locals)
+        → Allows (price P (suc rank)) (fee j out) (quietly (or_fault (bind a λ ls. some (normally ls)))) j
+    assigned j out none = fail (price P (suc rank)) (fee j out) j
+    assigned j out (some ls) = exact (price P (suc rank)) (fee j out) (normally ls)
+
+    pub request : (j : ℕ) (out : Jumps) (ls : Locals) (dst id : ℕ) (args : List Operand)
+        (e : Event) (d : ℕ) → total [ e ] ≡ some d → 1 ≤ d → (n : ℕ) → Available P rank id n →
+        Allows (price P (suc rank)) (fee j out) (also [ e ] (do_statement c ts (Statement.call dst (function id []) args) ls)) (d + (n + j))
+    request j out ls dst id args e d fee_of pos n h =
+        let name : Callee = record { id = id; generic_args = [] } in
+        let result = bind (get_elem? ts dst) (concrete c) in
+        let next = finish_with c ts ls dst in
+        let send : Callee → List Value → Concrete → Tree (Op ⊕ Call) Flow =
+            λ f a r. trigger (inr (call f a r)) >>= next in
+        let values = traverse (read c ls) args in
+        let run : Callee → Tree (Op ⊕ Call) Flow =
+            λ f. or_fault values >>= λ a. or_fault result >>= send f a in
+        subst (λ t. Allows (price P (suc rank)) (fee j out) (also [ e ] (quietly t)) (d + (n + j))) (sym (pure-bind name run))
+          (through (price P (suc rank)) (fee j out) [ e ] d fee_of values (λ a. or_fault result >>= send name a) (n + j)
+            λ a. through (price P (suc rank)) (fee j out) [ e ] d fee_of result (send name a) (n + j)
+              λ r. invoked (price P (suc rank)) (fee j out) [ e ] d fee_of pos (call name a r) next n j (refl, h)
+                λ x. assigned j out (write c ts ls dst x))
+
+
+    pub saved : (j : ℕ) (out : Jumps) (ls : Locals) (dst : ℕ) (a : Option Value)
+        → Allows (price P (suc rank)) (fee j out) (quietly (run_action (bind a gives) >>= finish_with c ts ls dst)) j
+    saved j out ls dst none =
+        subst (λ t. Allows (price P (suc rank)) (fee j out) (quietly t) j)
+          (sym (faulted (finish_with c ts ls dst))) (fail (price P (suc rank)) (fee j out) j)
+    saved j out ls dst (some x) =
+        subst (λ t. Allows (price P (suc rank)) (fee j out) (quietly t) j)
+          (sym (pure-bind x (finish_with c ts ls dst))) (assigned j out (write c ts ls dst x))
+
+    pub pick : (j : ℕ) (out : Jumps) (ls : Locals) (dst : ℕ) (a : Option Value) (variant index : ℕ) →
+        Allows (price P (suc rank)) (fee j out)
+          (quietly (run_action (bind a (elim [
+            | aggregate _ own fields ↦
+                cond (eqb own variant) (bind (get_elem? (from_values fields) index) gives) none
+            | _ ↦ none
+          ])) >>= finish_with c ts ls dst)) j
+    pick j out ls dst (some (aggregate ty own fields)) variant index =
+        let field = get_elem? (from_values fields) index in
+        elim (eqb own variant) as (λ b. Allows (price P (suc rank)) (fee j out)
+           (quietly (run_action (cond b (bind field gives) none) >>= finish_with c ts ls dst)) j)
+          [ true ↦ saved j out ls dst field | false ↦ saved j out ls dst none ]
+    pick j out ls dst none _ _ = saved j out ls dst none
+    pick j out ls dst (some _) _ _ = saved j out ls dst none
+
+    pub one_arg : (j : ℕ) (out : Jumps) (ls : Locals) (dst : ℕ)
+        (op : UnaryOp) (ty : Ty) (arg : Operand) → gives_in (unary_mode op) ≡ gives →
+        Allows (price P (suc rank)) (fee j out) (do_statement c ts (assign dst (unary op ty arg)) ls) j
+    one_arg j out ls dst op ty arg h =
+        let x = bind (read_as c ls ty arg) (unary_value op) in
+        subst (λ f. Allows (price P (suc rank)) (fee j out) (quietly (run_action (bind x f) >>= finish_with c ts ls dst)) j)
+          (sym h) (saved j out ls dst x)
+
+    binary_save : (j : ℕ) (out : Jumps) (ls : Locals) (dst : ℕ)
+        (op : BinaryOp) (x y : Option Value) →
+        Allows (price P (suc rank)) (fee j out) (quietly (run_action
+          (bind x λ a. bind y λ b. bind (binary_value op a b) gives)
+          >>= finish_with c ts ls dst)) j
+    binary_save j out ls dst op none y = saved j out ls dst none
+    binary_save j out ls dst op (some a) none = saved j out ls dst none
+    binary_save j out ls dst op (some a) (some b) = saved j out ls dst (binary_value op a b)
+
+    pub two_args : (j : ℕ) (out : Jumps) (ls : Locals) (dst : ℕ)
+        (op : BinaryOp) (ty : Ty) (x y : Operand) → gives_in (binary_mode op) ≡ gives →
+        Allows (price P (suc rank)) (fee j out) (do_statement c ts (assign dst (binary op ty x y)) ls) j
+    two_args j out ls dst op ty x y h =
+        let l = read_as c ls ty x in
+        let r = read c ls y in
+        subst (λ f. Allows (price P (suc rank)) (fee j out) (quietly (run_action
+          (bind l λ a. bind r λ b. bind (binary_value op a b) f)
+          >>= finish_with c ts ls dst)) j) (sym h) (binary_save j out ls dst op l r)
+
+    constructed : (j : ℕ) (out : Jumps) (ls : Locals) (dst variant : ℕ)
+        (own : Option Concrete) (fields : Option (List Value)) →
+        Allows (price P (suc rank)) (fee j out) (quietly (run_action
+          (bind own λ o. bind fields λ vs. gives (aggregate o variant (to_values vs)))
+          >>= finish_with c ts ls dst)) j
+    constructed j out ls dst variant none fields = saved j out ls dst none
+    constructed j out ls dst variant (some o) none = saved j out ls dst none
+    constructed j out ls dst variant (some o) (some vs) =
+        saved j out ls dst (some (aggregate o variant (to_values vs)))
+
+    pub build : (j : ℕ) (out : Jumps) (ls : Locals) (dst variant : ℕ)
+        (ty : Ty) (fields : List Operand) →
+        Allows (price P (suc rank)) (fee j out) (do_statement c ts (assign dst (construct ty variant fields)) ls) j
+    build j out ls dst variant ty fields =
+        constructed j out ls dst variant (concrete c ty) (traverse (read c ls) fields)
+
+    pub decision : (u : ℕ) (out : Jumps) (test : Operand) (l r : Body) (i j : ℕ)
+        → Safe l u out i → Safe r u out j → (ls : Locals)
+        → Allows (price P (suc rank)) (fee u out) (do_statement c ts (Statement.cond test l r) ls) (max i j)
+    decision u out test l r i j h k ls =
+        let a = bind (read c ls test) as_bool in
+        let next : Bool → Priced Flow = λ b. cond b (do_body c ts l ls) (do_body c ts r ls) in
+        spend (price P (suc rank)) (λ _. max i j) (fee u out) next (max i j)
+          (quietly (or_fault a)) (read_first a (max i j)) (larger u out _ _ i j (h ls) (k ls))
+
+    pub dispatch : (u : ℕ) (out : Jumps) (test : Operand) (arms : Arms) (n : ℕ)
+        → AllArms arms u out n → (ls : Locals)
+        → Allows (price P (suc rank)) (fee u out) (do_statement c ts (switch test arms) ls) n
+    dispatch u out test arms n h ls =
+        let a = bind (read c ls test) as_bits in
+        spend (price P (suc rank)) (λ _. n) (fee u out) (λ bits. do_arms c ts arms bits ls) n
+          (quietly (or_fault a)) (read_first a n) (λ bits. h bits ls)
+
+    pub in_block : (u : ℕ) (out : Jumps) (b : Body) (n : ℕ) → Safe b u (push u out) n → (ls : Locals)
+        → Allows (price P (suc rank)) (fee u out) (do_statement c ts (block b) ls) n
+    in_block u out b n h ls =
+        spend (price P (suc rank)) (fee u (push u out)) (fee u out) (λ flow. quietly (or_fault (some (after_block flow)))) n
+          (do_body c ts b ls) (h ls) (leave u out)
+
+    pub prepend : (u : ℕ) (out : Jumps) (s : Statement) (t : Priced Flow) (ls : Locals)
+        (tail : Body) (m i j : ℕ)
+        → steps_of (runs c ts s ls) ≡ some m
+        → Allows (price P (suc rank)) (fee j out) t i
+        → Safe tail u out j
+        → Allows (price P (suc rank)) (fee u out) (also [ runs c ts s ls ] t >>> go_on (do_body c ts tail)) (m + i)
+    prepend u out s t ls tail m i j cost h k =
+        let e = runs c ts s ls in
+        let rest = do_body c ts tail in
+        spend (price P (suc rank)) (fee j out) (fee u out) (go_on rest) (m + i) (also [ e ] t)
+          (add (price P (suc rank)) (fee j out) [ e ] t m i (one e m cost) h)
+          (carry u out rest j k)
+
+    abbrev pub Certificate : Body → ℕ → Jumps → Type 0
+    Certificate b u out = (n : ℕ) × Safe b u out n
+
+    abbrev known : (x : Option ℕ) → Option ((n : ℕ) × (x ≡ some n))
+    known none = none
+    known (some n) = some (n, refl)
+    abbrev positive : (x : Option ℕ) → Option ((n : ℕ) × ((x ≡ some n) × (1 ≤ n)))
+    positive none = none
+    positive (some zero) = none
+    positive (some (suc n)) = some (suc n, (refl, omega))
+
+
+    abbrev mutual
+      pub certify : (b : Body) (u : ℕ) (out : Jumps) → Option (Certificate b u out)
+      certify skip u out = some (u, λ ls. exact (price P (suc rank)) (fee u out) (normally ls))
+      certify (Statement.call dst (function id []) args ⨾ tail) u out =
+          bind (positive (overhead c ts dst args)) λ m.
+          bind (costs id) λ paid.
+          bind (certify tail u out) λ t.
+          some (m.0 + (paid.0 + t.0), λ ls.
+            let s = Statement.call dst (function id []) args in
+            let e = runs c ts s ls in
+            let cost = ap (λ p. bind p λ i. some (i + 0)) m.1.0 ∙ ap some omega in
+            let rest = do_body c ts tail in
+            spend (price P (suc rank)) (fee t.0 out) (fee u out) (go_on rest) (m.0 + (paid.0 + t.0))
+              (also [ e ] (do_statement c ts s ls))
+              (request t.0 out ls dst id args e m.0 cost m.1.1 paid.0 paid.1) (carry u out rest t.0 t.1))
+      certify (assign dst (extract arg variant index) ⨾ tail) u out =
+          bind (known (copied c (get_elem? ts dst))) λ m.
+          bind (certify tail u out) λ t.
+          some (m.0 + t.0, λ ls.
+            let s = assign dst (extract arg variant index) in
+            prepend u out s (do_statement c ts s ls) ls tail m.0 t.0 t.0 m.1
+              (pick t.0 out ls dst (read c ls arg) variant index) t.1)
+      certify (assign dst (operand arg) ⨾ tail) u out =
+          bind (known (copied c (type_of ts arg))) λ m.
+          bind (certify tail u out) λ t.
+          some (m.0 + t.0, λ ls.
+            let s = assign dst (operand arg) in
+            prepend u out s (do_statement c ts s ls) ls tail m.0 t.0 t.0 m.1
+              (saved t.0 out ls dst (read c ls arg)) t.1)
+      certify (assign dst (unary op ty arg) ⨾ tail) u out =
+          bind (direct (unary_mode op)) λ plain.
+          bind (certify tail u out) λ t.
+          some (1 + t.0, λ ls.
+            let s = assign dst (unary op ty arg) in
+            prepend u out s (do_statement c ts s ls) ls tail 1 t.0 t.0 refl
+              (one_arg t.0 out ls dst op ty arg plain) t.1)
+      certify (assign dst (binary op ty x y) ⨾ tail) u out =
+          bind (direct (binary_mode op)) λ plain.
+          bind (certify tail u out) λ t.
+          some (1 + t.0, λ ls.
+            let s = assign dst (binary op ty x y) in
+            prepend u out s (do_statement c ts s ls) ls tail 1 t.0 t.0 refl
+              (two_args t.0 out ls dst op ty x y plain) t.1)
+      certify (assign dst (construct ty variant fields) ⨾ tail) u out =
+          bind (known (built c ty)) λ m.
+          bind (certify tail u out) λ t.
+          some (m.0 + t.0, λ ls.
+            let s = assign dst (construct ty variant fields) in
+            prepend u out s (do_statement c ts s ls) ls tail m.0 t.0 t.0 m.1
+              (build t.0 out ls dst variant ty fields) t.1)
+      certify (return arg ⨾ tail) u out =
+          bind (known (copied c (type_of ts arg))) λ m.
+          bind (certify tail u out) λ t.
+          some (m.0 + 0, λ ls.
+            let s = return arg in
+            prepend u out s (do_statement c ts s ls) ls tail m.0 0 t.0 m.1
+              (returned t.0 out (read c ls arg)) t.1)
+      certify (Statement.cond test l r ⨾ tail) u out =
+          bind (certify tail u out) λ t.
+          bind (certify l t.0 out) λ a.
+          bind (certify r t.0 out) λ b.
+          some (1 + max a.0 b.0, λ ls.
+            let s = Statement.cond test l r in
+            prepend u out s (do_statement c ts s ls) ls tail 1 (max a.0 b.0) t.0 refl
+              (decision t.0 out test l r a.0 b.0 a.1 b.1 ls) t.1)
+      certify (switch test arms ⨾ tail) u out =
+          bind (certify tail u out) λ t.
+          bind (all arms t.0 out) λ a.
+          some (1 + a.0, λ ls.
+            let s = switch test arms in
+            prepend u out s (do_statement c ts s ls) ls tail 1 a.0 t.0 refl
+              (dispatch t.0 out test arms a.0 a.1 ls) t.1)
+      certify (block b ⨾ tail) u out =
+          bind (certify tail u out) λ t.
+          bind (certify b t.0 (push t.0 out)) λ a.
+          some (0 + a.0, λ ls.
+            let s = block b in
+            prepend u out s (do_statement c ts s ls) ls tail 0 a.0 t.0 refl
+              (in_block t.0 out b a.0 a.1 ls) t.1)
+      certify (exit depth ⨾ tail) u out =
+          bind (certify tail u out) λ t.
+          some (1 + out depth, λ ls.
+            let s = exit depth in
+            prepend u out s (do_statement c ts s ls) ls tail 1 (out depth) t.0 refl
+              (exact (price P (suc rank)) (fee t.0 out) (exiting depth ls)) t.1)
+      certify _ _ _ = none
+
+      pub all : (arms : Arms) (u : ℕ) (out : Jumps) → Option ((n : ℕ) × AllArms arms u out n)
+      all (otherwise b) u out = bind (certify b u out) λ a. some (a.0, λ bits. a.1)
+      all (arm keys b rest) u out =
+          bind (certify b u out) λ a.
+          bind (all rest u out) λ r.
+          some (max a.0 r.0, λ bits ls.
+            larger u out (do_body c ts b ls) (do_arms c ts rest bits ls) a.0 r.0
+              (a.1 ls) (r.1 bits ls) (is_some (find (eqb bits) keys)))
+
+    abbrev pub bound : Body → Option ℕ
+    bound body = bind (certify body 0 none_due) λ a. some a.0
+
+    accepted : (b : Body) (p : Option (Certificate b 0 none_due)) (n : ℕ)
+        → bind p (λ a. some a.0) ≡ some n → Safe b 0 none_due n
+    accepted b none n h = absurd (none-ne-some n h)
+    accepted b (some p) n h = subst (Safe b 0 none_due) (some-injective p.0 n h) p.1
+
+    pub static : (b : Body) (n : ℕ) → bound b ≡ some n → Safe b 0 none_due n
+    static b n = accepted b (certify b 0 none_due) n

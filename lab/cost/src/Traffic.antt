@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use asks, faults, picks, erase, strip, root-erase
+from Labels.Meaning use Priced, do_call
+from Cost.Rank use price, All, Due
+from Cost.Calls use widen, See
+from Cost.Cover use View
+from Cost.Frame use rooms
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Operations use Op, Call, Room, reserve, for_frame, call
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleTrees.Node use Node, ret, op, choose, fault, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev pub Plain : Type 0
+Plain = Node (Op ⊕ Call) Value (Tree (Op ⊕ Call) Value)
+
+mod _ (P : Program) where
+  -- A property of the unlabeled semantics, inspecting every finite
+  -- observation depth, including in the resolved body of a call.
+  abbrev pub Quiet : ℕ → Plain → Type 0
+  Quiet zero _ = Unit {0}
+  Quiet (suc _) (ret _) = Unit {0}
+  Quiet (suc _) fault = Unit {0}
+  Quiet (suc k) (op (inl (reserve _)) next) = Quiet k (root (next tt))
+  Quiet (suc k) (op (inr (call name args res)) next) =
+      (f : Function) × ((P.functions name.id ≡ some f)
+        × Quiet k (root (denotation P.declarations f name.generic_args args res))
+        × ((v : Value) → Quiet k (root (next v))))
+  Quiet (suc _) _ = ⊥
+
+  abbrev pub NoAccess : Function → Type 0
+  NoAccess f = (args : List Value) (res : Concrete) (k : ℕ) →
+      Quiet k (root (denotation P.declarations f [] args res))
+
+  abbrev Eligible : ℕ → Type 0
+  Eligible k = (r : ℕ) (rs : List Room) (t : Priced Value) (n : ℕ) →
+      Due (price P r) rs t n → Quiet k (root (erase t))
+
+  body : (k : ℕ) → Eligible k → (r : ℕ) (v : View Value) (n : ℕ) →
+      See (price P r) 1 (λ _. 0) v n → ((j : ℕ) → See (price P r) j (λ _. 0) v n)
+      → Quiet (suc k) (strip erase v)
+  body _ _ _ (ret _) _ _ _ = tt
+  body _ _ _ (op (_, faults) _) _ _ _ = tt
+  body _ _ _ fault _ p _ = absurd p
+  body _ _ _ (choose _ _) _ p _ = absurd p
+  body _ _ _ (op (_, picks _) _) _ p _ = absurd p
+  body _ _ _ (op (_, asks (inl _)) _) _ p _ = absurd p
+  body _ _ zero (op (_, asks (inr _)) _) _ (_, _, _, (_, _, p, _)) _ = absurd p
+  body k lower (suc r) (op (_, asks (inr (call name args res))) next) n
+      (_, m, _, (_, _, (generic, (f, (here, paid))), _)) all =
+      let rs = for_frame ∷ rooms (builds_tables f) in
+      let t = do_call P.declarations f [] args res in
+      let child = lower r rs t m (paid args res).1 in
+      let law = (paid args res).0 ∙ ap (λ ts. denotation P.declarations f ts args res) (sym generic) in
+      (f, (here, subst (λ x. Quiet k (root x)) law child,
+        λ a. lower (suc r) [] (next a) n λ j.
+          let h = all (suc j) in
+          widen (price P (suc r)) (λ _. 0) j (root (next a)) h.2 n (omega h.3.1) (h.3.3 a)))
+
+  clean : (k : ℕ) → Eligible k
+  clean zero _ _ _ _ _ = tt
+  clean (suc k) r [] t n p = subst (Quiet (suc k)) (sym (root-erase t))
+      (body k (clean k) r (root t) n (p 1) p)
+  clean (suc k) r (x ∷ rs) t n (es, next, (h, _, p)) =
+      let view = root-erase t ∙ ap (strip erase)
+            (ap root h ∙ root-node (op (es, asks (inl (reserve x))) λ _. next)) in
+      subst (Quiet (suc k)) (sym view) (clean k r rs next n p)
+
+  pub pure : (r : ℕ) (f : Function) (n : ℕ) → All (price P r) P.declarations f n → NoAccess f
+  pure r f n h args res k =
+      let t = do_call P.declarations f [] args res in
+      let silent = clean k r (for_frame ∷ rooms (builds_tables f)) t n (h args res).1 in
+      subst (λ x. Quiet k (root x)) (h args res).0 silent

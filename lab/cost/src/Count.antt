@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Meaning use Event, runs, turns, enters, leaves
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌+◌
+from Cost.Prefix use AllCuts, parts
+from Cost.Prices use total, steps_of
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ◌≡◌
+
+abbrev pub cost : Event → ℕ
+cost (turns _) = 1
+cost _ = 0
+
+abbrev pub rounds : List Event → ℕ
+rounds [] = 0
+rounds (e ∷ es) = cost e + rounds es
+
+one : (e : Event) (m : ℕ) → steps_of e ≡ some m → cost e ≤ m
+one (turns _) m h = omega (some-injective 1 m h)
+one (runs _ _ _ _) _ _ = omega
+one (enters _ _) _ _ = omega
+one (leaves _ _) _ _ = omega
+
+pub counted : (es : List Event) (n : ℕ) → total es ≡ some n → rounds es ≤ n
+counted [] _ _ = omega
+counted (e ∷ es) n h =
+    let p = parts (steps_of e) (total es) n h in
+    omega (one e p.0 p.2.0, counted es p.1 p.2.1.0, p.2.1.1)
+
+pub each : (es : List Event) (n : ℕ) → AllCuts es n →
+    (a b : List Event) → es ≡ a ++ b → rounds a ≤ n
+each es n p a b h =
+    let q = p a b h in
+    omega (counted a q.0 q.1.0, q.1.1)

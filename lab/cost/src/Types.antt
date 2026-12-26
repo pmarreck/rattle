@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, suc
+from RattleLanguage.Syntax use TypeDefinition
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Declarations
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, some
+from std.Path use ap, fun_ext, refl, sym, ◌≡◌, ◌∙◌
+
+mod _ (d : Declarations) (id : ℕ) (ty : TypeDefinition) where
+  abbrev pub table : ℕ → Option TypeDefinition
+  table i = cond (eqb i id) (some ty) (d.types i)
+
+  abbrev pub prepared : ℕ → Declarations
+  prepared depth = record d {
+    types = table;
+    target = x86_64;
+    limits = record { max_type_depth = suc depth };
+  }
+
+  unchanged : d.types id ≡ some ty → (i : ℕ) (b : Bool) → eqb i id ≡ b →
+      cond b (some ty) (d.types i) ≡ d.types i
+  unchanged h i false _ = refl
+  unchanged h i true p = sym (ap d.types ((eqb-eq-true_iff i id).0 p) ∙ h)
+
+  pub same : (depth : ℕ)
+      → d.types id ≡ some ty
+      → d.target ≡ x86_64
+      → d.limits.max_type_depth ≡ suc depth
+      → prepared depth ≡ d
+  same depth ht hm hl =
+      let h : table ≡ d.types = fun_ext λ i. unchanged ht i (eqb i id) refl in
+      ap (λ t. record (prepared depth) { types = t }) h
+      ∙ ap (λ machine. record d { target = machine; limits = record { max_type_depth = suc depth } }) (sym hm)
+      ∙ ap (λ n. record d { limits = record { max_type_depth = n } }) (sym hl)

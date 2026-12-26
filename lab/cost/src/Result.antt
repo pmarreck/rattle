@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- One function, started on its own with no generic arguments.
+from Cost.Bundle use Proof
+from Cost.Run use Entry as Events, real as priced
+from Cost.Clock use Entry as Moves, real as bounded
+from Cost.Before use Entry as BeforeCleanup, real as quiet
+from Cost.Traffic use NoAccess, pure
+from Cost.Finish use Entry as Finite, real as finishes
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from std.Option use some
+from std.Path use ◌≡◌
+
+mod _ (P : Program) (id : ℕ) (f : Function) (n : ℕ) where
+  pub record Result : Type 0 where
+    pub found : P.functions id ≡ some f
+    pub events : Events P n id
+    pub moves : Moves P n id
+    pub explicit : NoAccess P f
+    pub before_cleanup : BeforeCleanup P id
+    pub finite : Finite P n id
+
+  pub prove : (r : ℕ) → Proof P r id f n → Result
+  prove r h =
+      let no_access = pure P r f n h.1 in
+      let ticks = bounded P n r id f h in
+      record {
+        found = h.0;
+        events = priced P n r id f h;
+        moves = ticks;
+        explicit = no_access;
+        before_cleanup = quiet P id f h.0 no_access;
+        finite = finishes P n id f h.0 no_access ticks;
+      }

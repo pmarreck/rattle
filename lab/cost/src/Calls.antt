@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use also, faults, asks, picks, noting, plain, root-lift, lift, ◌>>>◌
+from Labels.Meaning use Event, Priced, quietly
+from Cost.Cover use View, append, raise, together
+from Cost.Prefix use Fits
+from Cost.Prices use total
+from Labels.Done use lift-pure
+from Prim.Native.Nat use zero, suc, ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Denotation use or_fault
+from RattleTrees.Node use choose, fault, graft, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-bind, root-node, pure-bind, root_injective, trigger-bind
+from RattleTrees.Tree use root, node, trigger, Tree, ◌>>=◌
+from std.List use List, []
+from std.Option use none, some, Option
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from RattleDenotation.Operations use Invocation, Op, Call
+from RattleLanguage.Value use Value
+from std.Logic use inl, inr
+
+abbrev pub Rate : Type 1
+Rate = Invocation → ℕ → Type 0
+
+-- At a call, set aside the callee's proven budget and enough to run
+-- the continuation on any reply. Depth limits the observation, not
+-- the number of events inside any of its nodes.
+mod _ (P : Rate) where
+  abbrev pub See : {A : Type 0} → ℕ → (A → ℕ) → View A → ℕ → Type 0
+  See zero _ _ _ = Unit {0}
+  See (suc _) f (ret (es, a)) n = (i : ℕ) × ((total es ≡ some i) × (i + f a ≤ n))
+  See (suc _) _ (op (es, faults) _) n = Fits es n
+  See (suc j) f (op (es, asks (inr inv)) k) n =
+      (i : ℕ) × (m : ℕ) × (l : ℕ) ×
+        ((total es ≡ some i) × ((i + m + l ≤ n) × (1 + m + l ≤ n)) × P inv m
+            × ((a : Value) → See j f (root (k a)) l))
+  See (suc _) _ _ _ = ⊥
+
+  abbrev pub Allows : {A : Type 0} → (A → ℕ) → Priced A → ℕ → Type 0
+  Allows f t n = (j : ℕ) → See j f (root t) n
+
+  mod _ {A : Type 0} (f : A → ℕ) where
+    pub widen : (j : ℕ) (t : View A) (m n : ℕ) → m ≤ n → See j f t m → See j f t n
+    widen zero _ _ _ _ p = p
+    widen (suc _) (ret (es, a)) m n h p = (p.0, (p.1.0, omega (p.1.1, h)))
+    widen (suc _) (op (es, faults) _) m n h p = raise es m n h p
+    widen (suc _) (op (_, asks (inr _)) _) m n h (i, d, l, (r, u, x, q)) =
+        (i, d, l, (r, omega (h, u), x, q))
+    widen (suc _) (op (_, asks (inl _)) _) _ _ _ p = absurd p
+    widen (suc _) (op (_, picks _) _) _ _ _ p = absurd p
+    widen (suc _) fault _ _ _ p = absurd p
+    widen (suc _) (choose _ _) _ _ _ p = absurd p
+
+    pub room_for : (t : Priced A) (m n : ℕ) → m ≤ n → Allows f t m → Allows f t n
+    room_for t m n h p j = widen j (root t) m n h (p j)
+
+    extend : (j : ℕ) (es : List Event) (t : View A) (m n : ℕ)
+        → Fits es m → See j f t n → See j f (noting es t) (m + n)
+    extend zero _ _ _ _ _ q = q
+    extend (suc _) es (ret (fs, a)) m n p q =
+        (p.0 + q.0, (append es fs p.0 q.0 p.1.0 q.1.0, omega (p.1.1, q.1.1)))
+    extend (suc _) es (op (fs, faults) _) m n p q = together es fs m n p q
+    extend (suc _) es (op (fs, asks (inr _)) _) m n p (i, d, l, (r, u, x, q)) =
+        (p.0 + i, d, l, (append es fs p.0 i p.1.0 r, (omega (p.1.1, u.0), omega u.1), x, q))
+    extend (suc _) _ (op (_, asks (inl _)) _) _ _ _ q = absurd q
+    extend (suc _) _ (op (_, picks _) _) _ _ _ q = absurd q
+    extend (suc _) _ fault _ _ _ q = absurd q
+    extend (suc _) _ (choose _ _) _ _ _ q = absurd q
+
+    pub add : (es : List Event) (t : Priced A) (m n : ℕ)
+        → Fits es m → Allows f t n → Allows f (also es t) (m + n)
+    add es t m n p q j =
+        subst (λ v. See j f v (m + n)) (sym (root-node (noting es (root t))))
+          (extend j es (root t) m n p (q j))
+
+  mod _ {A B : Type 0} (f : A → ℕ) (g : B → ℕ) (k : A → Priced B) where
+    pushed : (j : ℕ) (v : View A) (n : ℕ) → See j f v n → ((a : A) → Allows g (k a) (f a))
+        → See j g (graft (λ it. root (also it.0 (k it.1))) (λ t. t >>> k) v) n
+    pushed zero _ _ p _ = p
+    pushed (suc j) (ret (es, a)) n p q =
+        room_for g _ (p.0 + f a) n p.1.1
+          (add g es (k a) p.0 (f a) (p.0, (p.1.0, omega)) (q a)) (suc j)
+    pushed (suc _) (op (es, faults) _) n p _ = p
+    pushed (suc j) (op (_, asks (inr _)) h) n (i, d, l, (r, u, x, next)) q =
+        (i, d, l, (r, u, x, λ a. subst (λ y. See j g y l)
+            (sym (root-bind (h a) λ it. also it.0 (k it.1))) (pushed j (root (h a)) l (next a) q)))
+    pushed (suc _) (op (_, asks (inl _)) _) _ p _ = absurd p
+    pushed (suc _) (op (_, picks _) _) _ p _ = absurd p
+    pushed (suc _) fault _ p _ = absurd p
+    pushed (suc _) (choose _ _) _ p _ = absurd p
+
+    pub spend : (n : ℕ) (t : Priced A) → Allows f t n → ((a : A) → Allows g (k a) (f a))
+        → Allows g (t >>> k) n
+    spend n t p q j = subst (λ v. See j g v n)
+        (sym (root-bind t λ it. also it.0 (k it.1))) (pushed j (root t) n (p j) q)
+
+  mod _ {A : Type 0} (f : A → ℕ) where
+
+    pub fail : (n : ℕ) → Allows f (quietly (or_fault none)) n
+    fail n zero = tt
+    fail n (suc j) = subst (λ v. See (suc j) f v n)
+        (sym (root-lift (node fault) ∙ ap (plain lift) (root-node fault))) (0, (refl, omega))
+
+    pub exact : (a : A) → Allows f (quietly (or_fault (some a))) (f a)
+    exact a zero = tt
+    exact a (suc j) = subst (λ v. See (suc j) f v (f a))
+        (sym (ap root (lift-pure a) ∙ root-node (ret ([], a)))) (0, (refl, omega))
+
+    mod _ (es : List Event) (d : ℕ) (fee : total es ≡ some d) where
+      abbrev marked : Tree (Op ⊕ Call) A → ℕ → Type 0
+      marked t n = Allows f (also es (quietly t)) (d + n)
+
+      pub through : {B : Type 0} (x : Option B) (k : B → Tree (Op ⊕ Call) A) (n : ℕ)
+          → ((b : B) → marked (k b) n)
+          → marked (or_fault x >>= k) n
+      through none k n _ =
+          let h : (node fault >>= k) ≡ node fault = root_injective (
+                root-bind (node fault) k
+                ∙ ap (graft (λ a. root (k a)) (λ t. t >>= k)) (root-node fault)
+                ∙ sym (root-node fault)) in
+          subst (λ t. marked t n) (sym h)
+            (add f es _ d n (d, (fee, omega)) (fail n))
+      through (some a) k n h = subst (λ t. marked t n) (sym (pure-bind a k)) (h a)
+
+      pub invoked : 1 ≤ d → (inv : Invocation) (k : Value → Tree (Op ⊕ Call) A) (m l : ℕ)
+          → P inv m
+          → ((v : Value) → Allows f (quietly (k v)) l)
+          → marked (trigger (inr inv) >>= k) (m + l)
+      invoked _ _ _ _ _ _ _ zero = tt
+      invoked pos inv k m l h next (suc j) =
+          let t : Tree (Op ⊕ Call) A = node (op (inr inv) k) in
+          let law = ap (λ x. root (quietly x)) (trigger-bind (inr inv) k)
+                    ∙ root-lift t ∙ ap (plain lift) (root-node (op (inr inv) k)) in
+          subst (λ v. See (suc j) f v (d + (m + l))) (sym (
+            root-node (noting es (root (quietly (trigger (inr inv) >>= k)))) ∙ ap (noting es) law))
+            (d + 0, m, l, (append es [] d 0 fee refl, (omega, omega pos), h, λ a. next a j))

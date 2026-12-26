@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use asks, faults, picks
+from Labels.Threads use LoggedStep, calls_one, has_room, picks_one, picks_silently, returns_one
+from Labels.Meaning use Priced, do_call
+from Labels.Threads use Logged, LoggedNode, do_enter, body_for
+from Cost.Frame use rooms
+from Cost.Rank use Due, price
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌, ◌*◌, ◌-◌
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use Invocation, RequestAnswer, on_world, reserve, call, Room, for_frame
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Value use Value
+from RattleTrees.Node use ret, op, choose, fault
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, sym, subst, ◌∙◌
+
+from Cost.Log use Stack, Look, shorter
+from std.Bool use Bool, true, false
+
+abbrev pending : List Room → ℕ
+pending [] = 0
+pending (_ ∷ rs) = suc (pending rs)
+
+two : (b : Bool) → pending (for_frame ∷ rooms b) ≤ 2
+two true = omega
+two false = omega
+
+mod _ (P : Program) where
+  -- One call reserves four moves. Enter spends one and saves one for
+  -- the return. Up to two more are needed before the body starts.
+  abbrev pub Work : ℕ → LoggedNode → ℕ → Type 0
+  Work _ (ret _) _ = Unit {0}
+  Work _ (op (_, faults) _) _ = Unit {0}
+  Work _ (op (_, asks (inl (reserve _))) k) b =
+      (r : ℕ) × (rs : List Room) × (n : ℕ) ×
+        ((1 + pending rs + 4 * n ≤ b) × Due (price P r) rs (k tt) n)
+  Work j (op (_, asks (inr inv)) k) b = (r m l : ℕ) ×
+      ((4 * (1 + m + l) ≤ b) × price P r inv m × ((a : Value) → Look (price P r) j (root (k a)) l))
+  Work j (op (_, asks (inl (on_world req))) k) _ =
+      (r : ℕ) × ((a : RequestAnswer req) → Look (price P r) j (root (k a)) 0)
+  Work _ _ _ = ⊥
+
+  abbrev pub Saved : ℕ → Stack → ℕ → Type 0
+  Saved _ [] _ = Unit {0}
+  Saved j (k ∷ ks) b = (r l t : ℕ) × ((1 + 4 * l + t ≤ b)
+      × ((a : Value) → Look (price P r) j (root (k a)) l) × Saved j ks t)
+
+  pub pop : (j : ℕ) (ks : Stack) (n : ℕ) → Saved (suc j) ks n → Saved j ks n
+  pop _ [] _ _ = tt
+  pop j (k ∷ ks) n (r, l, t, (h, q, p)) =
+      (r, l, t, (h, λ a. shorter (price P r) j (root (k a)) l (q a), pop j ks t p))
+
+  abbrev pub Stock : ℕ → Logged → ℕ → Type 0
+  Stock j it n = (m l : ℕ) ×
+      ((m + l ≤ n) × Work j it.now m × Saved j it.callers l)
+
+  pub spend : (j r : ℕ) (v : LoggedNode) (n b : ℕ)
+      → 4 * n ≤ b → Look (price P r) (suc j) v n → Work j v b
+  spend _ _ (ret _) _ _ _ _ = tt
+  spend _ _ (op (_, faults) _) _ _ _ _ = tt
+  spend _ r (op (_, asks (inr _)) _) n b h (i, m, l, (_, u, p, q)) =
+      (r, m, l, (omega (h, u.1), p, q))
+  spend _ _ (op (_, asks (inl _)) _) _ _ _ p = absurd p
+  spend _ _ (op (_, picks _) _) _ _ _ p = absurd p
+  spend _ _ fault _ _ _ p = absurd p
+  spend _ _ (choose _ _) _ _ _ p = absurd p
+
+  pub fresh : (j r : ℕ) (rs : List Room) (t : Priced Value) (n b : ℕ)
+      → pending rs + 4 * n ≤ b → Due (price P r) rs t n → Work j (root t) b
+  fresh j r [] t n b h p = spend j r (root t) n b (omega h) (p (suc j))
+  fresh j r (x ∷ rs) t n b enough (es, next, (h, free, p)) =
+      let law = ap root h ∙ root-node (op (es, asks (inl (reserve x))) λ _. next) in
+      subst (λ v. Work j v b) (sym law)
+        (r, rs, n, (omega enough, p))
+
+  pub enter : (j r : ℕ) (inv : Invocation) (n : ℕ)
+      → price P r inv n → Work j (root (do_enter P inv)) (2 + 4 * n)
+  enter _ zero _ _ p = absurd p
+  enter j (suc r) (call name args res) n (generic, (f, (is, p))) =
+      let law = ap (λ a. body_for P a (call name args res)) is
+            ∙ ap (λ ts. do_call P.declarations f ts args res) generic in
+      subst (λ t. Work j (root t) (2 + 4 * n)) (sym law)
+        (fresh j r (for_frame ∷ rooms (builds_tables f))
+          (do_call P.declarations f [] args res) n (2 + 4 * n)
+          (omega (two (builds_tables f))) (p args res).1)
+
+  pub advance : {it then : Logged} → LoggedStep P it then →
+      (j n : ℕ) → Stock (suc j) it n → (1 ≤ n) × Stock j then (n - 1)
+  advance (picks_silently _ _ _ _ _) _ _ (_, _, (_, p, _)) = absurd p
+  advance (picks_one _ _ _ _ _ _) _ _ (_, _, (_, p, _)) = absurd p
+  advance (has_room _ _ next ks log) j n (m, l, (h, (r, rs, a, (pos, ready)), later)) =
+      (omega (h, pos), (m - 1, l, (omega (h, pos),
+        fresh j r rs (next tt) a (m - 1) (omega pos) ready, pop j ks l later)))
+  advance (calls_one _ inv next ks log) j n (m, l, (h, (r, a, b, (u, q, k)), later)) =
+      (omega (h, u), (2 + 4 * a, 1 + 4 * b + l, (omega (h, u),
+        enter j r inv a q,
+        (r, b, l, (omega, λ v. shorter (price P r) j (root (next v)) b (k v), pop j ks l later)))))
+  advance (returns_one _ v next ks log) j n (m, l, (h, _, (r, a, b, (u, k, later)))) =
+      (omega (h, u), (4 * a, b, (omega (h, u),
+        spend j r (root (next v)) a (4 * a) omega (k v), pop j ks b later)))

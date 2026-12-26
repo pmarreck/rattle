@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use can_start
+from RattleDenotation.Operations use Room, for_tables
+from RattleLanguage.Syntax use Function
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub rooms : Bool → List Room
+rooms true = [ for_tables ]
+rooms false = []
+
+abbrev pub starts : Function → Option Context → Bool
+starts f none = false
+starts f (some c) = can_start c f

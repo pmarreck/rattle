@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Cost.Before use Ready, starts, internal
+from Cost.Clock use count, Entry as Bound
+from Cost.Traffic use NoAccess
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌*◌, ◌+◌
+from RattleDenotation.Operations use call, reserve, abort, spawn, system_call, on_world
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use
+    State, Steps, schedules, moves, running, first_step, no_steps, is_asleep, ending, faulted, returned
+from RattleMachine.Thread use Thread, ThreadStep, at_node, new_thread, calls, reserves, returns
+from RattleMachine.World use World
+from RattleMachine.History use empty_history
+from RattleTrees.Node use ret, op, fault, choose
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Logic use inr, inl, ◌⊎◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev pub End : Thread → Type 0
+End t = ((v : Value) × (ending 0 t ≡ some (returned v))) ⊎ (ending 0 t ≡ some faulted)
+
+mod _ (P : Program) where
+  abbrev Next : Thread → Type 0
+  Next t = (u : Thread) × ThreadStep P t u
+
+  progress : (t : Thread) → Ready P t → End t ⊎ Next t
+  progress (at_node (ret v) []) _ = inl (inl (v, refl))
+  progress (at_node (ret v) (k ∷ ks)) _ = inr (_, returns v k ks)
+  progress (at_node fault _) _ = inl (inr refl)
+  progress (at_node (choose _ _) _) h = absurd (h.0 1)
+  progress (at_node (op (inr inv) k) ks) _ = inr (_, calls inv k ks)
+  progress (at_node (op (inl (reserve r)) k) ks) _ = inr (_, reserves r k ks)
+  progress (at_node (op (inl (abort _)) _) _) h = absurd (h.0 1)
+  progress (at_node (op (inl (spawn _ _)) _) _) h = absurd (h.0 1)
+  progress (at_node (op (inl (system_call _ _)) _) _) h = absurd (h.0 1)
+  progress (at_node (op (inl (on_world _)) _) _) h = absurd (h.0 1)
+
+  abbrev pub Finishes : ℕ → Thread → Type 0
+  Finishes zero t = End t
+  Finishes (suc b) t = End t ⊎ (Next t × ((u : Thread) → ThreadStep P t u → Finishes b u))
+
+  mod _ (w : World) (awake : is_asleep w 0 ≡ false) where
+    abbrev Limit : ℕ → Thread → Type 0
+    Limit n t = (a : State) (ss : Steps P (running [ t ] w) a) → count P ss ≤ n
+
+    unfoldable prepend : (t u : Thread) → ThreadStep P t u →
+        (a : State) → Steps P (running [ u ] w) a → Steps P (running [ t ] w) a
+    prepend t u s _ ss = first_step (schedules [ t ] w 0 t refl awake (moves s)) ss
+
+    pay : (n : ℕ) (t u : Thread) → Limit n t → ThreadStep P t u →
+        (a : State) (ss : Steps P (running [ u ] w) a) → 1 + count P ss ≤ n
+    unfolding prepend
+    pay n t u h s a ss = h a (prepend t u s a ss)
+
+    last : (t : Thread) → Limit 0 t → End t ⊎ Next t → End t
+    last _ _ (inl end_here) = end_here
+    last t h (inr (u, s)) = absurd (omega (pay 0 t u h s _ (no_steps (running [ u ] w))))
+
+    pub must : (b : ℕ) (t : Thread) → Ready P t → Limit b t → Finishes b t
+    must zero t q h = last t h (progress t q)
+    must (suc b) t q h = elim (progress t q)
+      [ inl end_here ↦ inl end_here
+      | inr step ↦ inr (step, λ u s. must b u (internal P s q)
+          λ a ss. omega (pay (suc b) t u h s a ss))
+      ]
+
+  abbrev pub Entry : ℕ → ℕ → Type 0
+  Entry n id = (args : List Value) (res : Concrete) →
+      Finishes (4 * (1 + n)) (new_thread (call (record { id = id; generic_args = [] }) args res))
+
+  -- ThreadStep is independent of the world. Schedule any such step
+  -- in a world where the single thread is awake. Each internal move
+  -- leaves this world unchanged, so we can repeat the argument.
+  pub real : (n id : ℕ) (f : Function) → P.functions id ≡ some f → NoAccess P f →
+      Bound P n id → Entry n id
+  real n id f is q h args res =
+      let free : World = record { memory = []; history = empty_history; sleepers = []; trace = [] } in
+      must free refl (4 * (1 + n)) _ (starts P id f is q args res) (h args res free)

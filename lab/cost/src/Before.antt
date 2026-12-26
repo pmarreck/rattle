@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Cost.Traffic use Quiet, NoAccess
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, tree_for
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use
+    State, Step, Steps, StepBy, schedules, wakes_up, pauses, running,
+    halted, first_step, no_steps, moves, halts, exhausts, spawn_fails, spawns,
+    cleans_up, calls_platform, misuses_platform, performs, violates
+from RattleMachine.Thread use Thread, ThreadStep, Caller, at_node, new_thread, chooses, reserves, calls, returns
+from RattleMachine.World use World
+from RattleTrees.Node use ret, op
+from std.Logic use inr
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root, pure
+from native.List use get_elem?, set
+from std.List use List, [], ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use subst, sym, ◌≡◌
+
+mod _ (P : Program) where
+  -- After the first cleanup the function has already returned. Until
+  -- then, a request to the world would contradict the quiet tree.
+  abbrev pub Until : {threads : List Thread} {w : World} {me : ℕ} {t : Thread} {b : State} →
+      StepBy P threads w me t b → Type 0 → Type 0
+  Until (moves _) next = next
+  Until (halts _ _ _) next = next
+  Until (exhausts _ _) next = next
+  Until (cleans_up _ _ _ _) _ = Unit {0}
+  Until _ _ = ⊥
+
+  abbrev pub Accept : {a b : State} → Step P a b → Type 0 → Type 0
+  Accept (schedules _ _ _ _ _ _ step) next = Until step next
+  Accept (wakes_up _ _ _ _) next = next
+  Accept (pauses _) next = next
+
+  abbrev pub Before : {a b : State} → Steps P a b → Type 0
+  Before (no_steps _) = Unit {0}
+  Before (first_step step rest) = Accept step (Before rest)
+
+  abbrev Saved : List Caller → Type 0
+  Saved [] = Unit {0}
+  Saved (k ∷ rest) = ((a : Value) (j : ℕ) → Quiet P j (root (k a))) × Saved rest
+
+  abbrev pub Ready : Thread → Type 0
+  Ready (at_node v ks) = ((j : ℕ) → Quiet P j v) × Saved ks
+
+  pub internal : {t u : Thread} → ThreadStep P t u → Ready t → Ready u
+  internal (chooses _ _ _ _) h = absurd (h.0 1)
+  internal (reserves _ _ _) h = (λ j. h.0 (suc j), h.1)
+  internal (calls (call name args res) next ks) h =
+      (λ j.
+        let q = h.0 (suc j) in
+        subst (λ f. Quiet P j (root (tree_for P f (call name args res)))) (sym q.1.0) q.1.1,
+       (λ a j. (h.0 (suc j)).1.2 a, h.1))
+  internal (returns a _ _) h = (h.1.0 a, h.1.1)
+
+  abbrev All : List Thread → Type 0
+  All [] = ⊥
+  All (t ∷ []) = Ready t
+  All (_ ∷ _ ∷ _) = ⊥
+
+  abbrev Good : State → Type 0
+  Good (running ts _) = All ts
+  Good (halted _ _) = Unit {0}
+
+  get : (ts : List Thread) (i : ℕ) (t : Thread) → get_elem? ts i ≡ some t → All ts → Ready t
+  get [] _ t h _ = absurd (none-ne-some t h)
+  get (x ∷ []) zero t h p = subst Ready (some-injective x t h) p
+  get (_ ∷ []) (suc _) t h _ = absurd (none-ne-some t h)
+  get (_ ∷ _ ∷ _) _ _ _ p = absurd p
+
+  save : (ts : List Thread) (i : ℕ) → All ts → (t : Thread) → Ready t → All (set ts i t)
+  save [] _ p _ _ = absurd p
+  save (_ ∷ []) zero _ _ h = h
+  save (_ ∷ []) (suc _) p _ _ = p
+  save (_ ∷ _ ∷ _) _ p _ _ = absurd p
+
+  take : (ts : List Thread) (w : World) (i : ℕ) {t : Thread} {b : State}
+      (s : StepBy P ts w i t b) → All ts → Ready t → (X : Type 0) → (Good b → X) → Until s X
+  take ts _ i (moves {after = u} s) p h _ k = k (save ts i p u (internal s h))
+  take _ _ _ (halts _ _ _) _ _ _ k = k tt
+  take _ _ _ (exhausts _ _) _ _ _ k = k tt
+  take _ _ _ (cleans_up _ _ _ _) _ _ _ _ = tt
+  take _ _ _ (performs _ _ _ _ _ _ _) _ h _ _ = absurd (h.0 1)
+  take _ _ _ (violates _ _ _ _ _) _ h _ _ = absurd (h.0 1)
+  take _ _ _ (calls_platform _ _ _ _ _ _ _ _) _ h _ _ = absurd (h.0 1)
+  take _ _ _ (misuses_platform _ _ _ _ _ _) _ h _ _ = absurd (h.0 1)
+  take _ _ _ (spawn_fails _ _ _) _ h _ _ = absurd (h.0 1)
+  take _ _ _ (spawns _ _ _) _ h _ _ = absurd (h.0 1)
+
+  one : {a b : State} (s : Step P a b) → Good a → (X : Type 0) → (Good b → X) → Accept s X
+  one (schedules ts w i t is _ s) p X k = take ts w i s p (get ts i t is p) X k
+  one (wakes_up _ _ _ _) p _ k = k p
+  one (pauses _) p _ k = k p
+
+  all : {a b : State} (ss : Steps P a b) → Good a → Before ss
+  all (no_steps _) _ = tt
+  all (first_step s rest) p = one s p (Before rest) (all rest)
+
+  abbrev pub Entry : ℕ → Type 0
+  Entry id = (args : List Value) (res : Concrete) (w : World) (a : State) →
+      (ss : Steps P (running [ new_thread (call (record { id = id; generic_args = [] }) args res) ] w) a) →
+      Before ss
+
+  pub starts : (id : ℕ) (f : Function) → P.functions id ≡ some f → NoAccess P f →
+      (args : List Value) (res : Concrete) →
+      Ready (new_thread (call (record { id = id; generic_args = [] }) args res))
+  starts id f is q args res = (go, tt)
+    where
+      go : (j : ℕ) → Quiet P j (op (inr (call (record { id = id; generic_args = [] }) args res)) pure)
+      go zero = tt
+      go (suc j) = (f, (is, q args res j, λ x. subst (Quiet P j) (sym (root-node (ret x))) (blank j x)))
+        where
+          blank : (k : ℕ) (x : Value) → Quiet P k (ret x)
+          blank zero _ = tt
+          blank (suc _) _ = tt
+
+  pub real : (id : ℕ) (f : Function) → P.functions id ≡ some f → NoAccess P f → Entry id
+  real id f is q args res _ _ ss = all ss (starts id f is q args res)

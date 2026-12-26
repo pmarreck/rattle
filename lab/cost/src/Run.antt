@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Meaning use Event
+from Labels.Threads use Logged, bare_thread
+from Labels.Steps use Then, begins, takes, goes, goes_beside, ends
+from Labels.Runs use
+    Along, Effect, Kept, Saves, bare_state, bare-starts, carries_all, carries_exact, empty, found,
+    going, more, over, starts, logs_of
+from Labels.Done use done
+from Cost.Bundle use Proof
+from Cost.Log use Look, paid
+from Cost.Move use After, Ready, safe
+from Cost.Prefix use Fits, AllCuts, cuts
+from Cost.Cover use raise
+from Cost.Rank use price
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use
+    State, Step, Steps, StepBy, schedules, wakes_up, pauses, running
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use ret
+from RattleTrees.Tree use root
+from native.List use get_elem?, set
+from std.List use List, [], map, ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use sym, subst, refl, ◌≡◌
+
+mod _ (P : Program) (n : ℕ) where
+  abbrev pub All : List Logged → Type 0
+  All [] = ⊥
+  All (it ∷ []) = Ready P n it
+  All (_ ∷ _ ∷ _) = ⊥
+
+  abbrev pub Stable : Kept → Type 0
+  Stable (going threads _) = All threads
+  Stable (over threads _ _) = All threads
+
+  get : (ts : List Logged) (i : ℕ) (it : Logged)
+      → get_elem? ts i ≡ some it → All ts → Ready P n it
+  get [] _ it h _ = absurd (none-ne-some it h)
+  get (x ∷ []) zero it h p = subst (Ready P n) (some-injective x it h) p
+  get (_ ∷ []) (suc _) it h _ = absurd (none-ne-some it h)
+  get (_ ∷ _ ∷ _) _ _ _ p = absurd p
+
+  save : (ts : List Logged) (i : ℕ) (it : Logged) → All ts → Ready P n it → All (set ts i it)
+  save [] _ _ p _ = absurd p
+  save (_ ∷ []) zero _ p h = h
+  save (_ ∷ []) (suc _) _ p _ = p
+  save (_ ∷ _ ∷ _) _ _ p _ = absurd p
+
+  out : (ts : List Logged) (me : ℕ) (a : Then) (next : Kept)
+      → All ts → After P n a → Saves ts me a next → Stable next
+  out ts me (goes it w) next p q h = subst Stable (sym h) (save ts me it p q)
+  out _ _ (goes_beside _ _ _) _ _ q _ = absurd q
+  out _ _ (ends _ _) _ p _ h = subst Stable (sym h) p
+
+  keep : (now : Kept) {a : State} (s : Step P (bare_state now) a) (next : Kept)
+      → Effect P now s next → Stable now → Stable next
+  keep (going ts w) (schedules _ _ me thread is _ step) next h p =
+      let it = found ts me thread is in
+      let q = get ts me it.0 it.1 p in
+      let threads = map bare_thread ts in
+      let b = subst (λ t. StepBy P threads w me t _) (sym it.2) step in
+      out ts me (takes P threads w me it.0 b).0 next p (safe P n threads w me it.0 b q) h.1
+  keep (going _ _) (wakes_up _ _ _ _) _ h p = subst Stable (sym h) p
+  keep (going _ _) (pauses _) _ h p = subst Stable (sym h) p
+  keep (over _ _ _) (pauses _) _ h p = subst Stable (sym h) p
+
+  pub keeps : {now last : Kept} {a b : State} {eq : bare_state now ≡ a} {steps : Steps P a b}
+      → Along P now eq steps last → Stable now → Stable last
+  keeps (empty _ _) p = p
+  keeps (more {now} {next} {eq = eq} {step = step} _ effect rest) p =
+      keeps rest (keep now (subst (λ s. Step P s _) (sym eq) step) next effect p)
+
+  abbrev pub Result : Kept → Type 0
+  Result last = (es : List Event) × ((logs_of last ≡ [ es ]) × Fits es n × AllCuts es n)
+
+  read : (it : Logged) → Ready P n it → Fits it.log n × AllCuts it.log n
+  read it p =
+      let h = paid P 0 it n (p 0) in
+      (h, λ a b split. raise a h.0 n h.1.1 (cuts it.log h.0 h.1.0 a b split))
+
+  last : (it : Kept) → Stable it → Result it
+  last (going [] _) p = absurd p
+  last (going (_ ∷ _ ∷ _) _) p = absurd p
+  last (going (it ∷ []) _) p =
+      let h = read it p in (it.log, (refl, h.0, h.1))
+  last (over [] _ _) p = absurd p
+  last (over (_ ∷ _ ∷ _) _ _) p = absurd p
+  last (over (it ∷ []) _ _) p =
+      let h = read it p in (it.log, (refl, h.0, h.1))
+
+  blank : (r : ℕ) (a : Value) (j : ℕ) → Look (price P r) j (root (done [] a)) 0
+  blank _ _ zero = tt
+  blank r a (suc j) = subst (λ v. Look (price P r) (suc j) v 0)
+      (sym (root-node (ret ([], a)))) (0, (refl, omega))
+
+  abbrev pub Runs : Invocation → Type 0
+  Runs inv = (w : World) (a : State) (steps : Steps P (running [ new_thread inv ] w) a) →
+      Result (carries_all P (starts inv w) (bare-starts inv w) steps).0
+
+  pub run : (r : ℕ) (inv : Invocation) → price P r inv n → Runs inv
+  run r inv p w a steps =
+      let now = starts inv w in
+      let eq = bare-starts inv w in
+      let ticket : Ready P n (begins inv) = λ j.
+            (0, n, 0, (omega, (0, (refl, omega)),
+              (r, n, 0, (omega, p, λ x. blank r x j)), tt)) in
+      last (carries_all P now eq steps).0 (keeps (carries_exact P now eq steps) ticket)
+
+  abbrev pub Entry : ℕ → Type 0
+  Entry id = (args : List Value) (res : Concrete) →
+      Runs (call (record { id = id; generic_args = [] }) args res)
+
+  pub real : (r id : ℕ) (f : Function) → Proof P r id f n → Entry id
+  real r id f h args res =
+      run (suc r) (call (record { id = id; generic_args = [] }) args res) (refl, (f, h))

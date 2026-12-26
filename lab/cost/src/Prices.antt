@@ -1,0 +1,67 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Prices for MIR events. A call here pays for passing values. Plan adds
+-- the price of the callee and the rest of the calling function.
+
+from Labels.Meaning use Event, enters, leaves, runs, turns
+from Prim.Native.Nat use ℕ, max, ◌+◌
+from RattleDenotation.Context use Context, type_layout
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Operand, Rvalue, Statement, Ty, assign, constant, copy
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Prices
+
+-- As `copy_steps` in `bounded.rt`: one step for up to eight bytes, and above that one for each byte.
+abbrev pub copy_steps : (bytes : ℕ) → ℕ
+copy_steps bytes = cond (ltb 8 bytes) bytes 1
+
+abbrev pub built : Context → Ty → Option ℕ
+built c t = bind (type_layout c t) λ it. some (max it.size 1)
+
+abbrev pub copied : Context → Option Ty → Option ℕ
+copied context ty = bind (bind ty (type_layout context)) λ it. some (copy_steps it.size)
+
+abbrev pub type_of : List Ty → Operand → Option Ty
+type_of types (copy local) = get_elem? types local
+type_of _ (constant ty _) = some ty
+
+abbrev pub surcharge : Context → Option Ty → Option ℕ
+surcharge c t = bind (bind t (type_layout c)) λ it. some (cond (ltb 8 it.size) it.size 0)
+
+abbrev pub passing : Context → List Ty → List Operand → Option ℕ
+passing _ _ [] = some 1
+passing c ts (x ∷ xs) =
+    bind (surcharge c (type_of ts x)) λ i. bind (passing c ts xs) λ j. some (i + j)
+
+abbrev pub overhead : Context → List Ty → ℕ → List Operand → Option ℕ
+overhead c ts dst xs =
+    bind (surcharge c (get_elem? ts dst)) λ i. bind (passing c ts xs) λ j. some (i + j)
+
+
+-- `none` is no price at all. So a statement that this doesn't know yet can't count as free.
+abbrev pub steps_of : Event → Option ℕ
+steps_of (runs c ts (assign dst (Rvalue.extract _ _ _)) _) = copied c (get_elem? ts dst)
+steps_of (runs c ts (Statement.call dst _ args) _) = overhead c ts dst args
+steps_of (runs context types (assign _ (Rvalue.operand source)) _) = copied context (type_of types source)
+steps_of (runs c _ (assign _ (Rvalue.construct ty _ _)) _) = built c ty
+steps_of (runs _ _ (assign _ (Rvalue.unary _ _ _)) _) = some 1
+steps_of (runs _ _ (assign _ (Rvalue.binary _ _ _ _)) _) = some 1
+steps_of (runs context types (Statement.return source) _) = copied context (type_of types source)
+steps_of (runs _ _ (Statement.cond _ _ _) _) = some 1
+steps_of (runs _ _ (Statement.switch _ _) _) = some 1
+steps_of (runs _ _ (Statement.block _) _) = some 0
+steps_of (runs _ _ (Statement.exit _) _) = some 1
+steps_of (enters _ _) = some 0
+steps_of (leaves _ _) = some 0
+steps_of (turns _) = some 1
+steps_of _ = none
+
+abbrev pub total : List Event → Option ℕ
+total [] = some 0
+total (first ∷ rest) = bind (steps_of first) λ n. bind (total rest) λ m. some (n + m)

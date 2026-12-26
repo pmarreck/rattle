@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Meaning use Event
+from Cost.Prices use steps_of, total
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from RattleLanguage.Options use bind
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev both : Option ℕ → Option ℕ → Option ℕ
+both x y = bind x λ i. bind y λ j. some (i + j)
+
+pub parts : (x y : Option ℕ) (n : ℕ) → both x y ≡ some n
+    → (i j : ℕ) × ((x ≡ some i) × ((y ≡ some j) × (i + j ≡ n)))
+parts none _ n h = absurd (none-ne-some n h)
+parts (some _) none n h = absurd (none-ne-some n h)
+parts (some i) (some j) n h = (i, j, (refl, (refl, some-injective (i + j) n h)))
+
+abbrev pub Fits : List Event → ℕ → Type 0
+Fits es n = (k : ℕ) × ((total es ≡ some k) × (k ≤ n))
+
+before : (first later : List Event) (n : ℕ) → total (first ++ later) ≡ some n → Fits first n
+before [] _ n _ = (0, (refl, omega))
+before (e ∷ es) later n h =
+    let p = parts (steps_of e) (total (es ++ later)) n h in
+    let q = before es later p.1 p.2.1.0 in
+    (p.0 + q.0,
+      (ap (λ t. both t (total es)) p.2.0 ∙ ap (both (some p.0)) q.1.0,
+      omega (q.1.1, p.2.1.1)))
+
+abbrev pub AllCuts : List Event → ℕ → Type 0
+AllCuts es n = (a b : List Event) → es ≡ a ++ b → Fits a n
+
+pub cuts : (es : List Event) (n : ℕ) → total es ≡ some n → AllCuts es n
+cuts es n h a b same = before a b n (ap total (sym same) ∙ h)

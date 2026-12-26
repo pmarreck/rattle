@@ -1,0 +1,131 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use asks, faults, picks
+from Labels.Meaning use Priced, do_call
+from Cost.Rank use price, Due, All
+from Cost.Bundle use Proof
+from Cost.Calls use Rate, See
+from Cost.Cover use View
+from Cost.Frame use rooms
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use Invocation, call, reserve, for_frame, Room
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleTrees.Node use choose, fault, op, ret
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, some, none, none-ne-some, some-injective
+from std.Path use subst, sym, ap, ◌≡◌, ◌∙◌
+
+abbrev depth : List Value → ℕ
+depth [] = 1
+depth (_ ∷ rest) = suc (depth rest)
+
+-- Stop at a call in the caller itself. The list supplies answers
+-- to all the requests leading up to it, as in the prefix theorem.
+abbrev pub to_id : Invocation → ℕ
+to_id (call name _ _) = name.id
+
+abbrev pub stops : List Value → View Value → Option ℕ
+stops [] (op (_, asks (inr inv)) _) = some (to_id inv)
+stops (a ∷ xs) (op (_, asks (inr _)) k) = stops xs (root (k a))
+stops _ _ = none
+
+abbrev pub next : List Value → List Room → View Value → Option ℕ
+next xs [] t = stops xs t
+next xs (_ ∷ rs) (op (_, asks (inl (reserve _))) k) = next xs rs (root (k tt))
+next _ _ _ = none
+
+mod _ (rate : Rate) (id : ℕ) where
+  abbrev pub Seen : Type 0
+  Seen = (inv : Invocation) × (n : ℕ) × ((to_id inv ≡ id) × rate inv n)
+
+  found : (xs : List Value) (v : View Value) (n : ℕ) →
+      stops xs v ≡ some id → See rate (depth xs) (λ _. 0) v n → Seen
+  found [] (op (_, asks (inr inv)) _) _ h (_, m, _, (_, _, x, _)) =
+      (inv, m, (some-injective (to_id inv) id h, x))
+  found (a ∷ xs) (op (_, asks (inr _)) k) _ h (_, _, l, (_, _, _, more)) =
+      found xs (root (k a)) l h (more a)
+  found [] (ret _) _ h _ = absurd (none-ne-some id h)
+  found [] (op (_, asks (inl _)) _) _ h _ = absurd (none-ne-some id h)
+  found [] (op (_, faults) _) _ h _ = absurd (none-ne-some id h)
+  found [] (op (_, picks _) _) _ h _ = absurd (none-ne-some id h)
+  found [] fault _ h _ = absurd (none-ne-some id h)
+  found [] (choose _ _) _ h _ = absurd (none-ne-some id h)
+  found (_ ∷ _) (ret _) _ h _ = absurd (none-ne-some id h)
+  found (_ ∷ _) (op (_, asks (inl _)) _) _ h _ = absurd (none-ne-some id h)
+  found (_ ∷ _) (op (_, faults) _) _ h _ = absurd (none-ne-some id h)
+  found (_ ∷ _) (op (_, picks _) _) _ h _ = absurd (none-ne-some id h)
+  found (_ ∷ _) fault _ h _ = absurd (none-ne-some id h)
+  found (_ ∷ _) (choose _ _) _ h _ = absurd (none-ne-some id h)
+
+  see : (xs : List Value) (rs : List Room) (t : Priced Value) (n : ℕ)
+      → next xs rs (root t) ≡ some id → Due rate rs t n → Seen
+  see xs [] t n h p = found xs (root t) n h (p (depth xs))
+  see xs (r ∷ rs) t n h (es, k, (shape, _, p)) =
+      let view = ap root shape ∙ root-node (op (es, asks (inl (reserve r))) λ _. k) in
+      see xs rs k n (sym (ap (next xs (r ∷ rs)) view) ∙ h) p
+
+mod _ (P : Program) (id : ℕ) (f : Function) (args : List Value) (res : Concrete) (xs : List Value) where
+  abbrev pub Requests : Type 0
+  Requests = next xs (for_frame ∷ rooms (builds_tables f))
+      (root (do_call P.declarations f [] args res)) ≡ some id
+
+  visited : (r n : ℕ) → Requests → Proof P r id f n → Seen (price P r) id
+  visited r n h p = see (price P r) id xs (for_frame ∷ rooms (builds_tables f))
+      (do_call P.declarations f [] args res) n h (p.1 args res).1
+
+  impossible : Seen (price P 0) id → ⊥
+  impossible (inv, m, (_, p)) = p
+
+  closer : (r : ℕ) → P.functions id ≡ some f →
+      Seen (price P (suc r)) id → (m : ℕ) × Proof P r id f m
+  closer r h (call name _ _, m, (eq, (_, (g, (other, p))))) =
+      let same = some-injective g f (sym other ∙ ap P.functions eq ∙ h) in
+      (m, (h, subst (λ it. All (price P r) P.declarations it m) same p))
+
+  pub never : (r n : ℕ) → Requests → Proof P r id f n → ⊥
+  never zero n h p = impossible (visited 0 n h p)
+  never (suc r) n h p =
+      let smaller = closer r p.0 (visited (suc r) n h p) in
+      never r smaller.0 h smaller.1
+
+-- A cycle need not be direct. It suffices to have a set of IDs in
+-- which every function can ask for another member. The fixed-rank
+-- proof covers all inputs to a callee, so they may differ per edge.
+mod _ (P : Program) (member : ℕ → Type 0) where
+  abbrev pub Back : Type 0
+  Back = (id : ℕ) (f : Function) → member id → P.functions id ≡ some f →
+      (dest : ℕ) × (args : List Value) × (res : Concrete) × (xs : List Value) ×
+        (member dest × Requests P dest f args res xs)
+
+  onward : (r n id : ℕ) (f : Function) → Back → member id → Proof P r id f n →
+      (dest : ℕ) × (member dest × Seen (price P r) dest)
+  onward r n id f back h p =
+      let q = back id f h p.0 in
+      let args = q.1 in
+      let res = q.2 in
+      let xs = q.3 in
+      let v = do_call P.declarations f [] args res in
+      (q.0, (q.4.0, see (price P r) q.0 xs (for_frame ∷ rooms (builds_tables f))
+          v n q.4.1 (p.1 args res).1))
+
+  empty : (dest : ℕ) → Seen (price P 0) dest → ⊥
+  empty dest (inv, n, (_, h)) = h
+
+  link : (r dest : ℕ) → Seen (price P (suc r)) dest → (m : ℕ) × (g : Function) × Proof P r dest g m
+  link r dest (call name _ _, m, (eq, (_, (g, (is, h))))) =
+      (m, g, (sym (ap P.functions eq) ∙ is, h))
+
+  pub no_back : (r n id : ℕ) (f : Function) → Back → member id → Proof P r id f n → ⊥
+  no_back zero n id f back h p =
+      let q = onward 0 n id f back h p in
+      empty q.0 q.1.1
+  no_back (suc r) n id f back h p =
+      let q = onward (suc r) n id f back h p in
+      let s = link r q.0 q.1.1 in
+      no_back r s.0 q.0 s.1 back q.1.0 s.2

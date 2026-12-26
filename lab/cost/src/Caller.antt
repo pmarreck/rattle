@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use ◌>>>◌
+from Labels.Meaning use do_body, do_function, quietly
+from Cost.Calls use Allows, spend, exact, fail
+from Cost.Plan use Prices, bound, fee, none_due, static
+from Prim.Native.Nat use ℕ, suc
+from Cost.Rank use price
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use
+    Flow, exiting, normally, or_fault, returned_value, returning
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use Function, local_types
+from RattleLanguage.Value use Value
+from native.List use get_elem?
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+mod _ (P : Program) (rank : ℕ) where
+  pub read : {A : Type 0} (a : Option A) (n : ℕ)
+      → Allows (price P (suc rank)) (λ (_ : A). n) (quietly (or_fault a)) n
+  read none n = fail (price P (suc rank)) (λ _. n) n
+  read (some x) n = exact (price P (suc rank)) (λ _. n) x
+
+  mod _ (f : Function) (c : Context) where
+    end : (flow : Flow) → Allows (price P (suc rank)) (λ _. 0) (quietly (or_fault (returned_value c f.result flow))) (fee 0 none_due flow)
+    end (normally ls) = read (returned_value c f.result (normally ls)) 0
+    end (exiting n ls) = read (returned_value c f.result (exiting n ls)) 0
+    end (returning v) = read (returned_value c f.result (returning v)) 0
+
+    pub bounded : (prices : Prices P rank) (n : ℕ)
+        → bound P rank prices c (local_types f) f.body ≡ some n → (args : List Value) → Allows (price P (suc rank)) (λ _. 0) (do_function c f args) n
+    bounded prices n h args =
+        let ts = local_types f in
+        let accepted = only_if (have_types c args f.parameters) (get_elem? args) in
+        let finish = λ (flow : Flow). quietly (or_fault (returned_value c f.result flow)) in
+        let start = λ (ls : Locals). do_body c ts f.body ls >>> finish in
+        let proof = static P rank prices c ts f.body n h in
+
+          spend (price P (suc rank)) (λ _. n) (λ _. 0) start n (quietly (or_fault accepted)) (read accepted n)
+            λ ls. spend (price P (suc rank)) (fee 0 none_due) (λ _. 0) finish n (do_body c ts f.body ls) (proof ls) end

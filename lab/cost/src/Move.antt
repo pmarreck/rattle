@@ -1,0 +1,175 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use asks, erase, faults, picks, strip
+from Labels.Meaning use Event
+from Labels.Threads use Logged, LoggedNode, bare_thread, bare_caller
+from Labels.Steps use
+    Then, goes, goes_beside, ends, bare_then, takes, moves_exact, cleanup_exact, performs_exact
+from Labels.Exact use follows_exact
+from Labels.Done use done
+from Cost.Log use Stock, Stack, advance, Look, move, spend, pop
+from Cost.Rank use price
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use on_world, abort, system_call, reserve, spawn
+use RattleDenotation.Platform
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Thread, at_node, ThreadStep
+from RattleMachine.Machine use
+    State, StepBy, Outcome, halted, running, moves, halts, exhausts, spawn_fails,
+    spawns, cleans_up, calls_platform, misuses_platform, performs, violates
+from RattleMachine.World use World
+from RattleTrees.Node use ret, op, choose, fault
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev live : State → Type 0
+live (halted _ _) = ⊥
+live (running _ _) = Unit {0}
+
+mod _ (P : Program) (n : ℕ) where
+  abbrev pub Ready : Logged → Type 0
+  Ready it = (j : ℕ) → Stock P j it n
+
+  abbrev pub After : Then → Type 0
+  After (goes it _) = Ready it
+  After (goes_beside _ _ _) = ⊥
+  After (ends _ _) = Unit {0}
+
+  blank : (a : Value) (j : ℕ) → Look (price P 0) j (root (done [] a)) 0
+  blank a zero = tt
+  blank a (suc j) = subst (λ v. Look (price P 0) (suc j) v 0)
+      (sym (root-node (ret ([], a)))) (0, (refl, omega))
+
+  mod _ (threads : List Thread) (w : World) (me : ℕ) where
+    rests : (t : Then) (o : Outcome) (trace : List RattleDenotation.Platform.Event)
+        → bare_then P threads w me t ≡ halted o trace → After t
+    rests (ends _ _) _ _ _ = tt
+    rests (goes _ _) _ _ p = absurd (subst live p tt)
+    rests (goes_beside _ _ _) _ _ p = absurd (subst live p tt)
+
+    moved : (it : Logged) {after : Thread} (s : ThreadStep P (bare_thread it) after)
+        → Ready it → After (takes P threads w me it (moves s)).0
+    moved it s h = subst After (sym (moves_exact P threads w me it s))
+        (λ j. advance P (follows_exact P it s).1 j n (h (suc j)))
+
+    pub safe : (it : Logged) {after : State}
+        (s : StepBy P threads w me (bare_thread it) after)
+        → Ready it → After (takes P threads w me it s).0
+    safe it s = by_node it.now it.callers it.log s
+      where
+        by_node : (v : LoggedNode) (ks : Stack) (log : List Event) {after : State}
+            (step : StepBy P threads w me (at_node (strip erase v) (map bare_caller ks)) after)
+            → Ready (record { now = v; callers = ks; log = log }) →
+            After (takes P threads w me (record { now = v; callers = ks; log = log }) step).0
+        by_node (op (es, asks (inl (on_world req))) next) ks log
+            (performs _ _ _ choice answer later ok) h =
+            subst After (sym (performs_exact P threads w me es log req next ks choice answer later ok))
+              λ j.
+                let a = h (suc j) in
+                let r = a.3.2.0 in
+                move P j log (next answer) ks a.0 a.1 a.2 n a.3.0 a.3.1
+                  (spend P j r (root (next answer)) a.1 (a.3.2.1 answer))
+                  (pop P j ks a.2 a.3.3)
+        by_node (op (es, asks (inl (on_world req))) next) ks log (violates _ _ _ choice h) _ =
+            let t = takes P threads w me
+                  (record { now = op (es, asks (inl (on_world req))) next; callers = ks; log = log })
+                  (violates req _ _ choice h) in
+            rests t.0 _ _ t.1
+        by_node (ret (es, a)) [] log (cleans_up _ id o ok) h =
+            subst After (sym (cleanup_exact P threads w me es log a id o ok))
+              λ j.
+                let p = h j in
+                (p.0, 0, 0, (omega p.3.0, p.3.1, (0, λ _. blank a j), tt))
+        by_node (op (_, asks (inl (system_call _ _))) _) _ _ (calls_platform _ _ _ _ _ _ _ _) h =
+            absurd (h 0).3.2
+        by_node (op (_, asks (inl (system_call _ _))) _) _ _ (misuses_platform _ _ _ _ _ _) h =
+            absurd (h 0).3.2
+        by_node (op (_, asks (inl (spawn _ _))) _) _ _ (spawns _ _ _) h = absurd (h 0).3.2
+        by_node (op (_, asks (inl (spawn _ _))) _) _ _ (spawn_fails _ _ _) h = absurd (h 0).3.2
+        by_node (ret (es, a)) [] log (moves m) h = moved (record { now = (ret (es, a)); callers = []; log = log }) m h
+        by_node (ret (es, a)) [] log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (ret (es, a)); callers = []; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (ret (es, a)) [] log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (ret (es, a)); callers = []; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (ret (es, a)) (caller ∷ callers) log (moves m) h = moved (record { now = (ret (es, a)); callers = (caller ∷ callers); log = log }) m h
+        by_node (ret (es, a)) (caller ∷ callers) log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (ret (es, a)); callers = (caller ∷ callers); log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (ret (es, a)) (caller ∷ callers) log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (ret (es, a)); callers = (caller ∷ callers); log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node fault ks log (moves m) h = moved (record { now = fault; callers = ks; log = log }) m h
+        by_node fault ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = fault; callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node fault ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = fault; callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (choose ar k) ks log (moves m) h = moved (record { now = (choose ar k); callers = ks; log = log }) m h
+        by_node (choose ar k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (choose ar k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (choose ar k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (choose ar k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, picks ar) k) ks log (moves m) h = moved (record { now = (op (es, picks ar) k); callers = ks; log = log }) m h
+        by_node (op (es, picks ar) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, picks ar) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, picks ar) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, picks ar) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, faults) k) ks log (moves m) h = moved (record { now = (op (es, faults) k); callers = ks; log = log }) m h
+        by_node (op (es, faults) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, faults) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, faults) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, faults) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inr inv)) k) ks log (moves m) h = moved (record { now = (op (es, asks (inr inv)) k); callers = ks; log = log }) m h
+        by_node (op (es, asks (inr inv)) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inr inv)) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inr inv)) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inr inv)) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (reserve x))) k) ks log (moves m) h = moved (record { now = (op (es, asks (inl (reserve x))) k); callers = ks; log = log }) m h
+        by_node (op (es, asks (inl (reserve x))) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (reserve x))) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (reserve x))) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (reserve x))) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (on_world x))) k) ks log (moves m) h = moved (record { now = (op (es, asks (inl (on_world x))) k); callers = ks; log = log }) m h
+        by_node (op (es, asks (inl (on_world x))) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (on_world x))) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (on_world x))) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (on_world x))) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (spawn x y))) k) ks log (moves m) h = moved (record { now = (op (es, asks (inl (spawn x y))) k); callers = ks; log = log }) m h
+        by_node (op (es, asks (inl (spawn x y))) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (spawn x y))) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (spawn x y))) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (spawn x y))) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (system_call x y))) k) ks log (moves m) h = moved (record { now = (op (es, asks (inl (system_call x y))) k); callers = ks; log = log }) m h
+        by_node (op (es, asks (inl (system_call x y))) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (system_call x y))) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (system_call x y))) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (system_call x y))) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (abort x))) k) ks log (moves m) h = moved (record { now = (op (es, asks (inl (abort x))) k); callers = ks; log = log }) m h
+        by_node (op (es, asks (inl (abort x))) k) ks log (halts _ o q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (abort x))) k); callers = ks; log = log }) (halts _ o q) in
+            rests t.0 _ _ t.1
+        by_node (op (es, asks (inl (abort x))) k) ks log (exhausts {kind = why} _ q) _ =
+            let t = takes P threads w me (record { now = (op (es, asks (inl (abort x))) k); callers = ks; log = log }) (exhausts {kind = why} _ q) in
+            rests t.0 _ _ t.1

@@ -1,0 +1,117 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Labels.Labeled use also, asks, noting, ◌>>>◌
+from Labels.Meaning use
+    Priced, do_function, enters, erased-call, leaves, quietly, reserving_too
+from Cost.Calls use Allows, add, spend, exact, room_for
+from Cost.Plan use bound, Prices
+from Cost.Rank use Due, All, price
+from Cost.Caller use bounded, read
+from Labels.Done use done-then, lift-pure
+from Prim.Native.Nat use ℕ, suc, ◌+◌
+from RattleDenotation.Context use Context, have_types, concrete
+from RattleDenotation.Expressions use holds_of
+from RattleDenotation.Denotation use
+    aborting, can_start, check_result, context_of, goes_on, or_fault
+from RattleDenotation.Operations use for_frame, for_tables, reserve
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Options use all, is_some, bind
+from RattleLanguage.Syntax use Function, local_types, type_overflow
+from RattleLanguage.Types use Concrete, same_type
+from RattleLanguage.Value use Value
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use node-bind, root-node
+from RattleTrees.Tree use node, pure
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use Option, some, none, none-ne-some
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+from Cost.Frame use rooms, starts
+from RattleDenotation.Program use Program
+
+mod _ (P : Program) (rank : ℕ) (f : Function) (prices : Prices P rank) where
+  abbrev Covers : Priced Value → ℕ → Type 0
+  Covers = Allows (price P (suc rank)) (λ _. 0)
+
+  abbrev pub end : Value → Priced Value
+  end v = also [ leaves f [] ] (quietly (pure v))
+
+  closed : (v : Value) → Covers (end v) 0
+  closed v = add (price P (suc rank)) (λ _. 0) [ leaves f [] ] (quietly (pure v)) 0 0
+      (0, (refl, omega)) (exact (price P (suc rank)) (λ _. 0) v)
+
+  tables : (b : Bool) (t : Priced Value) (n : ℕ) → Covers t n
+      → Due (price P (suc rank)) (rooms b) (reserving_too b for_tables t >>> end) n
+  tables false t n h = spend (price P (suc rank)) (λ _. 0) (λ _. 0) end n t h closed
+  tables true t n h =
+      ([], t >>> end,
+        (node-bind (op ([], asks (inl (reserve for_tables))) λ _. t)
+            (λ it. also it.0 (end it.1)), refl, spend (price P (suc rank)) (λ _. 0) (λ _. 0) end n t h closed))
+
+  frame : (t : Priced Value) (n : ℕ) → Covers t n
+      → Due (price P (suc rank)) (for_frame ∷ rooms (builds_tables f))
+          (also [ enters f [] ] (reserving_too true for_frame
+            (reserving_too (builds_tables f) for_tables t)) >>> end) n
+  frame t n h =
+      let later = reserving_too (builds_tables f) for_tables t in
+      let view = op ([], asks (inl (reserve for_frame))) λ _. later in
+      let charged = noting [ enters f [] ] view in
+      ([ enters f [] ], later >>> end,
+        (ap (λ v. node (noting [ enters f [] ] v) >>> end) (root-node view)
+          ∙ node-bind charged (λ it. also it.0 (end it.1)), refl, tables (builds_tables f) t n h))
+
+  begins : (c : Context) (args : List Value) (res : Concrete)
+      → can_start c f ≡ true → goes_on c f args res ≡ true
+  begins c args res h =
+      let typed = holds_of (concrete c f.result) (λ own. same_type own res)
+                  && have_types c args f.parameters in
+      ap (λ b. b || (all is_some c.environment && not typed)) h
+
+  abbrev pub checked : List Value → Concrete → Context → Priced Value
+  checked args res c =
+      cond (goes_on c f args res)
+        (quietly (or_fault (check_result c f res)) >>> λ _. do_function c f args)
+        (quietly (aborting type_overflow))
+
+  enters_body : (c : Context) (args : List Value) (res : Concrete) (n : ℕ)
+      → can_start c f ≡ true → bound P rank prices c (local_types f) f.body ≡ some n
+      → Covers (checked args res c) n
+  enters_body c args res n ready h =
+      let ok = check_result c f res in
+      let q = quietly (or_fault ok) in
+      let k : Unit {0} → Priced Value = λ _. do_function c f args in
+      let p = spend (price P (suc rank)) (λ _. n) (λ _. 0) k n q (read P rank ok n) λ _. bounded P rank f c prices n h args in
+      subst (λ b. Covers (cond b (q >>> k) (quietly (aborting type_overflow))) n)
+        (sym (begins c args res ready)) p
+
+  obtained : (c : Context) (k : Context → Priced Value) (n : ℕ) → Covers (k c) n
+      → Covers (quietly (or_fault (some c)) >>> k) n
+  obtained c k n h =
+      let law = ap (λ t. t >>> k) (lift-pure c) ∙ done-then [] c k in
+      subst (λ t. Covers t n) (sym law)
+        (room_for (price P (suc rank)) (λ _. 0) _ (0 + n) n omega (add (price P (suc rank)) (λ _. 0) [] (k c) 0 n (0, (refl, omega)) h))
+
+  pub calls : (c : Context) (n : ℕ)
+      → context_of P.declarations f [] ≡ some c → can_start c f ≡ true
+      → bound P rank prices c (local_types f) f.body ≡ some n → All (price P (suc rank)) P.declarations f n
+  calls c n is ready h args res =
+      let k = checked args res in
+      let inner = quietly (or_fault (context_of P.declarations f [])) >>> k in
+      let proof = obtained c k n (enters_body c args res n ready h) in
+      let start = subst (λ q. Covers (quietly (or_fault q) >>> k) n) (sym is) proof in
+      (erased-call P.declarations f [] args res, frame inner n start)
+
+  abbrev pub compute : Option Context → Option ℕ
+  compute q = bind q λ c. bound P rank prices c (local_types f) f.body
+
+  mod _ (n : ℕ) where
+    at : (q : Option Context) → context_of P.declarations f [] ≡ q
+        → compute q ≡ some n → starts f q ≡ true →
+        All (price P (suc rank)) P.declarations f n
+    at none _ h _ = absurd (none-ne-some n h)
+    at (some c) p h r = calls c n p r h
+
+    pub charged : compute (context_of P.declarations f []) ≡ some n
+        → starts f (context_of P.declarations f []) ≡ true →
+        All (price P (suc rank)) P.declarations f n
+    charged = at (context_of P.declarations f []) refl
