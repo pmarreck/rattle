@@ -184,6 +184,37 @@ fn an_errors_advice_is_printed_after_what_it_found() {
     );
 }
 
+/// This finding exactly fills the first line at 109 bytes of relative path.
+/// One byte more moves the explanation below the advice.
+#[test]
+fn the_advice_moves_ahead_when_the_explanation_no_longer_fits() {
+    let root = option_env!("CARGO_TARGET_TMPDIR")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    for (length, text) in [
+        (109, "a tuple or record literal needs a type here; use a typed `let` (in `t`)"),
+        (110, "in `t`: use a typed `let`\n  a tuple or record literal needs a type here"),
+    ] {
+        let dir = root.join(format!("antt-cli-wrap-{}", common::unique()));
+        std::fs::create_dir(&dir).expect("new scratch folder");
+        common::scratch_project(&dir);
+        let name = format!("A{}.antt", "0".repeat(length - 6));
+        common::write(
+            dir.join(&name),
+            "data ℕ : Type 0 where\n  zero : ℕ\n\nabbrev t : ℕ\nt = let k = (zero , zero) in zero\n",
+        )
+        .expect("write");
+        let out = Command::new(common::antt_program())
+            .current_dir(&dir)
+            .args(["check", &name])
+            .output()
+            .expect("antt runs");
+        std::fs::remove_dir_all(&dir).expect("remove scratch folder");
+        let stdout = String::from_utf8(out.stdout).expect("diagnostic in UTF-8");
+        assert_eq!(out.status.code(), Some(1), "{stdout}");
+        assert_eq!(stdout.trim_end(), format!("{name}:5:13: CannotInfer: {text}"));
+    }
+}
+
 #[test]
 fn a_dependency_cascade_is_one_line_per_root_cause() {
     let dir = option_env!("CARGO_TARGET_TMPDIR")
