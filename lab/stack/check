@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Run from the repository root with the project's AnTT on PATH.
 set -euo pipefail
+set +f
 work=$(mktemp -d)
 trap 'rm -rf -- "${work:?}"' EXIT
 export ANTT_CACHE_DIR="$work/cache"
@@ -48,16 +49,19 @@ unsupported 's/rbp-0x18/rbp-0x100/' 'unsupported instruction or slot: mov QWORD 
 unsupported 's/rsp+0x10/rsp+0x20/' 'wrong call area release'
 
 ln -s "$PWD/antt" "$work/antt"
-mkdir -p "$work/lab/stack"
-cp -R lab/stack/antt-project.json lab/stack/src "$work/lab/stack/"
+mkdir -p "$work/lab/stack/src"
+# Read the sources in place and write only the edited one: in ./test they are a read-only Nix snapshot.
+given=$PWD/lab/stack
+ln -s "$given/antt-project.json" "$work/lab/stack/"
+ln -s "$given"/src/*.antt "$work/lab/stack/src/"
 cd "$work/lab/stack"
 antt check -j 2 --no-cache src
 
 refuse() {
   local module=$1 edit=$2 theorem=$3 status=0 file="src/$1.antt"
-  cp "$file" original
-  sed "$edit" original > "$file"
-  if cmp -s "$file" original; then echo "No change at $theorem" >&2; exit 1; fi
+  sed "$edit" "$given/$file" > edited
+  if cmp -s "$given/$file" edited; then echo "No change at $theorem" >&2; exit 1; fi
+  mv -f edited "$file"
   antt check -j 2 --no-cache "$file" > log 2>&1 || status=$?
   if [[ $status != 1 ]] || ! grep -E "^$file:[0-9]+:[0-9]+: TacticRefused:" log |
        grep -F "in \`$theorem\`" | grep -F 'the goal does not follow' >/dev/null; then
@@ -66,7 +70,7 @@ refuse() {
     exit 1
   fi
   echo "AnTT refused $edit in $module.$theorem"
-  mv original "$file"
+  ln -sf "$given/$file" "$file"
 }
 
 refuse Chain 's/need zero = 400/need zero = 399/' bounds
