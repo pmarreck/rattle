@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Check the ordinary compiler's generated bodies in the cost experiment.
+set -euo pipefail
+set +f
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+pb="$root/lab/codec/printable_binary"
+# shellcheck source=lab/codec/printable_binary/logic.sh
+source "$pb/logic.sh"
+
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+out=$work/proofs
+proofs=$pb/proofs/Lib.antt
+mkdir -p "$out"
+head -2 "$proofs" > "$out/Lib.antt"
+for src in "$here/../labels/src" "$here/../src"; do
+  while read -r kind keyword name; do
+    [[ $kind == pub && $keyword == mod && $name =~ ^[[:alpha:]]+$ ]]
+    sed -E 's/^(from |use )(Cost|Labels)\./\1Rattle.pb3b.crate.proofs./' "$src/$name.antt" >"$out/$name.antt"
+    echo "pub mod $name" >>"$out/Lib.antt"
+  done <"$src/Lib.antt"
+done
+luajit "$here/generate.lua" "$here/limits" >"$out/Experiment.antt"
+{
+  echo "pub mod Experiment"
+  tail -n +3 "$proofs"
+  luajit "$pb/published_map.lua" "$pb/../character_map.txt"
+} >>"$out/Lib.antt"
+args=()
+for f in "$out"/*.antt; do args+=(--antt "${f##*/}=$f"); done
+args+=(--antt "Stream.antt=$pb/proofs/Stream.antt" --antt "Invariants.antt=$pb/proofs/Invariants.antt")
+crate=(--threads 2 --crate-name pb3b --library-crates core --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts")
+cp "$pb/src/main.rt" "$work/main.rt"
+"$RATTLE" contracts "${LOGIC_ARGS[@]}" "${crate[@]}" --antt "Lib.antt=$pb/specs/Lib.antt" \
+  --output "$work/pb3b.contracts" "$work/main.rt"
+
+check_experiment() {
+  "$RATTLE" theorem "${LOGIC_ARGS[@]}" "${crate[@]}" "${args[@]}" --contracts "$work/pb3b.contracts" \
+    --output "$work/$1.theorem" "$work/main.rt"
+}
+check_experiment pb3b
+"$RATTLE" typing "${LOGIC_ARGS[@]}" --threads 2 --crate-name pb3b --contracts "$CORE_DIR/core.contracts" \
+  --output "$work/pb3b.typing" "$work/pb3b.theorem"
+[[ -s $work/pb3b.typing ]]
+echo 'Checked the experimental bounds for 52 functions and the example program table.'
+
+# Use the same source, specifications and contracts. Only the proposed evidence changes.
+cp "$out/Experiment.antt" "$work/original"
+reject() {
+  local edit=$1 name=$2 status=0
+  sed "$edit" "$work/original" >"$out/Experiment.antt"
+  if cmp -s "$out/Experiment.antt" "$work/original"; then echo "Missing edit for $name" >&2; exit 1; fi
+  check_experiment "$name" >"$work/$name.log" 2>&1 || status=$?
+  local log="$work/$name.log"
+  if [[ $status != 1 || -e $work/$name.theorem ]] ||
+     [[ $(grep -c '^error:' "$log") != 1 ]] ||
+     ! grep -qF '/Experiment.antt:' "$log" ||
+     ! grep -qF "$3" "$log" || ! grep -qF "$4" "$log"; then
+    echo "Expected refusal of $name in Experiment (exit $status)" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+  echo "Refused $name"
+  grep -m1 '^error:' "$log"
+}
+reject 's/roundtrip_byte 183/roundtrip_byte 182/g' estimate \
+  'paid_roundtrip_byte r = call' '(some 183) (some 182)'
+reject 's/λ g call a. 1536/λ g call a. 1537/' clause \
+  'roundtrip_byte-cost-steps' '1537'
+reject 's/(7173862484598650814, roundtrip_byte)/(7173862484598650815, roundtrip_byte)/' lookup \
+  'program.functions 7173862484598650814' 'some roundtrip_byte'

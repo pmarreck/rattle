@@ -41,7 +41,7 @@ bash "$root/lab/stack/check-frames" bazel-bin/chain/chain || exit 1
 # Those have to be the ones that we test. Everything else in it is the snapshot.
 checkout=$(dirname "$(dirname "$work")") staged="$work/checks"
 mkdir -p "$staged/lab/backend/arm64" "$staged/lab/backend/isa-oracle" && ln -s "$root/antt" "$root/rattle" "$staged/" || exit 1
-for part in separate codec validator backend/isa-oracle backend/arm64/fixtures; do
+for part in separate codec cost validator backend/isa-oracle backend/arm64/fixtures; do
   mkdir -p "$(dirname "$staged/lab/$part")" && cp -rT "$checkout/lab/$part" "$staged/lab/$part" || exit 1
   diff -rq "$root/lab/$part" "$staged/lab/$part" || { echo "The checkout isn't what this test began with: lab/$part" >&2; exit 1; }
 done

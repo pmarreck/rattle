@@ -78,6 +78,13 @@ latestDay =
           , proofDetail = "The new run on x86-64 Linux reported 9,815 passed, zero failed and 60 ignored. Four other test programs reported success separately. We ran lab/checker-tests/run on Linux with a short temporary path outside any AnTT project."
           , controlNote = "The same tests in another temporary folder had seven failures. Five picked up an enclosing AnTT project. One needed a file name with invalid UTF-8, which that file system refused. One socket path was too long. We used /tmp on a memory file system for the clean run."
           }
+        , { commit = "cost_experiment"
+          , badge = "Experiment"
+          , title = "What Can the Caller Still Afford?"
+          , summary = "A function has 100 steps left. Its helper uses 80. The caller has 20 left when it gets the answer. Forget to count what the caller does next and a program can go over budget."
+          , proofDetail = "We tried a new proof on 52 of the 55 PrintableBinary functions that state a step limit. For one that encodes and decodes a byte, AnTT accepted an upper bound of 183 abstract steps, including its helpers. The source allows 1,536. Neither number tells you how many CPU instructions run."
+          , controlNote = "Ask the same rule for 182 and AnTT refuses the proof. That leaves open whether a tighter proof could work. The experiment supplies its own program table and starts each function on its own. The compiler still lets authors leave out this proof. With AnTT you can check the rule in lab/cost. To repeat the experiment in lab/cost/experiment you also need the built compiler."
+          }
         , { commit = "methods"
           , badge = "Compiler"
           , title = "Which Method Did You Mean?"

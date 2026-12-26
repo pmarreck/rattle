@@ -19,6 +19,7 @@ export TMPDIR=$work
 checks=(
   lab/codec/printable_binary/check.sh
   lab/codec/zlib/check.sh
+  lab/cost/experiment/check
   lab/validator/verify-bytes.sh
   lab/validator/conjunction/replay.sh
   lab/validator/conjunction_77/replay.sh

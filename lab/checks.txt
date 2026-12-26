@@ -18,6 +18,8 @@ lab/codec/check.lua	by lab/codec/check
 lab/codec/growth	by flake.nix
 lab/codec/printable_binary/check.sh	by lab/separate
 lab/codec/zlib/check.sh	by lab/separate
+lab/cost/check	by lab/check
+lab/cost/experiment/check	by lab/separate
 lab/determinism/check.lua	by lab/check
 lab/determinism/domain/check	by lab/check
 lab/determinism/mir/check	by nix/restriction.nix

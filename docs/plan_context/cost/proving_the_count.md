@@ -33,3 +33,50 @@ Until this is done, public text says that cost limits are **checked**, and never
 5. Drop the recognizers from the trusted base, and then the word "checked" from the public text.
 
 Steps here are steps of the MIR. Limits on machine instructions and on the real stack frame are a separate commitment.
+
+## What the first experiment covers
+
+We tried the [proof](../../../lab/cost/README.md) on 52 real functions.
+The ordinary compiler checks the additional statements when the
+experiment asks for them. An author can still leave them out. A required
+check must demand the right statement for the right function and its
+declared limit. A reader must be able to see which limits still have only
+the ordinary checks.
+
+Consider `roundtrip_byte`, which encodes one byte and decodes the result.
+It promises at most 1,536 abstract steps. In the experiment, AnTT accepted
+a bound of 183 on the price of the events in every finite run starting
+with that call, including runs that stop in the middle. It includes the
+work of the functions it calls. We don't know whether any input needs
+all 183. This tells us nothing about how many CPU instructions run.
+
+We used the compiler's generated bodies for the PrintableBinary source
+in `lab/codec/printable_binary`. The proof covered 52 of the 55 functions
+that declare a step limit. The other three use slices. Two more functions
+opted out. The theorem applies to any interpreter program that has the
+specified bodies and types at the stated identifiers, the x86-64 target
+and a positive type depth limit. We provide an example table that meets
+those conditions. The experiment doesn't establish them for a linked
+executable.
+
+The price comes from a log. The proof carries the log through each step
+of Rattle's machine semantics. It shows that adding those labels doesn't
+change the run. Readers still need to judge which event to record at each
+statement and how much to charge for it. At each call, the rest of the
+budget has to cover both the function being called and what the caller
+does when it returns.
+
+A separate proof limits how often the interpreter moves this call
+forward. Each call takes at most four moves of its own to enter, reserve
+space for a frame and tables, and return. For a bound of 183 that gives
+at most 736 moves, including the initial call. At each point before the
+thread returns or faults, it can make another move. If it gets to keep
+moving, it must reach a return or a fault within the bound. The machine
+can also pause, wake sleepers or stop early for lack of resources.
+This proof alone doesn't guarantee a successful return.
+
+The proof rules out explicit memory requests in the 52 functions and
+their callees before the interpreter starts cleanup after return.
+Reservations are allowed. This leaves out memory used by the interpreter,
+the actual stack and the instructions the compiler emits. The proof
+doesn't cover the command-line program or zlib.
