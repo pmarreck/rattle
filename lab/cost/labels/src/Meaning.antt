@@ -1,0 +1,224 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- What a function means, with a label on each node: the statements that ran since the node before it.
+-- `erased-body` says that this is `RattleDenotation`'s own meaning once the labels are gone. There is a separate
+-- question of where each event belongs. See `do_body`, `turning` and `do_call` below.
+
+from Labels.Labeled use
+    Labeled, also, asks, erase, erase-also, erase-lift, erase-loop, erase-then, lift, looping, root-erase, strip,
+    ◌>>>◌
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, as_bits, as_bool, have_types
+from RattleDenotation.Denotation use
+    Flow, after_block, after_iteration, after_scope, and_then, aborting, can_enter, check_result, context_of,
+    denotation, exiting, goes_on, normally, of_trait, returned_value, run_function,
+    or_fault, reserving, returning, run_action, run_arms, run_body, run_statement, total_size, with_terms, write
+from RattleDenotation.Expressions use Locals, as_witness, begin_storage, end_storage, read
+from RattleDenotation.Operations use Call, Op, Room, end_of_scope, for_frame, for_scope, for_tables, reserve
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Options use bind, find, is_some, only_if
+from RattleLanguage.Syntax use
+    Arms, Body, Function, Statement, Ty, local_types, arm, block, loop, otherwise, skip, switch, type_overflow, with_storage, with_witness, ◌⨾◌
+from RattleTrees.Node use op, ◌⊕◌
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use bind-pure, root-node, root_injective
+from RattleTrees.Tree use Tree, iterate, node, pure, ◌>>=◌
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+pub data Event : Type 0 where
+  -- The statement `first` runs, at these variables and this context.
+  runs : (context : Context) (types : List Ty) (first : Statement) (locals : Locals) → Event
+  -- A call of this function has begun, and reserves its frame next. Or it has returned.
+  enters : Function → (generic_args : List Concrete) → Event
+  leaves : Function → (generic_args : List Concrete) → Event
+  -- A loop with this body goes round again. It is noted by itself, since the body may be empty.
+  turns : Body → Event
+
+abbrev pub Priced : Type 0 → Type 0
+Priced A = Labeled (Op ⊕ Call) Event A
+
+abbrev pub quietly : {A : Type 0} → Tree (Op ⊕ Call) A → Priced A
+quietly = lift
+
+abbrev pub reserving_too : {A : Type 0} (needed : Bool) → Room → Priced A → Priced A
+reserving_too true room next = node (op ([], asks (inl (reserve room))) λ _. next)
+reserving_too false _ next = next
+
+pub erased-reserving : {A : Type 0} (needed : Bool) (room : Room) (t : Priced A)
+    → erase (reserving_too needed room t) ≡ reserving needed room (erase t)
+erased-reserving true room t = root_injective (
+  root-erase (reserving_too true room t)
+  ∙ ap (strip erase) (root-node (op ([], asks (inl (reserve room))) λ _. t))
+  ∙ sym (root-node _))
+erased-reserving false _ _ = refl
+
+abbrev pub go_on : (rest : Locals → Priced Flow) → Flow → Priced Flow
+go_on rest (normally locals) = rest locals
+go_on rest flow = quietly (pure flow)
+
+-- What there is to note when a loop's body has ended.
+abbrev pub turning : Body → Locals ⊎ Flow → List Event
+turning body (inl _) = [ turns body ]
+turning _ (inr _) = []
+
+abbrev pub round : Body → Flow → Priced (Locals ⊎ Flow)
+round body flow = also (turning body (after_iteration flow)) (quietly (pure (after_iteration flow)))
+
+-- Only the statements that have a body are written again. Any other is `run_statement`'s own.
+abbrev mutual
+  pub do_statement : (context : Context) (types : List Ty) → Statement → Locals → Priced Flow
+  do_statement context types (with_storage target ty body) locals =
+      quietly (run_action (begin_storage context ty)) >>> λ pointer.
+      quietly (or_fault (write context types locals target pointer)) >>> λ inner.
+      do_body context types body inner >>> λ flow.
+      quietly (run_action (end_storage context ty pointer) >>= λ _. pure flow)
+  do_statement context types (with_witness table trait terms variables body) locals =
+      quietly
+        (or_fault
+          (bind (bind (read context locals table) as_witness) (of_trait context.declarations trait)))
+      >>> λ witness.
+      let inner = with_terms context witness terms in
+      reserving_too true for_tables (
+        cond (can_enter inner (types ++ variables))
+          (reserving_too true (for_scope (total_size inner variables)) (
+            do_body inner (types ++ variables) body locals >>> λ flow.
+            quietly (reserving true end_of_scope (pure (after_scope (length types) flow)))))
+          (quietly (aborting type_overflow)))
+  do_statement context types (Statement.cond condition on_true on_false) locals =
+      quietly (or_fault (bind (read context locals condition) as_bool)) >>> λ holds.
+      cond holds (do_body context types on_true locals) (do_body context types on_false locals)
+  do_statement context types (switch source arms) locals =
+      quietly (or_fault (bind (read context locals source) as_bits)) >>> λ bits.
+      do_arms context types arms bits locals
+  do_statement context types (block body) locals =
+      do_body context types body locals >>> λ flow. quietly (pure (after_block flow))
+  do_statement context types (loop body) locals =
+      looping (λ current. do_body context types body current >>> round body) locals
+  do_statement context types other locals = quietly (run_statement context types other locals)
+
+  pub do_body : (context : Context) (types : List Ty) → Body → Locals → Priced Flow
+  do_body context types skip locals = quietly (pure (normally locals))
+  do_body context types (first ⨾ rest) locals =
+      also [ runs context types first locals ]
+        (reserving_too (is_some (late_method first)) for_tables (do_statement context types first locals))
+      >>> go_on (do_body context types rest)
+
+  pub do_arms : (context : Context) (types : List Ty) → Arms → (bits : ℕ) → Locals → Priced Flow
+  do_arms context types (arm keys body rest) bits locals =
+      cond (is_some (find (eqb bits) keys)) (do_body context types body locals)
+        (do_arms context types rest bits locals)
+  do_arms context types (otherwise body) bits locals = do_body context types body locals
+
+-- Two trees in a row, where each is known without its labels.
+in_turn : {A B : Type 0} (t : Priced A) (plain : Tree (Op ⊕ Call) A) (next : A → Priced B)
+    (then : A → Tree (Op ⊕ Call) B)
+    → erase t ≡ plain → ((a : A) → erase (next a) ≡ then a) → erase (t >>> next) ≡ (plain >>= then)
+in_turn t _ next _ first after =
+    erase-then t next ∙ (λ i. first i >>= λ a. after a i)
+
+one_of : {A : Type 0} (first : Bool) {x y : Priced A} {a b : Tree (Op ⊕ Call) A}
+    → erase x ≡ a → erase y ≡ b → erase (cond first x y) ≡ cond first a b
+one_of true is_a _ = is_a
+one_of false _ is_b = is_b
+
+after_it : (flow : Flow) (rest : Locals → Priced Flow) (then : Locals → Tree (Op ⊕ Call) Flow)
+    → ((locals : Locals) → erase (rest locals) ≡ then locals) → erase (go_on rest flow) ≡ and_then then flow
+after_it (normally locals) _ _ same = same locals
+after_it (exiting _ _) _ _ _ = erase-lift _
+after_it (returning _) _ _ _ = erase-lift _
+
+mutual
+  pub erased-statement : (context : Context) (types : List Ty) (it : Statement) (locals : Locals)
+      → erase (do_statement context types it locals) ≡ run_statement context types it locals
+  erased-statement context types (with_storage target ty body) locals =
+      in_turn _ _ _ _ (erase-lift _) λ pointer.
+      in_turn _ _ _ _ (erase-lift _) λ inner.
+      in_turn _ _ _ _ (erased-body context types body inner) λ flow. erase-lift _
+  erased-statement context types (with_witness table trait terms variables body) locals =
+      in_turn _ _ _ _ (erase-lift _) λ witness.
+      let inner = with_terms context witness terms in
+      erased-reserving true for_tables _
+      ∙ ap (reserving true for_tables) (one_of (can_enter inner (types ++ variables))
+          (erased-reserving true (for_scope (total_size inner variables)) _
+            ∙ ap (reserving true (for_scope (total_size inner variables)))
+                (in_turn _ _ _ _ (erased-body inner (types ++ variables) body locals) λ flow. erase-lift _))
+          (erase-lift _))
+  erased-statement context types (Statement.cond condition on_true on_false) locals =
+      in_turn _ _ _ _ (erase-lift _) λ holds.
+      one_of holds (erased-body context types on_true locals) (erased-body context types on_false locals)
+  erased-statement context types (switch source arms) locals =
+      in_turn _ _ _ _ (erase-lift _) λ bits. erased-arms context types arms bits locals
+  erased-statement context types (block body) locals =
+      in_turn _ _ _ _ (erased-body context types body locals) λ flow. erase-lift _
+  erased-statement context types (loop body) locals =
+      erase-loop (λ current. do_body context types body current >>> round body) locals
+      ∙ ap (λ step. iterate step locals)
+          (fun_ext λ current. in_turn _ _ _ _ (erased-body context types body current)
+            λ flow. erase-also _ _ ∙ erase-lift _)
+  erased-statement context types _ locals = erase-lift _
+
+  pub erased-body : (context : Context) (types : List Ty) (body : Body) (locals : Locals)
+      → erase (do_body context types body locals) ≡ run_body context types body locals
+  erased-body context types skip locals = erase-lift _
+  erased-body context types (first ⨾ rest) locals =
+      in_turn _ _ _ _
+        (erase-also _ _ ∙ erased-reserving (is_some (late_method first)) for_tables _
+          ∙ ap (reserving (is_some (late_method first)) for_tables) (erased-statement context types first locals))
+        λ flow. after_it flow _ _ λ after. erased-body context types rest after
+
+  pub erased-arms : (context : Context) (types : List Ty) (arms : Arms) (bits : ℕ) (locals : Locals)
+      → erase (do_arms context types arms bits locals) ≡ run_arms context types arms bits locals
+  erased-arms context types (arm keys body rest) bits locals =
+      one_of (is_some (find (eqb bits) keys)) (erased-body context types body locals)
+        (erased-arms context types rest bits locals)
+  erased-arms context types (otherwise body) bits locals = erased-body context types body locals
+
+-- ---- A whole call
+
+abbrev pub do_function : Context → Function → (arguments : List Value) → Priced Value
+do_function context f arguments =
+    quietly (or_fault (only_if (have_types context arguments f.parameters) (get_elem? arguments))) >>> λ locals.
+    do_body context (local_types f) f.body locals >>> λ flow.
+    quietly (or_fault (returned_value context f.result flow))
+
+pub erased-function : (context : Context) (f : Function) (arguments : List Value)
+    → erase (do_function context f arguments) ≡ run_function context f arguments
+erased-function context f arguments =
+    in_turn _ _ _ _ (erase-lift _) λ locals.
+    in_turn _ _ _ _ (erased-body context (local_types f) f.body locals) λ flow. erase-lift _
+
+abbrev pub do_call : Declarations → Function → (generic_args : List Concrete) (arguments : List Value)
+    (result : Concrete) → Priced Value
+do_call declarations f generic_args arguments result =
+    also [ enters f generic_args ] (reserving_too true for_frame (reserving_too (builds_tables f) for_tables (
+      quietly (or_fault (context_of declarations f generic_args)) >>> λ context.
+      cond (goes_on context f arguments result)
+        (quietly (or_fault (check_result context f result)) >>> λ _. do_function context f arguments)
+        (quietly (aborting type_overflow)))))
+    >>> λ value. also [ leaves f generic_args ] (quietly (pure value))
+
+-- For every function and every call of it.
+pub erased-call : (declarations : Declarations) (f : Function) (generic_args : List Concrete)
+    (arguments : List Value) (result : Concrete)
+    → erase (do_call declarations f generic_args arguments result)
+      ≡ denotation declarations f generic_args arguments result
+erased-call declarations f generic_args arguments result =
+    in_turn _ _ _ pure
+      (erase-also _ _
+        ∙ erased-reserving true for_frame _
+        ∙ ap (reserving true for_frame) (
+            erased-reserving (builds_tables f) for_tables _
+            ∙ ap (reserving (builds_tables f) for_tables)
+                (in_turn _ _ _ _ (erase-lift _) λ context.
+                  one_of (goes_on context f arguments result)
+                    (in_turn _ _ _ _ (erase-lift _) λ _. erased-function context f arguments)
+                    (erase-lift _))))
+      (λ value. erase-also _ _ ∙ erase-lift _)
+    ∙ bind-pure _

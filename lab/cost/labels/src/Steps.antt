@@ -1,0 +1,238 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Every step of the machine, with logs. What the logged thread becomes is a function of the step that the real
+-- one takes, with all of its choices and replies. So nothing is left to pick.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.MemoryOp use MemoryOp
+from RattleLanguage.Options use bind
+from RattleLanguage.Value use BlockId
+from RattleMemory.ThreadLocals use cleanup
+from RattleMachine.World use start_call, RequestChoice, perform
+from RattleDenotation.Operations use Request, RequestAnswer
+from RattleDenotation.Platform use OpenCall
+use RattleMemory.Result
+from native.List use get_elem?
+from std.Option use some
+from Labels.Exact use follows_exact
+from Labels.Labeled use asks, erase, faults, picks, root-erase, strip
+from Labels.Meaning use Event, Priced
+from Labels.Threads use Logged, LoggedNode, arrive, bare-arrive, bare_caller, bare_thread, label_of, logs_it
+from Labels.Done use done
+from RattleDenotation.Operations use
+    Call, Invocation, Op, abort, await_reply, on_memory, on_world, reserve, spawn, system_call
+use RattleDenotation.Platform
+
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMachine.History use learn
+from RattleMachine.Machine use
+    Outcome, State, StepBy, aborted, calls_platform, cleans_up, exhausts, faulted, halted, halts, misuses_platform,
+    moves, performs, running, spawn_fails, spawns, stopped, violates
+from RattleMachine.Thread use Thread, ThreadStep, at_node, new_thread
+from RattleMachine.World use World
+from RattleMemory.Memory use ThreadId
+from RattleTrees.Node use choose, fault, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, root_injective
+from RattleTrees.Tree use pure, root
+from native.List use length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+pub data Then : Type 0 where
+  goes : Logged → World → Then
+  goes_beside : (new : Logged) → Logged → World → Then
+  ends : Outcome → List RattleDenotation.Platform.Event → Then
+
+pub erase-done : {A : Type 0} (events : List Event) (a : A) → erase {E = Op ⊕ Call} (done events a) ≡ pure a
+erase-done events a = root_injective (
+  root-erase (done events a) ∙ ap (strip erase) (root-node (ret (events, a))) ∙ sym (root-node (ret a)))
+
+-- A new thread has run nothing yet.
+abbrev pub begins : Invocation → Logged
+begins invocation = record { now = op ([], asks (inr invocation)) (done []); callers = []; log = [] }
+
+pub bare-begins : (invocation : Invocation) → bare_thread (begins invocation) ≡ new_thread invocation
+bare-begins invocation = ap (λ next. at_node (op (inr invocation) next) []) (fun_ext (erase-done []))
+
+-- The thread's log gets what the node that it comes to has noted: all of it, once, and nothing else.
+abbrev pub Adds : (log : List Event) → Then → Type 0
+Adds log (goes it _) = it.log ≡ log ++ label_of it.now
+Adds log (goes_beside new it _) = (it.log ≡ log ++ label_of it.now) × (new.log ≡ label_of new.now)
+Adds _ (ends _ _) = Unit {0}
+
+mod _ (program : Program) (threads : List Thread) (world : World) (me : ThreadId) where
+  abbrev pub bare_then : Then → State
+  bare_then (goes it after) = running (set threads me (bare_thread it)) after
+  bare_then (goes_beside new it after) = running (set threads me (bare_thread it) ++ [ bare_thread new ]) after
+  bare_then (ends outcome trace) = halted outcome trace
+
+  abbrev pub Takes : (log : List Event) → State → Type 0
+  Takes log after = (then : Then) × (bare_then then ≡ after) × Adds log then
+
+  arrives : (log : List Event) (t : Priced Value) (callers : List (Value → Priced Value)) (after : World)
+      → Takes log (running (set threads me (at_node (root (erase t)) (map bare_caller callers))) after)
+  arrives log t callers after =
+      (goes (arrive log t callers) after, ap (λ it. running (set threads me it) after) (bare-arrive log t callers), refl)
+
+  -- A call that ends the program, or one that now waits for its reply. Nothing ran in between.
+  asked : (exits : Bool) (then : Logged) (after : World) → then.log ≡ then.log ++ label_of then.now
+      → Takes then.log (cond exits (halted stopped after.trace) (running (set threads me (bare_thread then)) after))
+  asked true _ after _ = (ends stopped after.trace, refl, tt)
+  asked false then after same = (goes then after, refl, same)
+
+  -- Its three steps that don't depend on the node.
+  by_itself : (it : Logged) {after : Thread} (s : ThreadStep program (bare_thread it) after)
+      → Takes it.log (running (set threads me after) world)
+  by_itself it s =
+      let then = follows_exact program it s in
+      (goes then.0 world, ap (λ t. running (set threads me t) world) then.2, logs_it program then.1)
+
+  pub takes : (it : Logged) {after : State} → StepBy program threads world me (bare_thread it) after → Takes it.log after
+  takes it step = by_node it.now it.callers it.log step
+    where
+      by_node : (now : LoggedNode) (callers : List (Value → Priced Value)) (log : List Event) {after : State}
+          → StepBy program threads world me (at_node (strip erase now) (map bare_caller callers)) after
+          → Takes log after
+      by_node (op (noted, asks (inl (on_world _))) next) callers log (performs _ _ _ _ answer then _) =
+          arrives log (next answer) callers then
+      by_node (op (noted, asks (inl (on_world _))) next) callers log (violates _ _ _ _ _) =
+          (ends faulted world.trace, refl, tt)
+      by_node (op (noted, asks (inl (system_call _ _))) next) callers log (calls_platform _ _ _ _ _ it then _) =
+          asked it.row.exits
+            (record { now = op ([], asks (inl (on_world (await_reply it)))) next; callers = callers; log = log }) then
+            (sym (append-nil log))
+      by_node (op (noted, asks (inl (system_call _ _))) next) callers log (misuses_platform _ _ _ _ _ _) =
+          (ends faulted world.trace, refl, tt)
+      by_node (ret (noted, value)) [] log (cleans_up _ _ o _) =
+          (goes (record { now = op ([], asks (inl (on_memory o))) λ _. done [] value; callers = []; log = log }) world,
+            ap (λ t. running (set threads me (at_node (op (inl (on_memory o)) λ _. t) [])) world) (erase-done [] value), sym (append-nil log))
+      by_node (op (noted, asks (inl (spawn _ _))) next) callers log (spawns invocation _ _) =
+          (goes_beside (begins invocation) (arrive log (next true) callers) (record world {
+              history = learn (length threads) (world.history.views me) world.history;
+            }),
+            λ i. running (set threads me (bare-arrive log (next true) callers i) ++ [ bare-begins invocation i ])
+              (record world { history = learn (length threads) (world.history.views me) world.history }), (refl, refl))
+      by_node (op (noted, asks (inl (spawn stack_size _))) next) callers log (spawn_fails _ _ _) =
+          arrives log (next false) callers _
+
+      -- At any node: the thread's own steps, an end, and no more room.
+      by_node (ret (noted, value)) [] log (moves s) = by_itself (record { now = ret (noted, value); callers = []; log = log }) s
+      by_node (ret (noted, value)) [] log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (ret (noted, value)) [] log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (ret (noted, value)) (caller ∷ callers) log (moves s) = by_itself (record { now = ret (noted, value); callers = caller ∷ callers; log = log }) s
+      by_node (ret (noted, value)) (caller ∷ callers) log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (ret (noted, value)) (caller ∷ callers) log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node fault callers log (moves s) = by_itself (record { now = fault; callers = callers; log = log }) s
+      by_node fault callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node fault callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (choose arity next) callers log (moves s) = by_itself (record { now = choose arity next; callers = callers; log = log }) s
+      by_node (choose arity next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (choose arity next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, asks (inl (abort why))) next) callers log (moves s) = by_itself (record { now = op (noted, asks (inl (abort why))) next; callers = callers; log = log }) s
+      by_node (op (noted, asks (inl (abort why))) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, asks (inl (abort why))) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, asks (inl (on_world request))) next) callers log (moves s) = by_itself (record { now = op (noted, asks (inl (on_world request))) next; callers = callers; log = log }) s
+      by_node (op (noted, asks (inl (on_world request))) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, asks (inl (on_world request))) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, asks (inl (reserve room))) next) callers log (moves s) = by_itself (record { now = op (noted, asks (inl (reserve room))) next; callers = callers; log = log }) s
+      by_node (op (noted, asks (inl (reserve room))) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, asks (inl (reserve room))) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, asks (inl (spawn invocation size))) next) callers log (moves s) = by_itself (record { now = op (noted, asks (inl (spawn invocation size))) next; callers = callers; log = log }) s
+      by_node (op (noted, asks (inl (spawn invocation size))) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, asks (inl (spawn invocation size))) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, asks (inl (system_call name operands))) next) callers log (moves s) = by_itself (record { now = op (noted, asks (inl (system_call name operands))) next; callers = callers; log = log }) s
+      by_node (op (noted, asks (inl (system_call name operands))) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, asks (inl (system_call name operands))) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, asks (inr invocation)) next) callers log (moves s) = by_itself (record { now = op (noted, asks (inr invocation)) next; callers = callers; log = log }) s
+      by_node (op (noted, asks (inr invocation)) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, asks (inr invocation)) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, picks arity) next) callers log (moves s) = by_itself (record { now = op (noted, picks arity) next; callers = callers; log = log }) s
+      by_node (op (noted, picks arity) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, picks arity) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+      by_node (op (noted, faults) next) callers log (moves s) = by_itself (record { now = op (noted, faults) next; callers = callers; log = log }) s
+      by_node (op (noted, faults) next) callers log (halts _ outcome _) = (ends outcome world.trace, refl, tt)
+      by_node (op (noted, faults) next) callers log (exhausts {kind = kind} _ _) = (ends (aborted kind) world.trace, refl, tt)
+
+  pub cleanup_exact : (noted log : List Event) (value : Value) (id : BlockId) (o : MemoryOp)
+      (ok : bind (get_elem? world.memory id) (cleanup me id) ≡ some o)
+      → (takes (record { now = ret (noted, value); callers = []; log = log })
+           (cleans_up value id o ok)).0
+        ≡ goes (record { now = op ([], asks (inl (on_memory o))) λ _. done [] value;
+                         callers = []; log = log }) world
+  unfolding takes
+  cleanup_exact _ _ _ _ _ _ = refl
+
+  pub performs_exact : (noted log : List Event) (req : Request) (next : RequestAnswer req → Priced Value)
+      (callers : List (Value → Priced Value)) (choice : RequestChoice req) (answer : RequestAnswer req)
+      (after : World) (ok : perform program.declarations.target me req choice world ≡ RattleMemory.Result.done (answer, after))
+      → (takes (record { now = op (noted, asks (inl (on_world req))) next; callers = callers; log = log })
+          (performs req _ _ choice answer after ok)).0 ≡ goes (arrive log (next answer) callers) after
+  unfolding takes arrives
+  performs_exact _ _ _ _ _ _ _ _ _ = refl
+
+  pub platform_exact : (noted log : List Event) (name : String) (operands : List Value)
+      (next : ℤ → Priced Value) (callers : List (Value → Priced Value))
+      (junk : ℕ → ℕ) (it : OpenCall) (after : World)
+      (ok : start_call program.declarations.target me (program.system_calls name) name operands junk world
+        ≡ RattleMemory.Result.done (it, after))
+      → (takes (record { now = op (noted, asks (inl (system_call name operands))) next;
+                         callers = callers; log = log }) (calls_platform name operands _ _ junk it after ok)).0
+        ≡ cond it.row.exits (ends stopped after.trace)
+          (goes (record { now = op ([], asks (inl (on_world (await_reply it)))) next;
+                          callers = callers; log = log }) after)
+  unfolding takes asked
+  platform_exact noted log name operands next callers junk it after ok =
+      same it.row.exits
+    where
+      wait : Logged
+      wait = record { now = op ([], asks (inl (on_world (await_reply it)))) next; callers = callers; log = log }
+      same : (b : Bool) → (asked b wait after (sym (append-nil log))).0
+          ≡ cond b (ends stopped after.trace) (goes wait after)
+      same true = refl
+      same false = refl
+
+  pub spawn_exact : (noted log : List Event) (inv : Invocation) (size : ℕ)
+      (next : Bool → Priced Value) (callers : List (Value → Priced Value))
+      → (takes (record { now = op (noted, asks (inl (spawn inv size))) next; callers = callers; log = log })
+          (spawns inv _ _)).0
+        ≡ goes_beside (begins inv) (arrive log (next true) callers)
+          (record world { history = learn (length threads) (world.history.views me) world.history })
+  unfolding takes
+  spawn_exact _ _ _ _ _ _ = refl
+
+  pub refused_exact : (noted log : List Event) (inv : Invocation) (size : ℕ)
+      (next : Bool → Priced Value) (callers : List (Value → Priced Value))
+      → (takes (record { now = op (noted, asks (inl (spawn inv size))) next; callers = callers; log = log })
+          (spawn_fails inv _ _)).0
+        ≡ goes (arrive log (next false) callers)
+          (record world { trace = world.trace ++ [ RattleDenotation.Platform.spawn_refused size ] })
+  unfolding takes arrives
+  refused_exact _ _ _ _ _ _ = refl
+
+  pub moves_exact : (it : Logged) {after : Thread} (s : ThreadStep program (bare_thread it) after)
+      → (takes it (moves s)).0 ≡ goes (follows_exact program it s).0 world
+  unfolding takes by_itself
+  moves_exact it s = on_node it.now it.callers it.log s
+    where
+      on_node : (n : LoggedNode) (c : List (Value → Priced Value)) (l : List Event) {a : Thread}
+          (step : ThreadStep program (at_node (strip erase n) (map bare_caller c)) a)
+          → let item : Logged = record { now = n; callers = c; log = l } in
+            (takes item (moves step)).0 ≡ goes (follows_exact program item step).0 world
+      on_node (ret _) [] _ _ = refl
+      on_node (ret _) (_ ∷ _) _ _ = refl
+      on_node (choose _ _) _ _ _ = refl
+      on_node fault _ _ _ = refl
+      on_node (op (_, asks (inl (abort _))) _) _ _ _ = refl
+      on_node (op (_, asks (inl (on_world _))) _) _ _ _ = refl
+      on_node (op (_, asks (inl (reserve _))) _) _ _ _ = refl
+      on_node (op (_, asks (inl (spawn _ _))) _) _ _ _ = refl
+      on_node (op (_, asks (inl (system_call _ _))) _) _ _ _ = refl
+      on_node (op (_, asks (inr _)) _) _ _ _ = refl
+      on_node (op (_, picks _) _) _ _ _ = refl
+      on_node (op (_, faults) _) _ _ _ = refl

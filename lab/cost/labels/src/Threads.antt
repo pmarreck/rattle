@@ -1,0 +1,159 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- A thread of the machine that keeps a log of the statements that it ran.
+
+from Labels.Labeled use Marked, asks, erase, erase-lift, faults, picks, root-erase, strip
+from Labels.Meaning use Event, Priced, do_call, erased-call, erased-reserving, quietly, reserving_too
+from RattleDenotation.Denotation use reserving
+from RattleDenotation.Operations use Call, Invocation, Op, Room, abort, call, for_frame, on_world, reserve, spawn, system_call
+from RattleDenotation.Program use Program, enter, tree_for
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Caller, Thread, ThreadStep, at_node, calls, chooses, reserves, returns
+from RattleTrees.Node use Arity, Choice, Node, choose, fault, op, ret, ◌⊕◌
+from RattleTrees.Tree use root
+
+from std.Bool use true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub LoggedNode : Type 0
+LoggedNode = Node (Marked (Op ⊕ Call) Event) (List Event × Value) (Priced Value)
+
+-- `log` has all that ran, up to and with the label of the node that the thread is at.
+pub record Logged : Type 0 where
+  pub now : LoggedNode
+  pub callers : List (Value → Priced Value)
+  pub log : List Event
+
+-- What was done just before this node. A node with no label of its own says nothing.
+abbrev pub label_of : LoggedNode → List Event
+label_of (ret (done, _)) = done
+label_of (op (done, _) _) = done
+label_of _ = []
+
+-- Goes to a tree's root, and so does all that comes before it.
+abbrev pub arrive : List Event → Priced Value → List (Value → Priced Value) → Logged
+arrive log t callers = record { now = root t; callers = callers; log = log ++ label_of (root t) }
+
+abbrev pub bare_caller : (Value → Priced Value) → Caller
+bare_caller next value = erase (next value)
+
+abbrev pub bare_thread : Logged → Thread
+bare_thread it = at_node (strip erase it.now) (map bare_caller it.callers)
+
+pub bare-arrive : (log : List Event) (t : Priced Value) (callers : List (Value → Priced Value))
+    → bare_thread (arrive log t callers) ≡ at_node (root (erase t)) (map bare_caller callers)
+bare-arrive _ t callers = ap (λ n. at_node n (map bare_caller callers)) (sym (root-erase t))
+
+mod _ (program : Program) where
+  abbrev pub body_for : Option Function → Invocation → Priced Value
+  body_for (some f) (call callee arguments result) =
+      do_call program.declarations f callee.generic_args arguments result
+  body_for none (call callee arguments result) =
+      reserving_too true for_frame (quietly (program.foreign callee.id arguments result))
+
+  abbrev pub do_enter : Invocation → Priced Value
+  do_enter (call callee arguments result) =
+      body_for (program.functions callee.id) (call callee arguments result)
+
+  pub erased-enter : (it : Invocation) → erase (do_enter it) ≡ enter program it
+  erased-enter (call callee arguments result) = by_kind (program.functions callee.id)
+    where
+      by_kind : (f : Option Function)
+          → erase (body_for f (call callee arguments result)) ≡ tree_for program f (call callee arguments result)
+      by_kind (some f) = erased-call program.declarations f callee.generic_args arguments result
+      by_kind none = erased-reserving true for_frame _ ∙ ap (reserving true for_frame) (erase-lift _)
+
+  -- The steps that a thread takes by itself, where the log gets the label of the node that it comes to.
+  pub data LoggedStep : Logged → Logged → Type 0 where
+    picks_silently :
+        (arity : Arity) (next : Choice arity → Priced Value) (callers : List (Value → Priced Value))
+        (log : List Event) (choice : Choice arity)
+        → LoggedStep (record { now = choose arity next; callers = callers; log = log })
+            (arrive log (next choice) callers)
+    picks_one :
+        (done : List Event) (arity : Arity) (next : Choice arity → Priced Value)
+        (callers : List (Value → Priced Value)) (log : List Event) (choice : Choice arity)
+        → LoggedStep (record { now = op (done, picks arity) next; callers = callers; log = log })
+            (arrive log (next choice) callers)
+    has_room :
+        (done : List Event) (room : Room) (next : Unit {0} → Priced Value)
+        (callers : List (Value → Priced Value)) (log : List Event)
+        → LoggedStep (record { now = op (done, asks (inl (reserve room))) next; callers = callers; log = log })
+            (arrive log (next tt) callers)
+    calls_one :
+        (done : List Event) (invocation : Invocation) (next : Value → Priced Value)
+        (callers : List (Value → Priced Value)) (log : List Event)
+        → LoggedStep (record { now = op (done, asks (inr invocation)) next; callers = callers; log = log })
+            (arrive log (do_enter invocation) (next ∷ callers))
+    returns_one :
+        (done : List Event) (value : Value) (caller : Value → Priced Value)
+        (callers : List (Value → Priced Value)) (log : List Event)
+        → LoggedStep (record { now = ret (done, value); callers = caller ∷ callers; log = log })
+            (arrive log (caller value) callers)
+
+  abbrev pub Follows : Logged → Thread → Type 0
+  Follows it after = (then : Logged) × LoggedStep it then × (bare_thread then ≡ after)
+
+  entered : (it : Invocation) (callers : List (Value → Priced Value))
+      → at_node (root (erase (do_enter it))) (map bare_caller callers)
+        ≡ at_node (root (enter program it)) (map bare_caller callers)
+  entered it callers = ap (λ t. at_node (root t) (map bare_caller callers)) (erased-enter it)
+
+  -- Whatever step the thread takes by itself, the logged one takes it too.
+  pub follows : (it : Logged) {after : Thread} → ThreadStep program (bare_thread it) after → Follows it after
+  follows it step = by_node it.now it.callers it.log step
+    where
+      by_node : (now : LoggedNode) (callers : List (Value → Priced Value)) (log : List Event) {after : Thread}
+          → ThreadStep program (at_node (strip erase now) (map bare_caller callers)) after
+          → Follows (record { now = now; callers = callers; log = log }) after
+      by_node (choose arity next) callers log (chooses _ _ _ choice) =
+          (_, picks_silently arity next callers log choice, bare-arrive log (next choice) callers)
+      by_node (op (done, picks arity) next) callers log (chooses _ _ _ choice) =
+          (_, picks_one done arity next callers log choice, bare-arrive log (next choice) callers)
+      by_node (op (done, asks (inl (reserve room))) next) callers log (reserves _ _ _) =
+          (_, has_room done room next callers log, bare-arrive log (next tt) callers)
+      by_node (op (done, asks (inr invocation)) next) callers log (calls _ _ _) =
+          (_, calls_one done invocation next callers log,
+            bare-arrive log (do_enter invocation) (next ∷ callers) ∙ entered invocation (next ∷ callers))
+      by_node (ret (done, value)) (caller ∷ callers) log (returns _ _ _) =
+          (_, returns_one done value caller callers log, bare-arrive log (caller value) callers)
+      -- None of these is a step that a thread takes by itself.
+      by_node (ret (done, value)) [] log step = elim step [ ]
+      by_node fault callers log step = elim step [ ]
+      by_node (op (done, asks (inl (abort _))) next) callers log step = elim step [ ]
+      by_node (op (done, asks (inl (on_world _))) next) callers log step = elim step [ ]
+      by_node (op (done, asks (inl (spawn _ _))) next) callers log step = elim step [ ]
+      by_node (op (done, asks (inl (system_call _ _))) next) callers log step = elim step [ ]
+      by_node (op (done, faults) next) callers log step = elim step [ ]
+
+  -- And each step of the logged thread is one of the real one.
+  pub is_real : {it then : Logged} → LoggedStep it then → ThreadStep program (bare_thread it) (bare_thread then)
+  is_real (picks_silently arity next callers log choice) =
+      subst (ThreadStep program _) (sym (bare-arrive log (next choice) callers))
+        (chooses arity (λ c. erase (next c)) (map bare_caller callers) choice)
+  is_real (picks_one done arity next callers log choice) =
+      subst (ThreadStep program _) (sym (bare-arrive log (next choice) callers))
+        (chooses arity (λ c. erase (next c)) (map bare_caller callers) choice)
+  is_real (has_room done room next callers log) =
+      subst (ThreadStep program _) (sym (bare-arrive log (next tt) callers))
+        (reserves room (λ u. erase (next u)) (map bare_caller callers))
+  is_real (calls_one done invocation next callers log) =
+      subst (ThreadStep program _)
+        (sym (bare-arrive log (do_enter invocation) (next ∷ callers) ∙ entered invocation (next ∷ callers)))
+        (calls invocation (bare_caller next) (map bare_caller callers))
+  is_real (returns_one done value caller callers log) =
+      subst (ThreadStep program _) (sym (bare-arrive log (caller value) callers))
+        (returns value (bare_caller caller) (map bare_caller callers))
+
+  -- Each step adds to the log what the node that it comes to has noted, all of it and once.
+  pub logs_it : {it then : Logged} → LoggedStep it then → then.log ≡ it.log ++ label_of then.now
+  logs_it (picks_silently _ _ _ _ _) = refl
+  logs_it (picks_one _ _ _ _ _ _) = refl
+  logs_it (has_room _ _ _ _ _) = refl
+  logs_it (calls_one _ _ _ _ _) = refl
+  logs_it (returns_one _ _ _ _ _) = refl

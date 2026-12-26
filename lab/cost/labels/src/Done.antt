@@ -1,0 +1,25 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+from Labels.Labeled use Labeled, also, lift, noting, plain, root-lift, ◌>>>◌
+from RattleTrees.Node use Signature, ret
+from RattleTrees.Proofs.Tree use pure-bind, root-node, root_injective
+from RattleTrees.Tree use node, pure
+from std.List use List, [], ◌++◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+-- ---- Trees that only return
+
+mod _ {E : Signature} {Happening A : Type 0} where
+  abbrev pub done : List Happening → A → Labeled E Happening A
+  done events a = node (ret (events, a))
+
+  pub lift-pure : (a : A) → lift {E = E} {Event = Happening} (pure a) ≡ done [] a
+  lift-pure a = root_injective (
+    root-lift (pure a) ∙ ap (plain lift) (root-node (ret a)) ∙ sym (root-node (ret ([], a))))
+
+  pub also-done : (first later : List Happening) (a : A) → also first (done later a) ≡ done (first ++ later) a
+  also-done first later a = ap (λ n. node (noting first n)) (root-node (ret (later, a)))
+
+  pub done-then : {B : Type 0} (events : List Happening) (a : A) (next : A → Labeled E Happening B)
+      → (done events a >>> next) ≡ also events (next a)
+  done-then events a next = pure-bind (events, a) λ it. also it.0 (next it.1)

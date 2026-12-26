@@ -1,0 +1,75 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- A stronger choice-preserving lift of Threads.follows.
+from Labels.Labeled use asks, erase, faults, picks, strip
+from Labels.Meaning use Event, Priced
+from RattleDenotation.Operations use Invocation, abort, on_world, reserve, spawn, system_call
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Thread, ThreadStep, at_node, calls, chooses, reserves, returns
+from RattleTrees.Node use Arity, Choice, choose, fault, op, ret
+from RattleTrees.Tree use root
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from Labels.Threads use
+    LoggedNode, Logged, LoggedStep, bare_thread, bare_caller, bare-arrive, do_enter, erased-enter,
+    picks_silently, picks_one, has_room, calls_one, returns_one
+
+pub data Decision : Type 0 where
+  picked : (arity : Arity) → Choice arity → Decision
+  reserved : Decision
+  called : Decision
+  returned : Decision
+
+mod _ (program : Program) where
+  abbrev pub taken : {a b : Thread} → ThreadStep program a b → Decision
+  taken (chooses arity _ _ c) = picked arity c
+  taken (reserves _ _ _) = reserved
+  taken (calls _ _ _) = called
+  taken (returns _ _ _) = returned
+
+  abbrev pub recorded : {a b : Logged} → LoggedStep program a b → Decision
+  recorded (picks_silently arity _ _ _ c) = picked arity c
+  recorded (picks_one _ arity _ _ _ c) = picked arity c
+  recorded (has_room _ _ _ _ _) = reserved
+  recorded (calls_one _ _ _ _ _) = called
+  recorded (returns_one _ _ _ _ _) = returned
+
+  abbrev pub Matches : (it : Logged) → {after : Thread} →
+      ThreadStep program (bare_thread it) after → Type 0
+  Matches it {after} s = (then : Logged) × (edge : LoggedStep program it then)
+      × (bare_thread then ≡ after) × (recorded edge ≡ taken s)
+
+  entered : (it : Invocation) (callers : List (Value → Priced Value))
+      → at_node (root (erase (do_enter program it))) (map bare_caller callers)
+        ≡ at_node (root (enter program it)) (map bare_caller callers)
+  entered it callers = ap (λ t. at_node (root t) (map bare_caller callers)) (erased-enter program it)
+
+  -- Whatever step the thread takes by itself, the logged one takes it too.
+  pub follows_exact : (it : Logged) {after : Thread} → (s : ThreadStep program (bare_thread it) after) → Matches it s
+  follows_exact it step = by_node it.now it.callers it.log step
+    where
+      by_node : (now : LoggedNode) (callers : List (Value → Priced Value)) (log : List Event) {after : Thread}
+          → (s : ThreadStep program (at_node (strip erase now) (map bare_caller callers)) after)
+          → Matches (record { now = now; callers = callers; log = log }) s
+      by_node (choose arity next) callers log (chooses _ _ _ choice) =
+          (_, picks_silently arity next callers log choice, bare-arrive log (next choice) callers, refl)
+      by_node (op (done, picks arity) next) callers log (chooses _ _ _ choice) =
+          (_, picks_one done arity next callers log choice, bare-arrive log (next choice) callers, refl)
+      by_node (op (done, asks (inl (reserve room))) next) callers log (reserves _ _ _) =
+          (_, has_room done room next callers log, bare-arrive log (next tt) callers, refl)
+      by_node (op (done, asks (inr invocation)) next) callers log (calls _ _ _) =
+          (_, calls_one done invocation next callers log,
+            bare-arrive log (do_enter program invocation) (next ∷ callers) ∙ entered invocation (next ∷ callers), refl)
+      by_node (ret (done, value)) (caller ∷ callers) log (returns _ _ _) =
+          (_, returns_one done value caller callers log, bare-arrive log (caller value) callers, refl)
+      -- None of these is a step that a thread takes by itself.
+      by_node (ret (done, value)) [] log step = elim step [ ]
+      by_node fault callers log step = elim step [ ]
+      by_node (op (done, asks (inl (abort _))) next) callers log step = elim step [ ]
+      by_node (op (done, asks (inl (on_world _))) next) callers log step = elim step [ ]
+      by_node (op (done, asks (inl (spawn _ _))) next) callers log step = elim step [ ]
+      by_node (op (done, asks (inl (system_call _ _))) next) callers log step = elim step [ ]
+      by_node (op (done, faults) next) callers log step = elim step [ ]

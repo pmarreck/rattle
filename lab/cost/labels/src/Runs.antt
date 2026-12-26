@@ -1,0 +1,144 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- A whole run of the machine, with the log of each thread. For any run of the real machine from a state, there is
+-- one from the logged state, by the same steps, and without its logs it ends in the same state.
+
+from Labels.Meaning use Event
+from Labels.Steps use Adds, Then, bare_then, begins, bare-begins, ends, goes, goes_beside, takes
+from Labels.Threads use Logged, bare_thread
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Operations use Invocation
+use RattleDenotation.Platform
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use
+    Outcome, State, Step, StepBy, Steps, awaken, first_step, halted, no_steps, pauses, running, schedules, wakes_up
+from RattleMachine.Thread use Thread, new_thread
+from RattleMachine.World use World
+from RattleMemory.Memory use ThreadId
+from native.List use get_elem?, map-set, set
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The logs stay when the program has ended.
+pub data Kept : Type 0 where
+  going : List Logged → World → Kept
+  over : List Logged → Outcome → List RattleDenotation.Platform.Event → Kept
+
+abbrev pub bare_state : Kept → State
+bare_state (going threads world) = running (map bare_thread threads) world
+bare_state (over _ outcome trace) = halted outcome trace
+
+abbrev pub logs_of : Kept → List (List Event)
+logs_of (going threads _) = map (λ (it : Logged). it.log) threads
+logs_of (over threads _ _) = map (λ (it : Logged). it.log) threads
+
+abbrev pub starts : Invocation → World → Kept
+starts invocation world = going [ begins invocation ] world
+
+pub bare-starts : (invocation : Invocation) (world : World)
+    → bare_state (starts invocation world) ≡ running [ new_thread invocation ] world
+bare-starts invocation world = ap (λ t. running [ t ] world) (bare-begins invocation)
+
+abbrev pub Found : (threads : List Logged) (me : ℕ) (thread : Thread) → Type 0
+Found threads me thread = (it : Logged) × (get_elem? threads me ≡ some it) × (bare_thread it ≡ thread)
+
+pub found : (threads : List Logged) (me : ℕ) (thread : Thread)
+    → get_elem? (map bare_thread threads) me ≡ some thread → Found threads me thread
+found [] _ thread is = absurd (none-ne-some thread is)
+found (it ∷ _) zero thread is = (it, refl, some-injective _ thread is)
+found (_ ∷ rest) (suc me) thread is = found rest me thread is
+
+map-join : (left right : List Logged) → map bare_thread (left ++ right) ≡ map bare_thread left ++ map bare_thread right
+map-join [] _ = refl
+map-join (first ∷ rest) right = ap (λ r. bare_thread first ∷ r) (map-join rest right)
+
+abbrev keep : List Logged → ThreadId → Then → Kept
+keep threads me (goes it after) = going (set threads me it) after
+keep threads me (goes_beside new it after) = going (set threads me it ++ [ new ]) after
+keep threads _ (ends outcome trace) = over threads outcome trace
+
+mod _ (program : Program) where
+  kept : (threads : List Logged) (world : World) (me : ThreadId) (then : Then)
+      → bare_state (keep threads me then) ≡ bare_then program (map bare_thread threads) world me then
+  kept threads _ me (goes it after) = ap (λ l. running l after) (map-set bare_thread threads me it)
+  kept threads _ me (goes_beside new it after) =
+      ap (λ l. running l after)
+        (map-join (set threads me it) [ new ] ∙ ap (λ l. l ++ [ bare_thread new ]) (map-set bare_thread threads me it))
+  kept _ _ _ (ends _ _) = refl
+
+  abbrev pub Reaches : State → Type 0
+  Reaches after = (then : Kept) × (bare_state then ≡ after)
+
+  pub carries : (now : Kept) {after : State} → Step program (bare_state now) after → Reaches after
+  carries (going threads world) (schedules _ _ me thread is_there _ step) =
+      let it = found threads me thread is_there in
+      let took = takes program (map bare_thread threads) world me it.0
+        (subst (λ t. StepBy program (map bare_thread threads) world me t _) (sym it.2) step) in
+      (keep threads me took.0, kept threads world me took.0 ∙ took.1)
+  carries (going threads world) (wakes_up _ _ id _) = (going threads (awaken id world), refl)
+  carries (going threads world) (pauses _) = (going threads world, refl)
+  carries (over threads outcome trace) (pauses _) = (over threads outcome trace, refl)
+
+  -- For every run of any length, with any number of threads, whatever the system answers.
+  pub carries_all : (now : Kept) {before after : State} → bare_state now ≡ before → Steps program before after → Reaches after
+  carries_all now is (no_steps _) = (now, is)
+  carries_all now is (first_step step rest) =
+      let next = carries now (subst (λ s. Step program s _) (sym is) step) in
+      carries_all next.0 next.1 rest
+
+-- An independent statement of which threads survive each kind of step.
+abbrev pub Saves : List Logged → ThreadId → Then → Kept → Type 0
+Saves threads me (goes it w) later = later ≡ going (set threads me it) w
+Saves threads me (goes_beside new it w) later = later ≡ going (set threads me it ++ [ new ]) w
+Saves threads _ (ends outcome trace) later = later ≡ over threads outcome trace
+
+saves : (threads : List Logged) (me : ThreadId) (then : Then)
+    → Saves threads me then (keep threads me then)
+saves _ _ (goes _ _) = refl
+saves _ _ (goes_beside _ _ _) = refl
+saves _ _ (ends _ _) = refl
+
+mod _ (program : Program) where
+  abbrev pub Effect : (now : Kept) → {after : State} → Step program (bare_state now) after → Kept → Type 0
+  Effect (going threads world) (schedules _ _ me thread is_there _ step) later =
+      let it = found threads me thread is_there in
+      let took = takes program (map bare_thread threads) world me it.0
+        (subst (λ t. StepBy program (map bare_thread threads) world me t _) (sym it.2) step) in
+      Adds it.0.log took.0 × Saves threads me took.0 later
+  Effect (going threads world) (wakes_up _ _ id _) later = later ≡ going threads (awaken id world)
+  Effect (going threads world) (pauses _) later = later ≡ going threads world
+  Effect (over threads outcome trace) (pauses _) later = later ≡ over threads outcome trace
+
+  pub effect : (now : Kept) {after : State} (step : Step program (bare_state now) after)
+      → Effect now step (carries program now step).0
+  unfolding carries
+  effect (going threads world) (schedules _ _ me thread is_there _ step) =
+      let it = found threads me thread is_there in
+      let took = takes program (map bare_thread threads) world me it.0
+        (subst (λ t. StepBy program (map bare_thread threads) world me t _) (sym it.2) step) in
+      (took.2, saves threads me took.0)
+  effect (going _ _) (wakes_up _ _ _ _) = refl
+  effect (going _ _) (pauses _) = refl
+  effect (over _ _ _) (pauses _) = refl
+
+  pub data Along : (now : Kept) → {before after : State} → bare_state now ≡ before
+      → Steps program before after → Kept → Type 0 where
+    empty : (now : Kept) {a : State} (eq : bare_state now ≡ a) → Along now eq (no_steps a) now
+    more : {now next last : Kept} {a b c : State} {eq : bare_state now ≡ a}
+        {step : Step program a b} {rest : Steps program b c}
+        → (same : bare_state next ≡ b)
+        → Effect now (subst (λ s. Step program s _) (sym eq) step) next
+        → Along next same rest last
+        → Along now eq (first_step step rest) last
+
+  pub carries_exact : (now : Kept) {before after : State} (is : bare_state now ≡ before)
+      (steps : Steps program before after)
+      → Along now is steps (carries_all program now is steps).0
+  unfolding carries_all
+  carries_exact now is (no_steps _) = empty now is
+  carries_exact now is (first_step step rest) =
+      let chosen = subst (λ s. Step program s _) (sym is) step in
+      let next = carries program now chosen in
+      more next.1 (effect now chosen) (carries_exact next.0 next.1 rest)

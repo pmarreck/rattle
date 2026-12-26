@@ -1,0 +1,238 @@
+-- Copyright 2026 Peter Marreck / Mecha LLC
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Choice trees where each node says what was done since the node before it. Without these labels, a tree is
+-- the one that it was: each law here is an equality.
+
+from RattleTrees.Node use
+    Arity, Choice, Node, Signature, choose, fault, fin, graft, map_children, op, ret
+from RattleTrees.Proofs.Tree use
+    follows_unique, generate_unique, map_children-id, root-bind, root-generate,
+    root-node, root_injective
+from RattleTrees.Tree use Tree, generate, grow_iterate, iterate, node, pure, root, ◌>>=◌
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- What a node does. A label can't stand on a `choose` or a `fault`, so they become operations here.
+pub data Act (E : Signature) : Type 0 where
+  asks : E.Operation → Act E
+  picks : Arity → Act E
+  faults : Act E
+
+abbrev pub Reply : {E : Signature} → Act E → Type 0
+Reply {E} (asks o) = E.Answer o
+Reply (picks arity) = Choice arity
+Reply faults = ⊥
+
+mod _ (E : Signature) (Event : Type 0) where
+  abbrev pub Marked : Signature
+  Marked = record { Operation = List Event × Act E; Answer = λ it. Reply it.1 }
+
+  -- What it returns has a label too: what was done since the last node.
+  abbrev pub Labeled : Type 0 → Type 0
+  Labeled A = Tree Marked (List Event × A)
+
+mod _ {E : Signature} {Event : Type 0} where
+  -- One node without its label.
+  abbrev pub strip : {A X Y : Type 0} → (X → Y) → Node (Marked E Event) (List Event × A) X → Node E A Y
+  strip f (ret (_, a)) = ret a
+  strip f fault = fault
+  strip f (choose arity next) = choose arity λ choice. f (next choice)
+  strip f (op (_, asks o) next) = op o λ answer. f (next answer)
+  strip f (op (_, picks arity) next) = choose arity λ choice. f (next choice)
+  strip f (op (_, faults) _) = fault
+
+  -- One node with more in front of its label.
+  abbrev pub noting : {A X : Type 0} → List Event
+      → Node (Marked E Event) (List Event × A) X → Node (Marked E Event) (List Event × A) X
+  noting done (ret (later, a)) = ret (done ++ later, a)
+  noting done fault = op (done, faults) λ (e : ⊥). absurd e
+  noting done (choose arity next) = op (done, picks arity) next
+  noting done (op (later, act) next) = op (done ++ later, act) next
+
+  mod _ {A : Type 0} where
+    abbrev pub bare : Labeled E Event A → Node E A (Labeled E Event A)
+    bare t = strip (λ u. u) (root t)
+
+    pub erase : Labeled E Event A → Tree E A
+    erase = generate bare
+
+    abbrev pub also : List Event → Labeled E Event A → Labeled E Event A
+    also done t = node (noting done (root t))
+
+    abbrev pub plain : {X Y : Type 0} → (X → Y) → Node E A X → Node (Marked E Event) (List Event × A) Y
+    plain f (ret a) = ret ([], a)
+    plain f fault = op ([], faults) λ (e : ⊥). absurd e
+    plain f (choose arity next) = op ([], picks arity) λ choice. f (next choice)
+    plain f (op o next) = op ([], asks o) λ answer. f (next answer)
+
+    -- A tree of which nothing is noted.
+    pub lift : Tree E A → Labeled E Event A
+    lift = generate λ t. plain (λ u. u) (root t)
+
+    map-strip : {X Y Z : Type 0} (g : Y → Z) (f : X → Y) (n : Node (Marked E Event) (List Event × A) X)
+        → map_children g (strip f n) ≡ strip (λ x. g (f x)) n
+    map-strip g f (ret (_, a)) = refl
+    map-strip g f fault = refl
+    map-strip g f (choose _ _) = refl
+    map-strip g f (op (_, asks _) _) = refl
+    map-strip g f (op (_, picks _) _) = refl
+    map-strip g f (op (_, faults) _) = refl
+
+    pub root-erase : (t : Labeled E Event A) → root (erase t) ≡ strip erase (root t)
+    unfolding erase
+    root-erase t = root-generate bare t ∙ map-strip erase (λ u. u) (root t)
+
+    pub strip-noting : {X Y : Type 0} (f : X → Y) (done : List Event)
+        (n : Node (Marked E Event) (List Event × A) X) → strip f (noting done n) ≡ strip f n
+    strip-noting f done (ret (_, a)) = refl
+    strip-noting f done fault = refl
+    strip-noting f done (choose _ _) = refl
+    strip-noting f done (op (_, asks _) _) = refl
+    strip-noting f done (op (_, picks _) _) = refl
+    strip-noting f done (op (_, faults) _) = refl
+
+    pub erase-also : (done : List Event) (t : Labeled E Event A) → erase (also done t) ≡ erase t
+    erase-also done t = root_injective (
+      root-erase (also done t)
+      ∙ ap (strip erase) (root-node (noting done (root t)))
+      ∙ strip-noting erase done (root t)
+      ∙ sym (root-erase t))
+
+    -- Of a node that was rebuilt without its label, only the children are left to change.
+    graft-strip : {B X Y Z : Type 0} (outer : A → Node E B Z) (g : Y → Z) (f : X → Y)
+        (n : Node (Marked E Event) (List Event × A) X)
+        → graft outer g (strip f n) ≡ graft outer (λ x. g (f x)) (strip (λ x. x) n)
+    graft-strip outer g f (ret (_, a)) = refl
+    graft-strip outer g f fault = refl
+    graft-strip outer g f (choose _ _) = refl
+    graft-strip outer g f (op (_, asks _) _) = refl
+    graft-strip outer g f (op (_, picks _) _) = refl
+    graft-strip outer g f (op (_, faults) _) = refl
+
+    pub root-lift : (t : Tree E A) → root (lift t) ≡ plain lift (root t)
+    unfolding lift
+    root-lift t = root-generate (λ u. plain (λ v. v) (root u)) t ∙ by_node (root t)
+      where
+        by_node : (n : Node E A (Tree E A)) → map_children lift (plain (λ u. u) n) ≡ plain lift n
+        by_node (ret _) = refl
+        by_node fault = ap (op ([], faults)) (fun_ext λ (e : ⊥). absurd e)
+        by_node (choose _ _) = refl
+        by_node (op _ _) = refl
+
+    pub erase-lift : (t : Tree E A) → erase (lift t) ≡ t
+    erase-lift t =
+        follows_unique root pure (λ u. erase (lift u)) (λ u. u)
+          (λ u. root-erase (lift u) ∙ ap (strip erase) (root-lift u) ∙ by_node (root u))
+          (λ u. sym ((λ i. graft (λ a. root-node (ret a) i) (λ v. v) (root u)) ∙ map_children-id (root u)))
+          t
+      where
+        by_node : (n : Node E A (Tree E A))
+            → strip erase (plain lift n) ≡ graft (λ a. root (pure a)) (λ u. erase (lift u)) n
+        by_node (ret a) = sym (root-node (ret a))
+        by_node fault = refl
+        by_node (choose _ _) = refl
+        by_node (op _ _) = refl
+
+  mod _ {A B : Type 0} where
+    -- Runs one and then the other. What the first did after its last node goes in front of the other's label.
+    infixl 10 ◌>>>◌
+    abbrev pub ◌>>>◌ : Labeled E Event A → (A → Labeled E Event B) → Labeled E Event B
+    t >>> next = t >>= λ it. also it.0 (next it.1)
+
+    pub erase-then : (t : Labeled E Event A) (next : A → Labeled E Event B)
+        → erase (t >>> next) ≡ (erase t >>= λ a. erase (next a))
+    erase-then t next =
+        follows_unique bare (λ a. erase (next a)) (λ u. erase (u >>> next)) (λ u. erase u >>= λ a. erase (next a))
+          (λ u. root-erase (u >>> next) ∙ ap (strip erase) (root-bind u λ it. also it.0 (next it.1)) ∙ by_node (root u))
+          (λ u. root-bind (erase u) (λ a. erase (next a))
+            ∙ ap (graft (λ a. root (erase (next a))) λ v. v >>= λ a. erase (next a)) (root-erase u)
+            ∙ graft-strip (λ a. root (erase (next a))) (λ v. v >>= λ a. erase (next a)) erase (root u))
+          t
+      where
+        by_node : (n : Node (Marked E Event) (List Event × A) (Labeled E Event A))
+            → strip erase (graft (λ it. root (also it.0 (next it.1))) (λ u. u >>> next) n)
+              ≡ graft (λ a. root (erase (next a))) (λ u. erase (u >>> next)) (strip (λ u. u) n)
+        by_node (ret (done, a)) =
+            sym (root-erase (also done (next a))) ∙ ap root (erase-also done (next a))
+        by_node fault = refl
+        by_node (choose _ _) = refl
+        by_node (op (_, asks _) _) = refl
+        by_node (op (_, picks _) _) = refl
+        by_node (op (_, faults) _) = refl
+
+    -- Going round again is a node of its own, so what was done until then is its label.
+    abbrev pub turn : (A → Labeled E Event (A ⊎ B))
+        → Node (Marked E Event) (List Event × (A ⊎ B)) (Labeled E Event (A ⊎ B))
+        → Node (Marked E Event) (List Event × B) (Labeled E Event (A ⊎ B))
+    turn body (ret (done, inl a)) = op (done, picks (fin 0)) λ _. body a
+    turn body (ret (done, inr b)) = ret (done, b)
+    turn body fault = fault
+    turn body (choose arity next) = choose arity next
+    turn body (op o next) = op o next
+
+    abbrev pub grow_loop : (A → Labeled E Event (A ⊎ B)) → Labeled E Event (A ⊎ B)
+        → Node (Marked E Event) (List Event × B) (Labeled E Event (A ⊎ B))
+    grow_loop body t = turn body (root t)
+
+    pub looping : (body : A → Labeled E Event (A ⊎ B)) → A → Labeled E Event B
+    looping body a = generate (grow_loop body) (body a)
+
+    pub erase-loop : (body : A → Labeled E Event (A ⊎ B)) (a : A)
+        → erase (looping body a) ≡ iterate (λ x. erase (body x)) a
+    unfolding looping iterate
+    erase-loop body a = labeled (body a) ∙ sym (unlabeled (body a))
+      where
+        grow : Labeled E Event (A ⊎ B) → Node E B (Labeled E Event (A ⊎ B))
+        grow t = strip (λ u. u) (grow_loop body t)
+
+        labeled : (t : Labeled E Event (A ⊎ B)) → erase (generate (grow_loop body) t) ≡ generate grow t
+        labeled = generate_unique grow (λ t. erase (generate (grow_loop body) t))
+          λ t. root-erase (generate (grow_loop body) t)
+            ∙ ap (strip erase) (root-generate (grow_loop body) t)
+            ∙ again (grow_loop body t)
+          where
+            again : (n : Node (Marked E Event) (List Event × B) (Labeled E Event (A ⊎ B)))
+                → strip erase (map_children (generate (grow_loop body)) n)
+                  ≡ map_children (λ t. erase (generate (grow_loop body) t)) (strip (λ u. u) n)
+            again (ret _) = refl
+            again fault = refl
+            again (choose _ _) = refl
+            again (op (_, asks _) _) = refl
+            again (op (_, picks _) _) = refl
+            again (op (_, faults) _) = refl
+
+        unlabeled : (t : Labeled E Event (A ⊎ B))
+            → generate (grow_iterate λ x. erase (body x)) (erase t) ≡ generate grow t
+        unlabeled = generate_unique grow (λ t. generate (grow_iterate λ x. erase (body x)) (erase t))
+          λ t. root-generate (grow_iterate λ x. erase (body x)) (erase t)
+            ∙ ap (λ n. map_children (generate (grow_iterate λ x. erase (body x)))
+                (graft (⊎_elim (λ x. choose (fin 0) λ _. erase (body x)) ret) (λ u. u) n)) (root-erase t)
+            ∙ by_node (root t)
+          where
+            by_node : (n : Node (Marked E Event) (List Event × (A ⊎ B)) (Labeled E Event (A ⊎ B)))
+                → map_children (generate (grow_iterate λ x. erase (body x)))
+                    (graft (⊎_elim (λ x. choose (fin 0) λ _. erase (body x)) ret) (λ u. u) (strip erase n))
+                  ≡ map_children (λ t. generate (grow_iterate λ x. erase (body x)) (erase t))
+                      (strip (λ u. u) (turn body n))
+            by_node (ret (_, inl _)) = refl
+            by_node (ret (_, inr _)) = refl
+            by_node fault = refl
+            by_node (choose _ _) = refl
+            by_node (op (_, asks _) _) = refl
+            by_node (op (_, picks _) _) = refl
+            by_node (op (_, faults) _) = refl
+
+mod _ {E : Signature} {Event A B : Type 0} where
+  pub root-looping : (body : A → Labeled E Event (A ⊎ B)) (a : A) →
+      root (looping body a) ≡ map_children (generate (grow_loop body)) (turn body (root (body a)))
+  unfolding looping
+  root-looping body a = root-generate (grow_loop body) (body a)
+
+  pub noted-turn : (body : A → Labeled E Event (A ⊎ B)) (noted : List Event) (a : A) →
+      root (body a) ≡ ret (noted, inl a) →
+      root (looping body a) ≡ op (noted, picks (fin 0)) (λ _. looping body a)
+  unfolding looping
+  noted-turn body noted a h =
+      root-looping body a ∙ ap (λ r. map_children (generate (grow_loop body)) (turn body r)) h
