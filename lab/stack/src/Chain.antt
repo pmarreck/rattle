@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Numbers read from a linked baseline build. Entry to main is measured
+-- from just before CALL. No startup code or runtime reserve is counted.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from stack.Weight use Graph, Bounds, Here, Live, Stack, begin, push, pop, demand_fits
+from stack.Call use FitsCall, call_fits, passes, local_fits
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌, refl
+
+-- 0 main, 1 middle, 2 few, 3 many. The two calls occur in sequence.
+pub data Edge : ℕ → ℕ → ℕ → Type 0 where
+  middle : Edge 0 1 112
+  few : Edge 1 2 128
+  many : Edge 1 3 144
+
+abbrev peak : ℕ → ℕ
+peak zero = 112
+peak (suc zero) = 144
+peak (suc (suc zero)) = 112
+peak (suc (suc (suc _))) = 144
+
+abbrev graph : Graph
+graph = record { root = 0; edge = Edge; peak = peak }
+
+abbrev need : ℕ → ℕ
+need zero = 400
+need (suc zero) = 288
+need (suc (suc f)) = peak (suc (suc f))
+
+bounds : Bounds graph need
+bounds = record { local = local; step = step }
+  where
+    local : (f : ℕ) → Live graph f → peak f ≤ need f
+    local zero _ = omega
+    local (suc zero) _ = omega
+    local (suc (suc _)) _ = omega
+    step : (f g d : ℕ) → Live graph f → Edge f g d → d + need g ≤ need f
+    step f g d _ middle = omega
+    step f g d _ few = omega
+    step f g d _ many = omega
+
+pub bound : (f b : ℕ) (s : Stack) → Here graph ((f, b) ∷ s) → b + peak f ≤ 400
+bound = demand_fits graph need bounds
+
+entered : Here graph [ (1, 112), (0, 0) ]
+entered = push 0 1 0 112 [] middle begin
+
+returned : Here graph [ (1, 112), (0, 0) ]
+returned = pop 2 240 [ (1, 112), (0, 0) ] (push 1 2 112 128 [ (0, 0) ] few entered)
+
+pub tight : Here graph [ (3, 256), (1, 112), (0, 0) ] × (256 + peak 3 ≡ 400)
+tight = (push 1 3 112 144 [ (0, 0) ] many returned, refl)
+
+-- At 400 bytes, check each opening in execution order. For main, old
+-- already excludes 8 for CALL and 8 for the saved frame pointer.
+mod _ (limit : ℕ) (low : limit + 400 < 2 ^ 47) where
+  pub root_opens : passes limit (limit + 384) 96
+  root_opens = (local_fits graph need bounds 0 0 [] begin
+      (limit + 400) limit (limit + 384) 16 96 omega omega omega omega).1
+
+  pub calls_middle : FitsCall limit (limit + 288) 0 112
+  calls_middle = call_fits graph need bounds 0 1 0 112 [] begin middle
+      (limit + 400) limit (limit + 288) 112 2 112 omega omega omega omega omega
+
+  pub calls_few : FitsCall limit (limit + 160) 0 96
+  calls_few = call_fits graph need bounds 1 2 112 128 [ (0, 0) ] entered few
+      (limit + 400) limit (limit + 160) 128 1 96 omega omega omega omega omega
+
+  pub calls_many : FitsCall limit (limit + 160) 16 128
+  calls_many = call_fits graph need bounds 1 3 112 144 [ (0, 0) ] returned many
+      (limit + 400) limit (limit + 160) 128 4 128 omega omega omega omega omega
+
+-- With one 16-byte slot less, the first four comparisons still pass.
+pub short : (limit : ℕ) → limit + 384 < 2 ^ 47 →
+    passes limit (limit + 368) 96 × passes limit (limit + 256) 112 ×
+    passes limit (limit + 128) 96 × passes limit (limit + 144) 16 ×
+    (passes limit (limit + 112) 128 → ⊥)
+short limit low = (omega, omega, omega, omega, λ impossible. absurd omega)

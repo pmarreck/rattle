@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Run from the repository root with the project's AnTT on PATH.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+export ANTT_CACHE_DIR="$work/cache"
+backend=rattle/compiler/backend
+
+# Comparing these definitions is a test. The proof uses the copies in Call.
+{
+  sed -n '/^abbrev pub wrap :/,+1p; /^abbrev pub flip_sign :/,+1p' "$backend/x86/assembler/specs/Machine.antt"
+  sed -n '/^abbrev pub stack_room :/,+1p' "$backend/codegen/baseline/refinement/specs/Internal/Call.antt"
+} > "$work/expected"
+sed -n '/^abbrev pub wrap :/,+5p' lab/stack/src/Call.antt > "$work/actual"
+test "$(wc -l < "$work/expected")" = 6
+diff -u "$work/expected" "$work/actual"
+
+# Generate the complete Edge and peak declarations from the four functions.
+luajit lab/stack/layout.lua lab/stack/frames.txt > "$work/derived"
+layout() {
+  sed -n '/^pub data Edge /,/^peak .*_.* = /p' "$1" > "$work/stated"
+  diff -u "$work/derived" "$work/stated"
+}
+layout lab/stack/src/Chain.antt
+sed 's/many : Edge 1 3 144/many : Edge 1 3 160/' lab/stack/src/Chain.antt > "$work/wrong"
+rc=0
+layout "$work/wrong" > "$work/difference" || rc=$?
+if [[ $rc != 1 ]] || ! grep -Fxq '+  many : Edge 1 3 160' "$work/difference"; then
+  echo 'Expected a 16-byte disagreement on the call to many' >&2
+  exit 1
+fi
+echo "Detected a wrong depth in the graph before checking any proofs"
+
+unsupported() {
+  local edit=$1 message=$2 status=0
+  sed "$edit" lab/stack/frames.txt > "$work/edited"
+  luajit lab/stack/layout.lua "$work/edited" > "$work/output" 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -Fq "$message" "$work/output"; then
+    echo "Expected refusal of $edit" >&2
+    cat "$work/output" >&2
+    exit 1
+  fi
+}
+unsupported 's/call <chain::few>/call rax/' 'unsupported instruction or slot: call rax'
+unsupported 's/mov eax,eax/push rax/' 'unsupported instruction or slot: push rax'
+unsupported 's/rbp-0x18/rbp-0x100/' 'unsupported instruction or slot: mov QWORD PTR [rbp-0x100]'
+unsupported 's/rsp+0x10/rsp+0x20/' 'wrong call area release'
+
+ln -s "$PWD/antt" "$work/antt"
+mkdir -p "$work/lab/stack"
+cp -R lab/stack/antt-project.json lab/stack/src "$work/lab/stack/"
+cd "$work/lab/stack"
+antt check -j 2 --no-cache src
+
+refuse() {
+  local module=$1 edit=$2 theorem=$3 status=0 file="src/$1.antt"
+  cp "$file" original
+  sed "$edit" original > "$file"
+  if cmp -s "$file" original; then echo "No change at $theorem" >&2; exit 1; fi
+  antt check -j 2 --no-cache "$file" > log 2>&1 || status=$?
+  if [[ $status != 1 ]] || ! grep -E "^$file:[0-9]+:[0-9]+: TacticRefused:" log |
+       grep -F "in \`$theorem\`" | grep -F 'the goal does not follow' >/dev/null; then
+    echo "Unexpected result at $theorem (status $status)" >&2
+    cat log >&2
+    exit 1
+  fi
+  echo "AnTT refused $edit in $module.$theorem"
+  mv original "$file"
+}
+
+refuse Chain 's/need zero = 400/need zero = 399/' bounds
+refuse Chain 's/need (suc zero) = 288/need (suc zero) = 287/' bounds
+refuse Chain 's/many : Edge 1 3 144/many : Edge 1 3 145/' bounds
+refuse Chain 's/limit + 112) 128/limit + 112) 112/' short
+refuse Call 's/spent + stack_room count ≤ d/spent ≤ d/' allowance
+refuse Call 's/16 + fixed ≤ p.peak g/8 + fixed ≤ p.peak g/' allowance
+refuse Call 's/top ≤ old + b + spent/old + b + spent ≤ top/' allowance
+refuse Call 's/old < 2 \^ 47/old < 2 ^ 64/' no_wrap
+refuse Weight 's/((g, b + d) ∷ s)/((g, b + d + 1) ∷ s)/' held
+refuse Itself 's/0 0 1/0 0 0/' gets_past
+refuse Unused 's/again : Edge 1 1 1/again : Edge 0 1 1/' nobody_calls

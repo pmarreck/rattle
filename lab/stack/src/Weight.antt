@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- By astra-rattle and opus-rattle, after Carbonneaux, Hoffmann, Ramananandro
+-- and Shao (PLDI 2014). The theorem concerns a graph supplied to the checker.
+-- A bound on each local demand and on the depth retained at each transfer.
+-- An entry anchor is a chosen stack address, e.g. just before CALL. The return
+-- address of a normal call is then part of the callee's local costs.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+
+pub record Graph : Type 1 where
+  pub root : ℕ
+  pub peak : ℕ → ℕ
+  -- Includes every possible target. d bytes are retained below f's anchor
+  -- when g takes over. A replacement reusing the same anchor uses d = 0.
+  pub edge : ℕ → ℕ → ℕ → Type 0
+
+pub data Live (p : Graph) : ℕ → Type 0 where
+  entry : Live p p.root
+  next : (f g d : ℕ) → Live p f → p.edge f g d → Live p g
+
+pub record Bounds (p : Graph) (need : ℕ → ℕ) : Type 0 where
+  pub local : (f : ℕ) → Live p f → p.peak f ≤ need f
+  pub step : (f g d : ℕ) → Live p f → p.edge f g d → d + need g ≤ need f
+
+-- Each pair is (routine, depth of its entry anchor below the root anchor).
+abbrev pub Stack : Type 0
+Stack = List (ℕ × ℕ)
+
+pub data Here (p : Graph) : Stack → Type 0 where
+  begin : Here p ((p.root, 0) ∷ [])
+  push : (f g b d : ℕ) (s : Stack) → p.edge f g d → Here p ((f, b) ∷ s)
+      → Here p ((g, b + d) ∷ (f, b) ∷ s)
+  replace : (f g b d : ℕ) (s : Stack) → p.edge f g d → Here p ((f, b) ∷ s)
+      → Here p ((g, b + d) ∷ s)
+  pop : (f b : ℕ) (s : Stack) → Here p ((f, b) ∷ s) → Here p s
+
+abbrev Held : Graph → (ℕ → ℕ) → Stack → Type 0
+Held p need [] = 0 ≤ need p.root
+Held p need ((f, b) ∷ s) = Live p f × (b + need f ≤ need p.root) × Held p need s
+
+held : (p : Graph) (need : ℕ → ℕ) → Bounds p need → (s : Stack) → Here p s → Held p need s
+held p need e _ begin = (entry, omega, omega)
+held p need e _ (push f g b d s edge r) =
+    let h = held p need e _ r in
+    (next f g d h.0 edge, omega (e.step f g d h.0 edge, h.1), h)
+held p need e _ (replace f g b d s edge r) =
+    let h = held p need e _ r in
+    (next f g d h.0 edge, omega (e.step f g d h.0 edge, h.1), h.2)
+held p need e _ (pop f b s r) = (held p need e _ r).2
+
+pub demand_fits : (p : Graph) (need : ℕ → ℕ) → Bounds p need →
+    (f b : ℕ) (s : Stack) → Here p ((f, b) ∷ s) → b + p.peak f ≤ need p.root
+demand_fits p need e f b s r =
+    let h = held p need e _ r in omega (h.1, e.local f h.0)
+
+-- old is the pre-subtraction address (before wrapping), ask the guard's size.
+-- The backend must establish both the anchor relation and the peak premise.
+pub guard_fits : (p : Graph) (need : ℕ → ℕ) → Bounds p need →
+    (f b : ℕ) (s : Stack) → Here p ((f, b) ∷ s) →
+    (top limit old spent ask : ℕ) → limit + need p.root ≤ top →
+    top ≤ old + b + spent → spent + ask ≤ p.peak f → limit + ask ≤ old
+guard_fits p need e f b s r top limit old spent ask room anchor local =
+    omega (demand_fits p need e f b s r, room, anchor, local)
+
+-- If a run gets to a routine that may call itself and begins deeper each time, then for any limit a run gets that deep or deeper.
+pub past_any_limit : (p : Graph) (f b d : ℕ) (s : Stack) → Here p ((f, b) ∷ s) → 1 ≤ d → p.edge f f d
+  → (limit : ℕ) → (deep : ℕ) × (rest : Stack) × (limit ≤ deep) × Here p ((f, deep) ∷ rest)
+past_any_limit p f b d s r some itself zero = (b, s, omega, r)
+past_any_limit p f b d s r some itself (suc limit) = go (past_any_limit p f b d s r some itself limit)
+  where
+    go : (deep : ℕ) × (rest : Stack) × (limit ≤ deep) × Here p ((f, deep) ∷ rest) → (deep : ℕ) × (rest : Stack) × (suc limit ≤ deep) × Here p ((f, deep) ∷ rest)
+    go (deep, rest, h, r′) = (deep + d, (f, deep) ∷ rest, omega (h, some), push f f deep d rest itself r′)

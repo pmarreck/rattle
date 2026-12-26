@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A reachable recursive call adds a byte at each step. No finite bound can cover every prefix.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from stack.Weight use Bounds, Graph, Here, Stack, begin, demand_fits, past_any_limit
+from std.List use ◌∷◌, []
+
+pub data Edge : ℕ → ℕ → ℕ → Type 0 where
+  again : Edge 0 0 1
+
+abbrev itself : Graph
+itself = record { root = 0; peak = λ _. 1; edge = Edge }
+
+pub gets_past : (limit : ℕ) → (deep : ℕ) × (rest : Stack) × (limit ≤ deep) × Here itself ((0, deep) ∷ rest)
+gets_past = past_any_limit itself 0 0 1 [] begin omega again
+
+pub nothing_is_enough : (need : ℕ → ℕ) → Bounds itself need → ⊥
+nothing_is_enough need e = go (gets_past (need 0))
+  where
+    go : (deep : ℕ) × (rest : Stack) × (need 0 ≤ deep) × Here itself ((0, deep) ∷ rest) → ⊥
+    go (deep, rest, h, r) = absurd (omega (h, demand_fits itself need e 0 deep rest r))

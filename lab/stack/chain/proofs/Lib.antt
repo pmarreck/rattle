@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from native.List use lengths as default_tactic

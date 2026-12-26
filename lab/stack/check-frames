@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Regression check for the four specific functions in the linked verdict.
+# Keep every instruction up to and including ret. Omit the address column
+# and absolute branch destinations. Keep the target symbols and offsets.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+export LC_ALL=C
+objdump -d -Mintel --no-show-raw-insn "$1" |
+  awk '
+    /^[[:xdigit:]]+ <.*>:/ {
+      inside = ($2 ~ /^<chain::(main|middle|few|many)>:$/)
+      if (inside) print $2
+      next
+    }
+    inside && $1 ~ /:$/ {
+      if (($2 == "call" || $2 == "jl") && $4 ~ /^</) print $2, $4
+      else { sub(/^[^:]+:[[:space:]]*/, ""); gsub(/[[:space:]]+/, " "); print }
+      if ($1 == "ret") inside = 0
+    }
+  ' | diff -u "$here/frames.txt" -

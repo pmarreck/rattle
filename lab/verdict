@@ -14,6 +14,7 @@ ln -s "$(command -v rattle)" "$work/rattle/build/rattle" || exit 1
 mkdir -p "$work/rattle/pilot/src" && ln -s "$PWD"/lab/pilot/{BUILD.bazel,proofs,specs} "$work/rattle/pilot/" &&
   ln -s "$PWD"/lab/pilot/src/*.rt "$work/rattle/pilot/src/" || exit 1
 root=$PWD
+ln -s "$root/lab/stack/chain" "$work/rattle/chain" || exit 1
 packed="$PWD/lab/simd/amd64"
 mkdir -p "$work/rattle/packed/src" &&
   ln -s "$packed"/{BUILD.bazel,proofs} "$work/rattle/packed/" &&
@@ -22,11 +23,11 @@ cd "$work/rattle" || exit 1
 export ANTT_CACHE_DIR="$work/cache"
 opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
 flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
-bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot //packed //library/core >"$work/verdict.log" 2>&1 ||
+bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot //packed //chain //library/core >"$work/verdict.log" 2>&1 ||
   { tail -80 "$work/verdict.log" >&2; exit 1; }
 # A normal binary with no requested axioms writes no .verdict.axioms file.
 # Require the actual verdict action as well as an empty allowance.
-for crate in pilot packed; do
+for crate in pilot packed chain; do
   grep -F 'rattle verdict ' "$work/verdict.log" | grep -F -- "--crate-name $crate " >"$work/$crate-action" ||
     { echo "Missing $crate verdict command" >&2; exit 1; }
   if grep -qw -- '--axiom' "$work/$crate-action"; then
@@ -35,6 +36,7 @@ for crate in pilot packed; do
   fi
   [[ ! -s bazel-bin/$crate/$crate.verdict.axioms ]] && "bazel-bin/$crate/$crate" || exit 1
 done
+bash "$root/lab/stack/check-frames" bazel-bin/chain/chain || exit 1
 # These checks change copies of their files, so they get a folder of their own, with their files from the checkout.
 # Those have to be the ones that we test. Everything else in it is the snapshot.
 checkout=$(dirname "$(dirname "$work")") staged="$work/checks"

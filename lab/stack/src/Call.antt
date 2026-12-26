@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Arithmetic for an attempted baseline direct call. The source of the three
+-- definitions below is checked separately against the compiler.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from stack.Weight use Graph, Bounds, Stack, Here, demand_fits, push, guard_fits
+from std.List use ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub wrap : ℕ → ℕ
+wrap n = n % 2 ^ 64
+abbrev pub flip_sign : ℕ → ℕ
+flip_sign a = wrap (a + 2 ^ 63)
+abbrev pub stack_room : (count : ℕ) → ℕ
+stack_room count = 16 * (count - 3)
+
+-- Signed comparison of the actual register words after a subtraction.
+abbrev pub passes : ℕ → ℕ → ℕ → Type 0
+passes limit old size = flip_sign limit ≤ flip_sign (wrap (old + 2 ^ 64 - size))
+
+pub no_wrap : (limit old size : ℕ) → old < 2 ^ 47 → limit + size ≤ old →
+    (wrap (old + 2 ^ 64 - size) ≡ old - size) × passes limit old size
+no_wrap limit old size low room = (omega, omega)
+
+-- Work backwards from a hypothetical edge. No successful guard or actual
+-- callee entry is needed as a premise.
+pub allowance : (p : Graph) (need : ℕ → ℕ) → Bounds p need →
+    (f g b d : ℕ) (s : Stack) → Here p ((f, b) ∷ s) → p.edge f g d →
+    (top limit old spent count fixed : ℕ) → limit + need p.root ≤ top →
+    top ≤ old + b + spent → spent + stack_room count ≤ d → 16 + fixed ≤ p.peak g →
+    limit + stack_room count + 16 + fixed ≤ old
+allowance p need e f g b d s here edge top limit old spent count fixed room anchor place entry =
+    let h = demand_fits p need e g (b + d) ((f, b) ∷ s) (push f g b d s edge here) in
+    omega (h, room, anchor, place, entry)
+
+-- Both writes are made before the callee checks its fixed frame. With an
+-- anchor just before CALL, the child pays for the return address and RBP.
+pub record FitsCall (limit old extra fixed : ℕ) : Type 0 where
+  pub prep : passes limit old extra
+  pub before_call : wrap (old + 2 ^ 64 - extra) ≡ old - extra
+  pub return_slot : limit + 8 ≤ old - extra
+  pub saved_rbp : limit + 8 ≤ old - extra - 8
+  pub enough : limit + fixed ≤ old - extra - 16
+  pub opening : passes limit (old - extra - 16) fixed
+  pub bottom : wrap (old - extra - 16 + 2 ^ 64 - fixed) ≡ old - extra - 16 - fixed
+
+pub call_fits : (p : Graph) (need : ℕ → ℕ) → Bounds p need →
+    (f g b d : ℕ) (s : Stack) → Here p ((f, b) ∷ s) → p.edge f g d →
+    (top limit old spent count fixed : ℕ) → limit + need p.root ≤ top → old < 2 ^ 47 →
+    top ≤ old + b + spent → spent + stack_room count ≤ d → 16 + fixed ≤ p.peak g →
+    FitsCall limit old (stack_room count) fixed
+call_fits p need e f g b d s here edge top limit old spent count fixed room low anchor place entry =
+    let paid = allowance p need e f g b d s here edge top limit old spent count fixed room anchor place entry in
+    let a = no_wrap limit old (stack_room count) low (omega paid) in
+    let z = no_wrap limit (old - stack_room count - 16) fixed (omega low) (omega paid) in
+    record {
+      prep = a.1; before_call = a.0; return_slot = omega paid; saved_rbp = omega paid;
+      enough = omega paid; opening = z.1; bottom = z.0;
+    }
+
+pub local_fits : (p : Graph) (need : ℕ → ℕ) → Bounds p need →
+    (f b : ℕ) (s : Stack) → Here p ((f, b) ∷ s) →
+    (top limit old spent ask : ℕ) → limit + need p.root ≤ top → old < 2 ^ 47 →
+    top ≤ old + b + spent → spent + ask ≤ p.peak f →
+    (wrap (old + 2 ^ 64 - ask) ≡ old - ask) × passes limit old ask
+local_fits p need e f b s here top limit old spent ask room low anchor local =
+    no_wrap limit old ask low (guard_fits p need e f b s here top limit old spent ask room anchor local)

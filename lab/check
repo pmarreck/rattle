@@ -4,6 +4,7 @@ bash lab/codec/check
 luajit lab/determinism/check.lua
 luajit lab/determinism/schedules.lua
 bash lab/proofs/check
+bash lab/stack/check
 bash lab/determinism/domain/check
 bash lab/determinism/rules/check
 bash lab/backend/arm64/proofs/check

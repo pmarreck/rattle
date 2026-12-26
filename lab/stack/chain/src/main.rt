@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#![targets("x86_64-linux")]
+
+#[inline(never)]
+#[total]
+fn few(a: u32) -> u32
+    ensures { result ≡ bit_xor a 5 }
+{
+    a ^ 5
+}
+
+#[inline(never)]
+#[total]
+fn many(a: u32, b: u32, c: u32, d: u32) -> u32
+    ensures { result ≡ bit_and (bit_xor a b) (bit_or c d) }
+{
+    (a ^ b) & (c | d)
+}
+
+#[inline(never)]
+#[total]
+fn middle(a: u32, b: u32) -> u32
+    ensures { result ≡ bit_xor (bit_xor a 5) (bit_and (bit_xor a b) (bit_or 7 9)) }
+{
+    few(a) ^ many(a, b, 7, 9)
+}
+
+#[total]
+fn main() {
+    let _ = middle(3, 4);
+}

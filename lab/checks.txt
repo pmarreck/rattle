@@ -33,6 +33,8 @@ lab/metal/amd64/check	by lab/simd/amd64/instructions
 lab/proofs/check	by lab/check
 lab/separate	by lab/verdict
 lab/simd/amd64/instructions	by lab/verdict
+lab/stack/check	by lab/check
+lab/stack/check-frames	by lab/verdict
 lab/validator/check	by nix/units.nix
 lab/validator/conjunction_77/replay.sh	by lab/separate
 lab/validator/conjunction/replay.sh	by lab/separate

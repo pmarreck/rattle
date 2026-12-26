@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- An unused recursive routine should not prevent a bound for the root.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from stack.Weight use Bounds, Graph, Here, Live, Stack, demand_fits, entry, next
+from std.List use ◌∷◌
+from std.Path use ◌≡◌, refl
+
+pub data Edge : ℕ → ℕ → ℕ → Type 0 where
+  again : Edge 1 1 1
+
+abbrev unused : Graph
+unused = record { root = 0; peak = λ _. 1; edge = Edge }
+
+-- (`again` starts at 1, and only 0 is live)
+nobody_calls : (f g d : ℕ) → Edge f g d → f ≡ 0 → ⊥
+nobody_calls f g d again it = absurd omega
+
+only_the_root : (f : ℕ) → Live unused f → f ≡ 0
+only_the_root f entry = refl
+only_the_root f (next by _ d live edge) = absurd (nobody_calls by f d edge (only_the_root by live))
+
+bounds : Bounds unused (λ _. 1)
+bounds = record {
+  local = λ _ _. omega;
+  step = λ f g d live edge. absurd (nobody_calls f g d edge (only_the_root f live));
+}
+
+pub one_byte : (f b : ℕ) (s : Stack) → Here unused ((f, b) ∷ s) → b + 1 ≤ 1
+one_byte = demand_fits unused (λ _. 1) bounds
