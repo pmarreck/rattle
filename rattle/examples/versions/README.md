@@ -1,5 +1,7 @@
 # Versions
 
+Rishi Jindal contributed this example in [rattlelang/rattle#80](https://github.com/rattlelang/rattle/pull/80).
+
 This crate reads and writes the syntax of [Semantic Versioning 2.0.0](https://semver.org), with 64 bits for each of the three numbers. `compare` refines its precedence: it breaks ties by the build metadata. It uses only `core` and allocates nothing.
 
 ```rattle

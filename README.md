@@ -1,5 +1,7 @@
 # Rattle
 
+This is an independent fork of [Anthropic’s Rattle](https://github.com/anthropics/rattle). [Try a three-byte backup in the browser](https://pmarreck.github.io/rattle/).
+
 [![Mechatron Prime CI](https://img.shields.io/endpoint?url=https%3A%2F%2Fthelio-nixos.tail66c90.ts.net%2Fbadges%2Frattle.json&style=for-the-badge)](https://thelio-nixos.tail66c90.ts.net/mechatron-prime/) [![Show & Tell + Live antt.wasm](https://img.shields.io/badge/Show_%26_Tell-Live_antt.wasm_Playground-ffc600?style=for-the-badge&labelColor=0d1b2a)](https://pmarreck.github.io/rattle/)
 
 ## Goals of this fork
@@ -28,6 +30,28 @@ The [audit record](docs/plan_context/audit/round2.md) has reproductions for the 
 - **Native `#![bounded]` and `cost { steps, mem_bytes, space }` limits, checked and not yet proved**: Implemented directly in the Rattle compiler frontend (syntax with verified AnTT parser proofs, resolve, statements and cost clauses). The compiler extracts counts from the MIR, and AnTT checks the inequalities that it generates. Note that MIR abstract `steps` and linear `mem_bytes` are distinct from retired target instructions and wall-clock latency; connecting both metrics on the same program is tracked in [docs/VERIFICATION_MATRIX.md](docs/VERIFICATION_MATRIX.md).
 - **Modeled cross-architecture SIMD proofs + standalone native emitters**: Parametric AnTT proofs (`Rules.Simd`, `Arm64Codegen.Simd`, `X64Codegen.Simd`, `CrossArchSimd`) about hand-written instruction models, with `llvm-mc`-checked ARM64 instruction encodings. The models do not execute compares or branches, so loop control flow is assumed. They are paired with standalone `x86_64-emit` (AVX2 `CPUID`/`XGETBV` dispatch + scalar fallback) and `arm64-emit` (NEON + Apple M4 Max SME2 `SVL >= 64` + 9-inst short-SVL fallback), tested by scripts on an x86-64 machine with AVX2 and on an Apple M4 Max, without run logs in the repository (with warm memoized vs. cold external `_sysctlbyname` startup assumptions explicitly separated).
 - **Hardened proof & parser TCB + Lean 4.33.1 cross-checks**: Hardened AnTT link digests, step locking, axiom pinning, and macOS build-id/mmap fixes; all three Modulovalue parser bugs fixed with regression suites; `#1140` literal-pattern refusal, `--weak-contracts` vacuity gate, and zero-dependency Lean 4.33.1 (`--trust=0`) wasm32 & AArch64 reference models (the wasm32 one is imported from Open Rattle). The AArch64 model reproduces the expected output of the 16-byte `fill_and_xor` example.
+
+### Why we build with Nix and script in LuaJIT
+
+**Nix fixes the inputs.** Our Nix build pins the compiler's inputs. It builds the compiler in five stages and requires the files from stages four and five to match. That checks a fixed point on one host. We still want an independent rebuild on another machine.
+
+**LuaJIT keeps the tools small.** We want few dependencies in the tools we rely on to run and report our checks. LuaJIT has been developed since 2005, starts quickly and can call C libraries directly if we need one. On x86-64 Linux we compared the bare interpreters in our pinned package set. Excluding six shared Nix store paths, LuaJIT accounts for 2.3 MB in one path and CPython for 161 MB across 16 paths, measured as uncompressed Nix archives.
+
+**It's also fast.** On one busy x86-64 Linux machine we ran three workloads with the same inputs and algorithms in LuaJIT 2.1 and CPython 3.13. Each figure compares the median number of runs completed in three CPU seconds over three trials per interpreter ([programs and data](docs/luajit_and_python.md)):
+
+| Work | LuaJIT against CPython 3.13 |
+|---|---|
+| CRC-32 of 64 KiB | 42 times as many runs |
+| Prime sieve below 100,000 | 10 times |
+| Counting 20,000 words | 2 times |
+
+These timings apply to these programs. With a byte array in LuaJIT and slice assignment in CPython, LuaJIT ran the sieve 2.9 times as often. That CPython version also beat our plain LuaJIT sieve.
+
+**Why not Python?** After trouble reproducing Python environments, we chose LuaJIT for new scripts. Listing dependencies doesn't guarantee a successful rerun either. [One study](https://arxiv.org/abs/2308.07333) tried 15,817 Python notebooks from biomedical papers that listed theirs. 10,388 installed, 1,203 ran without an error, and 879 matched the outputs saved in the notebook. The study didn't compare languages or isolate the effect of pinning versions. We keep the original Python tools. We add no Python dependency to run our new checks.
+
+[Roc](https://www.roc-lang.org/) appeals to us for its types, but would add another compiler. We use Nix for builds and prefer Lua for scripts.
+
+Lua has traps too. It doesn't promise the order in which it walks a table, so scripts have to sort where order matters. And it finds many mistakes only when the script runs, so our checks need tests that make them fail.
 
 ### Why go all the way to the hardware?
 

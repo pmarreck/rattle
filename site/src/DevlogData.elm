@@ -33,7 +33,7 @@ latestDay : DayEntry
 latestDay =
     { dayNumber = 5
     , dateLabel = "2026-12-26"
-    , headline = "Will Your Backup Restore Every Byte?"
+    , headline = "A Backup That Loses a Byte, Three Libraries and a Closer Look at Contracts"
     , intro = "We put a small proof on the first page. You can follow one byte from the original file to the backup and back. The playground had four command buttons that looked like they did nothing. They selected a command and waited for you to click Run. Now each button runs its command on the text in the editor."
     , highlights =
         [ { commit = "backup"
@@ -50,6 +50,41 @@ latestDay =
           , proofDetail = "We ran all four commands in Chromium with the browser build of AnTT. Only check gives a proof verdict. A formatter can succeed without checking any proofs."
           , controlNote = "Try the growing space example. Click antt check to see the rejection, then antt fmt to see the same source formatted. The editor keeps your original text."
           }
+        , { commit = "libraries"
+          , badge = "Examples"
+          , title = "What Exactly Does a Library Promise?"
+          , summary = "You can now build three libraries from Rishi Jindal’s contribution to rattlelang/rattle (#80). They compute SHA-256, handle JSON strings and work with version numbers. Each comes with proofs about its own definitions. Two readers compared those definitions with the standards by hand."
+          , proofDetail = "The hash covers messages shorter than 2^61 bytes, and finish trusts the total length you give it. The JSON reader expects valid UTF-8 and passes raw bytes above 127 through unchecked. The version library uses 64-bit numbers. Where the standard gives two versions equal precedence, compare can still order them by build metadata."
+          , controlNote = "In rattle/examples/sha256, change a digit of a constant in src/lib.rt and rebuild with proofs. The code now disagrees with its specification. That experiment checks the connection between the two. It can’t tell you whether the specification itself matches the standard."
+          }
+        , { commit = "macro_patterns"
+          , badge = "Contracts"
+          , title = "Where the 3 Went"
+          , summary = "You pass 3 to a macro that promises a function will return that number. The function always returns 7. Inside the promise, a pattern unpacked a pair and gave the name of your argument to its first value, 7. That left the checker to prove that 7 equals 7."
+          , proofDetail = "The compiler now rejects a macro argument used as a binding in a tuple or record pattern. An ordinary let can still hide the argument. Rishi Jindal contributed the pattern fix in rattlelang/rattle #100. We also brought in a fix for a comparison between two line comments that the compiler used to skip in a foreign function’s contract."
+          , controlNote = "We tried the old compiler. With a plain promise it accepted 7 and refused 3. With the pair pattern it accepted 3 too. The regression test checks why the new compiler refuses the pattern."
+          }
+        , { commit = "stack_frames"
+          , badge = "Stack"
+          , title = "Which Calls Have to Fit Together?"
+          , summary = "One function calls few and then many. The frame for few is gone by the time many starts. But the second call reserves an extra 16 bytes even though all four arguments travel in registers."
+          , proofDetail = "AnTT proves that 400 bytes suffice in the model of these four functions, counting from just before the call to main. At 384 bytes, the modeled check for the fixed storage of many fails."
+          , controlNote = "We compared the model with recorded x86-64 instructions. We still rely on the disassembler and on how we translate those instructions. We have yet to prove that the executable stays within the modeled limit."
+          }
+        , { commit = "checker_tests"
+          , badge = "Testing"
+          , title = "What Changed When We Ran the Whole Checker Suite?"
+          , summary = "Our earlier count of 6,599 covered one package. Running the full Rust workspace exposed seven failing tests. We removed the need for Python in six and tested both layouts of a diagnostic whose advice moves when the file name grows by one byte."
+          , proofDetail = "The new run on x86-64 Linux reported 9,815 passed, zero failed and 60 ignored. Four other test programs reported success separately. We ran lab/checker-tests/run on Linux with a short temporary path outside any AnTT project."
+          , controlNote = "The same tests in another temporary folder had seven failures. Five picked up an enclosing AnTT project. One needed a file name with invalid UTF-8, which that file system refused. One socket path was too long. We used /tmp on a memory file system for the clean run."
+          }
+        , { commit = "methods"
+          , badge = "Compiler"
+          , title = "Which Method Did You Mean?"
+          , summary = "A method call on a reference to a reference could choose a different method from the one Rust chose for the same source. Rattle checked the method that actually ran. The surprise was which method it picked."
+          , proofDetail = "We reproduced the difference on &&str. Rishi Jindal’s change in rattlelang/rattle #109 makes the compiler refuse some calls when it can’t rule out another method."
+          , controlNote = "This can also turn down a valid program. We kept a test where Rust accepts a call involving a slice and our compiler refuses it. The survey in docs/plan_context/rattlelang_survey.md gives the details."
+          }
         ]
     }
 
@@ -59,7 +94,7 @@ dayFour =
     { dayNumber = 4
     , dateLabel = "2026-12-25"
     , headline = "Stack Limits and Two Fixes to the Proof Checker"
-    , intro = "Our usual project checks and the compiler’s Bazel tests run separately. Running the Bazel suite and following up on the results led us to correct three mistakes we had published. We also learned of three gaps in the original release that another project, rattlelang/rattle, has fixed and our version still has. In one, a contract can say less than it seems to. Our documents now warn of all three, and those fixes are next."
+    , intro = "Our usual project checks and the compiler’s Bazel tests run separately. Running the Bazel suite and following up on the results led us to correct three mistakes we had published. We also learned of three gaps in the original release that another project, rattlelang/rattle, has fixed and our version still had that day. In one, a contract can say less than it seems to. We documented all three before bringing in the fixes."
     , highlights =
         [ { commit = "all_tests"
           , badge = "Testing"

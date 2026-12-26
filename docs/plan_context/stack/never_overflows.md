@@ -1,6 +1,6 @@
 # A program that can't run out of stack
 
-Owner, 2026-12-24: "We need to be able to prove the stack can't be blown, as that is yet another quintessential Von Neumann failure mode." Design by opus-rattle, second version, after a review by astra-rattle. Nothing here is built or proved. Paths are under `rattle/compiler/backend` unless they start with `rattle/`.
+Our goal is to rule out stack overflow in a running program. We have [a proof for a model](../../../lab/stack/README.md). The link between the model and the machine code remains open. Backend paths below are relative to `rattle/compiler/backend`.
 
 ## Where Rattle stands
 
@@ -34,19 +34,60 @@ Extend the existing refinement proof. A checker of the finished file is for a ba
 
 **Not in the first theorem:** threads, foreign calls, signal handlers, programs that start through a C library, and the space for witness tables, which needs a proof of its own.
 
-## Controls
+## Planned controls
 
-- H − 1 bytes of room: refuses. H: runs to the end on the input that goes deepest.
+- For a program that requires H bytes by contract, test startup with H − 1 and H bytes available. Require refusal in the first case and entry in the second, subject to alignment. A conservative estimate alone cannot tell us which input uses the most space or whether H − 1 would overflow.
 - A program that always refuses fails the proof.
-- A recursive function is refused.
-- A need lowered by 16 for one routine is refused.
+- A reachable self-call that adds at least one byte must have no finite certificate in the model. An unreachable one must leave the bound alone.
+- In an example with a tight bound, lower the allowance for one routine by one byte and require the relevant inequality to fail.
 - A build without the check overflows when it runs with too little.
 
 ## Earlier work (web search, 2026-12-24, from abstracts and summaries)
 
-- **Carbonneaux, Hoffmann, Ramananandro and Shao, "End-to-End Verification of Stack-Space Bounds for C Programs", PLDI 2014.** The same goal: bounds proved on the source and carried to the machine code by a compiler based on CompCert, with an automatic analyzer for functions without recursion. Read it before step 1. We can't claim to be first.
+- **Carbonneaux, Hoffmann, Ramananandro and Shao, "End-to-End Verification of Stack-Space Bounds for C Programs", PLDI 2014.** The same goal, reached for C with a compiler based on CompCert. Read on 2026-12-25: see the next section. We can't claim to be first.
 - **Gómez-Londoño and others, "Do You Have Space for Dessert?", OOPSLA 2020.** How much memory a CakeML program needs so that it never runs out, proved down to machine code.
 - **CerCo (EU project)** for the cost count: labels carry the cost of object code back to the source, close to our labeled runs. Its compiler wasn't fully certified when the project ended.
+
+## What the PLDI 2014 paper does, and what we take from it
+
+Read by opus-rattle on 2026-12-25, sections 3, 5 and part of 6. astra-rattle checked Theorem 1.
+
+- **A run is a list of calls and returns.** A metric gives each function a number of bytes: a call adds it, and a return takes it away. The weight of a run is the supremum of the sums over its finite beginnings, so it covers runs that never end, and it may have no bound. Calls to the outside are events too, which the paper prices at zero.
+- **The size stays open until the frames are laid out.** The bound is proved for every metric, and the compiler then supplies the real one: the frame of each function and its return address.
+- **Two parts, proved apart.** The compiler's passes don't raise the weight. And a program whose weight fits in sz bytes runs on a machine with a stack of sz + 4 bytes without an overflow, where the 4 are the return address of main's caller. The theorem assumes that the source program doesn't go wrong when its stack has no end. That machine has one block for the whole stack and a real stack pointer.
+- **The analyzer needs no recursion.** It walks the call graph from the leaves up, and gives a bound with its proof for each function. It also has no function pointers. Recursive functions get their bounds by hand, in a logic for it.
+- **Cost:** about 5,000 lines of Coq on about 90,000 of CompCert. Checked on more than 3,000 lines of C. Frames of variable size, inlining and tail calls are left out.
+
+What this means for the steps above:
+
+1. Use their weight as the definition in step 1: the supremum of the sums over the finite beginnings of a run, with the metric open. A price for each call place is our change to it. It is easier to state than "the deepest use", and it fits our relation beside `Frames.antt`.
+2. Rattle proves one step from MIR to machine code, and the optimizer has run before it. So we need no proof for each pass, and inlining does no harm: the bound is about the MIR that the backend gets. Tail calls stay a case of ours.
+3. Prove "the weight fits, so no guard fails" apart from "this program's weight is at most H". The first is about the backend, once. The second is about each program, and a search over its call graph can find it for AnTT to check.
+4. Their theorem is for a stack that is large enough. Ours also has the refusal at the start, where the kernel gives less. That part isn't in the paper.
+5. Calls through a pointer: they have none in the analyzer. Our rule, that such a call may reach each routine of that kind, is our own to prove.
+
+Before `printable-binary`, start with four functions. Main calls a helper that calls two different leaves, one with one argument and one with four. Compare the model with the emitted frames and with the estimate from `tools/stack-depth`.
+
+### A model, checked by AnTT on 2026-12-25
+
+The model assigns each function a local peak. Each call site gives a possible target and the depth at which it starts. A tail transfer replaces the current function. For each reachable function, a proposed bound has to cover both its own peak and the starting depth of each callee relative to the caller plus that callee's bound. Under those conditions AnTT proves that every finite prefix of a run stays within the root's bound, even if the run continues forever. If a reachable function can call itself at a positive extra depth, some run of the model reaches or exceeds any proposed limit. Whether the binary can follow that path is a separate question.
+
+astra-rattle found two faults in the first version, and proved the first of them:
+
+- It asked a number of functions that are never called, so an unused function that calls itself had a safe program refused. Now only main, and what a live function may call, needs a number.
+- It charged a call by the function that makes it. A real call can cost more by its place: with four arguments, the stack pointer moves by 16 bytes and is checked before the call begins (`codegen/baseline/src/call.rt:198–205`, `refinement/lemmas/Calls/Entering.antt:226–241`). And the start of a function saves `rbp` before it checks its own size (`Opening.antt:343–357`). Now each place has its own depth.
+
+To say something of machine code, it has to be proved that each guard and each touch of the stack stays within the depth that the model gives, call preparation included; that the list of live functions leaves none out; that every depth is a multiple that the calling convention allows; and that the start of the program is counted. The other ways to an abort or a fault (`Simulation.antt:169–176`) need proofs of their own.
+
+### What the step from the model to machine code has to cover (astra-rattle, 2026-12-25)
+
+- **The first guard or touch that is tried,** on each finite beginning of a run, before it succeeds. A proof that starts from a call that went well has missed the failure that we want to exclude: the room for the call's own preparation.
+- The arithmetic of addresses, and what the registers hold.
+- Each function and helper that a call through a pointer really reaches is listed for that place, at its depth. The live functions can only follow the calls that are listed.
+- Ordinary drops, and work before an abort. A panic doesn't unwind (`rattle/docs/REFERENCE.md:438–442`), so nothing is needed for that.
+- **Startup needs its own root.** The startup thunk in `codegen/baseline/src/statics/main_thunk.rt:37–44` needs 16 bytes measured from before its call, plus what `start_all` needs. It restores the stack pointer and jumps to main with the same return address. The model's `replace` step can express that transfer at zero extra depth. We still need to show that the emitted jump meets those conditions.
+
+The estimate from `tools/stack-depth` can differ from the frame sizes. The tool allows 112 bytes per call and 48 per parameter for costs including thunks and argument slots (`src/frames.rt:14–19`). Compare the measurements from the object file with the corresponding parts of that estimate.
 
 ## Rattle has a tool for the size already (found 2026-12-24)
 

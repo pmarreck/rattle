@@ -1,5 +1,7 @@
 # SHA-256
 
+Rishi Jindal contributed this example in [rattlelang/rattle#80](https://github.com/rattlelang/rattle/pull/80).
+
 This crate is proved to compute SHA-256 as [`specs/Lib.antt`](specs/Lib.antt) defines it, for every text below 2^61 bytes. We compared that definition with FIPS 180-4 by reading. `finish` trusts the caller's total length. An inconsistent length falls outside the guarantee that the result is the message digest. It uses only `core`.
 
 ```rattle

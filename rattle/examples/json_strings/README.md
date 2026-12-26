@@ -1,5 +1,7 @@
 # JSON strings
 
+Rishi Jindal contributed this example in [rattlelang/rattle#80](https://github.com/rattlelang/rattle/pull/80).
+
 This crate reads and writes the content of JSON strings, after section 7 of [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259#section-7). It assumes that raw text is valid UTF-8, and it refuses escapes of lone surrogates, which the RFC's grammar admits. It uses only `core` and allocates nothing. The rest of JSON isn't here.
 
 ```rattle

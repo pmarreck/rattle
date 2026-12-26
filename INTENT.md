@@ -32,6 +32,25 @@ the program ends. Account explicitly for faults, exhausted resources
 and runs that never finish. A theorem about two successful returns
 alone says nothing about whether either run can succeed.
 
+## Trouble belongs before the program runs
+
+[Elm](https://guide.elm-lang.org/error_handling/) lets web developers
+describe failure in a type. A form can return either a valid age or a
+reason the input was rejected, and the compiler checks that the code
+handles both cases. We want the same habit in native programs. Before a
+program ships, we want types and proofs to show that it meets its
+specification, finishes when it promises to, and has enough memory and
+stack or can refuse work safely.
+
+A disk can fill up and a file can arrive damaged. The programmer should
+say in advance what happens then. When the compiler can't verify that
+promise, its message should explain which check failed and what might
+fix it.
+
+That is our goal. Today a Rattle function can still panic or run forever
+unless its contract rules that out. Even a verified program can stop
+when it runs out of resources, including stack or heap space.
+
 ## Why take the proof all the way to the metal?
 
 People run executables. We want to follow the promise through the
