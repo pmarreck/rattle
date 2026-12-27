@@ -19,9 +19,9 @@ Read [why we are building this fork](INTENT.md) and see the main steps, and what
 - For this example we rely on the compiler to count and on AnTT to check that the counts fit. Until December 24, 2026 its fixed charges for 187 functions of `core` were too low, and because of it two limits that we published were below what it counts now ([what was wrong](docs/plan_context/cost/proving_the_count.md#where-we-are)). The compiler now refuses `core` if a function's body costs more than its charge, by the same trusted counting.
 - A function with a cost limit and a loop, or that calls itself, also has to be `#[total]`, so AnTT checks a proof that it ends on every input that meets its `requires`. That doesn't validate the cost count.
 - Our copy of the AnTT proof checker has known soundness holes. The [soundness record](antt/docs/soundness-record.md) lists them. We fixed two of them, C125 and E302, on 2026-12-24.
-- The [zlib](lab/codec/zlib/README.md) decompressors are proved to terminate under their preconditions, have checked cost limits, and are tested against zlib. Their contracts do not yet say what they decode.
+- We aim to add resource limits to the [original Rattle zlib](rattle/examples/zlib/zip/src/lib.rt) while preserving its proof of which bytes it decodes. Our [small test program for the cost checker](lab/codec/zlib/README.md), `zlib_bounded`, has separate code. Its decompressors have termination proofs under their preconditions and checked cost limits. Their contracts leave the decoded bytes unspecified.
 
-The [audit record](docs/plan_context/audit/round2.md) has reproductions for the binary checker, the loops and zlib. The [verification matrix](docs/VERIFICATION_MATRIX.md) lists what each step proves and trusts. [Corrections](docs/CORRECTIONS.md) to our own commit messages are listed separately.
+The [audit record](docs/plan_context/audit/round2.md) has reproductions for the binary checker, the loops and the small test program. The [verification matrix](docs/VERIFICATION_MATRIX.md) lists what each step proves and trusts. [Corrections](docs/CORRECTIONS.md) to our own commit messages are listed separately.
 
 ### How this fork works
 

@@ -9,7 +9,7 @@ Owner decision, 2026-12-24: the counting itself has to be proved.
 - Loops that never end were accepted, five ways in one round. Now a function with a `cost` clause that loops or calls itself has to be `#[total]`, so a mistake in the loop rules can't admit one that is endless on an input that meets its `requires`.
 - The compiler had a fixed charge for each of the small functions of `core` that it knows. For 187 of them the charge was lower than what the compiler itself computes from the body: all 187 in abstract space, and 26 of them also in steps. For `checked_index_mut` the compiler charged 12 steps and counted 100 in the body, and that count still used some of the low charges. The charge is 102 now.
 
-The second mistake let two published limits pass that the corrected compiler refuses, both in `lab/validator/conjunction_77`. `run` promised at most 256 bytes of abstract space, and the compiler now counts 288. `main` promised 512, and it counts 541. The limits of the 64-byte example, the zlib library and the PrintableBinary library still pass with the corrected charges.
+The second mistake let two published limits pass that the corrected compiler refuses, both in `lab/validator/conjunction_77`. `run` promised at most 256 bytes of abstract space, and the compiler now counts 288. `main` promised 512, and it counts 541. The limits of the 64-byte example, the `zlib_bounded` test program and the PrintableBinary library still pass with the corrected charges.
 
 The compiler now compares each charge with the body when it checks `core`, and refuses `core` if one is too low. That is still the compiler's own counting. A mistake in its rules would be in both numbers, and the comparison wouldn't show it.
 
@@ -175,7 +175,9 @@ that it fits the declared limit.
 | Example | Proved | Compiler check only | Functions with step limits |
 |---|---:|---:|---:|
 | [PrintableBinary](../../../lab/codec/printable_binary/) | 52 | 4 | 56 |
-| [zlib](../../../lab/codec/zlib/) | 4 | 9 | 13 |
+| [Small test program `zlib_bounded`](../../../lab/codec/zlib/) | 4 | 9 | 13 |
+
+The [original Rattle zlib](../../../rattle/examples/zlib/) is a separate implementation. These counts say nothing about its resource use.
 
 For PrintableBinary, the proved upper bounds include 40 of 240 steps
 for `encode_byte`, 125 of 1,000 for `decode_glyph_raw` and 183 of
@@ -183,13 +185,13 @@ for `encode_byte`, 125 of 1,000 for `decode_glyph_raw` and 183 of
 are `decode_glyph_slice`, `decode_glyph`, `encode_slice` and
 `decode_slice`.
 
-In zlib the four proofs cover `len_base` (44 of 256), `len_extra_bits`
+In this small test program the four proofs cover `len_base` (44 of 256), `len_extra_bits`
 (16 of 128), `dist_base` (54 of 256) and `dist_extra_bits` (5 of 128).
 The compressor and decompressors still rely on the compiler's count.
 
 Neither `main` has a limit. Six generated PrintableBinary functions
 also have none. The reports exclude nine sliced core rows from these
-counts for PrintableBinary and one for zlib. The core build left four
+counts for PrintableBinary and one for `zlib_bounded`. The core build left four
 modules unproved, `any-outline-unproved`, `mem-unproved`,
 `object-unproved` and `slice-disjoint-unproved`. These results cover
 the two examples under `lab/codec`. They give no CPU or memory limit

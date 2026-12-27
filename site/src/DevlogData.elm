@@ -39,8 +39,8 @@ latestDay =
     , highlights =
         [ { commit = "table-costs"
           , badge = "Correction"
-          , title = "Which Parts of zlib Have a Step Proof?"
-          , summary = "Our zlib example’s README said the compiler did all the counting. That missed four proofs in the linked report. They cover helpers that look up lengths and distances."
+          , title = "Which Four Table Lookups Have Step Proofs?"
+          , summary = "Our small test program, zlib_bounded, has four step proofs for length and distance lookups. Its README missed them. The original Rattle zlib is a separate program with its own proof of what it decodes."
           , proofDetail = "For example, the helper len_base promises at most 256 abstract steps. AnTT checked a proof of an upper bound of 44 for one call. The compressor and decompressors still rely on the compiler’s count."
           , controlNote = "Look for len_base and adler32 in the same report. The first has a proof for its step limit. The second had only the compiler’s check in this run."
           }
@@ -48,7 +48,7 @@ latestDay =
           , badge = "Proofs"
           , title = "What Fits in 1,536 Steps?"
           , summary = "For one call to roundtrip_byte, AnTT proved an upper bound of 183 against a limit of 1,536. The proof adds up charges for events such as comparing two numbers or taking a branch. It takes a separate argument to bound the instructions your processor executes."
-          , proofDetail = "We linked each example with the core library. Of the functions with step limits, the proof covered 52 of 56 in PrintableBinary and 4 of 13 in zlib. The compiler still counts loop work, bytes and space on its own. Neither example puts a limit on main."
+          , proofDetail = "We linked each example with the core library. Of the functions with step limits, the proof covered 52 of 56 in PrintableBinary and 4 of 13 in the small zlib_bounded test program. The compiler still counts loop work, bytes and space on its own. Neither example puts a limit on main."
           , controlNote = "The compiler’s --cost-report shows the difference. Look for proved beside encode_byte and checked beside encode_slice. The rule can follow the first function. It cannot yet follow the loop in the second. A call may still fault or run out of resources."
           }
         , { commit = "loop-step"
