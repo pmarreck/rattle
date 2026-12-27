@@ -1,16 +1,30 @@
 # PrintableBinary (`pb3b`) Verified Rattle Crate
 
-This directory permanently preserves the proved `pb3b` PrintableBinary codec crate referenced in [docs/dogfood/printable_binary_report.md](../../../docs/dogfood/printable_binary_report.md) (Codex review finding P1-4).
+If a program uses PrintableBinary text as a database key, two different keys for
+one file would be a bug. An encoder can pass every round trip and still have
+a decoder that accepts extra spellings. The new guarantee goes both ways.
+Every list of bytes has an encoding, and every accepted spelling is exactly
+what the encoder writes for those bytes.
+
+For example, the encoding of `A` is the single byte `41`. In a test we let
+both the decoder and its specification accept `C2 80` as a second spelling.
+The earlier proofs still passed, including the 256 map entries. The new proof
+failed on the row for `C2`. The test changes a copy. The actual decoder
+rejects `C2 80`.
+
+The [original report](../../../docs/dogfood/printable_binary_report.md)
+describes an earlier version of this codec.
 
 ## Contents
 
 - [src/main.rt](src/main.rt) implements the PrintableBinary mapping. There are 56 functions with cost clauses, including `decode_glyph`. The self-test in `main` has no cost limit. See [how the compiler checks a cost](../../../docs/plan_context/cost/proving_the_count.md).
 - [specs/Lib.antt](specs/Lib.antt): Canonical 256-entry AnTT specification + streaming `encode_list` / `decode_one` / `decode_list` definitions transcribed from [../character_map.txt](../character_map.txt) and [../../../docs/specs/printable_binary.md](../../../docs/specs/printable_binary.md). The check compares the 256 entries with the published map.
 - [proofs/Lib.antt](proofs/Lib.antt): AnTT proofs discharging `rt_ok_all_256`, `roundtrip_256`, `encode_byte_injective`, `decode_one_prefix`, `roundtrip_list` (arbitrary-length structural induction), `encode_list_injective`, truncation/invalid-input rejection theorems, and `roundtrip_byte-returns-clause-roundtrips`.
+- [proofs/Canonical.antt](proofs/Canonical.antt) proves that a successful decoder step consumes exactly the encoding of the byte it returns.
 - [proofs/Stream.antt](proofs/Stream.antt): one turn of the encoder's loop and one of the decoder's, against the specification.
 - [proofs/Invariants.antt](proofs/Invariants.antt): Supporting loop invariants and termination measures.
-- [published_map.lua](published_map.lua): writes one theorem for each entry of the published [character map](../character_map.txt), which has to agree with the specification.
-- [check.sh](check.sh) checks the source proofs and runs a separate native self-test built with `--unproved`. It requires 16 changes to be refused. Two change the specification or the published map. One makes the stack grow. Seven lower cost limits, including all three limits on `decode_glyph`. Six give wrong answers. For four of those six, the script also checks that a version with the same branches and the right answer passes a trial proof. The wrong programs and their twins get higher cost limits so that the proof of the result is what matters.
+- [published_map.lua](published_map.lua) writes one theorem for each entry of the [character map](../character_map.txt). Its `rows` mode generates the reverse proof cases. If the decoder changes branch order, the generator may need to change too. AnTT checks the generated cases against the specification.
+- [check.sh](check.sh) checks the source proofs and runs a separate native self-test built with `--unproved`. It requires 17 changes to be refused. Two change the specification or the published map. One changes the decoder and specification together to allow a second spelling. One makes the stack grow. Seven lower cost limits, including all three limits on `decode_glyph`. Six give wrong answers. For four of those six, the script also checks that a version with the same branches and the right answer passes a trial proof. The wrong programs and their twins get higher cost limits so that the proof of the result is what matters.
 
 ## Exact Scope of What Is Proved vs. Open
 
@@ -20,19 +34,22 @@ This directory permanently preserves the proved `pb3b` PrintableBinary codec cra
   - `decode_one_prefix`: full prefix-free property for EVERY byte `b < 256` and EVERY arbitrary trailing byte stream `rest : List ℕ`, `decode_one (encode_byte_list b ++ rest) ≡ Some (b, rest)`.
   - `roundtrip_list`: arbitrary-length stream round-trip by structural induction over ALL byte lists (`(xs : List ℕ) → AllBytes xs → decode_list (encode_list xs) ≡ Some xs`).
   - `encode_list_injective`: global stream injectivity across arbitrary-length byte lists (`encode_list xs ≡ encode_list ys → xs ≡ ys`).
+  - `accepted_exactly` proves that `decode_list input ≡ Some bs` holds exactly when `bs` is a list of bytes and `encode_list bs ≡ input`. There is no validity assumption on `input`. By `one_spelling`, two accepted inputs with the same decoded bytes must be identical.
+  - `decoded_prefix` composes the two slice contracts on the bytes actually written. It proves success, the byte count, the contents and preservation of the unused tail when the decoder gets the encoded prefix and enough output space. In the other direction, `reencoded_prefix` requires an encoder call meeting its contract. A successful decode can produce too many bytes for this encoder.
   - Four `decode_one` examples reject an absent, truncated or invalid glyph. One `decode_list` example rejects a truncated stream (`decode_one_empty`, `decode_one_trunc2`, `decode_one_trunc3`, `decode_one_invalid_ff`, `decode_list_trunc_fails`).
   - `roundtrip_byte-returns-clause-roundtrips`: the Rattle source function `roundtrip_byte` always returns true.
   - **What the Rattle slice functions write, for every input within their limits:**
     - `encode_slice` leaves exactly `encode_list input` at the front of the buffer, returns its length, and changes nothing after it.
     - `decode_slice` accepts exactly the inputs that `decode_list` accepts. It then has those bytes at the front of the buffer, returns their number, and changes nothing after them.
     - `encoded_input_decodes`: the decoder's size limit covers all that the encoder can write, and decoding gives the input back.
+    - For an input of `n` bytes, the encoder writes at least `n` and at most `3 * n` bytes. A successful decode of `n` bytes writes `m` bytes with `m ≤ n ≤ 3 * m`. A nonempty input therefore gives nonempty output in either successful call.
+    - The encoder promises that decoding the written prefix gives the original bytes. The decoder's `canonical` postcondition says that encoding its written prefix with `encode_list` reproduces the entire input.
   - The encoder takes fewer than 1,000,000 bytes and a buffer three times as large. The decoder takes fewer than 3,000,000 bytes and a buffer as large as its input.
 - **Cost limits still awaiting proof**
   - For `n` input bytes, `encode_slice` allows `300 * n + 28` abstract steps and `decode_slice` allows `1110 * n + 75`. Both allow `4 * n` bytes of memory traffic. Their abstract space limits are 512 and 784 bytes respectively. The compiler checks these slice limits. This version has no proof of the counts for these loops, and says nothing about CPU time or native stack use.
 - **Tested apart from this crate**: a Lua reference codec round-trips all 65,536 two-byte sequences ([../check.lua](../check.lua)). That test does not run this crate or its specification.
 - **Open follow-up**:
   - When the decoder refuses an input, `err_pos` lies within the input. It isn't promised to be the first bad glyph, and nothing is promised about `len` or the bytes written before.
-  - That the decoder accepts only what the encoder would write.
   - The crate has a self-test. It has no command-line tool for streaming files of arbitrary size.
   - These are proofs about the Rattle source. The native self-test is a build without proofs.
 

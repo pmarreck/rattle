@@ -4,7 +4,7 @@
 #   1. `rattle contracts` and `rattle theorem` on src, specs and proofs, with the 256 entries of the
 #      published ../character_map.txt compared with the specification.
 #   2. The program's own check, in a build without proofs.
-#   3. 16 controls: a wrong entry in the specification or in the published map, a recursion whose stack
+#   3. 17 controls: a wrong entry in the specification or in the published map, a second spelling, a recursion whose stack
 #      grows, seven false cost limits, and six programs that do the wrong thing. Where such a program
 #      needs a new branch, the changed function of a twin with the right value has to pass a trial proof.
 set -euo pipefail
@@ -18,6 +18,15 @@ source "$here/logic.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cp -r "$here/src" "$here/specs" "$here/proofs" "$work/"
+# The proof follows the decoder's branch order. Recreate its cases from
+# the map and compare with what every consumer of the proof compiles.
+luajit "$here/published_map.lua" "$here/../character_map.txt" rows >"$work/rows"
+sed -n '/^-- Begin rows from published_map.lua$/,/^-- End rows from published_map.lua$/{ /^--/!p; }' \
+  "$work/proofs/Canonical.antt" >"$work/included"
+if ! cmp "$work/rows" "$work/included"; then
+  echo "The canonical proof rows differ from the published map. Check the branch order and splits in specs/Lib.antt." >&2
+  exit 1
+fi
 cp "$work/proofs/Lib.antt" "$work/plain.antt"
 luajit "$here/published_map.lua" "$here/../character_map.txt" >>"$work/proofs/Lib.antt"
 
@@ -45,6 +54,7 @@ theorem_of() {
   if [[ -f $d/Lib.antt ]]; then lib=$d/Lib.antt; fi
   "$RATTLE" theorem "${LOGIC_ARGS[@]}" "${crate[@]}" "$@" --contracts "$d/pb3b.contracts" \
     --antt "Invariants.antt=$invariants" --antt "Lib.antt=$lib" \
+    --antt "Canonical.antt=$work/proofs/Canonical.antt" \
     --antt "Stream.antt=$work/proofs/Stream.antt" --output "$d/pb3b.theorem" "$d/main.rt" >"$d/theorem.log" 2>&1
 }
 # changed FROM TO SED: a copy with a change, which has to change something.
@@ -67,7 +77,12 @@ the_crate() {
   local d=$work/crate
   mkdir "$d"; cp "$work/src/main.rt" "$d/"; cp "$work/proofs/Lib.antt" "$d/"
   contracts_of "$d" || fail "$d/contracts.log" "the crate's contracts failed"
-  theorem_of "$d" || fail "$d/theorem.log" "the crate's theorem failed"
+  theorem_of "$d" || {
+    if grep -q "Canonical.antt:" "$d/theorem.log"; then
+      echo "Check whether the decoder branch order or splits changed in specs/Lib.antt." >&2
+    fi
+    fail "$d/theorem.log" "the crate's theorem failed"
+  }
   echo "Proved: pb3b, with all 256 entries of the published map"
 }
 native() {
@@ -223,6 +238,35 @@ misplaced_byte() { # the second byte of a glyph lands one place too far
   wrong misplaced_byte encode_slice 's/out\[pos + 1\] = g\.b1;/out[pos + 2] = g.b1;/' \
     'where one has `1` (expected) and the other has `2` (found)'
 }
+alternate_spelling() {
+  local d=$work/alternate rc=0
+  mkdir "$d"
+  # Both the code and its specification accept C2 80 as an extra spelling of A.
+  changed "$work/src/main.rt" "$d/main.rt" '/^fn dec2_194_lo(/,/^}/ {
+    /match b1 {/a\        0x80 => Decoded { valid: true, byte: 0x41, consumed: 2 },
+  }'
+  changed "$work/specs/Lib.antt" "$d/Spec.antt" '/^dec2_194_lo b1 =$/ {
+    n
+    s/(false, 0, 0)/cond (eqb b1 128) (true, 65, 2) (false, 0, 0)/
+  }'
+  cp "$work/proofs/Lib.antt" "$d/Lib.antt"
+  cat >>"$d/Lib.antt" <<'ANTT'
+
+pub alias_input : decode_list (194 ∷ 128 ∷ []) ≡ Some (65 ∷ [])
+alias_input = refl
+pub primary_input : decode_list (65 ∷ []) ≡ Some (65 ∷ [])
+primary_input = refl
+pub still_writes_A : encode_list (65 ∷ []) ≡ 65 ∷ []
+still_writes_A = refl
+ANTT
+  contracts_of "$d" || fail "$d/contracts.log" "the second spelling failed before its proof"
+  theorem_of "$d" || rc=$?
+  if [[ $rc != 1 ]] || ! result_error "$d/theorem.log" 'expected type `Right (194 ∷ b ∷ []) 2 (dec2_194 b)`'; then
+    fail "$d/theorem.log" "expected the canonical proof for lead byte 194 to reject a second spelling of A"
+  fi
+  echo "Refused: a second spelling of A"
+}
+
 accepts_bad() { # calls malformed input good
   wrong accepts_bad decode_slice 's/ok: false, len: written, err_pos: pos/ok: true, len: written, err_pos: pos/' \
     '`decode_slice` has goals that its tactic' '    goal returns-then-not-valid-clause-decodes, line '
@@ -234,7 +278,7 @@ jobs=(the_crate native wrong_specification wrong_map growing_stack
   "limit encode_steps" "limit encode_bytes" "limit decode_steps" "limit decode_bytes"
   "pair single_byte twin" "pair single_byte wrong" "pair third_of_four twin" "pair third_of_four wrong"
   "pair long_input twin" "pair long_input wrong" "pair refuses_good twin" "pair refuses_good wrong"
-  misplaced_byte accepts_bad)
+  misplaced_byte accepts_bad alternate_spelling)
 running=0 status=0
 for i in "${!jobs[@]}"; do
   if ((running == 4)); then
@@ -254,4 +298,4 @@ if ((status != 0)); then
   echo "ERROR: a check failed" >&2
   exit 1
 fi
-echo "pb3b is proved, 4 twins passed a trial proof, and all 16 controls were refused"
+echo "pb3b is proved, 4 twins passed a trial proof, and all 17 controls were refused"

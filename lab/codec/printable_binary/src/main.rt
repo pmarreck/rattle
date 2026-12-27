@@ -1135,6 +1135,8 @@ pub fn encode_slice(input: &[u8], out: &mut [u8]) -> usize
     ensures written_bound { result ≤ 3 * length input.now }
     ensures out_len_kept { length out.new ≡ length out.old }
     ensures count { result ≡ length (specs.encode_list input.now) }
+    ensures minimum { length input.now ≤ result }
+    ensures roundtrips { specs.decode_list (take result out.new) ≡ Some input.now }
     ensures bytes { out.new ≡ specs.encode_list input.now ++ drop result out.old }
 {
     let n = input.len();
@@ -1166,6 +1168,8 @@ pub fn decode_slice(input: &[u8], out: &mut [u8]) -> DecodeResult
     ensures err_bound { result.ok ≡ false → result.err_pos < length input.now }
     ensures out_len_kept { length out.new ≡ length out.old }
     ensures decodes { result.ok ≡ true → specs.decode_list input.now ≡ Some (take result.len out.new) }
+    ensures canonical { result.ok ≡ true → specs.encode_list (take result.len out.new) ≡ input.now }
+    ensures minimum { result.ok ≡ true → length input.now ≤ 3 * result.len }
     ensures refuses { result.ok ≡ false → specs.decode_list input.now ≡ None }
     ensures rest_kept { drop result.len out.new ≡ drop result.len out.old }
 {

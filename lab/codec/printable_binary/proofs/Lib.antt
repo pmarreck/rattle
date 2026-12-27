@@ -2,10 +2,17 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Stream
+pub mod Canonical
+from Rattle.pb3b.crate.proofs.Canonical use Fits, Reply, one_exact
+from native.List use length-take_of_le, take_left, take-append-drop
+from std.Logic use ◌↔◌
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.pb3b.crate.needs use
+    encode_slice-returns-clause-roundtrips-goal,
+    decode_slice-returns-clause-canonical-goal, decode_slice-returns-clause-minimum-goal,
+    encode_slice-returns-clause-minimum-goal,
     decode_slice-loop-step-preserved-goal, decode_slice-returns-clause-decodes-goal,
     decode_slice-returns-then-not-valid-clause-refuses-goal, encode_slice-loop-i-preserved-goal,
     encode_slice-returns-clause-bytes-goal, encode_slice-returns-clause-count-goal,
@@ -251,6 +258,152 @@ decode_one_invalid_ff = refl
 
 pub decode_list_trunc_fails : decode_list (65 ∷ 194 ∷ []) ≡ None
 decode_list_trunc_fails = refl
+abbrev Matches : List ℕ → Option (List ℕ) → Type 0
+Matches input result = (bs : List ℕ) → result ≡ Some bs → AllBytes bs × (encode_list bs ≡ input)
+
+finish : (input : List ℕ) → Matches input None
+finish input bs bad = absurd (grind_qf only (bad))
+
+extend : (input tail : List ℕ) (b : ℕ) → b < 256 → encode_byte_list b ++ tail ≡ input →
+    (answer : Option (List ℕ)) → Matches tail answer →
+    Matches input (elim answer [ None ↦ None | Some ys ↦ Some (b ∷ ys) ])
+extend input tail b lt first None _ bs bad = finish input bs bad
+extend input tail b lt first (Some ys) ih bs same =
+  let rest = ih ys refl in
+  let eq : bs ≡ b ∷ ys = grind_qf only (same) in
+  let whole : encode_list (b ∷ ys) ≡ input =
+    ap (λ xs. encode_byte_list b ++ xs) rest.1 ∙ first in
+  rw eq ((lt, rest.0), whole)
+
+exact_fuel : (fuel : ℕ) (xs : List ℕ) → Matches xs (decode_list_fuel fuel xs)
+exact_fuel _ [] bs same =
+  let eq : bs ≡ [] = grind_qf only (same) in
+  rw eq (tt, refl)
+exact_fuel zero (a ∷ tl) bs bad = finish _ bs bad
+exact_fuel (suc fuel) (a ∷ tl) bs same =
+  go (exact_fuel fuel) (decode_one (a ∷ tl)) (one_exact (a ∷ tl)) bs same
+  where
+    go : ((tail : List ℕ) → Matches tail (decode_list_fuel fuel tail)) → (o : Reply) → Fits (a ∷ tl) o →
+      Matches (a ∷ tl) (elim o
+        [ None ↦ None
+        | Some p ↦ elim (decode_list_fuel fuel p.1) [ None ↦ None | Some ys ↦ Some (p.0 ∷ ys) ] ])
+    go _ None _ = finish _
+    go ih (Some (b, rest)) cert =
+      let first = cert b rest refl in
+      extend (a ∷ tl) rest b first.0 first.1 (decode_list_fuel fuel rest) (ih rest)
+
+pub decode_only_canonical : (input bs : List ℕ) → decode_list input ≡ Some bs →
+    AllBytes bs × (encode_list bs ≡ input)
+decode_only_canonical input = exact_fuel (length input) input
+
+pub accepted_exactly : (input bs : List ℕ) →
+    (decode_list input ≡ Some bs) ↔ (AllBytes bs × (encode_list bs ≡ input))
+accepted_exactly input bs =
+  (decode_only_canonical input bs, λ h. ap decode_list (sym h.1) ∙ roundtrip_list bs h.0)
+
+-- Two accepted spellings of the same decoded bytes must be identical.
+pub one_spelling : (left right bs : List ℕ) →
+    decode_list left ≡ Some bs → decode_list right ≡ Some bs → left ≡ right
+one_spelling left right bs a b =
+  sym (decode_only_canonical left bs a).1 ∙ (decode_only_canonical right bs b).1
+
+-- This premise is exactly the bytes promise made on success by decode_slice.
+pub canonical_prefix : (input out : List ℕ) (written : ℕ) →
+    decode_list input ≡ Some (take written out) →
+    encode_list (take written out) ≡ input
+canonical_prefix input out written ok = (decode_only_canonical input (take written out) ok).1
+
+-- Two buffers can have different unused tails. Compare only their live bytes.
+pub canonical_slices : (x y first second : List ℕ) (n m : ℕ) →
+    decode_list x ≡ Some (take n first) →
+    decode_list y ≡ Some (take m second) →
+    take n first ≡ take m second → x ≡ y
+canonical_slices x y first second n m left right eq =
+  sym (canonical_prefix x first n left) ∙ ap encode_list eq ∙ canonical_prefix y second m right
+
+-- An encoder can leave old bytes in the unused part of its buffer.
+pub encoded_prefix : (xs before after : List ℕ) (n : ℕ) →
+    n ≡ length (encode_list xs) → after ≡ encode_list xs ++ drop n before →
+    take n after ≡ encode_list xs
+encoded_prefix xs before after n count stored =
+  ap (take n) stored ∙ ap (λ m. take m (encode_list xs ++ drop n before)) count
+    ∙ take_left (encode_list xs) (drop n before)
+
+-- If the caller re-encodes the successful decoder's actual prefix and that call
+-- satisfies its postconditions, the second live prefix is identical to the input.
+pub reencoded_prefix : (input decoded before encoded : List ℕ) (written n : ℕ) →
+    decode_list input ≡ Some (take written decoded) →
+    n ≡ length (encode_list (take written decoded)) →
+    encoded ≡ encode_list (take written decoded) ++ drop n before →
+    (n ≡ length input) × (take n encoded ≡ input)
+reencoded_prefix input decoded before encoded written n ok count stored =
+  let canon = canonical_prefix input decoded written ok in
+  (count ∙ ap length canon, encoded_prefix _ before encoded n count stored ∙ canon)
+
+-- The written part fits the decoder's input limit. The caller can allocate
+-- exactly n bytes as the decoder's output buffer, or supply a larger one.
+pub can_decode : (xs before encoded : List ℕ) (n : ℕ) →
+    length xs < 1000000 → n ≡ length (encode_list xs) →
+    encoded ≡ encode_list xs ++ drop n before →
+    (n ≤ length encoded) × (length (take n encoded) ≡ n) × (n < 3000000)
+can_decode xs before encoded n small count stored =
+  let fits : n ≤ length encoded = omega (ap length stored, count, length_append (encode_list xs) (drop n before)) in
+  (fits, length-take_of_le n encoded fits, omega (count, small, encode_list_short xs))
+
+-- Compose the two byte contracts, both result cases and the buffer bounds.
+pub decoded_prefix : (xs before encoded spare decoded : List ℕ) (n written : ℕ) (ok : Bool) →
+    AllBytes xs → n ≡ length (encode_list xs) →
+    encoded ≡ encode_list xs ++ drop n before →
+    length (take n encoded) ≤ length spare → length decoded ≡ length spare →
+    (ok ≡ true → written ≤ length (take n encoded)) →
+    (ok ≡ true → decode_list (take n encoded) ≡ Some (take written decoded)) →
+    (ok ≡ false → decode_list (take n encoded) ≡ None) →
+    drop written decoded ≡ drop written spare →
+    (ok ≡ true) × (written ≡ length xs) × (take written decoded ≡ xs)
+      × (decoded ≡ xs ++ drop (length xs) spare)
+decoded_prefix xs before encoded spare decoded n written ok bytes count stored room kept bound success failed rest =
+  let enc = encoded_prefix xs before encoded n count stored in
+  let round : decode_list (take n encoded) ≡ Some xs = ap decode_list enc ∙ roundtrip_list xs bytes in
+  let yes_ok : ok ≡ true =
+    elim (bool_cases ok)
+      [ inl good ↦ good
+      | inr bad ↦ absurd (grind_qf only (sym round ∙ failed bad)) ] in
+  let match : Some (take written decoded) ≡ Some xs = sym (success yes_ok) ∙ round in
+  let part : take written decoded ≡ xs = grind_qf only (match) in
+  let fits : written ≤ length decoded = omega (bound yes_ok, room, kept) in
+  let size = sym (length-take_of_le written decoded fits) ∙ ap length part in
+  let whole : decoded ≡ xs ++ drop (length xs) spare =
+    sym (take-append-drop written decoded)
+    ∙ ap (λ front. front ++ drop written decoded) part
+    ∙ ap (λ tail. xs ++ tail) (rest ∙ ap (λ k. drop k spare) size) in
+  (yes_ok, size, part, whole)
+
+-- A budget that only says "at most three" admits an empty output.
+-- One glyph always has a first byte, even for the byte zero.
+pub encode_not_shorter : (xs : List ℕ) → length xs ≤ length (encode_list xs)
+encode_not_shorter [] = omega
+encode_not_shorter (b ∷ tail) =
+    let nonempty : 1 ≤ length (encode_byte_list b) = omega in
+    omega (length_append (encode_byte_list b) (encode_list tail), nonempty, encode_not_shorter tail)
+
+pub encoder_lower_bound : (xs : List ℕ) (written : ℕ) →
+    written ≡ length (encode_list xs) → length xs ≤ written
+encoder_lower_bound xs written count = omega (count, encode_not_shorter xs)
+
+pub decoded_size : (input output : List ℕ) (n : ℕ) →
+    n ≤ length output → decode_list input ≡ Some (take n output) →
+    (n ≤ length input) × (length input ≤ 3 * n)
+decoded_size input output n fits ok =
+  let same = ap length (canonical_prefix input output n ok) in
+  let size = length-take_of_le n output fits in
+  (omega (same, size, encode_not_shorter (take n output)), omega (same, size, encode_list_short (take n output)))
+
+pub nonempty_decodes : (input output : List ℕ) (n : ℕ) →
+    n ≤ length output → decode_list input ≡ Some (take n output) →
+    0 < length input → 0 < n
+nonempty_decodes input output n fits ok nonempty =
+  omega ((decoded_size input output n fits ok).1, nonempty)
+
 
 pub roundtrip_byte-returns-clause-roundtrips {𝓁} : roundtrip_byte-returns-clause-roundtrips-goal {𝓁}
 roundtrip_byte-returns-clause-roundtrips known =
@@ -373,5 +526,36 @@ decode_slice-returns-clause-decodes known _ =
       [ inl s ↦ omega (s, known.loop-step-test.is, known.len-n.ensures.value) | inr s ↦ omega (s) ] in
   decoded_all known.args.input.now (take known.loop-step.written known.loop-step.out) known.loop-step.pos at_end inv.5
     ∙ ap (λ l. Some (take known.loop-step.written l)) (sym known.end-out)
+
+pub encode_slice-returns-clause-minimum {𝓁} : encode_slice-returns-clause-minimum-goal {𝓁}
+encode_slice-returns-clause-minimum known =
+  encoder_lower_bound known.args.input.now known.loop-i.pos (encode_slice-returns-clause-count known)
+
+-- The generated range facts for &[u8] supply AllBytes without a precondition.
+-- See also Bytes_of in rattle/examples/zlib/lemmas/specs/BitLaws.antt.
+bytes_from_elements : (xs : List ℕ) →
+    ((i b : ℕ) → get_elem? xs i ≡ Some b → b < 256) → AllBytes xs
+bytes_from_elements [] _ = tt
+bytes_from_elements (b ∷ tail) within =
+  (within 0 b refl, bytes_from_elements tail (λ i x. within (suc i) x))
+
+pub encode_slice-returns-clause-roundtrips {𝓁} : encode_slice-returns-clause-roundtrips-goal {𝓁}
+encode_slice-returns-clause-roundtrips known =
+  let xs = known.args.input.now in
+  let wrote = encoded_prefix xs known.args.out.old _ known.loop-i.pos
+      (encode_slice-returns-clause-count known) (encode_slice-returns-clause-bytes known) in
+  ap decode_list wrote ∙ roundtrip_list xs (bytes_from_elements xs known.ranges.input-items)
+
+
+pub decode_slice-returns-clause-canonical {𝓁} : decode_slice-returns-clause-canonical-goal {𝓁}
+decode_slice-returns-clause-canonical known ok =
+  canonical_prefix known.args.input.now _ known.loop-step.written (decode_slice-returns-clause-decodes known ok)
+
+pub decode_slice-returns-clause-minimum {𝓁} : decode_slice-returns-clause-minimum-goal {𝓁}
+decode_slice-returns-clause-minimum known ok =
+  let bytes = decode_slice-returns-clause-decodes known ok in
+  let inv = known.loop-step.invariant in
+  (decoded_size known.args.input.now _ known.loop-step.written
+     (omega (inv.1, inv.3, inv.4, ap length known.end-out, known.requires.buf_fits)) bytes).1
 
 pub ruleset default_tactic = (auto)

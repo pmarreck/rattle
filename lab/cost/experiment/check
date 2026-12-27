@@ -23,6 +23,7 @@ luajit "$here/generate.lua" "$here/limits" >"$out/Experiment.antt"
 } >>"$out/Lib.antt"
 args=()
 for f in "$out"/*.antt; do args+=(--antt "${f##*/}=$f"); done
+args+=(--antt "Canonical.antt=$pb/proofs/Canonical.antt")
 args+=(--antt "Stream.antt=$pb/proofs/Stream.antt" --antt "Invariants.antt=$pb/proofs/Invariants.antt")
 crate=(--threads 2 --crate-name pb3b --library-crates core --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts")
 cp "$pb/src/main.rt" "$work/main.rt"

@@ -1,0 +1,471 @@
+-- A valid glyph must consume exactly the bytes that encode its answer.
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.pb3b.specs use
+    dec2, dec3, decode_one, encode_byte, encode_byte_list, encode_glyph_bytes, is_passthrough
+from Rattle.pb3b.specs use dec2_194
+from Rattle.pb3b.specs use dec2_196
+from Rattle.pb3b.specs use dec2_197
+from Rattle.pb3b.specs use dec2_198
+from Rattle.pb3b.specs use dec2_199
+from Rattle.pb3b.specs use dec2_200
+from Rattle.pb3b.specs use dec2_201
+from Rattle.pb3b.specs use dec2_202
+from Rattle.pb3b.specs use dec2_203
+from Rattle.pb3b.specs use dec2_205
+from Rattle.pb3b.specs use dec2_206
+from Rattle.pb3b.specs use dec2_207
+from Rattle.pb3b.specs use dec2_217
+from Rattle.pb3b.specs use dec3_225
+from Rattle.pb3b.specs use dec3_226
+from Rattle.pb3b.specs use dec3_234
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, refl, true, ◌&&◌, ◌++◌,
+    ◌∷◌, ◌≡◌, ◌⊎◌
+from std.Path use ap
+from native.Bool use eqb-eq-true_iff, ltb
+from std.Bool use and-eq-true_iff, false≢true
+
+-- A successful branch must name an actual byte whose only encoding
+-- is exactly the prefix consumed, including its length.
+abbrev Entry : Type 0
+Entry = Bool × ℕ × ℕ
+
+record Right (xs : List ℕ) (k : ℕ) (r : Entry) : Type 0 where
+  pub sound : r.0 ≡ true → (r.1 < 256) × (r.2 ≡ k) × (encode_byte_list r.1 ≡ xs)
+
+miss : (xs : List ℕ) (k : ℕ) → Right xs k (false, 0, 0)
+miss xs k = record { sound = λ bad. absurd (false≢true bad) }
+
+choose : {xs : List ℕ} {k : ℕ} (test : Bool) {hit rest : Entry}
+  → (test ≡ true → Right xs k hit) → Right xs k rest → Right xs k (cond test hit rest)
+choose true positive _ = positive refl
+choose false _ negative = negative
+
+pick2 : (a b j out : ℕ) {rest : Entry} → out < 256 → encode_byte_list out ≡ a ∷ j ∷ []
+  → Right (a ∷ b ∷ []) 2 rest
+  → Right (a ∷ b ∷ []) 2 (cond (eqb b j) (true, out, 2) rest)
+pick2 a b j out small glyph =
+  choose (eqb b j) λ h. record { sound = λ _. (small, refl, rw ((eqb-eq-true_iff b j).0 h) glyph) }
+
+pick3 : (a b c j l out : ℕ) {rest : Entry} → out < 256 → encode_byte_list out ≡ a ∷ j ∷ l ∷ []
+  → Right (a ∷ b ∷ c ∷ []) 3 rest
+  → Right (a ∷ b ∷ c ∷ []) 3 (cond (eqb b j && eqb c l) (true, out, 3) rest)
+pick3 a b c j l out small glyph =
+  choose (eqb b j && eqb c l) λ h.
+    let both = (and-eq-true_iff (eqb b j) (eqb c l)).0 h in
+    let eb = (eqb-eq-true_iff b j).0 both.0 in
+    let ec = (eqb-eq-true_iff c l).0 both.1 in
+    record { sound = λ _. (small, refl, rw (eb, ec) glyph) }
+
+lead2 : (a b j : ℕ) {hit rest : Entry} → Right (j ∷ b ∷ []) 2 hit
+  → Right (a ∷ b ∷ []) 2 rest → Right (a ∷ b ∷ []) 2 (cond (eqb a j) hit rest)
+lead2 a b j good = choose (eqb a j) λ h. rw ((eqb-eq-true_iff a j).0 h) good
+
+lead3 : (a b c j : ℕ) {hit rest : Entry} → Right (j ∷ b ∷ c ∷ []) 3 hit
+  → Right (a ∷ b ∷ c ∷ []) 3 rest → Right (a ∷ b ∷ c ∷ []) 3 (cond (eqb a j) hit rest)
+lead3 a b c j good = choose (eqb a j) λ h. rw ((eqb-eq-true_iff a j).0 h) good
+
+-- Begin rows from published_map.lua
+
+row2_194 : (b : ℕ) → Right (194 ∷ b ∷ []) 2 (dec2_194 b)
+row2_194 b =
+  choose (ltb b 160) (λ _.
+    (miss (194 ∷ b ∷ []) 2)
+    )
+    (pick2 194 b 161 6 omega refl
+    (pick2 194 b 166 25 omega refl
+    (pick2 194 b 167 12 omega refl
+    (pick2 194 b 169 24 omega refl
+    (pick2 194 b 170 7 omega refl
+    (pick2 194 b 171 2 omega refl
+    (pick2 194 b 172 31 omega refl
+    (pick2 194 b 175 1 omega refl
+    (pick2 194 b 178 18 omega refl
+    (pick2 194 b 179 20 omega refl
+    (pick2 194 b 181 21 omega refl
+    (pick2 194 b 182 10 omega refl
+    (pick2 194 b 183 0 omega refl
+    (pick2 194 b 185 17 omega refl
+    (pick2 194 b 186 19 omega refl
+    (pick2 194 b 187 3 omega refl
+    (pick2 194 b 191 5 omega refl
+    (miss (194 ∷ b ∷ []) 2))))))))))))))))))
+
+row2_196 : (b : ℕ) → Right (196 ∷ b ∷ []) 2 (dec2_196 b)
+row2_196 b =
+  choose (ltb b 160) (λ _.
+    (pick2 196 b 130 129 omega refl
+    (pick2 196 b 131 128 omega refl
+    (pick2 196 b 134 142 omega refl
+    (pick2 196 b 135 141 omega refl
+    (pick2 196 b 136 144 omega refl
+    (pick2 196 b 137 143 omega refl
+    (pick2 196 b 138 148 omega refl
+    (pick2 196 b 139 147 omega refl
+    (pick2 196 b 140 146 omega refl
+    (pick2 196 b 141 145 omega refl
+    (pick2 196 b 142 150 omega refl
+    (pick2 196 b 143 149 omega refl
+    (pick2 196 b 144 151 omega refl
+    (pick2 196 b 148 158 omega refl
+    (pick2 196 b 149 157 omega refl
+    (pick2 196 b 151 160 omega refl
+    (pick2 196 b 154 159 omega refl
+    (pick2 196 b 158 168 omega refl
+    (pick2 196 b 159 167 omega refl
+    (miss (196 ∷ b ∷ []) 2))))))))))))))))))))
+    )
+    (pick2 196 b 164 174 omega refl
+    (pick2 196 b 165 173 omega refl
+    (pick2 196 b 172 180 omega refl
+    (pick2 196 b 173 179 omega refl
+    (pick2 196 b 176 182 omega refl
+    (pick2 196 b 180 186 omega refl
+    (pick2 196 b 181 185 omega refl
+    (pick2 196 b 182 191 omega refl
+    (pick2 196 b 183 190 omega refl
+    (pick2 196 b 185 195 omega refl
+    (pick2 196 b 186 194 omega refl
+    (pick2 196 b 189 197 omega refl
+    (pick2 196 b 190 196 omega refl
+    (miss (196 ∷ b ∷ []) 2))))))))))))))
+
+row2_197 : (b : ℕ) → Right (197 ∷ b ∷ []) 2 (dec2_197 b)
+row2_197 b =
+  choose (ltb b 160) (λ _.
+    (pick2 197 b 131 200 omega refl
+    (pick2 197 b 133 204 omega refl
+    (pick2 197 b 134 203 omega refl
+    (pick2 197 b 135 202 omega refl
+    (pick2 197 b 142 207 omega refl
+    (pick2 197 b 143 206 omega refl
+    (pick2 197 b 148 217 omega refl
+    (pick2 197 b 149 216 omega refl
+    (pick2 197 b 150 221 omega refl
+    (pick2 197 b 151 220 omega refl
+    (pick2 197 b 152 219 omega refl
+    (pick2 197 b 153 218 omega refl
+    (pick2 197 b 154 223 omega refl
+    (pick2 197 b 155 222 omega refl
+    (pick2 197 b 158 227 omega refl
+    (pick2 197 b 159 226 omega refl
+    (miss (197 ∷ b ∷ []) 2)))))))))))))))))
+    )
+    (pick2 197 b 160 225 omega refl
+    (pick2 197 b 161 224 omega refl
+    (pick2 197 b 162 231 omega refl
+    (pick2 197 b 163 230 omega refl
+    (pick2 197 b 164 229 omega refl
+    (pick2 197 b 165 228 omega refl
+    (pick2 197 b 172 235 omega refl
+    (pick2 197 b 173 234 omega refl
+    (pick2 197 b 177 237 omega refl
+    (pick2 197 b 180 243 omega refl
+    (pick2 197 b 181 242 omega refl
+    (pick2 197 b 182 245 omega refl
+    (pick2 197 b 183 244 omega refl
+    (pick2 197 b 184 246 omega refl
+    (pick2 197 b 185 251 omega refl
+    (pick2 197 b 186 250 omega refl
+    (pick2 197 b 187 255 omega refl
+    (pick2 197 b 188 254 omega refl
+    (pick2 197 b 189 253 omega refl
+    (pick2 197 b 190 252 omega refl
+    (miss (197 ∷ b ∷ []) 2)))))))))))))))))))))
+
+row2_198 : (b : ℕ) → Right (198 ∷ b ∷ []) 2 (dec2_198 b)
+row2_198 b =
+  choose (ltb b 160) (λ _.
+    (pick2 198 b 128 136 omega refl
+    (pick2 198 b 129 138 omega refl
+    (pick2 198 b 130 140 omega refl
+    (pick2 198 b 131 139 omega refl
+    (pick2 198 b 138 153 omega refl
+    (pick2 198 b 139 155 omega refl
+    (pick2 198 b 140 154 omega refl
+    (pick2 198 b 145 164 omega refl
+    (pick2 198 b 146 163 omega refl
+    (pick2 198 b 148 16 omega refl
+    (pick2 198 b 149 177 omega refl
+    (pick2 198 b 152 193 omega refl
+    (pick2 198 b 153 192 omega refl
+    (pick2 198 b 154 198 omega refl
+    (miss (198 ∷ b ∷ []) 2)))))))))))))))
+    )
+    (pick2 198 b 164 213 omega refl
+    (pick2 198 b 165 212 omega refl
+    (pick2 198 b 178 241 omega refl
+    (pick2 198 b 179 249 omega refl
+    (pick2 198 b 180 248 omega refl
+    (pick2 198 b 181 26 omega refl
+    (miss (198 ∷ b ∷ []) 2)))))))
+
+row2_199 : (b : ℕ) → Right (199 ∷ b ∷ []) 2 (dec2_199 b)
+row2_199 b =
+  choose (ltb b 160) (λ _.
+    (pick2 199 b 128 30 omega refl
+    (pick2 199 b 129 29 omega refl
+    (pick2 199 b 131 33 omega refl
+    (pick2 199 b 141 130 omega refl
+    (pick2 199 b 143 181 omega refl
+    (pick2 199 b 145 208 omega refl
+    (pick2 199 b 147 236 omega refl
+    (pick2 199 b 158 132 omega refl
+    (pick2 199 b 159 131 omega refl
+    (miss (199 ∷ b ∷ []) 2))))))))))
+    )
+    (pick2 199 b 161 135 omega refl
+    (pick2 199 b 166 170 omega refl
+    (pick2 199 b 167 169 omega refl
+    (pick2 199 b 168 189 omega refl
+    (pick2 199 b 169 188 omega refl
+    (pick2 199 b 176 187 omega refl
+    (pick2 199 b 180 166 omega refl
+    (pick2 199 b 181 165 omega refl
+    (pick2 199 b 182 178 omega refl
+    (pick2 199 b 185 201 omega refl
+    (miss (199 ∷ b ∷ []) 2)))))))))))
+
+row2_200 : (b : ℕ) → Right (200 ∷ b ∷ []) 2 (dec2_200 b)
+row2_200 b =
+  choose (ltb b 160) (λ _.
+    (pick2 200 b 137 183 omega refl
+    (pick2 200 b 139 184 omega refl
+    (pick2 200 b 149 238 omega refl
+    (pick2 200 b 154 233 omega refl
+    (pick2 200 b 155 232 omega refl
+    (pick2 200 b 158 176 omega refl
+    (pick2 200 b 159 175 omega refl
+    (miss (200 ∷ b ∷ []) 2))))))))
+    )
+    (pick2 200 b 161 156 omega refl
+    (pick2 200 b 166 134 omega refl
+    (pick2 200 b 167 133 omega refl
+    (pick2 200 b 168 162 omega refl
+    (pick2 200 b 169 161 omega refl
+    (pick2 200 b 170 210 omega refl
+    (pick2 200 b 171 209 omega refl
+    (pick2 200 b 175 14 omega refl
+    (pick2 200 b 177 211 omega refl
+    (pick2 200 b 179 247 omega refl
+    (pick2 200 b 181 205 omega refl
+    (pick2 200 b 184 152 omega refl
+    (pick2 200 b 185 214 omega refl
+    (pick2 200 b 189 199 omega refl
+    (miss (200 ∷ b ∷ []) 2)))))))))))))))
+
+row2_201 : (b : ℕ) → Right (201 ∷ b ∷ []) 2 (dec2_201 b)
+row2_201 b =
+    (pick2 201 b 129 63 omega refl
+    (pick2 201 b 131 137 omega refl
+    (pick2 201 b 132 239 omega refl
+    (pick2 201 b 139 215 omega refl
+    (pick2 201 b 168 22 omega refl
+    (miss (201 ∷ b ∷ []) 2))))))
+
+row2_202 : (b : ℕ) → Right (202 ∷ b ∷ []) 2 (dec2_202 b)
+row2_202 b =
+    (pick2 202 b 152 15 omega refl
+    (pick2 202 b 188 39 omega refl
+    (miss (202 ∷ b ∷ []) 2)))
+
+row2_203 : (b : ℕ) → Right (203 ∷ b ∷ []) 2 (dec2_203 b)
+row2_203 b =
+    (pick2 203 b 130 60 omega refl
+    (pick2 203 b 131 62 omega refl
+    (pick2 203 b 139 96 omega refl
+    (pick2 203 b 151 45 omega refl
+    (pick2 203 b 156 126 omega refl
+    (pick2 203 b 174 34 omega refl
+    (miss (203 ∷ b ∷ []) 2)))))))
+
+row2_205 : (b : ℕ) → Right (205 ∷ b ∷ []) 2 (dec2_205 b)
+row2_205 b =
+    (pick2 205 b 190 59 omega refl
+    (miss (205 ∷ b ∷ []) 2))
+
+row2_206 : (b : ℕ) → Right (206 ∷ b ∷ []) 2 (dec2_206 b)
+row2_206 b =
+    (pick2 206 b 158 28 omega refl
+    (miss (206 ∷ b ∷ []) 2))
+
+row2_207 : (b : ℕ) → Right (207 ∷ b ∷ []) 2 (dec2_207 b)
+row2_207 b =
+    (pick2 207 b 159 4 omega refl
+    (miss (207 ∷ b ∷ []) 2))
+
+row2_217 : (b : ℕ) → Right (217 ∷ b ∷ []) 2 (dec2_217 b)
+row2_217 b =
+    (pick2 217 b 171 44 omega refl
+    (miss (217 ∷ b ∷ []) 2))
+
+right2 : (a b : ℕ) → Right (a ∷ b ∷ []) 2 (dec2 a b)
+right2 a b =
+  (lead2 a b 194 (row2_194 b)
+  (lead2 a b 196 (row2_196 b)
+  (lead2 a b 197 (row2_197 b)
+  (lead2 a b 198 (row2_198 b)
+  (lead2 a b 199 (row2_199 b)
+  (lead2 a b 200 (row2_200 b)
+  (lead2 a b 201 (row2_201 b)
+  (lead2 a b 202 (row2_202 b)
+  (lead2 a b 203 (row2_203 b)
+  (lead2 a b 205 (row2_205 b)
+  (lead2 a b 206 (row2_206 b)
+  (lead2 a b 207 (row2_207 b)
+  (lead2 a b 217 (row2_217 b)
+  (miss (a ∷ b ∷ []) 2))))))))))))))
+
+row3_225 : (b c : ℕ) → Right (225 ∷ b ∷ c ∷ []) 3 (dec3_225 b c)
+row3_225 b c =
+    (pick3 225 b c 184 160 172 omega refl
+    (pick3 225 b c 184 161 171 omega refl
+    (pick3 225 b c 185 190 240 omega refl
+    (miss (225 ∷ b ∷ c ∷ []) 3))))
+
+row3_226 : (b c : ℕ) → Right (226 ∷ b ∷ c ∷ []) 3 (dec3_226 b c)
+row3_226 b c =
+  choose (ltb b 144) (λ _.
+    (pick3 226 b c 128 176 37 omega refl
+    (pick3 226 b c 129 132 47 omega refl
+    (pick3 226 b c 129 142 42 omega refl
+    (pick3 226 b c 133 139 38 omega refl
+    (pick3 226 b c 134 167 11 omega refl
+    (pick3 226 b c 135 165 9 omega refl
+    (pick3 226 b c 136 163 124 omega refl
+    (pick3 226 b c 140 166 127 omega refl
+    (pick3 226 b c 140 171 8 omega refl
+    (pick3 226 b c 142 139 27 omega refl
+    (pick3 226 b c 143 142 13 omega refl
+    (pick3 226 b c 143 185 23 omega refl
+    (miss (226 ∷ b ∷ c ∷ []) 3)))))))))))))
+    )
+    (pick3 226 b c 144 163 32 omega refl
+    (pick3 226 b c 153 175 35 omega refl
+    (pick3 226 b c 157 168 40 omega refl
+    (pick3 226 b c 157 169 41 omega refl
+    (pick3 226 b c 157 180 123 omega refl
+    (pick3 226 b c 157 181 125 omega refl
+    (pick3 226 b c 159 166 91 omega refl
+    (pick3 226 b c 159 167 93 omega refl
+    (pick3 226 b c 167 183 92 omega refl
+    (pick3 226 b c 168 166 43 omega refl
+    (miss (226 ∷ b ∷ c ∷ []) 3)))))))))))
+
+row3_234 : (b c : ℕ) → Right (234 ∷ b ∷ c ∷ []) 3 (dec3_234 b c)
+row3_234 b c =
+    (pick3 234 b c 158 137 58 omega refl
+    (pick3 234 b c 158 138 61 omega refl
+    (pick3 234 b c 158 168 36 omega refl
+    (miss (234 ∷ b ∷ c ∷ []) 3))))
+
+right3 : (a b c : ℕ) → Right (a ∷ b ∷ c ∷ []) 3 (dec3 a b c)
+right3 a b c =
+  (lead3 a b c 225 (row3_225 b c)
+  (lead3 a b c 226 (row3_226 b c)
+  (lead3 a b c 234 (row3_234 b c)
+  (miss (a ∷ b ∷ c ∷ []) 3))))
+-- End rows from published_map.lua
+
+abbrev pub Reply : Type 0
+Reply = Option (ℕ × List ℕ)
+
+abbrev pub Fits : List ℕ → Reply → Type 0
+Fits xs out = (b : ℕ) (tail : List ℕ) → out ≡ Some (b, tail) →
+    (b < 256) × (encode_byte_list b ++ tail ≡ xs)
+
+reject : (xs : List ℕ) → Fits xs None
+reject xs b tail bad = absurd (grind_qf only (bad))
+
+accept : (xs : List ℕ) (b : ℕ) (tail : List ℕ) → b < 256 → encode_byte_list b ++ tail ≡ xs →
+    Fits xs (Some (b, tail))
+accept xs b tail lt eq byte rest same =
+  let l : byte ≡ b = grind_qf only (same) in
+  let r : rest ≡ tail = grind_qf only (same) in
+  rw (l, r) (lt, eq)
+
+pass : (a : ℕ) (tail : List ℕ) → is_passthrough a ≡ true → Fits (a ∷ tail) (Some (a, tail))
+pass a tail positive =
+  let lt : a < 256 = grind only (positive) in
+  let enc : encode_byte a ≡ (a, 0, 0, 1) = grind_qf only (positive) in
+  accept (a ∷ tail) a tail lt (ap (λ g. encode_glyph_bytes g ++ tail) enc)
+
+view : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+view true = inl refl
+view false = inr refl
+
+two : (a b : ℕ) (tail : List ℕ) (d : Entry) → Right (a ∷ b ∷ []) 2 d → d.0 ≡ true →
+  Fits (a ∷ b ∷ tail) (Some (d.1, tail))
+two a b tail d cert positive =
+  let facts = cert.sound positive in
+  accept (a ∷ b ∷ tail) d.1 tail facts.0 (ap (λ g. g ++ tail) facts.2)
+
+three : (a b c : ℕ) (tail : List ℕ) (d : Entry) → Right (a ∷ b ∷ c ∷ []) 3 d → d.0 ≡ true →
+  Fits (a ∷ b ∷ c ∷ tail) (Some (d.1, tail))
+three a b c tail d cert positive =
+  let facts = cert.sound positive in
+  accept (a ∷ b ∷ c ∷ tail) d.1 tail facts.0 (ap (λ g. g ++ tail) facts.2)
+
+-- Separate the decision procedure from the fact about each branch.
+abbrev result2 : ℕ → Entry → Reply
+result2 b d = cond d.0 (cond (eqb d.2 1) (Some (d.1, b ∷ [])) (Some (d.1, []))) None
+abbrev result3 : ℕ → ℕ → List ℕ → Entry → Reply
+result3 b c tl d = cond d.0
+    (cond (eqb d.2 1) (Some (d.1, b ∷ c ∷ tl))
+      (cond (eqb d.2 2) (Some (d.1, c ∷ tl)) (Some (d.1, tl)))) None
+
+from2 : (a b : ℕ) (d : Entry) → Right (a ∷ b ∷ []) 2 d →
+    Fits (a ∷ b ∷ []) (result2 b (cond d.0 d (false, 0, 0)))
+from2 a b (false, _, _) _ = reject _
+from2 a b (true, x, k) cert =
+  let len : k ≡ 2 = (cert.sound refl).1 in
+  let good = two a b [] (true, x, k) cert refl in
+  let e : result2 b (true, x, k) ≡ Some (x, []) = rw len refl in
+  rw e good
+
+from3 : (a b c : ℕ) (tl : List ℕ) (d f : Entry) → Right (a ∷ b ∷ []) 2 d →
+    Right (a ∷ b ∷ c ∷ []) 3 f →
+    Fits (a ∷ b ∷ c ∷ tl) (result3 b c tl (cond d.0 d f))
+from3 a b c tl (false, _, _) (false, _, _) _ _ = reject _
+from3 a b c tl (false, _, _) (true, x, k) _ cert =
+  let len : k ≡ 3 = (cert.sound refl).1 in
+  let good = three a b c tl (true, x, k) cert refl in
+  let e : result3 b c tl (true, x, k) ≡ Some (x, tl) = rw len refl in
+  rw e good
+from3 a b c tl (true, x, k) f cert _ =
+  let len : k ≡ 2 = (cert.sound refl).1 in
+  let good = two a b (c ∷ tl) (true, x, k) cert refl in
+  let e : result3 b c tl (true, x, k) ≡ Some (x, c ∷ tl) = rw len refl in
+  rw e good
+
+pub one_exact : (xs : List ℕ) → Fits xs (decode_one xs)
+one_exact [] = reject []
+one_exact (a ∷ []) =
+  elim (view (is_passthrough a))
+    [ inl positive ↦
+        let e : decode_one (a ∷ []) ≡ Some (a, []) = grind_qf only (positive) in
+        rw e (pass a [] positive)
+    | inr negative ↦
+        let e : decode_one (a ∷ []) ≡ None = grind_qf only (negative) in
+        rw e (reject _) ]
+one_exact (a ∷ b ∷ []) =
+  elim (view (is_passthrough a))
+    [ inl positive ↦
+        let e : decode_one (a ∷ b ∷ []) ≡ Some (a, b ∷ []) = grind_qf only (positive) in
+        rw e (pass a (b ∷ []) positive)
+    | inr negative ↦
+        let d = dec2 a b in
+        let e : decode_one (a ∷ b ∷ []) ≡ result2 b (cond d.0 d (false, 0, 0)) =
+              ap (λ v. result2 b (cond v (true, a, 1) (cond d.0 d (false, 0, 0)))) negative in
+        rw e (from2 a b d (right2 a b)) ]
+one_exact (a ∷ b ∷ c ∷ tl) =
+  elim (view (is_passthrough a))
+    [ inl positive ↦
+        let e : decode_one (a ∷ b ∷ c ∷ tl) ≡ Some (a, b ∷ c ∷ tl) = grind_qf only (positive) in
+        rw e (pass a (b ∷ c ∷ tl) positive)
+    | inr negative ↦
+        let d = dec2 a b in
+        let f = dec3 a b c in
+        let e : decode_one (a ∷ b ∷ c ∷ tl) ≡ result3 b c tl (cond d.0 d f) =
+              ap (λ v. result3 b c tl (cond v (true, a, 1) (cond d.0 d f))) negative in
+        rw e (from3 a b c tl d f (right2 a b) (right3 a b c)) ]

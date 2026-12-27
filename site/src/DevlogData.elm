@@ -58,6 +58,13 @@ latestDay =
           , proofDetail = "Those 12 tests passed on a second machine with AVX-512. We compared the test scripts, executables and expected outputs byte for byte. The same files ran on both machines."
           , controlNote = "We checked every local failure log against the list of tests that ran on the second machine. None of the 4,468 results came from Bazel’s test cache."
           }
+        , { commit = "one-spelling"
+          , badge = "PrintableBinary"
+          , title = "Can Two Keys Open the Same File?"
+          , summary = "Suppose you use the encoded text as a database key. If two keys decode to the same bytes, a lookup under one can miss a file stored under the other. We proved that every accepted text is the only spelling of its bytes."
+          , proofDetail = "The proof covers arbitrary lists in the specification. The slice functions have size limits. On success, neither can turn a nonempty input into an empty output. The decoder also promises that encoding its output bytes gives back the exact input."
+          , controlNote = "A is normally one byte, 41 in hex. We changed a copy of the decoder and its specification to accept C2 80 as well. The old round trips still worked. AnTT rejected the new proof at the branch for C2."
+          }
         ]
     }
 
