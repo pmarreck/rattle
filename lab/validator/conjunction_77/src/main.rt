@@ -15,7 +15,7 @@
 //     profiles and on fixed inputs only.
 
 fn run(buf: &mut [u8; 77], k1: u8, k2: u8) -> u8
-    cost steps { 2186 }
+    cost steps { 2340 }
     cost mem_bytes { 312 }
     cost space { 288 }
     ensures spec {
@@ -39,7 +39,7 @@ fn run(buf: &mut [u8; 77], k1: u8, k2: u8) -> u8
 }
 
 fn main() -> u8
-    cost steps { 2350 }
+    cost steps { 2504 }
     cost mem_bytes { 468 }
     cost space { 541 }
     ensures exact_exit { result ≡ 171 }

@@ -45,8 +45,8 @@
 1 dec2_199 15267177817133489592 10 256 local 1 dec2_199_lo dec2_199_hi
 1 dec2_200 10207839819856137481 10 256 local 1 dec2_200_lo dec2_200_hi
 1 dec3_226 14113767629654979836 68 384 local 2 dec3_226_lo dec3_226_hi
-1 encode_byte 15214641207486878337 40 256 pub 1 is_passthrough enc_hi_0 enc_hi_1 enc_hi_2 enc_hi_3 enc_hi_4 enc_hi_5 enc_hi_6 enc_hi_7 enc_hi_8 enc_hi_9 enc_hi_10 enc_hi_11 enc_hi_12 enc_hi_13 enc_hi_14 enc_hi_15
+1 encode_byte 15214641207486878337 40 240 pub 1 is_passthrough enc_hi_0 enc_hi_1 enc_hi_2 enc_hi_3 enc_hi_4 enc_hi_5 enc_hi_6 enc_hi_7 enc_hi_8 enc_hi_9 enc_hi_10 enc_hi_11 enc_hi_12 enc_hi_13 enc_hi_14 enc_hi_15
 2 dec2 13329332778878268662 14 384 local 2 dec2_194 dec2_196 dec2_197 dec2_198 dec2_199 dec2_200 dec2_201 dec2_202 dec2_203 dec2_205 dec2_206 dec2_207 dec2_217
 2 dec3 13328769828924813855 72 512 local 3 dec3_225 dec3_226 dec3_234
-3 decode_glyph_raw 17405591638787617178 125 1024 pub 4 is_passthrough dec2 dec3
+3 decode_glyph_raw 17405591638787617178 125 1000 pub 4 is_passthrough dec2 dec3
 4 roundtrip_byte 7173862484598650814 183 1536 pub 1 encode_byte decode_glyph_raw

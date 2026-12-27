@@ -70,8 +70,8 @@ echo "=== [1/5] Proving frontend #![total] + #![bounded] + 2 loop invariants + e
 echo "PASS [1/5]: #![total] and ensures { result == 171 } proved, and the #![bounded] cost limits checked"
 
 echo "=== [2/5] Frontend MFIC negative controls (each limit lowered by one & false exit 172) ==="
-for limit in 'run steps 2186' 'run mem_bytes 312' 'run space 288' \
-  'main steps 2350' 'main mem_bytes 468' 'main space 541'; do
+for limit in 'run steps 2340' 'run mem_bytes 312' 'run space 288' \
+  'main steps 2504' 'main mem_bytes 468' 'main space 541'; do
   read -r name kind exact <<<"$limit"
   bad="$work/bad_${name}_$kind"
   sed "s/cost $kind { $exact }/cost $kind { $((exact - 1)) }/" "$here/src/main.rt" >"$bad.rt"

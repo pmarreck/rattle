@@ -1968,13 +1968,13 @@ fn counters_with(outer_counters: &[u32], counter: u32, limit_local: Option<u32>)
 #[never_panics]
 fn loop_cost(ctx: &FnCtx<'_>, limit: Term, header: CostPaths, body: CostPaths, exit: CostPaths) -> Result<CostPaths, Error> {
     // Exact Cost Monoid for counted loop with trip bound `L`:
-    //   steps     = L * (H.steps + B.steps) + H.steps + E.steps
+    //   steps     = L * (H.steps + B.steps + 1) + H.steps + E.steps
     //   mem_bytes = L * (H.mem_bytes + B.mem_bytes) + H.mem_bytes + E.mem_bytes
     //   space     = max(H.space, max(B.space, E.space))
     let h_steps = fold_max_raw(ctx.loc, &header.steps)?;
     let b_steps = fold_max_raw(ctx.loc, &body.steps)?;
     let e_steps = fold_max_raw(ctx.loc, &exit.steps)?;
-    let iter_steps = nat_add(clone_term(ctx.loc, &h_steps)?, b_steps);
+    let iter_steps = nat_add(clone_term(ctx.loc, &h_steps)?, nat_add(b_steps, Term::Number(1)));
     let total_steps = nat_add(
         nat_mul(clone_term(ctx.loc, &limit)?, iter_steps),
         nat_add(h_steps, e_steps),

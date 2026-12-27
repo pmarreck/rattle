@@ -900,7 +900,7 @@ refuse_theorem_with_measures() {
   echo "PASS bounded negative (theorem): $label"
 }
 
-# P22. Certified counting loops: exact constant N=27, parametric `while i < n`,
+# P22. Certified counting loops: constant step limit 32, parametric `while i < n`,
 #      countdown `while i > 0`, nested O(n * m) loop with O(1) space, and
 #      decreasing direct self-recursion `rec_xor(n - 1)`.
 accept_crate_with_measures "certified_loops_nested_countdown_and_decreasing_rec" '
@@ -930,7 +930,7 @@ rec_xor-size n = n
 
 #[total]
 fn sum_const_exact() -> u64
-    cost steps { 27 }
+    cost steps { 32 }
     cost mem_bytes { 0 }
     cost space { 128 }
 {
@@ -1068,7 +1068,7 @@ fn main() -> u8
 }
 '
 
-# N23. Tight N - 1 = 26 steps on certified loop `sum_const_exact` MUST fail!
+# N23. Tight N - 1 = 31 steps on certified loop `sum_const_exact` MUST fail!
 refuse_theorem_with_measures "loop_tight_steps_n_minus_1_fails" "cost bound violated for \`app::sum_const_exact\` (\`cost steps\`)" '
 from Rattle.app.crate.given use sum_const_exact-given
 abbrev pub sum_const_exact {𝓁} : sum_const_exact-given {𝓁, _}
@@ -1077,7 +1077,7 @@ sum_const_exact = record { loop-i = λ now. now.i ≤ 5; loop-i-measure = λ now
 #![bounded]
 #[total]
 fn sum_const_exact() -> u64
-    cost steps { 26 }
+    cost steps { 31 }
     cost mem_bytes { 0 }
     cost space { 128 }
 {
@@ -1093,6 +1093,46 @@ fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } {
     if sum_const_exact() == 4 { 0 } else { 1 }
 }
 '
+
+# The five back edges in mix are charged on every recursive call.
+# The recursive path needs 31 steps on top of the next call's allowance.
+mix_invariants='
+use Rattle.app.crate.given as given
+abbrev pub mix {𝓁} : given.mix-given {𝓁, _}
+mix = record { loop-i = λ now. now.i ≤ 5; loop-i-measure = λ now. 5 - now.i; }
+abbrev pub mix-size {𝓁} : given.mix-size-type {𝓁}
+mix-size n = n
+'
+mix_program='
+#![bounded]
+#[total]
+fn mix(n: u64) -> u64
+    cost steps { 31 * n + 64 }
+    cost mem_bytes { 0 }
+    cost space { 128 * n + 128 }
+{
+    let mut i: u64 = 0;
+    while i < 5 {
+        i = i + 1;
+    }
+    if n == 0 {
+        i
+    } else {
+        i ^ mix(n - 1)
+    }
+}
+
+fn main() -> u8
+    cost steps { 600 }
+    cost mem_bytes { 0 }
+    cost space { 1024 }
+{
+    if mix(1) == 0 { 0 } else { 1 }
+}
+'
+accept_crate_with_measures "turns_in_recursive_function" "$mix_invariants" "$mix_program"
+refuse_theorem_with_measures "one_step_short_per_call" \
+  'cost bound violated for `app::mix` (`cost steps`)' "$mix_invariants" "${mix_program/31/30}"
 
 # N24. Conditional loop increment MUST be refused.
 refuse_theorem_with_tactic "loop_conditional_increment_refused" "does not strictly advance its counter on every path" '

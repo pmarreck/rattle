@@ -419,7 +419,7 @@ fn enc_hi_15(b: u8) -> Glyph
 }
 
 pub fn encode_byte(b: u8) -> Glyph
-    cost steps { 256 }
+    cost steps { 240 }
     cost mem_bytes { 0 }
     cost space { 256 }
     ensures spec { (result.b0, result.b1, result.b2, result.len) ≡ specs.encode_byte b }
@@ -1053,7 +1053,7 @@ fn dec3(b0: u8, b1: u8, b2: u8) -> Decoded
 }
 
 pub fn decode_glyph_raw(b0: u8, b1: u8, b2: u8, avail: u8) -> Decoded
-    cost steps { 1024 }
+    cost steps { 1000 }
     cost mem_bytes { 0 }
     cost space { 512 }
     ensures spec { (result.valid, result.byte, result.consumed) ≡ specs.decode_raw b0 b1 b2 avail }

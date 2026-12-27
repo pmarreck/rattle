@@ -186,7 +186,7 @@ limit() {
     encode_bytes) false_limit "$1" encode_slice '/pub fn encode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' \
       'cost bound violated for `pb3b::encode_slice` (`cost mem_bytes`)' ;;
     decode_steps) false_limit "$1" decode_slice 's/cost steps { 1110 \* (length input.now) + 75 }/cost steps { 1024 }/' \
-      1024 1110 'at `native.List.length input.now` = `1`' ;;
+      'Prim.Native.Nat.◌≤◌ (Prim.Native.Nat.◌+◌ (Prim.Native.Nat.◌+◌ 22 (Prim.Native.Nat.◌+◌ (Prim.Native.Nat.◌*◌ (native.List.length input.now) 1087) 3)) 48) 1024' 'at `native.List.length input.now` = `1`' ;;
     decode_bytes) false_limit "$1" decode_slice '/pub fn decode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' \
       'cost bound violated for `pb3b::decode_slice` (`cost mem_bytes`)' ;;
   esac
