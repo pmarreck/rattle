@@ -175,7 +175,7 @@ fn find_imports(theorems: &[Theorem]) -> Result<Vec<Import>, Vec<Error>> {
     }
 
     'crates: for theorem in theorems {
-        'foreign: for it in theorem.foreign.as_slice() {
+        'foreign: for it in theorem.link_data.foreign.as_slice() {
             if !named.contains(&it.id()) {
                 continue;
             }

@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.encoding.specs.Format use Format, return, ◌>>=◌
+from Rattle.encoding.specs.Formats.Bool use format as boolean
+from Rattle.encoding.specs.Formats.ItemItemId use format as item
+from Rattle.encoding.specs.Formats.Option use format as option
+from Rattle.encoding.specs.Formats.U64 use format as number
+from Rattle.prover.types use bounded-inventory-Budget as Budget
+
+abbrev pub format : Format Budget
+format = do
+  id ← item
+  visible ← boolean
+  binders ← number
+  plain ← boolean
+  steps ← option (option number)
+  mem_bytes ← option (option number)
+  space ← option (option number)
+  count ← option (option number)
+  return (record {
+    id = id; visible = visible; binders = binders; plain = plain;
+    steps = steps; mem_bytes = mem_bytes; space = space; count = count;
+  })

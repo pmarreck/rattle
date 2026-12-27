@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! A return type such as Option<(u8, usize)> needs two definitions
+//! outside the crate. Include only types. All function lookups still
+//! use the local code. At link time reconstruct the same table from
+//! the actual layers and require each entry to match the program.
+
+use antt::Term;
+use base::{ItemId, ItemPath};
+use codegen::Unit;
+use mir::{Declaration, Term as MirTerm};
+use quote::{nil, quote_id, quote_type_definition};
+use statements::{Named, list};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Drop)]
+pub(crate) struct Imports {
+    types: Vec<Term>,
+}
+
+#[never_panics]
+pub(crate) fn imports(local: &[&Unit], ids: &BTreeSet<ItemId>, sources: &[&Unit]) -> Imports {
+    let mut pending = Vec::new();
+    for unit in local {
+        for f in unit.functions() {
+            if ids.contains(&f.id()) {
+                let mut terms = f.item().get().generics.terms;
+                while let Some(term) = terms.next() {
+                    if let MirTerm::Named(id, _) = term {
+                        pending.push(id);
+                    }
+                }
+            }
+        }
+    }
+    // A local or imported field can itself name an imported type.
+    // Visit every reachable declaration once, even for recursive types.
+    let mut seen = BTreeSet::new();
+    let mut imported_types = BTreeMap::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let mut decl = None;
+        for unit in local {
+            if let Some(found) = unit.declaration(id) {
+                decl = Some(found);
+                break;
+            }
+        }
+        let imported = decl.is_none();
+        if imported {
+            for unit in sources {
+                if let Some(found) = unit.declaration(id) {
+                    decl = Some(found);
+                    break;
+                }
+            }
+        }
+        if let Some(item) = decl && let Declaration::Type(def) = item.item().get() {
+            let mut terms = def.generics.terms;
+            while let Some(term) = terms.next() {
+                if let MirTerm::Named(child, _) = term {
+                    pending.push(child);
+                }
+            }
+            if imported && let Declaration::Type(full) = item.item().get() {
+                imported_types.insert(id, quote_type_definition(full));
+            }
+        }
+    }
+    // Splitting the crate into layers can change discovery order.
+    let mut types = Vec::new();
+    for (id, ty) in imported_types {
+        types.push(Term::pair(quote_id(id), ty));
+    }
+    Imports { types }
+}
+
+#[never_panics]
+pub(crate) fn table_type() -> Term {
+    super::proofs::auto("Scope")
+}
+
+impl Imports {
+    #[never_panics]
+    pub(crate) fn len(&self) -> usize {
+        self.types.len()
+    }
+
+    #[never_panics]
+    pub(crate) fn extend(self, code: Term, type_depth: u32) -> Term {
+        super::proofs::auto("scope").apply(self.table(code))
+            .apply(Term::Number(type_depth.saturating_sub(1) as u64))
+    }
+
+    #[never_panics]
+    fn table(self, code: Term) -> Term {
+        if self.types.is_empty() {
+            return code;
+        }
+        let more = Named::new()
+            .with("types", list(self.types))
+            .with("impls", nil())
+            .with("functions", nil())
+            .with("statics", nil())
+            .with("thread_locals", nil())
+            .into_record();
+        combine(code, more)
+    }
+}
+
+#[never_panics]
+pub(crate) fn combine(code: Term, more: Term) -> Term {
+    let split = ItemPath::root("RattleStatements").child("Budget").child("Split");
+    Term::global(&split, "combined").apply(code).apply(more)
+}

@@ -12,7 +12,7 @@ from Prim.Native.Nat use ◌-◌
 from Rattle.antt.specs.Project {𝓁} use libraries_of
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.prover.crate.given {𝓁} as goal
-from Rattle.prover.specs.Internal.Quoted {𝓁} use StaysDirect, backward
+from Rattle.prover.specs.Internal.Quoted {𝓁} use HasAllOf, StaysDirect, backward
 from std.List use [], ◌∷◌
 from std.Path use ◌≡◌
 
@@ -21,6 +21,15 @@ verdict-add_interfaces = record {
   loop-it = λ now.
       loops.Counted now.it-iterator-initial now.it-iterator
         λ it-index. libraries_of now.project.old ≡ libraries_of now.args.project.old;
+}
+
+abbrev pub verdict-add_budgets : goal.verdict-add_budgets-given {0}
+verdict-add_budgets = record {
+  loop-it = λ now.
+      loops.Counted now.it-iterator-initial now.it-iterator
+        λ it-index.
+          StaysDirect (libraries_of now.args.project.old) (libraries_of now.project.old)
+          × HasAllOf (libraries_of now.args.project.old) (libraries_of now.project.old);
 }
 
 abbrev pub verdict-add_typing : goal.verdict-add_typing-given {0}

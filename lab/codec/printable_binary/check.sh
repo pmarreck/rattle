@@ -4,8 +4,8 @@
 #   1. `rattle contracts` and `rattle theorem` on src, specs and proofs, with the 256 entries of the
 #      published ../character_map.txt compared with the specification.
 #   2. The program's own check, in a build without proofs.
-#   3. 13 controls: a wrong entry in the specification or in the published map, a recursion whose stack
-#      grows, four false cost limits, and six programs that do the wrong thing. Where such a program
+#   3. 16 controls: a wrong entry in the specification or in the published map, a recursion whose stack
+#      grows, seven false cost limits, and six programs that do the wrong thing. Where such a program
 #      needs a new branch, the changed function of a twin with the right value has to pass a trial proof.
 set -euo pipefail
 set +f
@@ -144,7 +144,20 @@ twin() {
   theorem_of "$d" --trial --only "$function" || fail "$d/theorem.log" "the twin of $1 has the right result and was refused"
   echo "Passed a trial proof: the twin of $1"
 }
-# wrong NAME FUNCTION SED TEXT...
+# A name in the context or in a suggested proof doesn't count. Require the
+# comparison or goal in the very error that we expect, even among others.
+result_error() {
+  awk -v headline="$2" -v detail="${3-}" '
+    /^error: / {
+      here = index($0, headline) != 0
+      if (here && !length(detail)) found = 1
+      next
+    }
+    here && index($0, detail) == 1 { found = 1 }
+    END { exit !found }
+  ' "$1"
+}
+# wrong NAME FUNCTION SED HEADLINE [DETAIL]
 wrong() {
   local name=$1 function=$2 d=$work/wrong_$1 rc=0
   mkdir "$d"
@@ -156,10 +169,18 @@ wrong() {
   if grep -Eq 'cost bound violated|has no field|there is no|not in scope' "$d/theorem.log"; then
     fail "$d/theorem.log" "$name has another fault than its result"
   fi
-  refused "$d" "the program $name" "$rc" "$@"
+  if [[ $rc != 1 ]]; then fail "$d/theorem.log" "$name was not refused (exit $rc)"; fi
+  result_error "$d/theorem.log" "$@" || fail "$d/theorem.log" "$name needs its own error"
+  echo "Refused: the program $name"
 }
 limit() {
   case $1 in
+    glyph_steps) false_limit "$1" decode_glyph 's/cost steps { 1384 }/cost steps { 1383 }/' \
+      'cost bound violated for `pb3b::decode_glyph` (`cost steps`)' 'computed MIR steps: 1384' ;;
+    glyph_bytes) false_limit "$1" decode_glyph '/pub fn decode_glyph(/,/cost space/ s/cost mem_bytes { 3 }/cost mem_bytes { 2 }/' \
+      'cost bound violated for `pb3b::decode_glyph` (`cost mem_bytes`)' 'computed MIR mem_bytes: 3' ;;
+    glyph_space) false_limit "$1" decode_glyph 's/cost space { 936 }/cost space { 935 }/' \
+      'cost bound violated for `pb3b::decode_glyph` (`cost space`)' 'computed MIR space: 936' ;;
     encode_steps) false_limit "$1" encode_slice 's/cost steps { 300 \* (length input.now) + 28 }/cost steps { 1024 }/' \
       1024 'at `native.List.length input.now` = `4`' ;;
     encode_bytes) false_limit "$1" encode_slice '/pub fn encode_slice/,/cost space/ s/cost mem_bytes { 4 \* (length input.now) }/cost mem_bytes { 0 }/' \
@@ -172,24 +193,30 @@ limit() {
 }
 # pair NAME twin|wrong: VALUE is the only difference between the two.
 pair() {
-  local change right wrong_value function text
+  local change right wrong_value function headline detail=
   case $1 in
     single_byte) # a single byte is decoded as 0
-      function=decode_slice text='way.if-n-eq1.value' right=d.byte wrong_value=0
+      function=decode_slice right=d.byte wrong_value=0
+      headline='where one has `way.if-n-eq1.value` (expected)'
+      detail='      and the other has `way.decode_glyph_raw-d.result.byte` (found)'
       change='s/out\[written\] = d\.byte;/out[written] = if n == 1 { VALUE } else { d.byte };/' ;;
     third_of_four) # the third of four decoded bytes is 0
-      function=decode_slice text='way.after-if-n-eq4.value' right=d.byte wrong_value=0
+      function=decode_slice right=d.byte wrong_value=0
+      headline='where one has `way.after-if-n-eq4.value` (expected)'
+      detail='      and the other has `way.decode_glyph_raw-d.result.byte` (found)'
       change='s/out\[written\] = d\.byte;/out[written] = if n == 4 \&\& written == 2 { VALUE } else { d.byte };/' ;;
     long_input) # the first encoded byte of a long input is 0
-      function=encode_slice text='known.after-if-n-gt1000.value' right=g.b0 wrong_value=0
+      function=encode_slice right=g.b0 wrong_value=0
+      headline='where one has `known.encode_byte-g.result.b0` (expected) and the other has `known.after-if-n-gt1000.value` (found)'
       change='s/out\[pos\] = g\.b0;/out[pos] = if n > 1000 \&\& i == 0 { VALUE } else { g.b0 };/' ;;
     refuses_good) # of seven bytes, it looks at two where it needs three, and so refuses good input
-      function=decode_slice text='avail ≡ 3' right=3 wrong_value=2
+      function=decode_slice right=3 wrong_value=2
+      headline='expected type `known.if-rem-ge3-then-pos-n.avail ≡ 3`, but this has type `Equal {𝓁} ℕ known.if-rem-ge3-then-pos-n.avail way.if-n-eq7.avail`'
       change='s/if rem >= 3 { 3 } else { rem as u8 }/if rem >= 3 { if n == 7 { VALUE } else { 3 } } else { rem as u8 }/' ;;
   esac
   case $2 in
     twin) twin "$1" "$function" "${change/VALUE/"$right"}" ;;
-    wrong) wrong "$1" "$function" "${change/VALUE/"$wrong_value"}" "$text" ;;
+    wrong) wrong "$1" "$function" "${change/VALUE/"$wrong_value"}" "$headline" "$detail" ;;
   esac
 }
 misplaced_byte() { # the second byte of a glyph lands one place too far
@@ -198,11 +225,12 @@ misplaced_byte() { # the second byte of a glyph lands one place too far
 }
 accepts_bad() { # calls malformed input good
   wrong accepts_bad decode_slice 's/ok: false, len: written, err_pos: pos/ok: true, len: written, err_pos: pos/' \
-    returns-then-not-valid-clause-decodes
+    '`decode_slice` has goals that its tactic' '    goal returns-then-not-valid-clause-decodes, line '
 }
 
 # The jobs don't depend on each other. Four run at a time, and all have to pass.
 jobs=(the_crate native wrong_specification wrong_map growing_stack
+  "limit glyph_steps" "limit glyph_bytes" "limit glyph_space"
   "limit encode_steps" "limit encode_bytes" "limit decode_steps" "limit decode_bytes"
   "pair single_byte twin" "pair single_byte wrong" "pair third_of_four twin" "pair third_of_four wrong"
   "pair long_input twin" "pair long_input wrong" "pair refuses_good twin" "pair refuses_good wrong"
@@ -226,4 +254,4 @@ if ((status != 0)); then
   echo "ERROR: a check failed" >&2
   exit 1
 fi
-echo "pb3b is proved, 4 twins passed a trial proof, and all 13 controls were refused"
+echo "pb3b is proved, 4 twins passed a trial proof, and all 16 controls were refused"

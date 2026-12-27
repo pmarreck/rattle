@@ -4,6 +4,8 @@
 //! The last step, which links the crates' theorems.
 
 mod assembling;
+mod budgets;
+mod report;
 pub(crate) mod assuming;
 mod layer;
 pub(crate) mod owners;
@@ -14,7 +16,7 @@ ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 ghost { from Rattle.antt.specs.Project use definitions_of, libraries_of };
 ghost { from Rattle.antt.specs.Term use term_of };
 ghost { from Rattle.base.specs.Item use item_id };
-ghost { from Rattle.prover.specs.Internal.Quoted use StaysDirect, backward, path_of };
+ghost { from Rattle.prover.specs.Internal.Quoted use HasAllOf, StaysDirect, backward, path_of };
 ghost { from Rattle.prover.specs.Internal.Routines use code_in };
 ghost {
   from Rattle.prover.specs.Verdict use
@@ -53,6 +55,7 @@ pub struct Verdict<level l> logic l {
     references: Unit,
     kept: Vec<Name>,
     axioms: Vec<String>,
+    cost_report: Option<String>,
     pub ghost was_checked: {
         ∥ (WasChecked {l}) crates main limits uses_avx512
           (map (λ it. (it.id, it.item)) assembly) axioms ∥₁
@@ -68,6 +71,7 @@ impl Prover {
         main_crate: &str,
         limits: CompilationConfig,
         allows_avx512: bool,
+        report_costs: bool,
     ) -> Result<Verdict, Vec<Error>>
         panics_only_if { AnttMayPanic }
         ensures { IfOk result λ it. allows_avx512 ≡ false → it.uses_avx512 ≡ false }
@@ -93,7 +97,9 @@ impl Prover {
         let stacked: Vec<&Theorem> = stacked.iter().map(|it| it.1).collect();
         let (layers, assembled) = (layers_of(&stacked), routines.assembled());
         let uses_avx512 = assembling::uses_avx512(&assembled, allows_avx512);
+        let checks = budgets::prepare(&stacked, &layers, limits)?;
         quoting::add_all(&mut project, &layers);
+        add_budgets(&mut project, checks);
         let program = program_theorem(
             &theorems,
             added,
@@ -113,7 +119,13 @@ impl Prover {
             }
         };
 
+        let cost_report = if report_costs && axioms.is_empty() {
+            report::render(&stacked, &layers, limits)
+        } else {
+            None
+        };
         Ok(Verdict {
+            cost_report,
             crates: mir_of(layers),
             main: main_of(main_crate),
             limits,
@@ -127,6 +139,14 @@ impl Prover {
 }
 
 impl Verdict {
+    #[never_panics]
+    pub fn cost_report(&self) -> Option<&str> {
+        match &self.cost_report {
+            Some(text) => Some(text.as_str()),
+            None => None,
+        }
+    }
+
     /// The crates' layers, in the order that the theorem lists them.
     #[total]
     pub fn crates(&self) -> &[Unit]
@@ -215,6 +235,18 @@ fn add_interfaces<level l>(project: &mut Project, interfaces: &[StoredInterface]
     }
 }
 
+/// These proofs cite the quoted modules. Preserve every earlier definition.
+fn add_budgets<level l>(project: &mut Project, modules: Vec<(ItemPath, Module)>)
+    logic l
+    ensures direct { (StaysDirect {l}) ((libraries_of {l}) project.old) ((libraries_of {l}) project.new) }
+    ensures kept { (HasAllOf {l}) ((libraries_of {l}) project.old) ((libraries_of {l}) project.new) }
+    panics_only_if { AnttMayPanic }
+{
+    for it in modules {
+        project.add_module(it.0, it.1);
+    }
+}
+
 /// The last comes first.
 #[never_panics]
 fn mir_of<level l>(layers: Vec<Layer>) -> Vec<Unit>
@@ -286,7 +318,7 @@ fn add_typing_of<level l>(
 }
 
 #[never_panics]
-fn main_of(main_crate: &str) -> ItemId
+pub(crate) fn main_of(main_crate: &str) -> ItemId
     ensures { result ≡ item_id [ main_crate.now, codes "main" ] }
 {
     ItemId::root(main_crate).child("main")

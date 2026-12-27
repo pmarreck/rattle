@@ -69,6 +69,7 @@ options:
                             The typing step then writes only that it passed
   --mir                     make a verdict write the MIR that it verified, in place of an executable;
                             `verified compile` reads that file
+  --cost-report             print per-function cost evidence after a tracked, unsliced verdict
   --checked-logic FOLDER    the output of the logic step
   --contracts FILE          the contracts of a crate below; given its own, a theorem reuses them
   --antt NAME=FILE          a file of specs/ or proofs/, like Lib.antt=specs/Lib.antt;
@@ -210,6 +211,7 @@ pub struct Arguments<'a> {
     pub skips_callees: bool,
     pub warns_of_weak_contracts: bool,
     pub writes_mir: bool,
+    pub cost_report: bool,
     pub refuses_fallback: bool,
     asks_for_notes: bool,
     pub checked_logic: Option<&'a str>,
@@ -268,6 +270,7 @@ impl<'a> Arguments<'a> {
             skips_callees: false,
             warns_of_weak_contracts: false,
             writes_mir: false,
+            cost_report: false,
             refuses_fallback: false,
             asks_for_notes: false,
             checked_logic: None,
@@ -317,6 +320,8 @@ impl<'a> Arguments<'a> {
                 arguments.is_sliced = true;
             } else if word.as_str() == "--mir" {
                 arguments.writes_mir = true;
+            } else if word.as_str() == "--cost-report" {
+                arguments.cost_report = true;
             } else if word.as_str() == "--whole-program" {
                 arguments.is_whole_program = true;
             } else if word.as_str() == "--notes" {
@@ -466,6 +471,11 @@ impl<'a> Arguments<'a> {
     }
 
     fn check_mir(&self) -> Result<(), String> {
+        if self.cost_report && (self.image.is_some() || !matches!(self.step, Step::Verdict)
+            || self.is_sliced || self.is_untracked || self.is_trial || !self.only.is_empty())
+        {
+            return Err(String::from("error: `--cost-report` requires a tracked, full verdict with no `--image`"));
+        }
         if self.writes_mir && (self.image.is_some() || !matches!(self.step, Step::Verdict)) {
             return Err(String::from("error: only a verdict with no `--image` takes `--mir`"));
         }

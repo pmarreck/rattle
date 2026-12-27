@@ -28,8 +28,9 @@ pub use weak::Weak;
 
 ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 ghost { from Rattle.encoding.specs.Format use ◌>>=◌ };
-ghost { from Rattle.prover.specs.Formats.Theorem use format as format_of_Theorem };
+ghost { from Rattle.prover.specs.Formats.Theorem use format as format_of_Theorem, link_data as format_of_LinkData };
 
+use crate::bounded::inventory::Budget;
 use self::foreign::Foreign;
 use crate::closures::inferring::BodyLevels;
 use crate::code::clashes::check_names;
@@ -109,8 +110,16 @@ pub struct Theorem {
     pub(crate) assembly: IdVec<(), Code>,
     /// The methods that it proves, and that have only their traits' defaults for MIR.
     pub(crate) inherited: IdVec<(), (ItemId, Name)>,
-    /// Its imports and exports. The upper layer has them for all.
+    /// The upper layer has the link data for all layers.
+    pub(crate) link_data: LinkData,
+}
+
+#[derive(Drop)]
+pub(crate) struct LinkData {
     pub(crate) foreign: IdVec<(), Foreign>,
+    pub(crate) budgets: IdVec<(), Budget>,
+    /// IDs from headers, independent of which proofs the generator emitted.
+    pub(crate) cost_bodies: IdVec<(), ItemId>,
 }
 
 impl Theorem {
@@ -446,8 +455,26 @@ impl Prover {
         }
 
         let mut cost_breakdowns = Vec::new();
+        // Each unsliced theorem exports Budget, even when `--only` keeps no priced bodies.
+        let export_budgets = !selection.is_trial && !selection.is_sliced;
+        let mut cost_bodies = Vec::new();
+        if export_budgets {
+            // Count independently of the generated checks. A partial theorem links just its selected MIR.
+            let bodies = if selection.only.is_empty() { whole } else { &selected.mir };
+            for body in bodies.functions() {
+                if let Some(summary) = headers.summaries.find(body.id()) && summary.has_cost() {
+                    cost_bodies.push(body.id());
+                }
+            }
+        }
+        let mut budgets = Vec::new();
+        let mut budget_module = None;
         let only_cost_ids = if !selection.only.is_empty() {
             let mut ids = BTreeSet::new();
+            // Include built-in pointer methods with MIR as well as methods without MIR.
+            for body in selected.mir.functions() {
+                ids.insert(body.id());
+            }
             for it in &selected.functions {
                 ids.insert(it.function.id());
             }
@@ -455,8 +482,8 @@ impl Prover {
         } else {
             None
         };
-        if let Some((mut cost_checks, breakdowns)) =
-            crate::bounded::check_crate(krate, &plan, &headers, items, whole, only_cost_ids.as_ref())?
+        if let Some((mut cost_checks, breakdowns, proof)) =
+            crate::bounded::check_crate(krate, &plan, &headers, items, whole, contracts, only_cost_ids.as_ref(), export_budgets, type_depth, &layers)?
         {
             let cost_path = ItemPath::root("Rattle")
                 .child(krate)
@@ -465,6 +492,15 @@ impl Prover {
             hiding.rewrite_on(&cost_path, &mut cost_checks, pool);
             project.add_module(cost_path, cost_checks);
             cost_breakdowns = breakdowns;
+            if let Some((module, entries)) = proof {
+                budget_module = Some(module);
+                budgets = entries;
+            }
+        }
+        if export_budgets {
+            let path = crate::bounded::proofs::path(krate);
+            project.add_module(path.clone(), budget_module.unwrap_or_else(crate::bounded::proofs::empty));
+            project.export(&path);
         }
         if let Some(mentions) = mentions {
             project.drop_unmentioned(mentions, pool);
@@ -502,11 +538,30 @@ impl Prover {
         let (checked, machine_code) = outcome?;
         match layers {
             Some(layers) => Ok((
-                Some((completed(layers, machine_code, foreign), checked)),
+                Some((completed(layers, machine_code, foreign, budgets, cost_bodies), checked)),
                 weak,
             )),
             None => Ok((None, weak)),
         }
+    }
+}
+
+impl Encode for LinkData {
+    ghost format = { format_of_LinkData };
+
+    #[total]
+    fn encode(&self, out: &mut Encoder) {
+        self.foreign.encode(out);
+        self.budgets.encode(out);
+        self.cost_bodies.encode(out);
+    }
+
+    #[total]
+    fn decode(input: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+        let foreign = IdVec::decode(input)?;
+        let budgets = IdVec::decode(input)?;
+        let cost_bodies = IdVec::decode(input)?;
+        Ok(LinkData { foreign, budgets, cost_bodies })
     }
 }
 
@@ -533,7 +588,7 @@ impl Encode for Theorem {
         self.lower.encode(out);
         self.assembly.encode(out);
         self.inherited.encode(out);
-        self.foreign.encode(out);
+        self.link_data.encode(out);
     }
 
     #[total]
@@ -556,7 +611,7 @@ impl Encode for Theorem {
         let lower = Option::decode(input)?;
         let assembly = IdVec::decode(input)?;
         let inherited = IdVec::decode(input)?;
-        let foreign = IdVec::decode(input)?;
+        let link_data = LinkData::decode(input)?;
         Ok(Theorem {
             krate,
             mir,
@@ -576,16 +631,18 @@ impl Encode for Theorem {
             lower,
             assembly,
             inherited,
-            foreign,
+            link_data,
         })
     }
 }
 
 #[never_panics]
-fn completed(layers: Layers, machine_code: Vec<Code>, foreign: IdVec<(), Foreign>) -> Layers {
+fn completed(layers: Layers, machine_code: Vec<Code>, foreign: IdVec<(), Foreign>, budgets: Vec<Budget>, cost_bodies: Vec<ItemId>) -> Layers {
     let (lower, mut upper) = layers;
     upper.assembly = IdVec::from_vec(machine_code);
-    upper.foreign = foreign;
+    upper.link_data.foreign = foreign;
+    upper.link_data.budgets = IdVec::from_vec(budgets);
+    upper.link_data.cost_bodies = IdVec::from_vec(cost_bodies);
     (lower, upper)
 }
 

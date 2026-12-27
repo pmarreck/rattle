@@ -597,11 +597,12 @@ fn is_undeclared(plan: &Plan<'_>, it: Use) -> bool {
         && !plan.is_declared(it.id())
 }
 
-/// An error for each item that some theorem's MIR names, and that its own crate's theorem left out. It only
+/// An error for each item that the entry point or some theorem needs and its own crate left out. It only
 /// words what antt would refuse.
 #[never_panics]
 pub fn find_missing(theorems: &[Theorem], main_crate: &str) -> Vec<Error> {
     let (mut needed, mut linked_whole) = (BTreeSet::new(), BTreeMap::new());
+    needed.insert(crate::verdict::main_of(main_crate));
     for theorem in theorems {
         for id in named_in(&theorem.mir) {
             if theorem.is_sliced || theorem.krate.as_str() == main_crate {

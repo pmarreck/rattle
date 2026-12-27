@@ -66,5 +66,24 @@ done
 
 # A theorem that leaves out `main` gives no verdict, and the error says why.
 echo 'fn other() {} fn main() -> u8 ensures { result ≡ 8 } { high::status() }' > "$work/app.rt"
-prove_app --only other
-refused 'in `Program`' proving_step verdict app "$work"/{lib,low,high,app}.theorem
+for sliced in '' --sliced; do
+  prove_app $sliced --only other
+  refused 'the program needs `app::main`' proving_step verdict app "$work"/{lib,low,high,app}.theorem
+done
+
+# Leaving out an unused function still permits a verdict.
+echo 'fn other() {} fn main() -> u8 ensures { result ≡ 7 } { high::status() }' > "$work/app.rt"
+prove_app
+proving_step verdict app "$work"/{lib,low,high,app}.theorem
+prove_app --only main
+proving_step verdict app "$work"/{lib,low,high,app}.theorem
+
+# The library below a whole application can also have a partial theorem.
+sliced=''
+prove low 'pub fn other() {} pub fn status() -> u8 ensures { result ≡ 7 } cost steps { 2 } { 7 }' lib
+proving_step theorem low "$work/low.rt" --interface "$work/lib.interface" \
+  --contracts "$work/lib.contracts" --contracts "$work/low.contracts" \
+  --antt "Lib.antt=$work/Lib.antt" --only status
+prove high 'pub fn status() -> u8 ensures { result ≡ 7 } { low::status() }' lib low
+prove_app
+proving_step verdict app "$work"/{lib,low,high,app}.theorem

@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Generate both the statement and proof of the price for a local body.
+//! No file of the author's supplies the statement, proof or helper table.
+
+use super::inventory::{Budget, inventory};
+use crate::headers::Headers;
+use super::prices::{Calculation, Price};
+use super::{CostBreakdown, parse_decimal_u64, path_eq};
+use crate::Error;
+use crate::target::for_the_build;
+use antt::{Location, Module, Term};
+use base::{ItemId, ItemPath};
+use goals::{Library, linking};
+use quote::quote_id;
+use statements::Named;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Drop)]
+pub(super) struct Row<'a> {
+    pub(super) declared: Budget,
+    pub(super) body: &'a codegen::Named<mir::PackedFunction>,
+    pub(super) location: Location,
+    pub(super) enabled: bool,
+    pub(super) calculation: Option<Calculation>,
+    pub(super) clauses: Vec<Clause>,
+}
+
+#[derive(Drop)]
+pub(super) struct Clause {
+    pub(super) field: &'static str,
+    pub(super) value: Option<u64>,
+    pub(super) equation: Option<Term>,
+}
+
+#[never_panics]
+pub(super) fn clause(field: &'static str, text: &str, actual: Term, binders: &Named) -> Clause {
+    if field == "cost" {
+        let values = super::inventory::literal_record(text);
+        let equation = values.map(|(steps, bytes, space)| {
+            let record = super::inventory::record_term(steps, bytes, space);
+            for_the_build(path_eq(actual, binders.lambdas(record)))
+        });
+        return Clause { field, value: values.map(|it| it.0), equation };
+    }
+    let value = parse_decimal_u64(text);
+    let equation = match value {
+        Some(n) => Some(for_the_build(path_eq(actual, binders.lambdas(Term::Number(n))))),
+        None => None,
+    };
+    Clause { field, value, equation }
+}
+
+#[never_panics]
+pub(crate) fn auto(name: &str) -> Term {
+    Term::global(&ItemPath::root("RattleStatements").child("Budget").child("Auto"), name)
+}
+
+#[never_panics]
+fn code(krate: &str) -> Term {
+    Term::global(&path(krate), "priced-code")
+}
+
+#[never_panics]
+fn at(krate: &str, id: ItemId, row: &Row<'_>, head: Term) -> Term {
+    head.apply(code(krate)).apply(quote_id(id)).apply(crate::link::stubs::cite_mir(krate, row.body))
+}
+
+#[never_panics]
+fn indexed(krate: &str, id: ItemId, row: &Row<'_>, price: Price, name: &str) -> Term {
+    at(krate, id, row, auto(name)).apply(Term::Number(price.steps)).apply(Term::Number(price.depth))
+}
+
+#[never_panics]
+pub(crate) fn evidence(id: ItemId, part: &str) -> String {
+    format!("row-{}-{part}", id.to_bits())
+}
+
+#[never_panics]
+pub(crate) fn path(krate: &str) -> ItemPath {
+    Library::Code.path(krate).child("Budget")
+}
+
+#[never_panics]
+fn paid(krate: &str, id: ItemId) -> Term {
+    Term::global(&path(krate), &evidence(id, "paid"))
+}
+
+#[never_panics]
+fn refl() -> Term {
+    linking("refl")
+}
+
+/// Each equation is checked by conversion, including on empty binder types.
+#[never_panics]
+fn equations(krate: &str, module: &mut Module, id: ItemId, row: &mut Row<'_>) -> Option<u64> {
+    let mut limit = None;
+    for clause in &mut row.clauses {
+        if let Some(ty) = clause.equation.take() {
+            if !row.declared.visible {
+                let source = statements::Library::PrivateContracts.path(krate);
+                let symbol = crate::code::antt_name(row.body.name());
+                let name = if row.declared.plain {
+                    format!("{symbol}-cost")
+                } else {
+                    format!("{symbol}-cost-{}", clause.field)
+                };
+                module.pass_on(&source, &base::Name::new(&name));
+            }
+            module.define_opaque(&evidence(id, clause.field), ty, refl(), Some(row.location));
+            if clause.field == "steps" || clause.field == "cost" {
+                limit = clause.value;
+            }
+        }
+    }
+    limit
+}
+
+/// The preceding cycle check excludes mutual recursion. A self call
+/// has no proof at a smaller rank and is absent from its own book.
+#[never_panics]
+fn order(rows: &BTreeMap<ItemId, Row<'_>>, edges: &BTreeMap<ItemId, Vec<ItemId>>) -> Vec<ItemId> {
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::new();
+    for (&start, _) in rows {
+        let mut stack = vec![(start, false)];
+        while let Some((id, done)) = stack.pop() {
+            if done {
+                result.push(id);
+            } else if rows.contains_key(&id) && seen.insert(id) {
+                stack.push((id, true));
+                if let Some(children) = edges.get(&id) {
+                    for &child in children {
+                        stack.push((child, false));
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+#[never_panics]
+pub(super) fn generate(
+    krate: &str,
+    rows: &mut BTreeMap<ItemId, Row<'_>>,
+    edges: &BTreeMap<ItemId, Vec<ItemId>>,
+    checks: &[CostBreakdown],
+    expected: &BTreeSet<ItemId>,
+    headers: &Headers,
+    imports: super::scope::Imports,
+    type_depth: u32,
+    layers: &Option<crate::layers::Layers>,
+) -> Result<(Module, Vec<Budget>), Vec<Error>> {
+    audit(rows, checks, expected, headers)?;
+    let mut module = Module::new();
+    module.take_level();
+    let mut local = Library::Code.cite(krate, "code");
+    if let Some((lower, _)) = layers {
+        for part in lower.as_slice() {
+            local = super::scope::combine(local, part.place().cite(Library::Code, "code"));
+        }
+    }
+    let table = imports.extend(local, type_depth);
+    module.define("priced-code", super::scope::table_type(), table, None);
+    let mut prices: BTreeMap<ItemId, Price> = BTreeMap::new();
+    let ordered = order(rows, edges);
+    let mut scheduled = BTreeSet::new();
+    for &id in &ordered {
+        if !expected.contains(&id) || !scheduled.insert(id) {
+            return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("unexpected or repeated cost proof row"))]);
+        }
+    }
+    for &id in expected {
+        if !scheduled.contains(&id) {
+            return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("unscheduled cost proof row"))]);
+        }
+    }
+    for &id in &ordered {
+        let Some(row) = rows.get_mut(&id) else {
+            return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("missing scheduled cost proof row"))]);
+        };
+        let loc = Some(row.location);
+        let limit = equations(krate, &mut module, id, row);
+        if !row.enabled {
+            continue;
+        }
+        let mut depth = 0u64;
+        let mut available = BTreeSet::new();
+        if let Some(children) = edges.get(&id) {
+            for &child in children {
+                if let Some(price) = prices.get(&child) {
+                    depth = depth.max(price.depth.saturating_add(1));
+                    available.insert(child);
+                }
+            }
+        }
+        let mut book = auto("empty").apply(code(krate)).apply(Term::Number(depth));
+        for child in available {
+            if let Some(body) = rows.get(&child)
+                && let Some(&price) = prices.get(&child)
+            {
+                let gap = depth.saturating_sub(price.depth).saturating_sub(1);
+                book = indexed(krate, child, body, price, "add")
+                    .apply(Term::Number(depth)).apply(Term::Number(gap))
+                    .apply(Term::lambda("r", refl())).apply(paid(krate, child)).apply(book);
+            }
+        }
+        let Some(row) = rows.get(&id) else {
+            return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("missing cost proof body"))]);
+        };
+        let count = Term::lambda("p", Term::lambda("j", Term::lambda("h", Term::lambda("r", refl()))));
+        let Some(steps) = row.calculation.as_ref().and_then(|it| it.evaluate(&prices)) else {
+            let ty = at(krate, id, row, auto("NoPrice")).apply(Term::Number(depth)).apply(book);
+            module.define_opaque(&evidence(id, "none"), ty, Term::pair(refl(), count), loc);
+            continue;
+        };
+        let price = Price { steps, depth };
+        let ty = indexed(krate, id, row, price, "Paid");
+        let body = indexed(krate, id, row, price, "pay").apply(book).apply(refl()).apply(count)
+            .apply(Term::lambda("p", Term::lambda("j", refl())));
+        module.define_opaque(&evidence(id, "paid"), ty, body, loc);
+        prices.insert(id, price);
+        if let Some(budget) = limit {
+            if steps > budget {
+                return Err(vec![Error::NoRule(row.location, format!(
+                    "cannot prove the step limit of {budget} on x86-64: the event rule gives {steps} for `{}-cost-steps`",
+                    crate::code::antt_name(row.body.name())
+                ))]);
+            }
+            let demand = auto("Required");
+            let ty = at(krate, id, row, demand).apply(Term::Number(steps)).apply(Term::Number(budget));
+            let body = indexed(krate, id, row, price, "accept").apply(Term::Number(budget))
+                .apply(refl()).apply(refl()).apply(paid(krate, id));
+            module.define_opaque(&evidence(id, "demand"), ty, body, loc);
+        }
+    }
+    let mut entries = Vec::new();
+    for id in ordered {
+        let Some(row) = rows.get(&id) else {
+            return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("missing price inventory entry"))]);
+        };
+        let mut entry = row.declared;
+        if row.enabled {
+            entry.count = Some(prices.get(&id).map(|p| p.steps));
+        }
+        entries.push(entry);
+    }
+    for entry in &entries {
+        if !scheduled.remove(&entry.id) {
+            return Err(vec![Error::NoRule(super::location_of(headers, entry.id), String::from("unexpected emitted cost row"))]);
+        }
+    }
+    for &id in &scheduled {
+        return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("missing emitted cost row"))]);
+    }
+    module.define("inventory", auto("Inventory"), inventory(&entries), None);
+    Ok((module, entries))
+}
+
+/// Compare the independently enumerated headers, generated statement
+/// checks and rows. Never infer coverage from the successful estimates.
+#[never_panics]
+fn audit(
+    rows: &BTreeMap<ItemId, Row<'_>>,
+    checks: &[CostBreakdown],
+    expected: &BTreeSet<ItemId>,
+    headers: &Headers,
+) -> Result<(), Vec<Error>> {
+    let mut columns = BTreeSet::new();
+    for check in checks {
+        if !columns.insert((check.id, check.dim)) || !expected.contains(&check.id) {
+            return Err(vec![Error::NoRule(check.location, String::from("duplicate or extra cost check"))]);
+        }
+    }
+    for &id in expected {
+        let Some(row) = rows.get(&id) else {
+            return Err(vec![Error::NoRule(super::location_of(headers, id), String::from("missing cost proof row"))]);
+        };
+        let b = row.declared;
+        let mut fields = BTreeSet::new();
+        for clause in &row.clauses {
+            let value = match clause.field {
+                "cost" if b.plain => b.steps,
+                "steps" => b.steps,
+                "mem_bytes" => b.mem_bytes,
+                "space" => b.space,
+                _ => None,
+            };
+            if !fields.insert(clause.field) || value != Some(clause.value)
+                || clause.value.is_some() != clause.equation.is_some()
+            {
+                return Err(vec![Error::NoRule(row.location, String::from("inconsistent cost equation"))]);
+            }
+        }
+        if b.plain && (!fields.contains("cost") || fields.len() != 1) {
+            return Err(vec![Error::NoRule(row.location, String::from("missing cost record equation"))]);
+        }
+        if !b.plain && (b.steps.is_some() != fields.contains("steps")
+            || b.mem_bytes.is_some() != fields.contains("mem_bytes")
+            || b.space.is_some() != fields.contains("space"))
+        {
+            return Err(vec![Error::NoRule(row.location, String::from("missing cost equation"))]);
+        }
+        if row.body.id() != id || b.id != id
+            || b.steps.is_some() != columns.remove(&(id, "steps"))
+            || b.mem_bytes.is_some() != columns.remove(&(id, "mem_bytes"))
+            || b.space.is_some() != columns.remove(&(id, "space"))
+        {
+            return Err(vec![Error::NoRule(row.location, String::from("cost checks disagree with the declaration"))]);
+        }
+    }
+    for (&id, row) in rows {
+        if !expected.contains(&id) || !columns.is_empty() {
+            return Err(vec![Error::NoRule(row.location, String::from("unmatched cost proof row or column"))]);
+        }
+    }
+    Ok(())
+}
+
+#[never_panics]
+pub(crate) fn empty() -> Module {
+    let mut module = Module::new();
+    module.take_level();
+    module.define("inventory", auto("Inventory"), inventory(&[]), None);
+    module
+}

@@ -5,31 +5,36 @@ set -euo pipefail
 set +f
 work=$(mktemp -d)
 trap 'rm -rf -- "${work:?}"' EXIT
+# Use the same sources as the compiler. Keep all edits in a private mirror,
+# including when the repository is a read-only Nix input.
 export ANTT_CACHE_DIR="$work/cache"
-ln -s "$PWD/antt" "$work/antt"
-ln -s "$PWD/rattle" "$work/rattle"
-mkdir -p "$work"/lab/cost/{src,labels}
-# Read the sources in place and write only the edited one: in ./test they are a read-only Nix snapshot.
-given=$PWD/lab/cost
-ln -s "$given/antt-project.json" "$work/lab/cost/"
-ln -s "$given"/labels/{antt-project.json,src} "$work/lab/cost/labels/"
-ln -s "$given"/src/*.antt "$work/lab/cost/src/"
-cd "$work/lab/cost"
-
-check_library() {
-  local status=0
-  antt check -j 2 src >log 2>&1 || status=$?
-  cat log
-  [[ $status == 0 ]] && grep -q ' 0 not, in ' log &&
-    ! grep -Eq 'warning:|[1-9][0-9]* with holes' log
-}
-(cd labels && check_library)
-check_library
+root=$PWD
+given=$root/rattle/logic/statements
+mkdir -p "$work/logic/statements/src/Budget"
+ln -s "$root"/rattle/{antt,third_party} "$work/"
+for path in "$root"/rattle/logic/*; do
+  if [[ ${path##*/} != statements ]]; then ln -s "$path" "$work/logic/"; fi
+done
+cd "$work/logic/statements"
+ln -s "$given/antt-project.json" .
+while IFS= read -r -d "" file; do
+  relative=${file#"$given"/}
+  mkdir -p "${relative%/*}"
+  ln -s "$file" "$relative"
+done < <(find -L "$given/src" -type f -name "*.antt" -print0)
+status=0
+antt check -j 2 src >log 2>&1 || status=$?
+tail -2 log
+if [[ $status != 0 ]] || ! grep -q ' 0 not, in ' log ||
+    grep -Eq '^src/Budget.*warning:|[1-9][0-9]* with holes' log; then
+  cat log >&2
+  exit 1
+fi
 
 refused=0
 # A rejection has to reach the intended obligation.
 refuse() {
-  local file="src/$1.antt" edit=$2 target="src/$3.antt" lemma=$4 status=0
+  local file="src/Budget/$1.antt" edit=$2 target="src/Budget/$3.antt" lemma=$4 status=0
   sed "$edit" "$given/$file" >edited
   if cmp -s "$given/$file" edited; then echo "No change in $file" >&2; exit 1; fi
   mv -f edited "$file"
@@ -89,5 +94,38 @@ refuse Rank 's/price zero _ _ = ⊥/price zero _ _ = Unit {0}/' NoCycle impossib
 refuse NoCycle 's/P.functions id ≡ some f →/P.functions (suc id) ≡ some f →/' NoCycle closer
 refuse NoCycle 's/member dest × Requests P dest/member id × Requests P dest/' NoCycle onward
 refuse NoCycle 's/price P (suc r)) dest → (m/price P (suc (suc r))) dest → (m/' NoCycle link
+
+# The local and linked lookups, counts and verdict projections.
+refuse Evidence 's/still i x tail.functions/still 0 x tail.functions/' Evidence front
+refuse Evidence 's/lookup P.functions i x/lookup P.functions 0 x/' Evidence inside
+refuse Evidence 's/here c j sys rest) id f n/here c j sys []) id f n/' Evidence at_front
+refuse Evidence 's/Result P id f n$/Result P id f (suc n)/' Evidence at_position
+refuse Evidence 's/(λ P _. Result P id f n)/(λ P _. Result P 0 f n)/' Evidence at_front
+refuse Evidence 's/still i x tail.impls/still 0 x tail.impls/' Evidence front
+refuse Evidence 's/lookup P.declarations.impls k x/lookup P.declarations.impls 0 x/' Evidence inside
+refuse Split 's/functions = c.functions ++ r.functions;/functions = c.functions;/' Split final
+refuse Split 's/types = c.types ++ r.types;/types = c.types;/' Split final
+refuse Split 's/c.functions ++ r.functions/r.functions ++ c.functions/' Split widen
+refuse Split 's/Moves P n id/Moves P n 0/' Split split
+refuse Split 's/Finite P n id/Finite P (suc n) id/' Split split
+refuse Split 's/BeforeCleanup P id/BeforeCleanup P 0/' Split split
+refuse Split 's/Own = with_id c.functions/Own = with_id r.functions/' Split found
+refuse Split 's/impls = c.impls ++ r.impls;/impls = c.impls;/' Split final
+refuse Split '/^    pub worked /,+1s/P.functions id/P.functions 0/' Split worked
+refuse Split '/^    pub quiet /,+1s/P.functions id/P.functions 0/' Split quiet
+refuse Split '/^    pub ended /,+1s/P.functions id/P.functions 0/' Split ended
+
+# The constructors that the compiler applies.
+refuse Auto 's/with_id c.code.types i) (P.declarations.types i)/with_id c.code.types 0) (P.declarations.types i)/' Auto agrees
+refuse Auto 's/Proof P (suc (rank d r)) id f n/Proof P (rank d r) id f n/' Auto add
+refuse Auto 's/Found id f = with_id c.code.functions id/Found id f = with_id c.code.functions 0/' Auto pay
+refuse Auto 's/Count f d book (some n)/Count f d book (some (suc n))/' Auto pay
+refuse Auto 's/leb n budget ≡ true/leb budget n ≡ true/' Auto accept
+refuse Auto 's/AreAmong c.code.impls/AreAmong []/' Auto match_code
+refuse Auto 's/→ P.declarations.limits.max_type_depth ≡ suc (rank c.extra j)/→ P.declarations.limits.max_type_depth ≡ suc j/' Auto match_code
+refuse Auto 's/pub found : P.functions id/pub found : P.functions 0/' Auto deliver
+refuse Auto 's/pub events : Events P n/pub events : Events P 0/' Auto deliver
+refuse Auto 's/pub before_cleanup : BeforeCleanup P id/pub before_cleanup : BeforeCleanup P 0/' Auto deliver
+refuse Auto 's/pub finite : Finite P n id/pub finite : Finite P n 0/' Auto deliver
 
 echo "lab/cost/check passed with $refused expected refusals"

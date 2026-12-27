@@ -11,6 +11,7 @@ use crate::axioms;
 use crate::ids::{Ids, StoredIds};
 use crate::inputs::{Inputs, StoredInputs};
 use crate::sources::Sources;
+use std::io::Write;
 use antt::{Interface, StoredInterface};
 use base::{IdVec, Name};
 use cli::arguments::{Arguments, name_and_path};
@@ -479,9 +480,12 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
     };
 
     let (mut contracts, mut interfaces) = (Vec::new(), Interfaces::new());
+    let (mut inputs, made, untyped, proved) = read_theorem(arguments, &known, path)?;
+    inputs.untracked = inputs.untracked || arguments.is_untracked;
     let mut layouts: Vec<Layouts> = Vec::new();
     for below in &arguments.contracts {
         let (made_from, whole, interface) = read_whole(arguments, &known, below, None, &[])?;
+        inputs.add_antt_files(&made_from);
         layouts.push(beside::read(&known, below, beside::LAYOUTS, &made_from)?);
         if interfaces
             .insert(Name::new(whole.krate()), interface)
@@ -492,7 +496,6 @@ pub fn typing(arguments: &Arguments<'_>) -> Result<(), String>
         contracts.push(whole);
     }
 
-    let (inputs, made, untyped, proved) = read_theorem(arguments, &known, path)?;
     let theorem = prover
         .check_typing(
             untyped,
@@ -530,10 +533,22 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
             arguments.crate_name,
             arguments.limits,
             arguments.uses_avx512,
+            arguments.cost_report,
         )
         .map_err(without_sources)?;
 
     crate::assembly::check_references(&verdict)?;
+    let report = if arguments.cost_report {
+        if !verdict.axioms().is_empty() {
+            return Err(String::from("error: `--cost-report` requires a verdict without additional axioms"));
+        }
+        let Some(text) = verdict.cost_report() else {
+            return Err(String::from("error: `--cost-report` found inconsistent cost evidence"));
+        };
+        Some(String::from(text))
+    } else {
+        None
+    };
     let described = prover
         .describe_axioms(verdict.axioms())
         .map_err(without_sources)?;
@@ -553,6 +568,11 @@ pub fn verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     if let Err(message) = written {
         disk::remove_old(&disk::axioms_beside(arguments.output))?;
         return Err(message);
+    }
+    if let Some(text) = report {
+        if let Err(error) = std::io::stdout().write_all(text.as_bytes()) {
+            return Err(format!("error: can't write the cost report: {error}"));
+        }
     }
     Ok(())
 }

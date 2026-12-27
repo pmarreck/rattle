@@ -112,6 +112,7 @@ allowances = [
   ("select::Selected::impl-Drop::drop", fallible_allocations),
   ("select::Selection::impl-Clone::clone", no_more),
   ("source::impl-Crate-a::new", no_more),
+  ("theorem::LinkData::impl-Drop::drop", fallible_allocations),
   ("theorem::Theorem::impl-Drop::drop", fallible_allocations),
   ("theorem::add_citing", unrestricted),
   ("theorem::add_stated", unrestricted),

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! One row for every body with a cost declaration, in callee-first order.
+//! The two layers of Option distinguish no clause from a symbolic one,
+//! and a rule we didn't run from one that returned no price.
+
+ghost { from Rattle.encoding.specs.Format use ◌>>=◌ };
+ghost { from Rattle.prover.specs.Formats.Budget use format as format_of_Budget };
+
+use super::{Dim, parse_decimal_u64};
+use antt::Term;
+use base::ItemId;
+use encoding::{DecodeError, Decoder, Encode, Encoder};
+use quote::{none, quote_bool, quote_id, some};
+use statements::{Named, Summary, list};
+
+#[derive(Clone, Copy)]
+pub struct Budget {
+    pub id: ItemId,
+    pub visible: bool,
+    pub binders: u64,
+    pub plain: bool,
+    pub steps: Option<Option<u64>>,
+    pub mem_bytes: Option<Option<u64>>,
+    pub space: Option<Option<u64>>,
+    pub count: Option<Option<u64>>,
+}
+
+impl Encode for Budget {
+    ghost format = { format_of_Budget };
+
+    #[total]
+    fn encode(&self, out: &mut Encoder) {
+        self.id.encode(out);
+        self.visible.encode(out);
+        self.binders.encode(out);
+        self.plain.encode(out);
+        self.steps.encode(out);
+        self.mem_bytes.encode(out);
+        self.space.encode(out);
+        self.count.encode(out);
+    }
+
+    #[total]
+    fn decode(input: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+        let id = ItemId::decode(input)?;
+        let visible = bool::decode(input)?;
+        let binders = u64::decode(input)?;
+        let plain = bool::decode(input)?;
+        let steps = Option::decode(input)?;
+        let mem_bytes = Option::decode(input)?;
+        let space = Option::decode(input)?;
+        let count = Option::decode(input)?;
+        Ok(Budget { id, visible, binders, plain, steps, mem_bytes, space, count })
+    }
+}
+
+#[never_panics]
+fn value(v: Option<Option<u64>>) -> Term {
+    match v {
+        None => none(),
+        Some(None) => some(none()),
+        Some(Some(n)) => some(some(Term::Number(n))),
+    }
+}
+
+#[never_panics]
+pub(crate) fn inventory(rows: &[Budget]) -> Term {
+    let mut entries = Vec::new();
+    for row in rows {
+        entries.push(Named::new()
+            .with("id", quote_id(row.id))
+            .with("visible", quote_bool(row.visible))
+            .with("binders", Term::Number(row.binders))
+            .with("plain", quote_bool(row.plain))
+            .with("steps", value(row.steps))
+            .with("mem_bytes", value(row.mem_bytes))
+            .with("space", value(row.space))
+            .with("count", value(row.count))
+            .into_record());
+    }
+    list(entries)
+}
+
+/// This recognizes a candidate numeral for each field. Both the theorem
+/// and the verdict still have to prove equality with the actual clause.
+#[never_panics]
+pub(super) fn literal_record(text: &str) -> Option<(u64, u64, u64)> {
+    let body = text.trim().strip_prefix("record")?.trim().strip_prefix("{")?.strip_suffix("}")?;
+    let (mut steps, mut bytes, mut space) = (None, None, None);
+    let fields = body.trim();
+    for field in fields.strip_suffix(";").unwrap_or(fields).split(';') {
+        let (name, number) = field.split_once("=")?;
+        let value = Some(parse_decimal_u64(number)?);
+        match name.trim() {
+            "steps" if steps.is_none() => steps = value,
+            "mem_bytes" if bytes.is_none() => bytes = value,
+            "space" if space.is_none() => space = value,
+            _ => return None,
+        }
+    }
+    Some((steps?, bytes?, space?))
+}
+
+#[never_panics]
+pub(crate) fn record_term(steps: u64, bytes: u64, space: u64) -> Term {
+    Named::new()
+        .with("steps", Term::Number(steps))
+        .with("mem_bytes", Term::Number(bytes))
+        .with("space", Term::Number(space))
+        .into_record()
+}
+
+#[never_panics]
+fn declared(summary: &Summary, dim: Dim) -> Option<Option<u64>> {
+    if summary.has_cost_part("cost") {
+        let fields = summary.cost_wording("cost").and_then(|w| literal_record(w.text.as_str()));
+        return Some(fields.map(|parts| match dim {
+            Dim::Steps => parts.0,
+            Dim::MemBytes => parts.1,
+            Dim::Space => parts.2,
+        }));
+    }
+    if !summary.has_cost_part(dim.part()) {
+        return None;
+    }
+    Some(summary.cost_wording(dim.part()).and_then(|w| parse_decimal_u64(w.text.as_str())))
+}
+
+impl Budget {
+    #[never_panics]
+    pub(super) fn from_header(id: ItemId, summary: &Summary, binders: usize) -> Self {
+        Budget {
+            id,
+            visible: summary.is_exported,
+            binders: binders as u64,
+            plain: summary.has_cost_part("cost"),
+            steps: declared(summary, Dim::Steps),
+            mem_bytes: declared(summary, Dim::MemBytes),
+            space: declared(summary, Dim::Space),
+            count: None,
+        }
+    }
+}

@@ -15,7 +15,7 @@ luajit lab/cost/experiment/generate.lua lab/cost/experiment/limits | less
 ```
 
 Read `Matches`, `Limits`, `all`, `fits` and `concrete`. For every function
-listed, the generated statement includes the [result](../src/Result.antt)
+listed, the generated statement includes the [result](../../../rattle/logic/statements/src/Budget/Result.antt)
 for the proposed count, an inequality to the declared limit and direct
 comparisons with the compiler's step and memory clauses. The memory
 clause must be zero. The proof method starts each function on its own,
@@ -27,8 +27,9 @@ The code in the table comes from the compiler's own translation of
 the source. The table itself is an example we assemble. The proof
 checks that this example satisfies the lookup conditions. It gives no
 evidence that those conditions hold for a particular linked executable.
-The author could omit a function or replace the extra proof entirely.
-This experiment doesn't enforce cost limits for arbitrary sources.
+The author could omit a function or replace this extra proof entirely.
+The [compiler's own check](../../../docs/plan_context/cost/proving_the_count.md#how-the-compiler-asks-for-a-proof)
+uses a separate table and generates its own obligations.
 
 With the repository's compiler and the checked logic and core artifacts
 used by the [codec tests](../../codec/printable_binary/check.sh), run
@@ -37,7 +38,7 @@ used by the [codec tests](../../codec/printable_binary/check.sh), run
 bash lab/cost/experiment/check
 ```
 
-The script adds the modules to the existing proof for the lab program,
+The script adds the experiment to the existing proof for the lab program,
 including the comparison with all 256 entries of the published map. It
 also asks the checker to refuse three changes. Try them one at a time.
 

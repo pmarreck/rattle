@@ -19,11 +19,13 @@ type Checksums = IdVec<(), (Name, u64)>;
 
 type Pair = (Checksums, Checksums);
 
-pub type StoredInputs = ((Pair, Pair), (Pair, IdVec<(), Name>));
+pub type StoredInputs = ((Pair, Pair), (Pair, (IdVec<(), Name>, bool)));
 
 /// A step that is `--untracked` records nothing of its own.
 #[derive(Drop)]
 pub struct Inputs {
+    /// Propagate this through reused contracts, including for a tracked theorem.
+    pub(crate) untracked: bool,
     /// These two are by path.
     files: Checksums,
     /// A proof also rests on those of the contracts that it read.
@@ -52,6 +54,7 @@ impl Inputs {
         sources: &Sources<'_>,
     ) -> Result<Self, String> {
         let mut inputs = Inputs {
+            untracked: arguments.is_untracked,
             files: Checksums::new(),
             antt_files: Checksums::new(),
             beside: Checksums::new(),
@@ -124,6 +127,7 @@ impl Inputs {
 
     #[never_panics]
     pub fn add_antt_files(&mut self, other: &Inputs) {
+        self.untracked = self.untracked || other.untracked;
         for (path, sum) in other.antt_files.as_slice() {
             if !has(&self.antt_files, path, *sum) {
                 self.antt_files.push((path.clone(), *sum));
@@ -177,6 +181,9 @@ impl Inputs {
     #[never_panics]
     #[unconfined]
     pub fn check(&self, proof: &str, arguments: &Arguments<'_>) -> Result<(), String> {
+        if arguments.cost_report && self.untracked {
+            return Err(format!("error: `--cost-report` requires tracked inputs throughout, including those of {proof}"));
+        }
         let (files, antt_files) = (self.files.as_slice(), self.antt_files.as_slice());
         for (path, recorded) in files.iter().chain(antt_files) {
             let path = path.as_str();
@@ -227,6 +234,7 @@ impl Inputs {
     #[never_panics]
     pub fn into_stored(self) -> StoredInputs {
         let Inputs {
+            untracked,
             files,
             antt_files,
             beside,
@@ -239,15 +247,16 @@ impl Inputs {
         let by_crate = (read_interfaces, own_interfaces);
         (
             ((files, options), by_crate),
-            ((antt_files, beside), missing),
+            ((antt_files, beside), (missing, untracked)),
         )
     }
 
     #[never_panics]
     pub fn from_stored(stored: StoredInputs) -> Self {
-        let (((files, options), by_crate), ((antt_files, beside), missing)) = stored;
+        let (((files, options), by_crate), ((antt_files, beside), (missing, untracked))) = stored;
         let (read_interfaces, own_interfaces) = by_crate;
         Inputs {
+            untracked,
             files,
             antt_files,
             beside,

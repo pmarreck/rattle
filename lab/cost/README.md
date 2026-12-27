@@ -7,13 +7,13 @@ on each part would count the same allowance twice.
 
 This experiment checks a proposed price against the semantics of the
 program. From the repository root, with this project's AnTT on PATH,
-run `bash lab/cost/check`. It checks both libraries and tries changes
+run `bash lab/cost/check`. It checks the compiler’s statements and tries changes
 that have to be refused in specific proofs. One drops the cost of the
 waiting caller. Another leaves out the cost of a reservation.
 
 ## What to read
 
-Start with [Result.antt](src/Result.antt). Given the proof for a
+Start with [Result.antt](../../rattle/logic/statements/src/Budget/Result.antt). Given the proof for a
 particular function and a number n, it gives you all of the following.
 
 * **Events.** Invoke the function on its own with no generic arguments.
@@ -39,21 +39,23 @@ particular function and a number n, it gives you all of the following.
 
 ## How it works
 
-[Prices](src/Prices.antt) assigns a price to each supported event.
-An unknown price is a refusal. [Plan](src/Plan.antt) builds proofs
+[Prices](../../rattle/logic/statements/src/Budget/Prices.antt) assigns a price to each supported event.
+An unknown price is a refusal. [Plan](../../rattle/logic/statements/src/Budget/Plan.antt) builds proofs
 for a subset of straight-line code, branches, labeled blocks and
-direct calls. [Bundle](src/Bundle.antt) puts each helper in a table
-with its identity and its proof. Every call needs a lower [rank](src/NoCycle.antt), so
+direct calls. [Bundle](../../rattle/logic/statements/src/Budget/Bundle.antt) puts each helper in a table
+with its identity and its proof. Every call needs a lower [rank](../../rattle/logic/statements/src/Budget/NoCycle.antt), so
 a circular table cannot justify itself. This rule doesn't handle loops,
 recursion, general memory access or system calls.
 
-[Log](src/Log.antt) tracks what has been spent and what remains for
-the active call and the waiting callers. [Run](src/Run.antt) applies it
-to the original machine steps. [Fuel](src/Fuel.antt) and
-[Clock](src/Clock.antt) account for the moves. [Before](src/Before.antt)
-and [Finish](src/Finish.antt) work directly with the interpreter's
+[Log](../../rattle/logic/statements/src/Budget/Log.antt) tracks what has been spent and what remains for
+the active call and the waiting callers. [Run](../../rattle/logic/statements/src/Budget/Run.antt) applies it
+to the original machine steps. [Fuel](../../rattle/logic/statements/src/Budget/Fuel.antt) and
+[Clock](../../rattle/logic/statements/src/Budget/Clock.antt) account for the moves. [Before](../../rattle/logic/statements/src/Budget/Before.antt)
+and [Finish](../../rattle/logic/statements/src/Budget/Finish.antt) work directly with the interpreter's
 unlabeled threads.
 
 You still have to judge the choice of events and prices. A move can
 include many operations. Neither count is a bound on CPU instructions
-or time. The compiler does not require this proof for a cost clause.
+or time. The [compiler's additional check](../../docs/plan_context/cost/proving_the_count.md#how-the-compiler-asks-for-a-proof)
+applies to part of the language. A cost clause can still pass the
+ordinary check without an event proof.

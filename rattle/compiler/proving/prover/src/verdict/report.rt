@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Render only after the verdict's project passes. The outer traversal is
+//! over the linked functions, so a missing declaration stays visible.
+
+use super::layer::Layer;
+use crate::Theorem;
+use crate::bounded::inventory::Budget;
+use limits::CompilationConfig;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[never_panics]
+fn limit(part: Option<Option<u64>>) -> String {
+    match part {
+        None => String::from("-"),
+        Some(None) => String::from("symbolic"),
+        Some(Some(n)) => format!("{n}"),
+    }
+}
+
+#[never_panics]
+fn checked(part: Option<Option<u64>>) -> &'static str {
+    if part.is_some() { "checked" } else { "no-limit" }
+}
+
+#[never_panics]
+fn describe(row: Budget) -> String {
+    let count = match row.count {
+        None => String::from("extra-parameters"),
+        Some(None) => String::from("no-price"),
+        Some(Some(n)) => format!("{n}"),
+    };
+    // Only these rows have a Linked result in the verdict. A symbolic
+    // clause can have an event count without a proof that it fits.
+    let (steps, access) = match (row.steps, row.count) {
+        (None, _) => ("no-limit", "-"),
+        (Some(Some(_)), Some(Some(_))) => ("proved", "no-access"),
+        _ => ("checked", "-"),
+    };
+    format!("{}\t{}\t{}\t{count}\t{steps}\t{access}\t{}\t{}",
+        limit(row.steps), limit(row.mem_bytes), limit(row.space), checked(row.mem_bytes), checked(row.space))
+}
+
+#[never_panics]
+pub(super) fn render(
+    stacked: &[&Theorem],
+    layers: &[Layer],
+    limits: CompilationConfig,
+) -> Option<String> {
+    if stacked.len() != layers.len() {
+        return None;
+    }
+    let mut out = String::from("# rattle-cost-v1 x86_64-linux\n");
+    out.push_str(&format!("# max_type_depth {}\n", limits.max_type_depth()));
+    out.push_str("# AnTT checks the proof terms. The code printing this report is unproved.\n");
+    out.push_str("# One MIR call at a time. No bound on CPU instructions, time, heap or native stack.\n");
+    out.push_str("# proved = event count fits the literal step limit. A call may fault or run out of resources.\n");
+    out.push_str("# checked = compiler counting trusted, including for byte and space limits.\n");
+    out.push_str("# no-access = no explicit memory access before cleanup. Reservations are allowed.\n");
+    out.push_str("# no-price = rule declined with these helpers. extra-parameters = rule not evaluated.\n");
+    out.push_str("# no-limit = no clause. A dash means no value. Symbolic limits use the compiler check.\n");
+    out.push_str("# not-examined = sliced crate. No claim about the presence or value of a limit.\n");
+    for theorem in stacked {
+        if theorem.is_sliced {
+            let name = theorem.krate.as_str();
+            if name.contains("\t") || name.contains("\n") || name.contains("\r") {
+                return None;
+            }
+            out.push_str(&format!("# sliced {name}\n"));
+        }
+    }
+    out.push_str("id\tfunction\tsteps\tmem_bytes\tspace\tevents\tstep_limit\taccess\tmem_bytes_limit\tspace_limit\ttarget\n");
+    let mut seen = BTreeSet::new();
+    let mut rows = BTreeMap::new();
+    for theorem in stacked {
+        for row in theorem.link_data.budgets.as_slice() {
+            if rows.insert(row.id, *row).is_some() {
+                return None;
+            }
+        }
+    }
+    for (theorem, layer) in stacked.iter().zip(layers) {
+        for f in layer.mir.functions() {
+            let id = f.id();
+            let name = f.name().as_str();
+            if !seen.insert(id) || name.contains("\t") || name.contains("\n") || name.contains("\r") {
+                return None;
+            }
+            out.push_str(&format!("{}\t{name}\t", id.to_bits()));
+            if theorem.is_sliced {
+                out.push_str("-\t-\t-\tnot-examined\tnot-examined\t-\tnot-examined\tnot-examined");
+            } else if let Some(row) = rows.remove(&id) {
+                out.push_str(&describe(row));
+            } else {
+                out.push_str("-\t-\t-\t-\tno-limit\t-\tno-limit\tno-limit");
+            }
+            out.push_str("\tx86_64-linux\n");
+        }
+    }
+    if !rows.is_empty() {
+        return None;
+    }
+    out.push_str(&format!("# end {}\n", seen.len()));
+    Some(out)
+}

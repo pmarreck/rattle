@@ -1,6 +1,7 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
+pub mod Budget
 pub mod Theorem
 pub mod Layouts
 pub mod InstancesScheme

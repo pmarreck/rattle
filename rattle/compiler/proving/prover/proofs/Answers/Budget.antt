@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleGenerated.Prelude use ThisTarget
+mod Budget {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.encoding.specs.Lemmas.Rules use
+    Reads-bind, Reads-bind_fails, Reads-return, Writes-bind, Writes-return
+use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
+use Rattle.prover.crate.needs {𝓁} as goal
+from std.Path use refl
+
+pub bounded-inventory-impl-Encode-for-Budget-encode-returns :
+    goal.bounded-inventory-impl-Encode-for-Budget-encode-returns-goal
+bounded-inventory-impl-Encode-for-Budget-encode-returns known =
+    Writes-bind _ known.encode.ensures.value (
+      Writes-bind _ known.encode-2.ensures.value (
+        Writes-bind _ known.encode-3.ensures.value (
+          Writes-bind _ known.encode-4.ensures.value (
+            Writes-bind _ known.encode-5.ensures.value (
+              Writes-bind _ known.encode-6.ensures.value (
+                Writes-bind _ known.encode-7.ensures.value (
+                  Writes-bind _ known.encode-8.ensures.value (
+                    Writes-return _ grind_qf grind_qf))))))))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-id :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-id-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-id known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind_fails _ (rw known.in_err-id.is at known.decode-id.ensures.value) refl,
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-visible :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-visible-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-visible known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+          Reads-bind_fails _ (rw known.in_err-visible.is at known.decode-visible.ensures.value) refl),
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-binders :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-binders-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-binders known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+          Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+            Reads-bind_fails _ (rw known.in_err-binders.is at known.decode-binders.ensures.value) refl)),
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-plain :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-plain-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-plain known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+          Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+            Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+              Reads-bind_fails _ (rw known.in_err-plain.is at known.decode-plain.ensures.value) refl))),
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-steps :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-steps-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-steps known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+          Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+            Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+              Reads-bind _ (rw known.in_ok-plain.is at known.decode-plain.ensures.value) (
+                Reads-bind_fails _ (rw known.in_err-steps.is at known.decode-steps.ensures.value) refl)))),
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-mem_bytes :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-mem_bytes-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-mem_bytes known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+          Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+            Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+              Reads-bind _ (rw known.in_ok-plain.is at known.decode-plain.ensures.value) (
+                Reads-bind _ (rw known.in_ok-steps.is at known.decode-steps.ensures.value) (
+                  Reads-bind_fails _ (rw known.in_err-mem_bytes.is at known.decode-mem_bytes.ensures.value) refl))))),
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-space :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-space-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-space known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+          Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+            Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+              Reads-bind _ (rw known.in_ok-plain.is at known.decode-plain.ensures.value) (
+                Reads-bind _ (rw known.in_ok-steps.is at known.decode-steps.ensures.value) (
+                  Reads-bind _ (rw known.in_ok-mem_bytes.is at known.decode-mem_bytes.ensures.value) (
+                    Reads-bind_fails _ (rw known.in_err-space.is at known.decode-space.ensures.value) refl)))))),
+        refl))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-count :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-count-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-count known =
+    Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+      Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+        Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+          Reads-bind _ (rw known.in_ok-plain.is at known.decode-plain.ensures.value) (
+            Reads-bind _ (rw known.in_ok-steps.is at known.decode-steps.ensures.value) (
+              Reads-bind _ (rw known.in_ok-mem_bytes.is at known.decode-mem_bytes.ensures.value) (
+                Reads-bind _ (rw known.in_ok-space.is at known.decode-space.ensures.value) (
+                  Reads-bind_fails _ (rw known.in_err-count.is at known.decode-count.ensures.value) refl)))))))
+
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns known =
+    Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+      Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+        Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+          Reads-bind _ (rw known.in_ok-plain.is at known.decode-plain.ensures.value) (
+            Reads-bind _ (rw known.in_ok-steps.is at known.decode-steps.ensures.value) (
+              Reads-bind _ (rw known.in_ok-mem_bytes.is at known.decode-mem_bytes.ensures.value) (
+                Reads-bind _ (rw known.in_ok-space.is at known.decode-space.ensures.value) (
+                  Reads-bind _ (rw known.in_ok-count.is at known.decode-count.ensures.value) (
+                    Reads-return _ refl refl))))))))

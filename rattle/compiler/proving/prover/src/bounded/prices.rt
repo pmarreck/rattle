@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Propose numbers for Budget.Plan.certify. A wrong proposal, including
+//! a mistaken refusal, has to fail the equality in Budget.Auto.
+
+use super::{FnCtx, copy_steps, local_bytes, operand_bytes, rvalue_cost};
+use base::ItemId;
+use mir::{BinaryOp, Body, FunctionRef, Mode, Rvalue, Statement, UnaryOp};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+enum Op {
+    Pay(u64),
+    Call(ItemId, u64),
+    Return(u64),
+    Exit(u32),
+    Enter,
+    Leave,
+    Fork,
+    Next,
+    Join,
+}
+
+#[derive(Drop)]
+enum Task<'a> {
+    Read(Body<'a>),
+    Emit(Op),
+}
+
+#[derive(Drop)]
+pub(super) struct Calculation {
+    ops: Vec<Op>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Price {
+    pub(super) steps: u64,
+    pub(super) depth: u64,
+}
+
+#[never_panics]
+fn direct(value: &Rvalue<'_>) -> bool {
+    match value {
+        Rvalue::Unary(UnaryOp::Abs(m) | UnaryOp::Sqrt(m) | UnaryOp::ToWhole(m, _), ..)
+        | Rvalue::Binary(
+            BinaryOp::Add(m) | BinaryOp::Sub(m) | BinaryOp::Mul(m) | BinaryOp::Div(m)
+            | BinaryOp::Rem(m) | BinaryOp::Min(m) | BinaryOp::Max(m) | BinaryOp::Minimum(m)
+            | BinaryOp::Maximum(m) | BinaryOp::Shl(m) | BinaryOp::Shr(m), ..
+        ) => *m != Mode::AnyNan,
+        Rvalue::Unary(..) | Rvalue::Binary(..) | Rvalue::Operand(..)
+        | Rvalue::Construct(..) | Rvalue::Extract(..) => true,
+        _ => false,
+    }
+}
+
+#[never_panics]
+fn surcharge(size: u64) -> u64 {
+    if size > 8 { size } else { 0 }
+}
+
+/// The tail must be priced even after a return, as in certify. Visiting
+/// it first also tells us what to charge when a branch falls through.
+#[never_panics]
+pub(super) fn plan(ctx: &FnCtx<'_>) -> Option<Calculation> {
+    let mut todo = vec![Task::Read(ctx.mir_fn.body.clone())];
+    let mut ops = Vec::new();
+    while let Some(task) = todo.pop() {
+        let mut body = match task {
+            Task::Read(it) => it,
+            Task::Emit(op) => {
+                ops.push(op);
+                continue;
+            }
+        };
+        let Some(stmt) = body.next() else { continue; };
+        match stmt {
+            Statement::Assign(dst, value) if direct(&value) => {
+                let (steps, _) = rvalue_cost(ctx, dst, &value).ok()?;
+                todo.push(Task::Emit(Op::Pay(steps)));
+            }
+            Statement::Call(dst, FunctionRef::Function(id, mut types), mut args) => {
+                if types.next().is_some() {
+                    return None;
+                }
+                let mut fee = 1u64.checked_add(surcharge(local_bytes(ctx, dst).ok()?))?;
+                while let Some(x) = args.next() {
+                    fee = fee.checked_add(surcharge(operand_bytes(ctx, &x).ok()?))?;
+                }
+                todo.push(Task::Emit(Op::Call(id, fee)));
+            }
+            Statement::Return(x) => {
+                todo.push(Task::Emit(Op::Return(copy_steps(operand_bytes(ctx, &x).ok()?))));
+            }
+            Statement::Exit(depth) => todo.push(Task::Emit(Op::Exit(depth))),
+            Statement::Block(inside) => {
+                todo.push(Task::Emit(Op::Leave));
+                todo.push(Task::Read(inside));
+                todo.push(Task::Emit(Op::Enter));
+            }
+            Statement::Cond(_, a, b) => {
+                todo.push(Task::Emit(Op::Join));
+                todo.push(Task::Read(a));
+                todo.push(Task::Emit(Op::Next));
+                todo.push(Task::Read(b));
+                todo.push(Task::Emit(Op::Fork));
+            }
+            Statement::Switch(_, mut arms, other) => {
+                todo.push(Task::Emit(Op::Join));
+                while let Some(arm) = arms.next() {
+                    todo.push(Task::Read(arm.body));
+                    todo.push(Task::Emit(Op::Next));
+                }
+                todo.push(Task::Read(other));
+                todo.push(Task::Emit(Op::Fork));
+            }
+            _ => return None,
+        }
+        todo.push(Task::Read(body));
+    }
+    Some(Calculation { ops })
+}
+
+impl Calculation {
+    #[never_panics]
+    pub(super) fn evaluate(&self, paid: &BTreeMap<ItemId, Price>) -> Option<u64> {
+        let mut exits = Vec::new();
+        let mut forks = Vec::new();
+        let mut due: u64 = 0;
+        for &op in &self.ops {
+            match op {
+                Op::Pay(steps) => due = due.checked_add(steps)?,
+                Op::Call(id, fee) => due = due.checked_add(fee)?.checked_add(paid.get(&id)?.steps)?,
+                Op::Return(steps) => due = steps,
+                Op::Enter => exits.push(due),
+                Op::Leave => { exits.pop()?; }
+                Op::Exit(depth) => {
+                    let at = exits.len().checked_sub(1)?.checked_sub(depth as usize)?;
+                    due = exits.get(at)?.checked_add(1)?;
+                }
+                Op::Fork => forks.push((due, 0u64)),
+                Op::Next => {
+                    let (tail, best) = forks.pop()?;
+                    forks.push((tail, best.max(due)));
+                    due = tail;
+                }
+                Op::Join => {
+                    let (_, best) = forks.pop()?;
+                    due = best.max(due).checked_add(1)?;
+                }
+            }
+        }
+        Some(due)
+    }
+}

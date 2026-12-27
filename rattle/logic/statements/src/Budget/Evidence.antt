@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleDescriptions.Crate {0} use AreAmong
+from Prim.Native.String use String
+from RattleDenotation.Platform use SystemCall
+from RattleLanguage.Syntax use Function
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, true, false
+from RattleGuarantees.Crates use all_code, with_id
+from std.List use List, ◌++◌
+from std.Option use Option, none-ne-some
+from std.Path use sym, ap
+from RattleGuarantees.Crates use CrateCode, link
+from RattleDenotation.Program use Program
+from RattleLanguage.Target use x86_64
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌
+from RattleStatements.Budget.Result use Result
+-- Looking up an item that was found in the first crate gives the same
+-- result for any number of crates added at the end.
+
+mod _ {X : Type 0} (id : ℕ) (v : X) (more : List (ℕ × X)) where
+  pub still : (items : List (ℕ × X)) →
+      with_id items id ≡ some v → with_id (items ++ more) id ≡ some v
+  still [] h = absurd (none-ne-some v h)
+  still ((i, x) ∷ rest) h =
+      elim (eqb i id)
+        as (λ b. (elim b [ true ↦ some x | false ↦ with_id rest id ]) ≡ some v →
+            (elim b [ true ↦ some x | false ↦ with_id (rest ++ more) id ]) ≡ some v)
+        [ true ↦ λ k. k | false ↦ still rest ] h
+
+abbrev pub here : CrateCode → ℕ → (String → Option SystemCall) → List CrateCode → Program
+here c j sys rest = link x86_64 (record { max_type_depth = suc j }) sys (c ∷ rest)
+mod _ {X : Type 0} (table : ℕ → Option X) (id : ℕ) (v : X) where
+  hit : (i : ℕ) (x : X) → table i ≡ some x →
+      (rest : Option X) → (rest ≡ some v → table id ≡ some v) →
+      (b : Bool) → eqb i id ≡ b →
+      (elim b [ true ↦ some x | false ↦ rest ]) ≡ some v → table id ≡ some v
+  hit i x h _ _ true p q = sym (ap table ((eqb-eq-true_iff i id).0 p)) ∙ h ∙ q
+  hit _ _ _ _ next false _ q = next q
+
+  pub lookup : (items : List (ℕ × X)) → AreAmong items table →
+      with_id items id ≡ some v → table id ≡ some v
+  lookup [] _ h = absurd (none-ne-some v h)
+  lookup ((i, x) ∷ rest) entries h = hit i x entries.0 (with_id rest id)
+      (lookup rest entries.1) (eqb i id) refl h
+
+-- Preserve a successful lookup even when all the remaining crates are unknown.
+abbrev pub Includes : {X : Type 0} → List (ℕ × X) → (ℕ → Option X) → Type 0
+Includes {X = X} local table =
+    (id : ℕ) (v : X) → with_id local id ≡ some v → table id ≡ some v
+
+pub record Has (c : CrateCode) (P : Program) (j : ℕ) : Type 0 where
+  pub types : Includes c.types P.declarations.types
+  pub impls : Includes c.impls P.declarations.impls
+  pub functions : Includes c.functions P.functions
+  pub target : P.declarations.target ≡ x86_64
+  pub depth : P.declarations.limits.max_type_depth ≡ suc j
+
+mod _ (c : CrateCode) where
+  pub front : (j : ℕ) (sys : String → Option SystemCall) (rest : List CrateCode) →
+      Has c (here c j sys rest) j
+  front j sys rest =
+      let tail = all_code rest in
+      record {
+        types = λ i x. still i x tail.types c.types;
+        impls = λ i x. still i x tail.impls c.impls;
+        functions = λ i x. still i x tail.functions c.functions;
+        target = refl;
+        depth = refl;
+      }
+
+  pub inside : (P : Program) (j : ℕ) →
+      AreAmong c.types P.declarations.types → AreAmong c.impls P.declarations.impls → AreAmong c.functions P.functions →
+      P.declarations.target ≡ x86_64 → P.declarations.limits.max_type_depth ≡ suc j →
+      Has c P j
+  inside P j t i f a d = record {
+    types = λ i x. lookup P.declarations.types i x c.types t;
+    impls = λ k x. lookup P.declarations.impls k x c.impls i;
+    functions = λ i x. lookup P.functions i x c.functions f;
+    target = a;
+    depth = d;
+  }
+
+  abbrev pub Every : (Program → ℕ → Type 0) → Type 0
+  Every prop = (P : Program) (j : ℕ) → Has c P j → prop P j
+
+  mod _ (prop : Program → ℕ → Type 0) (proof : Every prop) where
+    pub any_rest : (j : ℕ) (sys : String → Option SystemCall) (rest : List CrateCode) →
+        prop (here c j sys rest) j
+    any_rest j sys rest = proof (here c j sys rest) j (front j sys rest)
+
+    pub any_position : (P : Program) (j : ℕ) →
+        AreAmong c.types P.declarations.types → AreAmong c.impls P.declarations.impls → AreAmong c.functions P.functions →
+        P.declarations.target ≡ x86_64 → P.declarations.limits.max_type_depth ≡ suc j →
+        prop P j
+    any_position P j t i f a d = proof P j (inside P j t i f a d)
+
+
+
+-- One entry with a proposed event count. The compiler still has to
+-- compare the stated numeral with the actual contract by conversion.
+mod _ (c : CrateCode) (id : ℕ) (f : Function) (n declared : ℕ) where
+  abbrev pub Runs : Type 0
+  Runs = Every c (λ P _. Result P id f n)
+
+  abbrev pub Demand : Type 0
+  Demand = (with_id c.functions id ≡ some f) × ((n ≤ declared) × Runs)
+
+  pub at_front : Demand → (j : ℕ) (sys : String → Option SystemCall) (rest : List CrateCode) →
+      Result (here c j sys rest) id f n
+  at_front h j sys rest = h.1.1 (here c j sys rest) j (front c j sys rest)
+
+  pub at_position : Demand → (P : Program) (j : ℕ) →
+      AreAmong c.types P.declarations.types → AreAmong c.impls P.declarations.impls → AreAmong c.functions P.functions →
+      P.declarations.target ≡ x86_64 → P.declarations.limits.max_type_depth ≡ suc j →
+      Result P id f n
+  at_position h P j t i g a d = h.1.1 P j (inside c P j t i g a d)

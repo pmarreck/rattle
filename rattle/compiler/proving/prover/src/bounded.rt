@@ -15,11 +15,16 @@
 //!    - Emits AnTT proof obligations (`Rattle.<krate>.crate.cost_checks`) proving both any
 //!      constant-callee equality (`callee-cost-* ≡ k`) and `actual_mir_cost ≤ declared_cost`.
 
+pub(crate) mod inventory;
+mod prices;
+pub(crate) mod proofs;
+pub(crate) mod scope;
+
 ghost { from Rattle.antt.specs.Panics use AnttMayPanic };
 
 use crate::code::antt_name;
 use crate::headers::Headers;
-use crate::Error;
+use crate::{Contracts, Error};
 use antt::{Fields, Location, Module, Subterms, Term};
 use base::{ItemId, ItemPath, Name};
 use codegen::Unit;
@@ -161,6 +166,7 @@ pub(crate) fn check_headers(
 /// and AnTT's synthesized counterexample.
 #[derive(Drop)]
 pub(crate) struct CostBreakdown {
+    id: ItemId,
     pub(crate) check_name: String,
     pub(crate) contract_symbol: String,
     pub(crate) fn_name: String,
@@ -288,10 +294,15 @@ pub(crate) fn check_crate(
     headers: &Headers,
     items: ClosedItems<'_>,
     whole: &Unit,
+    contracts: &[Contracts],
     only_ids: Option<&BTreeSet<ItemId>>,
-) -> Result<Option<(Module, Vec<CostBreakdown>)>, Vec<Error>>
+    export_budgets: bool,
+    type_depth: u32,
+    layers: &Option<crate::layers::Layers>,
+) -> Result<Option<(Module, Vec<CostBreakdown>, Option<(Module, Vec<inventory::Budget>)>)>, Vec<Error>>
     panics_only_if { AnttMayPanic }
 {
+    let mut errors = Vec::new();
     let mut bounded_ids = BTreeSet::new();
     let mut fn_by_id: BTreeMap<ItemId, (&codegen::Named<mir::PackedFunction>, &Summary)> =
         BTreeMap::new();
@@ -304,12 +315,13 @@ pub(crate) fn check_crate(
         if let Some(summary) = headers.summaries.find(func.id())
             && summary.has_cost()
         {
-            bounded_ids.insert(func.id());
+            if !bounded_ids.insert(func.id()) {
+                errors.push(Error::NoRule(location_of(headers, func.id()), format!("duplicate body for cost declaration of {}", func.name().as_str())));
+            }
             fn_by_id.insert(func.id(), (func, summary));
         }
     }
 
-    let mut errors = Vec::new();
     // Fail closed if any local function with a `cost` clause and a body is absent from `whole`.
     for (id, loc) in &headers.locations {
         if let Some(allowed) = only_ids
@@ -347,6 +359,7 @@ pub(crate) fn check_crate(
     if bounded_ids.is_empty() {
         return Ok(None);
     }
+    let layouts = Layouts { local: whole, option: core_option(items, contracts) };
 
     let mut direct_edges: BTreeMap<ItemId, Vec<ItemId>> = BTreeMap::new();
     for &id in &bounded_ids {
@@ -378,6 +391,7 @@ pub(crate) fn check_crate(
     let mut const_lemmas: BTreeSet<(ItemId, u8)> = BTreeSet::new();
     let mut breakdowns: Vec<CostBreakdown> = Vec::new();
     let mut emitted_any = false;
+    let mut rows = BTreeMap::new();
 
     for (&id, &(named_fn, summary)) in &fn_by_id {
         let loc = location_of(headers, id);
@@ -467,7 +481,7 @@ pub(crate) fn check_crate(
             addr_taken: &addr_taken,
             headers,
             items,
-            whole,
+            layouts,
             is_leaf: false,
         };
 
@@ -541,7 +555,7 @@ pub(crate) fn check_crate(
             continue;
         }
 
-        let own_frame = match frame_bytes(&mir_fn, items, whole) {
+        let own_frame = match frame_bytes(&mir_fn, items, layouts) {
             Ok(bytes) => bytes,
             Err(msg) => {
                 errors.push(Error::NoRule(
@@ -563,6 +577,7 @@ pub(crate) fn check_crate(
         let total_binders = all_binders.len();
         let own_lib = summary.library();
         let is_plain_cost = summary.has_cost_part("cost");
+        let mut clauses = Vec::new();
 
         for &dim in &dims {
             let paths = match dim {
@@ -607,6 +622,11 @@ pub(crate) fn check_crate(
             checks.define(&check_name, ty, body, Some(loc));
 
             let declared_text = declared_cost_text(summary, is_plain_cost, dim);
+            if export_budgets && !is_plain_cost {
+                clauses.push(proofs::clause(dim.field(), &declared_text, own_lib.cite(item, dim.part()), &all_binders));
+            } else if export_budgets && let Dim::Steps = dim {
+                clauses.push(proofs::clause("cost", &declared_text, own_lib.cite(item, "cost"), &all_binders));
+            }
             let mut formatted_paths = Vec::with_capacity(paths.len());
             for path in paths {
                 formatted_paths.push(format_cost_term(
@@ -624,6 +644,7 @@ pub(crate) fn check_crate(
                 items,
             );
             breakdowns.push(CostBreakdown {
+                id,
                 check_name,
                 contract_symbol,
                 fn_name: String::from(named_fn.name().as_str()),
@@ -636,13 +657,39 @@ pub(crate) fn check_crate(
             });
             emitted_any = true;
         }
+        if export_budgets {
+            let enabled = slot_count == 0 && mir_fn.generics.parameter_count == 0;
+            let calculation = if enabled { prices::plan(&ctx) } else { None };
+            rows.insert(id, proofs::Row {
+                declared: inventory::Budget::from_header(id, summary, total_binders),
+                body: named_fn, location: loc, enabled, calculation, clauses,
+            });
+        }
     }
 
     if !errors.is_empty() {
         return Err(errors);
     }
+    if !emitted_any {
+        for &id in &bounded_ids {
+            return Err(vec![Error::NoRule(location_of(headers, id), String::from("cost declaration without a generated check"))]);
+        }
+    }
     if emitted_any {
-        Ok(Some((checks, breakdowns)))
+        let proof = if export_budgets {
+            let mut sources = Vec::new();
+            for dep in contracts {
+                if dep.krate() != krate {
+                    sources.push(dep.declarations());
+                }
+            }
+            let local = vec![whole];
+            let scope = scope::imports(&local, &bounded_ids, &sources);
+            Some(proofs::generate(krate, &mut rows, &direct_edges, &breakdowns, &bounded_ids, headers, scope, type_depth, layers)?)
+        } else {
+            None
+        };
+        Ok(Some((checks, breakdowns, proof)))
     } else {
         Ok(None)
     }
@@ -913,7 +960,7 @@ struct FnCtx<'a> {
     addr_taken: &'a BTreeSet<u32>,
     headers: &'a Headers,
     items: ClosedItems<'a>,
-    whole: &'a Unit,
+    layouts: Layouts<'a>,
     /// It is a body that `core_leaf_cost` has a charge for.
     is_leaf: bool,
 }
@@ -1670,7 +1717,7 @@ fn analyze_leaf_stmt(
 
 #[never_panics]
 fn aligned_space_of(ctx: &FnCtx<'_>, ty: Ty) -> Result<u64, Error> {
-        let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.whole).map_err(|msg| {
+        let layout = ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts).map_err(|msg| {
             Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
         })?;
         // Include worst-case alignment padding (`align - 1`) since preceding stack offset is
@@ -3226,13 +3273,13 @@ fn leaf_body_cost(
         addr_taken: &addr_taken,
         headers,
         items,
-        whole,
+        layouts: Layouts { local: whole, option: None },
         is_leaf: true,
     };
     let mut env = initial_env(&ctx);
     let mut const_checks = Vec::new();
     let (cost, _) = analyze_body(&ctx, mir_fn.body.clone(), &mut env, &[], &[], RecCtx::none(), &mut const_checks)?;
-    let own_frame = frame_bytes(mir_fn, items, whole).map_err(|msg| Error::NoRule(loc, format!("`{name}`: {msg}")))?;
+    let own_frame = frame_bytes(mir_fn, items, ctx.layouts).map_err(|msg| Error::NoRule(loc, format!("`{name}`: {msg}")))?;
     let largest = |terms: &[GuardedTerm]| {
         let mut most: u64 = 0;
         for it in terms {
@@ -3665,7 +3712,7 @@ fn copy_steps(bytes: u64) -> u64 {
 #[never_panics]
 fn local_bytes(ctx: &FnCtx<'_>, local: u32) -> Result<u64, Error> {
     match ctx.local_ty(local) {
-        Some(ty) => Ok(ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
+        Some(ty) => Ok(ty_layout(ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts)
             .map_err(|msg| {
                 Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
             })?
@@ -3685,7 +3732,7 @@ fn operand_bytes(ctx: &FnCtx<'_>, op: &Operand) -> Result<u64, Error> {
             *ty,
             &ctx.mir_fn.generics,
             ctx.items,
-            ctx.whole,
+            ctx.layouts,
         )
         .map_err(|msg| Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name)))?
         .size),
@@ -3701,7 +3748,7 @@ fn rvalue_cost(ctx: &FnCtx<'_>, dst: u32, rvalue: &Rvalue<'_>) -> Result<(u64, u
             Ok((copy_steps(bytes), 0))
         }
         Rvalue::Construct(ty, _, _) => {
-            let size = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
+            let size = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -3754,7 +3801,7 @@ fn intrinsic_cost(
 ) -> Result<(u64, u64), Error> {
     match intrinsic {
         Intrinsic::Repeat(ty) => {
-            let bytes = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
+            let bytes = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -3779,7 +3826,7 @@ fn intrinsic_cost(
             ),
         )),
         Intrinsic::AtomicLoad(_, ty) | Intrinsic::AtomicStore(_, ty) => {
-            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
+            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -3788,8 +3835,8 @@ fn intrinsic_cost(
         }
         Intrinsic::Swap(_, ty)
         | Intrinsic::CompareExchange(_, ty)
-        | Intrinsic::Fetch(_, _, ty) => {
-            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
+        | Intrinsic::Fetch(BinaryOp::Add(Mode::Wrapping), _, ty) => {
+            let b = ty_layout(*ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts)
                 .map_err(|msg| {
                     Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name))
                 })?
@@ -3802,6 +3849,16 @@ fn intrinsic_cost(
             })?;
             Ok((mem.max(1), mem))
         }
+        // Of the fetches the front end emits, only wrapping addition
+        // always uses a single update. A bitwise fetch can retry after
+        // a failed compare and swap, with no limit on those retries.
+        Intrinsic::Fetch(..) => Err(Error::NoRule(
+            ctx.loc,
+            format!(
+                "bounded function `{}` uses an atomic fetch without a fixed cost. A bitwise fetch can retry",
+                ctx.name
+            ),
+        )),
         Intrinsic::Wide(..)
         | Intrinsic::FunnelShl
         | Intrinsic::FunnelShr
@@ -3819,7 +3876,7 @@ fn intrinsic_cost(
 
 #[never_panics]
 fn place_bytes(ctx: &FnCtx<'_>, place: &Place<'_>) -> Result<u64, Error> {
-    Ok(ty_layout(place.ty, &ctx.mir_fn.generics, ctx.items, ctx.whole)
+    Ok(ty_layout(place.ty, &ctx.mir_fn.generics, ctx.items, ctx.layouts)
         .map_err(|msg| Error::NoRule(ctx.loc, format!("bounded function `{}`: {msg}", ctx.name)))?
         .size)
 }
@@ -3842,16 +3899,56 @@ fn vector_cost(ctx: &FnCtx<'_>, dst: u32, op: &VectorOp<'_>) -> Result<(u64, u64
     }
 }
 
+/// The MIR for each type whose fields the cost checker may inspect. Only
+/// the defining crate sees local declarations. Clients of core may also
+/// use the declaration of Option that core publishes in its contracts.
+#[derive(Clone, Copy)]
+struct Layouts<'a> {
+    local: &'a Unit,
+    option: Option<&'a codegen::Named<mir::PackedDeclaration>>,
+}
+
+#[never_panics]
+fn core_option<'a>(
+    items: ClosedItems<'_>,
+    contracts: &'a [Contracts],
+) -> Option<&'a codegen::Named<mir::PackedDeclaration>> {
+    let item = items.lang(LangItem::Option)?;
+    if core_lang(item) != Some(LangItem::Option) {
+        return None;
+    }
+    let mut sources = contracts.iter().filter(|it| it.krate() == "core");
+    let source = sources.next()?;
+    if sources.next().is_some() {
+        return None;
+    }
+    let declaration = source.declarations().declaration(item.id())?;
+    let Declaration::Type(def) = declaration.item().get() else {
+        return None;
+    };
+    // A variant with one field has no choice of field order. Use its
+    // actual field type, tag and alignment in ty_layout_depth below.
+    let mut variants = def.variants;
+    if def.generics.parameter_count != 1
+        || variants.next()?.len() != 0
+        || variants.next()?.len() != 1
+        || variants.next().is_some()
+    {
+        return None;
+    }
+    Some(declaration)
+}
+
 #[never_panics]
 fn frame_bytes(
     mir_fn: &Function<'_>,
     items: ClosedItems<'_>,
-    whole: &Unit,
+    layouts: Layouts<'_>,
 ) -> Result<u64, &'static str> {
     let mut total: u64 = 0;
     let mut params = mir_fn.parameters.copy();
     while let Some(ty) = params.next() {
-        let layout = ty_layout(ty, &mir_fn.generics, items, whole)?;
+        let layout = ty_layout(ty, &mir_fn.generics, items, layouts)?;
         total = align_up(total, layout.align)?;
         total = total
             .checked_add(layout.size)
@@ -3859,7 +3956,7 @@ fn frame_bytes(
     }
     let mut vars = mir_fn.variables.copy();
     while let Some(ty) = vars.next() {
-        let layout = ty_layout(ty, &mir_fn.generics, items, whole)?;
+        let layout = ty_layout(ty, &mir_fn.generics, items, layouts)?;
         total = align_up(total, layout.align)?;
         total = total
             .checked_add(layout.size)
@@ -3873,9 +3970,9 @@ fn ty_layout(
     ty: Ty,
     generics: &Generics<'_>,
     items: ClosedItems<'_>,
-    whole: &Unit,
+    layouts: Layouts<'_>,
 ) -> Result<Layout, &'static str> {
-    ty_layout_depth(ty, generics, &[], items, whole, 0)
+    ty_layout_depth(ty, generics, &[], items, layouts, 0)
 }
 
 #[never_panics]
@@ -3907,7 +4004,7 @@ fn ty_layout_depth(
     generics: &Generics<'_>,
     subst: &[LayoutArg],
     items: ClosedItems<'_>,
-    whole: &Unit,
+    layouts: Layouts<'_>,
     depth: u32,
 ) -> Result<Layout, &'static str> {
     if depth > 32 {
@@ -3940,7 +4037,7 @@ fn ty_layout_depth(
             };
             match term {
                 MirTerm::Type(inner) | MirTerm::MaybeUninit(inner) => {
-                    ty_layout_depth(inner, generics, subst, items, whole, depth.saturating_add(1))
+                    ty_layout_depth(inner, generics, subst, items, layouts, depth.saturating_add(1))
                 }
                 MirTerm::FixedArray(elem, len) => {
                     let elem_l = ty_layout_depth(
@@ -3948,7 +4045,7 @@ fn ty_layout_depth(
                         generics,
                         subst,
                         items,
-                        whole,
+                        layouts,
                         depth.saturating_add(1),
                     )?;
                     let stride = align_up(elem_l.size, elem_l.align)?;
@@ -3967,7 +4064,7 @@ fn ty_layout_depth(
                         generics,
                         subst,
                         items,
-                        whole,
+                        layouts,
                         depth.saturating_add(1),
                     )?;
                     let stride = align_up(elem_l.size, elem_l.align)?;
@@ -3985,7 +4082,7 @@ fn ty_layout_depth(
                         generics,
                         subst,
                         items,
-                        whole,
+                        layouts,
                         depth.saturating_add(1),
                     )?;
                     let size = lane_l
@@ -4002,7 +4099,7 @@ fn ty_layout_depth(
                         generics,
                         subst,
                         items,
-                        whole,
+                        layouts,
                         depth.saturating_add(1),
                     )?;
                     let size = lane_l
@@ -4028,7 +4125,7 @@ fn ty_layout_depth(
                                 generics,
                                 subst,
                                 items,
-                                whole,
+                                layouts,
                                 depth.saturating_add(1),
                             )?;
                             child_subst.push(LayoutArg::Type(l));
@@ -4057,7 +4154,9 @@ fn ty_layout_depth(
                             align: total_align,
                         });
                     }
-                    let Some(decl) = whole.declaration(id) else {
+                    let Some(decl) = layouts.local.declaration(id)
+                        .or_else(|| layouts.option.filter(|it| it.id() == id))
+                    else {
                         return Err("cannot determine static byte size of external aggregate type");
                     };
                     let Declaration::Type(def) = decl.item().get() else {
@@ -4089,7 +4188,7 @@ fn ty_layout_depth(
                                 &def.generics,
                                 child_subst.as_slice(),
                                 items,
-                                whole,
+                                layouts,
                                 depth.saturating_add(1),
                             )?;
                             offset = align_up(offset, fl.align)?;

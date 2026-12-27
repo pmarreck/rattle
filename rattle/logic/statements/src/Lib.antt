@@ -25,3 +25,4 @@ pub mod DataType
 pub mod Rings
 pub mod Proofs
 pub mod Locking
+pub mod Budget

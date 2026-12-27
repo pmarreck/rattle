@@ -29,10 +29,10 @@ end
 
 print([[from RattleGenerated.Prelude use ThisTarget
 mod Experiment ⦃this_target : ThisTarget⦄ where
-from Rattle.pb3b.crate.proofs.Types use prepared, same
-from Rattle.pb3b.crate.proofs.Bundle use Proof, item, call
-from Rattle.pb3b.crate.proofs.Plan use Prices
-from Rattle.pb3b.crate.proofs.Result use Result, prove
+from RattleStatements.Budget.Types use prepared, same
+from RattleStatements.Budget.Bundle use Proof, item, call
+from RattleStatements.Budget.Plan use Prices
+from RattleStatements.Budget.Result use Result, prove
 from Rattle.pb3b.mir use Glyph, Decoded
 from RattleGuarantees.Crates use CrateCode, link
 from RattleDenotation.Program use Program

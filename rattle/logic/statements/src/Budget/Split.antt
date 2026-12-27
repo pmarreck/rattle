@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from Prim.Native.String use String
+from RattleStatements.Budget.Evidence use Every, Has, inside, still, here, front
+from RattleStatements.Budget.Run use Entry as Events
+from RattleStatements.Budget.Clock use Entry as Moves
+from RattleStatements.Budget.Traffic use NoAccess
+from RattleStatements.Budget.Before use Entry as BeforeCleanup
+from RattleStatements.Budget.Finish use Entry as Finite
+from RattleStatements.Budget.Result use Result
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleDescriptions.Crate {0} use AreAmong
+from RattleGuarantees.Crates use CrateCode, with_id
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Target use x86_64
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ◌≡◌
+
+join : {X : Type 0} → (table : ℕ → Option X) (l r : List (ℕ × X)) →
+    AreAmong l table → AreAmong r table → AreAmong (l ++ r) table
+join table [] r _ right = right
+join table (x ∷ xs) r left right = (left.0, join table xs r left.1 right)
+
+-- r holds only the external function bodies and types used by this proof.
+-- At the verdict both local and reached items have to match the real
+-- program. Keep the lookup in the local table separate.
+mod _ (c r : CrateCode) where
+  abbrev pub combined : CrateCode
+  combined = record c {
+    types = c.types ++ r.types;
+    impls = c.impls ++ r.impls;
+    functions = c.functions ++ r.functions;
+  }
+
+  pub concrete : (j : ℕ) (sys : String → Option SystemCall) →
+      Has combined (here combined j sys []) j
+  concrete j sys = front combined j sys []
+
+  pub final : (P : Program) (j : ℕ) →
+      AreAmong c.types P.declarations.types → AreAmong c.impls P.declarations.impls → AreAmong c.functions P.functions →
+      AreAmong r.types P.declarations.types → AreAmong r.impls P.declarations.impls → AreAmong r.functions P.functions →
+      P.declarations.target ≡ x86_64 → P.declarations.limits.max_type_depth ≡ suc j →
+      Has combined P j
+  final P j ct ci cf rt ri rf a d =
+      inside combined P j (join P.declarations.types c.types r.types ct rt)
+          (join P.declarations.impls c.impls r.impls ci ri)
+          (join P.functions c.functions r.functions cf rf) a d
+
+  pub widen : (prop : Program → ℕ → Type 0) → Every c prop → Every combined prop
+  widen prop proof P j h =
+      proof P j (record {
+        types = λ i x q. h.types i x (still i x r.types c.types q);
+        impls = λ i x q. h.impls i x (still i x r.impls c.impls q);
+        functions = λ i x q. h.functions i x (still i x r.functions c.functions q);
+        target = h.target;
+        depth = h.depth;
+      })
+
+  mod _ (id : ℕ) (f : Function) where
+    abbrev pub Own : Type 0
+    Own = with_id c.functions id ≡ some f
+
+    abbrev pub Work : ℕ → ℕ → Type 0
+    Work n budget = Own × ((n ≤ budget) × Every combined (λ P _. Events P n id × Moves P n id))
+
+    abbrev pub Quiet : Type 0
+    Quiet = Own × Every combined (λ P _. NoAccess P f × BeforeCleanup P id)
+
+    abbrev pub End : ℕ → Type 0
+    End n = Own × Every combined (λ P _. Finite P n id)
+
+    pub split : (n b : ℕ) → Own → n ≤ b → Every combined (λ P _. Result P id f n) →
+        Work n b × (Quiet × End n)
+    split n b own bound paid =
+       ((own, (bound, λ P j h.
+          let r = paid P j h in (r.events, r.moves))),
+        ((own, λ P j h.
+          let r = paid P j h in (r.explicit, r.before_cleanup)),
+         (own, λ P j h. (paid P j h).finite)))
+
+    -- What a report may say: the function in the final program is `f`, and the bound is about it.
+    found : (P : Program) (j : ℕ) → Has combined P j → Own → P.functions id ≡ some f
+    found P j h own = h.functions id f (still id f r.functions c.functions own)
+
+    pub worked : (n b : ℕ) → Work n b → (P : Program) (j : ℕ) → Has combined P j →
+        (P.functions id ≡ some f) × (Events P n id × Moves P n id)
+    worked n b w P j h = (found P j h w.0, w.1.1 P j h)
+
+    pub quiet : Quiet → (P : Program) (j : ℕ) → Has combined P j →
+        (P.functions id ≡ some f) × (NoAccess P f × BeforeCleanup P id)
+    quiet q P j h = (found P j h q.0, q.1 P j h)
+
+    pub ended : (n : ℕ) → End n → (P : Program) (j : ℕ) → Has combined P j →
+        (P.functions id ≡ some f) × Finite P n id
+    ended n e P j h = (found P j h e.0, e.1 P j h)

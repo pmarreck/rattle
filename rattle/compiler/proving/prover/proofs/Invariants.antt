@@ -126,7 +126,7 @@ pub from Rattle.prover.crate.invariants.Theorem.Sizes {𝓁} use
 pub from Rattle.prover.crate.invariants.Theorem.Stating {𝓁} use
     theorem-stating-cite_proofs, theorem-stating-state_goals, theorem-stating-state_offers
 pub from Rattle.prover.crate.invariants.Verdict {𝓁} use
-    verdict-add_interfaces, verdict-add_typing, verdict-mir_of
+    verdict-add_interfaces, verdict-add_budgets, verdict-add_typing, verdict-mir_of
 pub from Rattle.prover.crate.invariants.Verdict.Assembling {𝓁} use
     verdict-assembling-check_each, verdict-assembling-code_of, verdict-assembling-quote_bytes
 pub from Rattle.prover.crate.invariants.Verdict.Assuming {𝓁} use verdict-assuming-define_axioms

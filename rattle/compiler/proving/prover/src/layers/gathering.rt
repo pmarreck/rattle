@@ -142,7 +142,11 @@ impl Gathering<'_> {
             lower: place.lower,
             assembly: IdVec::new(),
             inherited: IdVec::from_vec(inherited),
-            foreign: IdVec::new(),
+            link_data: crate::theorem::LinkData {
+                foreign: IdVec::new(),
+                budgets: IdVec::new(),
+                cost_bodies: IdVec::new(),
+            },
         })
     }
 }

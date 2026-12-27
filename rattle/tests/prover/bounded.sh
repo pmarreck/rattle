@@ -23,6 +23,7 @@ accept_crate() {
   printf '%s\n' "$src" > "$work/main.rt"
   step_app contracts
   step_app theorem --contracts "$work/contracts"
+  run verdict --mir "$work/theorem"
   echo "PASS bounded positive: $label"
 }
 
@@ -54,8 +55,216 @@ refuse_theorem() {
 }
 
 # ---------------------------------------------------------------------------
+# A report must describe the linked bodies, including the opt-out.
+# Start with tracked inputs. Later checks exercise the separate flags.
+tracking=()
+cat > "$work/main.rt" <<'END'
+#![bounded]
+#[unbounded]
+fn legacy() -> u64 { 3 }
+fn generic<T>(x: u64) -> u64
+    cost steps { 32 } cost mem_bytes { 0 } cost space { 128 }
+{ x }
+fn recorded(x: u64) -> u64
+    cost { record { steps = 32; mem_bytes = 0; space = 128 } }
+{ x }
+struct Inner { n: u64 }
+struct Outer { a: Inner, b: u64 }
+fn nested(x: Outer) -> Outer
+    cost steps { 128 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{ x }
+fn identity(x: u64) -> u64
+    cost steps { x + 2 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{ x }
+fn store(x: &mut u64)
+    cost steps { 64 }
+    cost mem_bytes { 8 }
+    cost space { 128 }
+{ *x = 7; }
+fn main() -> u8
+    cost steps { 2 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{ 0 }
+END
+step_app contracts
+step_app theorem --contracts "$work/contracts"
+run verdict --mir --cost-report "$work/theorem" > "$work/report"
+grep -qFx '# rattle-cost-v1 x86_64-linux' "$work/report"
+grep -qFx '# end 7' "$work/report"
+awk -F '\t' 'NR > 1 && $1 ~ /^[0-9]+$/ {
+    if (NF != 11 || $11 != "x86_64-linux" || seen["id" $1]++) exit 1
+    print $2, $3, $4, $5, $6, $7, $8, $9, $10
+}' "$work/report" > "$work/rows"
+LC_ALL=C sort "$work/rows" > "$work/sorted"
+diff -u - "$work/sorted" <<'END'
+app::generic 32 0 128 extra-parameters checked - checked checked
+app::identity symbolic 0 128 2 checked - checked checked
+app::legacy - - - - no-limit - no-limit no-limit
+app::main 2 0 128 2 proved no-access checked checked
+app::nested 128 0 256 32 proved no-access checked checked
+app::recorded 32 0 128 2 proved no-access checked checked
+app::store 64 8 128 no-price checked - checked checked
+END
+refuse_report() {
+  if ! fails run verdict --mir --cost-report "${2:-$work/theorem}" > "$work/report" ||
+     [[ -s $work/report ]] || ! grep -qF "$1" "$work/errors"; then
+    echo "FAIL bounded report ($1)"
+    cat "$work/errors"
+    exit 1
+  fi
+}
+run typing --untracked "$work/theorem"
+refuse_report 'requires tracked' "$work/typing"
+echo '// changed' >> "$work/main.rt"
+refuse_report 'out of date'
+step_app contracts --untracked
+step_app theorem --contracts "$work/contracts"
+refuse_report 'requires tracked'
+step_app contracts
+step_app theorem --untracked --contracts "$work/contracts"
+refuse_report 'requires tracked'
+
+# A partial theorem with main keeps its proof and drops only the unused body.
+cat > "$work/main.rt" <<'END'
+#![bounded]
+fn other() -> u8 cost steps { 9 } cost mem_bytes { 0 } cost space { 128 } { 3 }
+fn main() -> u8 cost steps { 2 } cost mem_bytes { 0 } cost space { 128 } { 7 }
+END
+step_app contracts
+step_app theorem --contracts "$work/contracts"
+run verdict --mir --cost-report "$work/theorem" > "$work/report"
+grep -qFx '# end 2' "$work/report"
+step_app theorem --contracts "$work/contracts" --only main
+run verdict --mir --cost-report "$work/theorem" > "$work/report"
+grep -qFx '# end 1' "$work/report"
+awk -F '\t' '$1 ~ /^[0-9]+$/ { print $2, $3, $4, $5, $6, $7, $8, $9, $10 }' "$work/report" > "$work/rows"
+diff -u - "$work/rows" <<'END'
+app::main 2 0 128 2 proved no-access checked checked
+END
+cat > "$work/main.rt" <<'END'
+#![bounded]
+fn other() -> u8 cost steps { 9 } cost mem_bytes { 0 } cost space { 128 } { 3 }
+fn main() -> u8 cost steps { 1 } cost mem_bytes { 0 } cost space { 128 } { 7 }
+END
+step_app contracts
+if ! fails step_app theorem --contracts "$work/contracts" --only main ||
+   ! grep -qF 'main-cost-steps' "$work/errors" || [[ -e $work/theorem ]]; then
+  echo 'expected the selected main to exceed its step bound'
+  cat "$work/errors"
+  exit 1
+fi
+
+# Only the local structs mention Option. Check that both steps pull in
+# its definition, even when the verdict keeps just a slice of core.
+# Both used and bare must be marked unexamined, though one has a cost.
+library=core
+cat > "$work/core.rt" <<'END'
+#[lang = "prelude"] pub mod prelude { pub use crate::option::Option::{self, None, Some}; }
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+pub mod option {
+    #[lang = "option"]
+    pub enum Option<T> { None, Some(T) }
+    pub enum Unused { A, B(u64) }
+}
+pub fn unused(x: u64) -> u64 { x }
+pub fn used(x: u8) -> u8 cost steps { 32 } { x }
+pub fn bare() -> u8 { 3 }
+END
+cat > "$work/main.rt" <<'END'
+#![bounded]
+struct Inner { n: u64, tag: Option<u8> }
+struct Outer { a: Inner, b: u64 }
+fn nested(x: Outer) -> Outer
+    cost steps { 128 } cost mem_bytes { 0 } cost space { 512 }
+{ x }
+#[unbounded]
+fn outside() -> u8 { core::used(core::bare()) }
+fn main() -> u8
+    cost steps { 8 } cost mem_bytes { 0 } cost space { 128 }
+{ 0 }
+END
+proof_args=("${logic[@]}" --logic-hashes "$hashes")
+step interface core "$work/core.rt"
+step contracts core "${proof_args[@]}" "$work/core.rt"
+step theorem core "${proof_args[@]}" --sliced --contracts "$work/core.contracts" "$work/core.rt"
+deps=(--interface "$work/core.interface" --contracts "$work/core.contracts")
+step contracts app "${proof_args[@]}" "${deps[@]}" "$work/main.rt"
+step theorem app "${proof_args[@]}" "${deps[@]}" --contracts "$work/app.contracts" "$work/main.rt"
+linked=("${proof_args[@]}" --mir "$work/core.theorem" "$work/app.theorem")
+step verdict app "${linked[@]}"
+step verdict app "${linked[@]}" --cost-report > "$work/report"
+grep -qx '# sliced core' "$work/report"
+grep -qx '# end 5' "$work/report"
+awk -F '\t' '$1 ~ /^[0-9]+$/ { print $2, $7, $9, $10 }' "$work/report" | LC_ALL=C sort > "$work/sorted"
+diff -u - "$work/sorted" <<'END'
+app::main proved checked checked
+app::nested proved checked checked
+app::outside no-limit no-limit no-limit
+core::bare not-examined not-examined not-examined
+core::used not-examined not-examined not-examined
+END
+# A definition of low::f and the helper it uses are in a lower layer.
+# Both layers must contribute to the same report.
+cat > "$work/low.rt" <<'END'
+#![total]
+unsafe extern "Rattle" { pub safe fn f() -> u8; }
+END
+cat > "$work/main.rt" <<'END'
+#![total]
+fn main() -> u8 cost steps { 2 } { 0 }
+#[unsafe(defines(low::f))]
+fn f() -> u8 { one() }
+fn one() -> u8 cost steps { 2 } { 1 }
+END
+step interface low "$work/low.rt"
+step contracts low "${proof_args[@]}" "$work/low.rt"
+step theorem low "${proof_args[@]}" --contracts "$work/low.contracts" "$work/low.rt"
+deps=(--interface "$work/low.interface" --contracts "$work/low.contracts")
+step contracts app "${proof_args[@]}" "${deps[@]}" "$work/main.rt"
+step theorem app "${proof_args[@]}" "${deps[@]}" --contracts "$work/app.contracts" "$work/main.rt"
+step verdict app "${proof_args[@]}" --cost-report --mir "$work/low.theorem" "$work/app.theorem" > "$work/report"
+grep -qx '# end 3' "$work/report"
+awk -F '\t' '$1 ~ /^[0-9]+$/ { print $2, $3, $6, $7 }' "$work/report" | LC_ALL=C sort > "$work/sorted"
+diff -u - "$work/sorted" <<'END'
+app::main 2 2 proved
+app::one 2 2 proved
+low::extern-f - - no-limit
+END
+tracking=(--untracked)
+echo "PASS bounded report: complete layers, stale source, untracked inputs and sliced theorem"
+
 # Positive controls
 # ---------------------------------------------------------------------------
+
+# The event count is independent of what an author can prove about a
+# particular call. Removing the generated check must lose this diagnostic.
+for restriction in 'requires { ⊥ }' 'ghost g: { ⊥ }'; do
+  source_text="#![bounded]
+fn helper(x: u64) -> u64
+    $restriction
+    cost steps { 2 }
+    cost mem_bytes { 0 }
+    cost space { 128 }
+{
+    x ^ 1
+}
+fn main() -> u8
+    cost steps { 64 }
+    cost mem_bytes { 0 }
+    cost space { 256 }
+{
+    0
+}"
+  accept_crate "literal steps with $restriction" "$source_text"
+  refuse_theorem "short by one with $restriction" \
+    'cannot prove the step limit of 1 on x86-64: the event rule gives 2 for `helper-cost-steps`' \
+    "${source_text/steps \{ 2/steps \{ 1}"
+done
 
 # 1. Crate-level #![bounded] with concrete steps/mem_bytes/space across helper call.
 accept_crate "concrete_helper_and_main" '
@@ -219,20 +428,24 @@ fn main() -> u8
 }
 '
 
-# N6. Lying about `cost space { 0 }` when declaring stack storage is refused by AnTT!
-refuse_theorem "false_space_bound_0" "main-cost-space" '
+# N6. Hold the step limit at the cost of the struct copies when testing
+# space. A second control lowers only the step limit.
+big_struct='
 #![bounded]
 struct Big { a: u64, b: u64, c: u64, d: u64 }
 fn main() -> u8
-    cost steps { 64 }
+    cost steps { 75 }
     cost mem_bytes { 128 }
-    cost space { 0 }
+    cost space { 512 }
 {
     let s = Big { a: 1, b: 2, c: 3, d: 4 };
     let Big { a, b, c, d } = s;
     if (a ^ b ^ c ^ d) == 0 { 0 } else { 1 }
 }
 '
+accept_crate "struct_copies" "$big_struct"
+refuse_theorem "false_space_bound_0" "main-cost-space" "${big_struct/512/0}"
+refuse_theorem "short_struct_copy_steps" "main-cost-steps" "${big_struct/75/74}"
 
 # N7. Missing dimension on callee: caller checks `cost space`, callee only declared `cost steps` -> refused!
 refuse_theorem "missing_callee_dimension" "has no \`cost space\` clause" '
@@ -2051,4 +2264,147 @@ nested_ifs() {
 accept_crate "ifs_that_nest_32_deep" "$(nested_ifs 32)"
 refuse_theorem "ifs_that_nest_33_deep" '`app::deep` has statements that nest more than 32 levels deep' "$(nested_ifs 33)"
 
+# Charge a read for the representation of Option, including the tag and
+# padding. Even for a reference the model budgets a separate tag, though
+# the backend can use a spare representation of the reference instead.
+option_inputs=("${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic"
+  --untracked --interface "$work/core.interface" --contracts "$work/core.contracts")
+option_contracts() {
+  step contracts app "${option_inputs[@]}" "$work/option.rt"
+}
+option_theorem() {
+  step theorem app "${option_inputs[@]}" --contracts "$work/app.contracts" "$work/option.rt"
+}
+# Only the type definitions mention these imports. No function names
+# Option or the inner tuple directly.
+cat > "$work/option.rt" <<'END'
+#![bounded]
+struct Wrapper { tag: Option<u8>, value: ((u8, u8), u64) }
+fn pass(x: Wrapper) -> Wrapper
+    cost steps { 128 } cost mem_bytes { 0 } cost space { 256 }
+{ x }
+END
+option_contracts
+option_theorem
+echo 'PASS bounded positive: imported layouts through a local type'
+
+cat > "$work/option.rt" <<'END'
+#![bounded]
+#[total]
+pub fn pair(x: &Option<(u8, usize)>) -> Option<(u8, usize)>
+    cost steps { 256 } cost mem_bytes { 24 } cost space { 512 }
+{ *x }
+#[total]
+pub fn byte(x: &Option<u8>) -> Option<u8>
+    cost steps { 256 } cost mem_bytes { 2 } cost space { 512 }
+{ *x }
+#[total]
+pub fn wide(x: &Option<u128>) -> Option<u128>
+    cost steps { 256 } cost mem_bytes { 32 } cost space { 512 }
+{ *x }
+#[total]
+pub fn borrow<'a>(x: &Option<&'a u8>) -> Option<&'a u8>
+    cost steps { 256 } cost mem_bytes { 16 } cost space { 512 }
+{ *x }
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { 0 }
+END
+option_contracts
+option_theorem
+echo 'PASS bounded positive: reading core Option at the declared byte limits'
+
+sed -i 's/mem_bytes { 24 }/mem_bytes { 23 }/; s/mem_bytes { 2 }/mem_bytes { 1 }/
+        s/mem_bytes { 32 }/mem_bytes { 31 }/; s/mem_bytes { 16 }/mem_bytes { 15 }/' "$work/option.rt"
+option_contracts
+if ! fails option_theorem; then
+  echo 'FAIL: reading an Option with one byte too little'
+  cat "$work/errors"
+  exit 1
+fi
+for name in pair byte wide borrow; do
+  if ! grep -qF "cost bound violated for \`app::$name\` (\`cost mem_bytes\`)" "$work/errors"; then
+    echo "FAIL: no refusal of the read in $name"
+    cat "$work/errors"
+    exit 1
+  fi
+done
+echo 'PASS bounded negative: all four reads need the last byte'
+
+# A user type with the same name has its own layout. Its two-field
+# variant cannot fit in the budget of core's Option<u8>.
+cat > "$work/option.rt" <<'END'
+#![bounded]
+enum Option<T> {
+    Absent,
+    Present(T, u128),
+}
+#[total]
+fn keep(x: Option<u8>) -> Option<u8>
+    cost steps { 128 } cost mem_bytes { 0 } cost space { 2 }
+{ x }
+fn main() -> u8 cost steps { 200 } cost mem_bytes { 0 } cost space { 512 } { 0 }
+END
+option_contracts
+if ! fails option_theorem || ! grep -qF 'cost bound violated for `app::keep` (`cost space`)' "$work/errors"; then
+  echo 'FAIL: the private Option has a second field'
+  cat "$work/errors"
+  exit 1
+fi
+
+# Both forms still need the library's Drop impl. It has no cost clause.
+for drop_price in '' 'cost steps { 1000 } cost mem_bytes { 32 } cost space { 256 }'; do
+  cat > "$work/option.rt" <<END
+struct Guard { field: u8 }
+impl Drop for Guard {
+    #[total]
+    fn drop(&mut self) $drop_price { self.field = 0; }
+}
+#[bounded]
+#[total]
+fn discard(x: Option<Guard>)
+    cost steps { 100 } cost mem_bytes { 100 } cost space { 256 }
+{}
+fn main() -> u8 { 0 }
+END
+  option_contracts
+  if ! fails option_theorem || ! grep -qF 'calls unbounded function `core::option::Option::impl-Drop::drop`' "$work/errors"; then
+    echo 'FAIL: the call to Option::drop needs a bound'
+    cat "$work/errors"
+    exit 1
+  fi
+done
+# An allocator or another library can name a fetch directly. The cost
+# checker has to handle it even if a separate proof by hand is still due.
+fetch_case() {
+  cat > "$work/small_core.rt" <<END
+#[lang = "prelude"]
+pub mod prelude {}
+#[intrinsic = "$1"]
+unsafe fn fetch<T>(target: *mut T, operand: T) -> T;
+
+#[bounded]
+#[total]
+pub fn update(x: &mut u32, y: u32) -> u32
+    cost steps { 64 }
+    cost mem_bytes { $2 }
+    cost space { 512 }
+{
+    unsafe { fetch(&raw mut *x, y) }
+}
+END
+}
+for suffix in '' _seq_cst; do
+  for op in fetch_and fetch_or fetch_xor; do
+    fetch_case "$op$suffix" 8
+    refuse_small_core "$op$suffix" 'A bitwise fetch can retry'
+  done
+  # Addition reaches the ordinary read and write charge for a u32.
+  fetch_case "fetch_add$suffix" 7
+  refuse_small_core "fetch_add${suffix}_short" 'computed MIR mem_bytes: 8'
+  fetch_case "fetch_add$suffix" 8
+  refuse_small_core "fetch_add${suffix}_by_hand" 'update-by_hand'
+  if grep -Eq 'cost bound violated|atomic fetch without a fixed cost' "$work/errors"; then
+    cat "$work/errors"
+    exit 1
+  fi
+done
 echo "ALL BOUNDED & COST FRONTEND POSITIVE AND NEGATIVE CONTROLS PASSED!"

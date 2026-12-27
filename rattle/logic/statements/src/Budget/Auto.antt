@@ -1,0 +1,175 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Proof constructors used by the compiler. No argument is a contract
+-- precondition. Every call starts on its own, without type arguments.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from RattleDenotation.Denotation use context_of
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, with_id
+from RattleLanguage.Syntax use Function, TypeDefinition
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Declarations
+from RattleStatements.Budget.Bundle use Proof, call, item
+from RattleStatements.Budget.Enter use compute
+from RattleStatements.Budget.Evidence use inside, Has
+from RattleStatements.Budget.Frame use starts
+from RattleStatements.Budget.Plan use Prices
+from RattleStatements.Budget.Result use Result, prove
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use Bool, true
+from std.List use List, []
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, sym, ◌≡◌, ◌∙◌
+from RattleDescriptions.Crate {0} use AreAmong
+from RattleStatements.Budget.Before use Entry as BeforeCleanup
+from RattleStatements.Budget.Clock use Entry as Moves
+from RattleStatements.Budget.Finish use Entry as Finite
+from RattleStatements.Budget.Run use Entry as Events
+from RattleStatements.Budget.Traffic use NoAccess
+
+-- A helper can be used further down a call chain by raising its
+-- rank and those of its own helpers by the same amount.
+abbrev pub rank : ℕ → ℕ → ℕ
+rank zero r = r
+rank (suc d) r = suc (rank d r)
+
+-- max_type_depth is at least one plus extra. Leave the rest
+-- abstract so one checked library works at every larger depth.
+pub record Scope : Type 0 where
+  pub code : CrateCode
+  pub extra : ℕ
+
+abbrev pub scope : CrateCode → ℕ → Scope
+scope code extra = record { code = code; extra = extra }
+
+-- Expose just the local types when checking layout by conversion.
+-- An unknown lookup still goes to the actual program.
+abbrev choose : Option TypeDefinition → Option TypeDefinition → Option TypeDefinition
+choose none other = other
+choose (some ty) _ = some ty
+
+mod _ (c : Scope) (P : Program) (j : ℕ) where
+  abbrev table : ℕ → Option TypeDefinition
+  table i = choose (with_id c.code.types i) (P.declarations.types i)
+
+  abbrev pub local : Declarations
+  local = record P.declarations {
+    types = table;
+    target = x86_64;
+    limits = record { max_type_depth = suc (rank c.extra j) };
+  }
+
+  mod _ (h : Has c.code P (rank c.extra j)) where
+    known : (i : ℕ) (x : Option TypeDefinition) → with_id c.code.types i ≡ x →
+        choose x (P.declarations.types i) ≡ P.declarations.types i
+    known i none _ = refl
+    known i (some ty) eq = sym (h.types i ty eq)
+
+    agrees : local ≡ P.declarations
+    agrees =
+        let d = P.declarations in
+        let eq : table ≡ d.types = fun_ext λ i. known i (with_id c.code.types i) refl in
+        ap (λ t. record local { types = t }) eq
+        ∙ ap (λ m. record d { target = m; limits = record { max_type_depth = suc (rank c.extra j) } }) (sym h.target)
+        ∙ ap (λ n. record d { limits = record { max_type_depth = n } }) (sym h.depth)
+
+mod _ (c : Scope) where
+  abbrev pub Book : ℕ → Type 0
+  Book d = (P : Program) (j : ℕ) → Has c.code P (rank c.extra j) → (r : ℕ) → Prices P (rank d r)
+
+  abbrev pub empty : (d : ℕ) → Book d
+  empty _ _ _ _ _ _ = none
+
+  abbrev pub Found : ℕ → Function → Type 0
+  Found id f = with_id c.code.functions id ≡ some f
+
+  abbrev pub Count : (f : Function) (d : ℕ) → Book d → Option ℕ → Type 0
+  Count f d book answer = (P : Program) (j : ℕ) (h : Has c.code P (rank c.extra j)) (r : ℕ) →
+      compute P (rank d r) f (book P j h r) (context_of (local c P j) f []) ≡ answer
+
+  abbrev pub Ready : Function → Type 0
+  Ready f = (P : Program) (j : ℕ) → starts f (context_of (local c P j) f []) ≡ true
+
+  -- Only a refusal with this particular helper table.
+  abbrev pub NoPrice : ℕ → Function → (d : ℕ) → Book d → Type 0
+  NoPrice id f d book = Found id f × Count f d book none
+
+
+  abbrev pub Required : ℕ → Function → ℕ → ℕ → Type 0
+  Required id f n budget = Found id f × ((n ≤ budget) × ((P : Program) (j : ℕ) →
+      Has c.code P (rank c.extra j) → Result P id f n))
+
+  mod _ (id : ℕ) (f : Function) (n d : ℕ) where
+    abbrev pub Paid : Type 0
+    Paid = (P : Program) (j : ℕ) → Has c.code P (rank c.extra j) → (r : ℕ) → Proof P (suc (rank d r)) id f n
+
+    abbrev pub add : (m gap : ℕ) → ((r : ℕ) → suc (rank d (rank gap r)) ≡ rank m r) →
+        Paid → Book m → Book m
+    add m gap height paid tail P j h r =
+        item P (rank m r) id n f
+          (subst (λ k. Proof P k id f n) (height r) (paid P j h (rank gap r))) (tail P j h r)
+
+    pub pay : (book : Book d) → Found id f → Count f d book (some n) → Ready f → Paid
+    pay book found count ready P j h r =
+        call P (rank d r) id f n (book P j h r) (local c P j) (agrees c P j h)
+          (h.functions id f found) (count P j h r) (ready P j)
+
+    pub accept : (budget : ℕ) → Found id f → leb n budget ≡ true → Paid → Required id f n budget
+    accept b found fits paid =
+        (found, ((leb-eq-true_iff n b).0 fits,
+          λ P j h. prove P id f n (suc (rank d 0)) (paid P j h 0)))
+
+
+mod _ (c : Scope) (P : Program) (j : ℕ) where
+  abbrev pub Matches : Type 0
+  Matches = Has c.code P (rank c.extra j)
+
+  pub match_code : AreAmong c.code.types P.declarations.types →
+      AreAmong c.code.impls P.declarations.impls → AreAmong c.code.functions P.functions →
+      P.declarations.target ≡ x86_64 → P.declarations.limits.max_type_depth ≡ suc (rank c.extra j) → Matches
+  match_code = inside c.code P (rank c.extra j)
+
+  mod _ (id : ℕ) (f : Function) (n b : ℕ) where
+    pub record Linked : Type 0 where
+      pub found : P.functions id ≡ some f
+      pub fits : n ≤ b
+      pub events : Events P n id
+      pub moves : Moves P n id
+      pub explicit : NoAccess P f
+      pub before_cleanup : BeforeCleanup P id
+      pub finite : Finite P n id
+
+    pub deliver : Matches → Required c id f n b → Linked
+    deliver h proof =
+        let r = proof.1.1 P j h in
+        record {
+          found = h.functions id f proof.0;
+          fits = proof.1.0;
+          events = r.events;
+          moves = r.moves;
+          explicit = r.explicit;
+          before_cleanup = r.before_cleanup;
+          finite = r.finite;
+        }
+
+-- A column is absent, symbolic, or a literal. A count is unevaluated,
+-- refused with the generated helper table, or a proposed number.
+-- This is an index into the separately checked proofs.
+pub record Row : Type 0 where
+  pub id : ℕ
+  pub visible : Bool
+  pub binders : ℕ
+  pub plain : Bool
+  pub steps : Option (Option ℕ)
+  pub mem_bytes : Option (Option ℕ)
+  pub space : Option (Option ℕ)
+  pub count : Option (Option ℕ)
+
+abbrev pub Inventory : Type 0
+Inventory = List Row
+
+abbrev pub Same : Inventory → Inventory → Type 0
+Same xs ys = xs ≡ ys
+
+-- The end of each AreAmong proof.
+pub done : Unit {0}
+done = tt

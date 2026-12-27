@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Re-check the inventory and the literal clauses, and apply the proofs
+//! to the same quoted program that the ordinary verdict links.
+
+use super::layer::Layer;
+use super::quoting;
+use super::staged::{by_refl, quote_limits, target};
+use crate::bounded::inventory::{Budget, inventory};
+use crate::bounded::proofs::{auto, evidence, path};
+use crate::bounded::scope;
+use crate::code::{antt_name, function_label};
+use crate::target::for_the_build;
+use crate::{Error, Theorem};
+use antt::{Module, Term};
+use base::{ItemId, ItemPath};
+use goals::linking;
+use limits::CompilationConfig;
+use mir::{AllStatements, Declaration, FunctionRef, Statement};
+use quote::{cite, quote_id};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[never_panics]
+fn among(count: usize) -> Term {
+    let mut proof = auto("done");
+    for _ in 0..count {
+        proof = Term::pair(linking("refl"), proof);
+    }
+    proof
+}
+
+#[never_panics]
+fn measured(krate: &str) -> ItemPath {
+    ItemPath::root("Measured").child(krate)
+}
+
+#[never_panics]
+fn code(layer: &Layer) -> Term {
+    Term::global(&measured(layer.name.as_str()), "priced-code")
+}
+
+#[never_panics]
+fn running(layers: &[Layer], limits: CompilationConfig) -> Term {
+    cite("RattleGuarantees", "Crates", "link")
+        .apply(target())
+        .apply(quote_limits(limits))
+        .apply(cite("RattleLinux", "SystemCalls", "linux_calls"))
+        .apply(quoting::code(layers))
+}
+
+#[never_panics]
+fn clause(
+    module: &mut Module,
+    krate: &str,
+    row: &Budget,
+    symbol: &str,
+    part: &str,
+    value: Option<Option<u64>>,
+    record: Option<(u64, u64)>,
+) {
+    let Some(Some(n)) = value else { return; };
+    let library = if row.visible {
+        statements::Library::Contracts.path(krate)
+    } else {
+        path(krate)
+    };
+    let (left, mut right) = if let Some((bytes, space)) = record {
+        (Term::global(&library, &format!("{symbol}-cost")),
+            crate::bounded::inventory::record_term(n, bytes, space))
+    } else {
+        (Term::global(&library, &format!("{symbol}-cost-{part}")), Term::Number(n))
+    };
+    for _ in 0..row.binders {
+        right = Term::lambda("_", right);
+    }
+    let statement = cite("std", "Path", "◌≡◌").apply(left).apply(right);
+    by_refl(module, &evidence(row.id, part), for_the_build(statement));
+}
+
+#[never_panics]
+fn entry(layer: &Layer, program: &ItemPath, j: u64, name: &str) -> Term {
+    auto(name).apply(code(layer)).apply(Term::global(program, "running")).apply(Term::Number(j))
+}
+
+#[never_panics]
+fn quoted(layer: &Layer, index: usize) -> Term {
+    Term::global(&layer.quoted, &function_label(index))
+}
+
+/// Rebuild the table using the linked MIR. Omitting a priced helper
+/// here must change the type required of a refusal. A call to the
+/// function itself never has a smaller rank in this rule.
+#[never_panics]
+fn replay(
+    module: &mut Module,
+    krate: &str,
+    layer: &Layer,
+    indices: &BTreeMap<ItemId, (&Layer, usize)>,
+    ids: &BTreeSet<ItemId>,
+    earlier: &BTreeMap<ItemId, Option<(u64, u64)>>,
+    row: &Budget,
+    owner: &Layer,
+    index: usize,
+    answer: Option<u64>,
+) -> Result<Option<(u64, u64)>, Vec<Error>> {
+    let damaged = || vec![Error::DamagedInterface(base::Name::new(krate))];
+    let Some(f) = owner.mir.functions().get(index) else { return Err(damaged()); };
+    let mut helpers = BTreeSet::new();
+    let mut depth = 0u64;
+    for stmt in AllStatements::new(f.item().get().body) {
+        if let Statement::Call(_, FunctionRef::Function(child, _), _) = stmt
+            && child != row.id && ids.contains(&child)
+        {
+            let Some(result) = earlier.get(&child) else { return Err(damaged()); };
+            if let Some((_, d)) = result {
+                depth = depth.max(d.saturating_add(1));
+                helpers.insert(child);
+            }
+        }
+    }
+    let mut book = auto("empty").apply(code(layer)).apply(Term::Number(depth));
+    for child in helpers {
+        let Some(&(other, i)) = indices.get(&child) else { return Err(damaged()); };
+        let Some(&Some((n, d))) = earlier.get(&child) else { return Err(damaged()); };
+        let gap = depth.saturating_sub(d).saturating_sub(1);
+        book = auto("add").apply(code(layer)).apply(quote_id(child)).apply(quoted(other, i))
+            .apply(Term::Number(n)).apply(Term::Number(d)).apply(Term::Number(depth)).apply(Term::Number(gap))
+            .apply(Term::lambda("r", linking("refl")))
+            .apply(Term::global(&measured(krate), &evidence(child, "replay"))).apply(book);
+    }
+    let id = row.id;
+    let count = Term::lambda("p", Term::lambda("j", Term::lambda("h", Term::lambda("r", linking("refl")))));
+    let head = |name: &str| auto(name).apply(code(layer)).apply(quote_id(id)).apply(quoted(owner, index));
+    let expected = evidence(id, "expected");
+    let Some(n) = answer else {
+        let ty = head("NoPrice").apply(Term::Number(depth)).apply(book);
+        module.define(&expected, Term::Universe(0), ty, None);
+        module.define_opaque(&evidence(id, "refusal"), Term::global(&measured(krate), &expected),
+            Term::global(&path(krate), &evidence(id, "none")), None);
+        module.define_opaque(&evidence(id, "replay"), Term::global(&measured(krate), &expected),
+            Term::pair(linking("refl"), count), None);
+        return Ok(None);
+    };
+    let ty = head("Paid").apply(Term::Number(n)).apply(Term::Number(depth));
+    let body = head("pay").apply(Term::Number(n)).apply(Term::Number(depth))
+        .apply(book).apply(linking("refl")).apply(count)
+        .apply(Term::lambda("p", Term::lambda("j", linking("refl"))));
+    module.define(&expected, Term::Universe(0), ty, None);
+    module.define_opaque(&evidence(id, "paid"), Term::global(&measured(krate), &expected),
+        Term::global(&path(krate), &evidence(id, "paid")), None);
+    module.define_opaque(&evidence(id, "replay"), Term::global(&measured(krate), &expected), body, None);
+    Ok(Some((n, depth)))
+}
+
+#[never_panics]
+fn link(
+    krate: &str,
+    layer: &Layer,
+    program: &ItemPath,
+    j: u64,
+    type_depth: u32,
+    rows: &[Budget],
+    expected: &[ItemId],
+    parts: &[&Layer],
+    sources: &[&codegen::Unit],
+) -> Result<Module, Vec<Error>> {
+    let damaged = || vec![Error::DamagedInterface(base::Name::new(krate))];
+    let mut module = Module::new();
+    module.take_level();
+    let same = auto("Same")
+        .apply(Term::global(&path(krate), "inventory"))
+        .apply(inventory(rows));
+    by_refl(&mut module, "inventory-agrees", same);
+
+    let mut ids = BTreeSet::new();
+    for row in rows {
+        if !ids.insert(row.id) {
+            return Err(damaged());
+        }
+    }
+    let mut missing = ids.clone();
+    for id in expected {
+        if !missing.remove(id) {
+            return Err(damaged());
+        }
+    }
+    if !missing.is_empty() {
+        return Err(damaged());
+    }
+    if rows.is_empty() {
+        return Ok(module);
+    }
+    let mut local = Vec::new();
+    let mut table = Term::global(&layer.quoted, "code");
+    let mut types = 0usize;
+    let mut impls = 0usize;
+    let mut indices: BTreeMap<ItemId, (&Layer, usize)> = BTreeMap::new();
+    for part in parts {
+        if !local.is_empty() {
+            table = scope::combine(table, Term::global(&part.quoted, "code"));
+        }
+        local.push(&part.mir);
+        for d in part.mir.declarations() {
+            match d.item().get() {
+                Declaration::Type(_) => types = types.saturating_add(1),
+                Declaration::Impl(_) => impls = impls.saturating_add(1),
+                _ => {}
+            }
+        }
+        for (i, f) in part.mir.functions().iter().enumerate() {
+            if indices.insert(f.id(), (*part, i)).is_some() {
+                return Err(damaged());
+            }
+        }
+    }
+    let imports = scope::imports(&local, &ids, sources);
+    types = types.saturating_add(imports.len());
+    module.define("priced-code", scope::table_type(), imports.extend(table, type_depth), None);
+    let unchanged = cite("std", "Path", "◌≡◌")
+        .apply(Term::global(&path(krate), "priced-code")).apply(code(layer));
+    by_refl(&mut module, "tables-agree", unchanged);
+    let ty = entry(layer, program, j, "Matches");
+    let matches = entry(layer, program, j, "match_code")
+        .apply(among(types)).apply(among(impls)).apply(among(indices.len()))
+        .apply(linking("refl")).apply(linking("refl"));
+    module.define_opaque("matches", ty, matches, None);
+    let mut earlier = BTreeMap::new();
+    for row in rows {
+        let id = row.id;
+        let Some(&(owner, index)) = indices.get(&id) else { return Err(damaged()); };
+        let Some(f) = owner.mir.functions().get(index) else { return Err(damaged()); };
+        let mut args = f.item().get().parameters;
+        let mut arity = 2u64;
+        while args.next().is_some() {
+            arity = arity.saturating_add(1);
+        }
+        let eligible = arity == row.binders && f.item().get().generics.parameter_count == 0;
+        if arity > row.binders || eligible != row.count.is_some() {
+            return Err(damaged());
+        }
+        let symbol = antt_name(f.name());
+        if row.plain {
+            match (row.steps, row.mem_bytes, row.space) {
+                (Some(Some(_)), Some(Some(bytes)), Some(Some(space))) =>
+                    clause(&mut module, krate, row, &symbol, "cost", row.steps, Some((bytes, space))),
+                (Some(None), Some(None), Some(None)) => {}
+                _ => return Err(damaged()),
+            }
+        } else {
+            clause(&mut module, krate, row, &symbol, "steps", row.steps, None);
+            clause(&mut module, krate, row, &symbol, "mem_bytes", row.mem_bytes, None);
+            clause(&mut module, krate, row, &symbol, "space", row.space, None);
+        }
+        let Some(answer) = row.count else {
+            earlier.insert(id, None);
+            continue;
+        };
+        let own = auto("Found").apply(code(layer)).apply(quote_id(id)).apply(quoted(owner, index));
+        by_refl(&mut module, &evidence(id, "found"), own);
+        let result = replay(&mut module, krate, layer, &indices, &ids, &earlier, row, owner, index, answer)?;
+        earlier.insert(id, result);
+        let Some(n) = answer else { continue; };
+        let Some(Some(b)) = row.steps else { continue; };
+        let ty = entry(layer, program, j, "Linked")
+            .apply(quote_id(id)).apply(quoted(owner, index)).apply(Term::Number(n)).apply(Term::Number(b));
+        let Some((_, depth)) = result else { return Err(damaged()); };
+        let paid = auto("accept").apply(code(layer)).apply(quote_id(id)).apply(quoted(owner, index))
+            .apply(Term::Number(n)).apply(Term::Number(depth)).apply(Term::Number(b))
+            .apply(linking("refl")).apply(linking("refl"))
+            .apply(Term::global(&measured(krate), &evidence(id, "replay")));
+        let proof = entry(layer, program, j, "deliver")
+            .apply(quote_id(id)).apply(quoted(owner, index)).apply(Term::Number(n)).apply(Term::Number(b))
+            .apply(Term::global(&program.child(krate), "matches"))
+            .apply(paid);
+        module.define_opaque(&evidence(id, "linked"), ty, proof, None);
+    }
+    Ok(module)
+}
+
+#[never_panics]
+pub(super) fn prepare(
+    stacked: &[&Theorem],
+    layers: &[Layer],
+    limits: CompilationConfig,
+) -> Result<Vec<(ItemPath, Module)>, Vec<Error>> {
+    if stacked.len() != layers.len() {
+        return Err(vec![Error::DamagedInterface(base::Name::new("layers"))]);
+    }
+    let mut modules = Vec::new();
+    let program = ItemPath::root("Measured");
+    let mut module = Module::new();
+    module.define("running", cite("RattleDenotation", "Program", "Program"), running(layers, limits), None);
+    modules.push((program.clone(), module));
+    for (theorem, layer) in stacked.iter().zip(layers) {
+        if theorem.is_sliced || theorem.lower.is_some() {
+            if !theorem.link_data.budgets.as_slice().is_empty()
+                || !theorem.link_data.cost_bodies.as_slice().is_empty()
+            {
+                return Err(vec![Error::DamagedInterface(theorem.krate.clone())]);
+            }
+            continue;
+        }
+        let krate = theorem.krate.as_str();
+        let j = limits.max_type_depth().saturating_sub(theorem.type_depth.max(1)) as u64;
+        // The theorem starts with the upper layer, followed by lower
+        // layers in declaration order. Link order can differ.
+        let mut parts = vec![layer];
+        let mut sources = Vec::new();
+        if !theorem.link_data.budgets.as_slice().is_empty() {
+            let mut lower = BTreeMap::new();
+            for (other, part) in stacked.iter().zip(layers) {
+                sources.push(&part.mir);
+                if other.krate == theorem.krate && let Some(n) = other.lower
+                    && lower.insert(n, part).is_some()
+                {
+                    return Err(vec![Error::DamagedInterface(theorem.krate.clone())]);
+                }
+            }
+            for (_, part) in lower {
+                parts.push(part);
+            }
+        }
+        let checks = link(krate, layer, &program, j, theorem.type_depth,
+            theorem.link_data.budgets.as_slice(), theorem.link_data.cost_bodies.as_slice(), &parts, &sources)?;
+        modules.push((program.child(krate), checks));
+    }
+    Ok(modules)
+}

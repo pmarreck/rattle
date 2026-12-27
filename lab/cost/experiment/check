@@ -15,13 +15,6 @@ out=$work/proofs
 proofs=$pb/proofs/Lib.antt
 mkdir -p "$out"
 head -2 "$proofs" > "$out/Lib.antt"
-for src in "$here/../labels/src" "$here/../src"; do
-  while read -r kind keyword name; do
-    [[ $kind == pub && $keyword == mod && $name =~ ^[[:alpha:]]+$ ]]
-    sed -E 's/^(from |use )(Cost|Labels)\./\1Rattle.pb3b.crate.proofs./' "$src/$name.antt" >"$out/$name.antt"
-    echo "pub mod $name" >>"$out/Lib.antt"
-  done <"$src/Lib.antt"
-done
 luajit "$here/generate.lua" "$here/limits" >"$out/Experiment.antt"
 {
   echo "pub mod Experiment"

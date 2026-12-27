@@ -186,6 +186,10 @@ pub fn stand_in_theorem(mir: Unit, named: Vec<ItemId>) -> Theorem {
         lower: None,
         assembly: IdVec::new(),
         inherited: IdVec::new(),
-        foreign: IdVec::new(),
+        link_data: crate::theorem::LinkData {
+            foreign: IdVec::new(),
+            budgets: IdVec::new(),
+            cost_bodies: IdVec::new(),
+        },
     }
 }

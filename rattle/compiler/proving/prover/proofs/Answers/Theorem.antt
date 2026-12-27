@@ -19,6 +19,46 @@ from std.List use [], ◌∷◌
 from std.Logic use inl, inr
 from std.Path use refl
 
+pub theorem-impl-Encode-for-LinkData-encode-returns :
+    goal.theorem-impl-Encode-for-LinkData-encode-returns-goal
+theorem-impl-Encode-for-LinkData-encode-returns known =
+    Writes-bind _ known.encode.ensures.value (
+      Writes-bind _ known.encode-2.ensures.value (
+        Writes-bind _ known.encode-3.ensures.value (
+          Writes-return _ grind_qf grind_qf)))
+
+pub theorem-impl-Encode-for-LinkData-decode-returns-in_err-foreign :
+    goal.theorem-impl-Encode-for-LinkData-decode-returns-in_err-foreign-goal
+theorem-impl-Encode-for-LinkData-decode-returns-in_err-foreign known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind_fails _ (rw known.in_err-foreign.is at known.decode-foreign.ensures.value) refl,
+        refl))
+
+pub theorem-impl-Encode-for-LinkData-decode-returns-in_err-budgets :
+    goal.theorem-impl-Encode-for-LinkData-decode-returns-in_err-budgets-goal
+theorem-impl-Encode-for-LinkData-decode-returns-in_err-budgets known =
+    bridge.but known.args.input.new (
+      simp known.end-input (
+        Reads-bind _ (rw known.in_ok-foreign.is at known.decode-foreign.ensures.value) (
+          Reads-bind_fails _ (rw known.in_err-budgets.is at known.decode-budgets.ensures.value) refl),
+        refl))
+
+pub theorem-impl-Encode-for-LinkData-decode-returns-in_err-cost_bodies :
+    goal.theorem-impl-Encode-for-LinkData-decode-returns-in_err-cost_bodies-goal
+theorem-impl-Encode-for-LinkData-decode-returns-in_err-cost_bodies known =
+    Reads-bind _ (rw known.in_ok-foreign.is at known.decode-foreign.ensures.value) (
+      Reads-bind _ (rw known.in_ok-budgets.is at known.decode-budgets.ensures.value) (
+        Reads-bind_fails _ (rw known.in_err-cost_bodies.is at known.decode-cost_bodies.ensures.value) refl))
+
+pub theorem-impl-Encode-for-LinkData-decode-returns :
+    goal.theorem-impl-Encode-for-LinkData-decode-returns-goal
+theorem-impl-Encode-for-LinkData-decode-returns known =
+    Reads-bind _ (rw known.in_ok-foreign.is at known.decode-foreign.ensures.value) (
+      Reads-bind _ (rw known.in_ok-budgets.is at known.decode-budgets.ensures.value) (
+        Reads-bind _ (rw known.in_ok-cost_bodies.is at known.decode-cost_bodies.ensures.value) (
+          Reads-return _ refl refl)))
+
 pub theorem-impl-Encode-for-Theorem-decode-returns-in_err-krate :
     goal.theorem-impl-Encode-for-Theorem-decode-returns-in_err-krate-goal
 theorem-impl-Encode-for-Theorem-decode-returns-in_err-krate known =
@@ -320,8 +360,8 @@ theorem-impl-Encode-for-Theorem-decode-returns known =
                                                       (rw w.in_ok-inherited.is at
                                                         w.decode-inherited.ensures.value)
                                                       (Reads-bind_fails _
-                                                        (rw w.in_err-foreign.is at
-                                                          w.decode-foreign.ensures.value)
+                                                        (rw w.in_err-link_data.is at
+                                                          w.decode-link_data.ensures.value)
                                                         refl)))))))))))
                           ]))
                   ])))))))
@@ -360,8 +400,8 @@ theorem-impl-Encode-for-Theorem-decode-returns-2 known =
                                         (rw known.in_ok-inherited.is at
                                           known.decode-inherited.ensures.value)
                                         (Reads-bind _
-                                          (rw known.in_ok-foreign.is at
-                                            known.decode-foreign.ensures.value)
+                                          (rw known.in_ok-link_data.is at
+                                            known.decode-link_data.ensures.value)
                                           (Reads-return _ refl refl)))))))))))))))))))
 
 pub theorem-impl-Encode-for-Theorem-encode-returns :

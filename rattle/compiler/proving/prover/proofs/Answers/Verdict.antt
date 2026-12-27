@@ -8,14 +8,14 @@ pub mod Quoting
 pub mod Owners
 pub mod Assembling
 from Prim.Native.Nat use ◌-◌
-from Rattle.antt.specs.Project {𝓁} use definitions_of, libraries_of
+from Rattle.antt.specs.Project {𝓁} use definitions_of, generated, libraries_of
 from Rattle.antt.specs.Term use term_of
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.prover.crate.needs {𝓁} as goal
 from Rattle.prover.specs.Internal.Quoted {𝓁} use backward, path_of
 from Rattle.prover.specs.Internal.Routines {𝓁} use code_in
-from Rattle.prover.specs.Lemmas.Quoted {𝓁} use is_last, line_up, routines_with
+from Rattle.prover.specs.Lemmas.Quoted {𝓁} use is_last, line_up, routines_with, stays_direct, stays_in, still_quoted
 from Rattle.prover.specs.Verdict {𝓁} use IsDirect
 from RattleLemmas.Proofs.Quantifiers use All-nil
 from RattleLemmas.Proofs.Rules use common_steps
@@ -30,6 +30,19 @@ verdict-add_interfaces-loop-it-preserved known =
     let it-steps : known.loop-it.it-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new =
       rw known.in-Some.is at known.next.ensures.value.lower in
     loops.counted_step it-loop it-steps grind_qf
+
+pub verdict-add_budgets-loop-it-preserved : goal.verdict-add_budgets-loop-it-preserved-goal
+verdict-add_budgets-loop-it-preserved known =
+    let it-loop = known.loop-it.invariant in
+    let it-steps : known.loop-it.it-iterator ≡ known.in-Some.field-0 ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    let old = libraries_of known.loop-it.project in
+    let name = known.in-Some.field-0.0 in
+    let all = definitions_of known.in-Some.field-0.1 in
+    loops.counted_step it-loop it-steps
+      (rw known.add_module.ensures.value
+        (λ before. stays_direct old name all (it-loop.holds.0 before),
+          λ it found. stays_in old [ (name, generated all) ] it (it-loop.holds.1 it found)))
 
 pub verdict-add_typing-loop-it-preserved : goal.verdict-add_typing-loop-it-preserved-goal
 verdict-add_typing-loop-it-preserved known =
@@ -47,17 +60,19 @@ pub verdict-impl-Prover-check_program-invariant_of-result :
     goal.verdict-impl-Prover-check_program-invariant_of-result-goal
 verdict-impl-Prover-check_program-invariant_of-result known =
     let layers = known.layers_of.result in
-    let below = libraries_of known.borrow-add_all.new in
+    let old = libraries_of known.borrow-add_all.new in
+    let below = libraries_of known.borrow-add_budgets.new in
     let none = known.add_interfaces.ensures.value ∙ known.project-project.ensures.value in
     let direct = subst (All IsDirect) (sym none) (All-nil IsDirect) in
-    let quoted = rw known.deref-14.ensures.value at known.add_all.ensures.quoted in
+    let before = rw known.deref-16.ensures.value at known.add_all.ensures.quoted in
+    let quoted = still_quoted old below layers known.add_budgets.ensures.kept before in
     let handed = known.assembled.result in
     let same_length = ap length known.code_of.ensures.value ∙ length-map handed code_in in
     let stated =
-      rw (known.deref-17.ensures.value, known.deref-18.ensures.value) at
+      rw (known.deref-19.ensures.value, known.deref-20.ensures.value) at
         known.program_theorem-program.ensures.stated in
     let assembled =
-      rw known.deref-18.ensures.value at known.program_theorem-program.ensures.assembled in
+      rw known.deref-20.ensures.value at known.program_theorem-program.ensures.assembled in
     record {
       was_checked = ∣ record {
         below = below;
@@ -65,8 +80,8 @@ verdict-impl-Prover-check_program-invariant_of-result known =
         accepted =
             rw (known.add_module.ensures.value, known.program_path.ensures.value) at
               (rw known.in-Ok.is at known.check_generated.ensures.value);
-        direct = known.add_all.ensures.direct (known.add_typing_with.ensures.value
-              (known.add_slices.ensures.value direct));
+        direct = known.add_budgets.ensures.direct (known.add_all.ensures.direct
+              (known.add_typing_with.ensures.value (known.add_slices.ensures.value direct)));
         paths = backward path_of layers [];
         quoted = rw known.mir_of.ensures.value (line_up below layers [] [] quoted tt);
         main_crate = known.args.main_crate.now;

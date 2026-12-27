@@ -1110,8 +1110,10 @@ pub fn decode_glyph_slice(input: &[u8]) -> Decoded
     decode_glyph_raw(b0, b1, b2, avail)
 }
 
-#[unbounded]
 pub fn decode_glyph(input: &[u8]) -> Option<(u8, usize)>
+    cost steps { 1384 }
+    cost mem_bytes { 3 }
+    cost space { 936 }
     ensures len_ok {
         (b : ℕ) → (k : ℕ) → result ≡ Some (b, k) → 1 ≤ k × k ≤ 3 × k ≤ length input.now
     }
