@@ -14,6 +14,7 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 allDays : List DayEntry
 allDays =
     [ latestDay
+    , dayFive
     , dayFour
     , dayThree
     , dayTwo
@@ -31,6 +32,38 @@ findDay num =
 
 latestDay : DayEntry
 latestDay =
+    { dayNumber = 6
+    , dateLabel = "2026-12-27"
+    , headline = "How Much Work Can One Call Do?"
+    , intro = "Suppose a function promises to use at most 1,536 steps. Where did that number come from? For a function that encodes one byte and decodes it again, the compiler now supplies a proof that the work fits. You can also see where it still relies on the compiler’s own count."
+    , highlights =
+        [ { commit = "cost-report"
+          , badge = "Proofs"
+          , title = "What Fits in 1,536 Steps?"
+          , summary = "For one call to roundtrip_byte, AnTT proved an upper bound of 183 against a limit of 1,536. The proof adds up charges for events such as comparing two numbers or taking a branch. It takes a separate argument to bound the instructions your processor executes."
+          , proofDetail = "We linked each example with the core library. Of the functions with step limits, the proof covered 52 of 56 in PrintableBinary and 4 of 13 in zlib. The compiler still counts loop work, bytes and space on its own. Neither example puts a limit on main."
+          , controlNote = "The compiler’s --cost-report shows the difference. Look for proved beside encode_byte and checked beside encode_slice. The rule can follow the first function. It cannot yet follow the loop in the second. A call may still fault or run out of resources."
+          }
+        , { commit = "loop-step"
+          , badge = "Cost limits"
+          , title = "The Missing Step in a Loop"
+          , summary = "A loop can do exactly the right work and still cost more than we allowed. Our compiler forgot to count the step back to the top. One example has two loops, and the compiler plans for up to 77 turns in each. So 154 steps were missing from its budget."
+          , proofDetail = "The corrected counts for the 77-byte example are 2,340 steps for run and 2,504 for main. The old limits were 2,186 and 2,350. The compiler checks these limits on its intermediate code. They do not tell you how many instructions a processor executes."
+          , controlNote = "Lower either new limit by one and the compiler refuses the example. Another test checks the definition itself. Remove the return to the loop header from the event log and AnTT refuses the proof that the log records that step."
+          }
+        , { commit = "suite-dec27"
+          , badge = "Testing"
+          , title = "Why We Needed a Second Processor"
+          , summary = "We ran all 4,468 compiler and library test targets separately from ./test. On the first machine 4,456 passed. The other 12 stopped at an instruction the processor could not execute."
+          , proofDetail = "Those 12 tests passed on a second machine with AVX-512. We compared the test scripts, executables and expected outputs byte for byte. The same files ran on both machines."
+          , controlNote = "We checked every local failure log against the list of tests that ran on the second machine. None of the 4,468 results came from Bazel’s test cache."
+          }
+        ]
+    }
+
+
+dayFive : DayEntry
+dayFive =
     { dayNumber = 5
     , dateLabel = "2026-12-26"
     , headline = "A Backup That Loses a Byte, Three Libraries and a Closer Look at Contracts"
@@ -82,7 +115,7 @@ latestDay =
           , badge = "Experiment"
           , title = "What Can the Caller Still Afford?"
           , summary = "A function has 100 steps left. Its helper uses 80. The caller has 20 left when it gets the answer. Forget to count what the caller does next and a program can go over budget."
-          , proofDetail = "We tried a new proof on 52 of the 55 PrintableBinary functions that state a step limit. For one that encodes and decodes a byte, AnTT accepted an upper bound of 183 abstract steps, including its helpers. The source allows 1,536. Neither number tells you how many CPU instructions run."
+          , proofDetail = "We tried a new proof on 52 of the 55 PrintableBinary functions that then had a step limit. For one that encodes and decodes a byte, AnTT accepted an upper bound of 183 abstract steps, including its helpers. The source allows 1,536. Neither number tells you how many CPU instructions run."
           , controlNote = "Ask the same rule for 182 and AnTT refuses the proof. That leaves open whether a tighter proof could work. The experiment supplies its own program table and starts each function on its own. The compiler still lets authors leave out this proof. With AnTT you can check the rule in lab/cost. To repeat the experiment in lab/cost/experiment you also need the built compiler."
           }
         , { commit = "test-counts"
@@ -147,7 +180,7 @@ dayThree =
           , title = "A Wrong Byte Passed the Decoder's Proof and Self-Test. Now It Is Refused"
           , summary = "PrintableBinary writes any bytes as readable text and back. Until today, the contracts of our two buffer functions limited lengths and the position of an error, and never said which bytes to write. If the encoded input was a single valid byte, a changed decoder could write a zero instead, and the proof and the self-test still passed. Now the contracts name the bytes. For every input within the stated size, and with enough room for the output, the encoder writes exactly the specified text. The decoder accepts exactly what the specification accepts, and gives the specified bytes. Both leave the rest of the buffer alone."
           , proofDetail = "The proofs cover the Rattle source, for inputs below 1,000,000 bytes to encode and below 3,000,000 to decode. The specification agrees with all 256 entries of the published character map, and for lists of bytes of any length it is proved that decoding gives back what was encoded. This release has no command-line program, and the native self-test is a build without proofs. Cost limits are checked, and the counting is still trusted."
-          , controlNote = "13 changes are refused. Six of them are programs that do the wrong thing, such as writing a zero as the third byte when the encoded input has four. Tests of all encoded inputs of up to three bytes don't notice that one. For four of those, a twin that differs only in having the right value passes a trial proof. That guards against a mistake we made first: two programs were refused, but not for what they did wrong."
+          , controlNote = "That version refused 13 changes. Six of them were programs that do the wrong thing, such as writing a zero as the third byte when the encoded input has four. Tests of all encoded inputs of up to three bytes don't notice that one. For four of those, a twin that differs only in having the right value passes a trial proof. That guards against a mistake we made first: two programs were refused, but not for what they did wrong."
           }
         , { commit = "silicon"
           , badge = "Real Processors"
@@ -215,7 +248,7 @@ dayThree =
         , { commit = "3d5baa772"
           , badge = "Stream Induction + Bounded"
           , title = "pb3b Prefix-Free Arbitrary-Length Stream Induction + #![bounded] Limits (encode_slice & decode_slice)"
-          , summary = "Upgraded lab/codec/printable_binary/ (pb3b) from single-byte proofs to theorems about byte lists of any length. Every library function except decode_glyph has a checked cost limit, including encode_slice and decode_slice."
+          , summary = "Upgraded lab/codec/printable_binary/ (pb3b) from single-byte proofs to theorems about byte lists of any length. At that point, every library function except decode_glyph had a checked cost limit, including encode_slice and decode_slice."
           , proofDetail = "The list round-trip and injectivity proofs (roundtrip_list, encode_list_injective) cover the AnTT specification on byte lists, and decode_one_prefix covers any byte before any rest. Five rejection theorems are individual examples. At that point the Rattle slice functions had length postconditions and checked costs: encode_slice (512 B of space, 300*len+28 steps, 4*len mem_bytes) and decode_slice (784 B, 1110*len+75 steps, 4*len mem_bytes)."
           , controlNote = "The check then had six negative controls (lab/codec/printable_binary/check.sh): spec corruption, O(1)->O(n) recursion under cost space { 512 } (AnTT counterexample 600 <= 512 at rem = 1), plus O(1) steps and 0 mem_bytes lies on BOTH encode_slice and decode_slice."
           }

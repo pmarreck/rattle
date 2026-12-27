@@ -53,6 +53,65 @@ A proved build that passes usually prints nothing. Its verdict prints any axioms
 
 [`#[test]` functions](../tests/runner/README.md) are proved like any other, by every build of a proved crate, unless its rule lists their module in `unproved_tests`. Crates that only tests use go in `test_deps`. To call a function with `io` clauses, [a test writes `always io { ⊤ }`](../tests/runner/README.md#tests-that-do-io).
 
+### Reading a function's cost
+
+Add `--cost-report` to a `rattle verdict` command with tracked inputs
+and no extra axioms. It accepts `--mir` and excludes `--image`. Check for
+a successful exit and the final `# end` row count on standard output.
+The [report test](../tests/prover/bounded.sh) shows the command and its output.
+
+If a function promises `cost steps { 32 }`, look at its `step_limit`
+column. A row with `2` events and `proved` means AnTT checked that the
+event bound for one call in the x86-64 MIR interpreter fits within 32.
+The call may still fault or run out of resources. The number says
+nothing about how many instructions the processor executes.
+
+`checked` relies on the compiler's count. This includes every declared
+byte and space limit. `no-limit` means the function has no clause for
+that resource. A library named in a `# sliced` line has a sliced theorem.
+Its linked functions say `not-examined` even if they declare limits.
+If you used `--only` to build a theorem, the report can omit functions
+left out of that selection. A verdict for a program still needs `main`
+and its required callees. The report printer itself is unproved.
+
+#### What a step counts
+
+A step is a unit of work in Rattle's intermediate code (MIR). For
+example, an integer comparison costs one step, the branch on its result
+costs one more and going back to the loop header costs another. The last
+test still counts when the body runs zero times.
+Charging for the trip back to the header is new. A loop that used to
+fit its limit may now be refused.
+
+For a counted loop with at most `n` iterations, the checker budgets
+`n * (header + body + 1) + header + exit`. The extra one pays for
+returning to the header, including by `continue`. A path that leaves
+early can use less. The counter has to advance on every path back.
+The loop measure for `#[total]` has a separate job. It proves that the
+loop ends.
+
+Here are other common prices used for `cost steps`. The sizes are in
+bytes for the selected target.
+
+| MIR operation | Steps |
+|---|---|
+| Scalar arithmetic, cast, address calculation or branch | 1 |
+| Copy or return a value, or extract a field | 1 if the value fits in eight bytes, otherwise its size in bytes |
+| Construct an aggregate, load or store | Size of the value, at least 1 |
+| Give a local storage so its address can be taken (for example, `&mut x`) | 1 extra |
+| Enter a block | 0 |
+| Explicit exit from a block | 1 |
+| Ordinary direct call | Callee's allowance plus 1, plus the full size of each argument or result larger than eight bytes |
+
+For some small functions in `core`, the checker uses a built-in allowance.
+For example, it budgets two steps for slice `len` and 37 for integer
+`checked_add`, before the call charges above. The checker compares these
+allowances with the bodies when checking `core`. Other crates trust them.
+
+For other operations see the [cost checker](../compiler/proving/prover/src/bounded.rt).
+The linked event proof supports a subset of MIR. The report distinguishes
+functions for which that proof succeeded from those with a compiler check.
+
 ### A rule's attributes
 
 These are the common ones. [`rules.bzl`](../bazel/rules.bzl) and [`proofs.bzl`](../bazel/proofs.bzl) have the rest.

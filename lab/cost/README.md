@@ -10,6 +10,8 @@ program. From the repository root, with this project's AnTT on PATH,
 run `bash lab/cost/check`. It checks the compiler’s statements and tries changes
 that have to be refused in specific proofs. One drops the cost of the
 waiting caller. Another leaves out the cost of a reservation.
+We test the definitions too, because a proof can still pass if the log
+stops recording each trip back to the top of a loop.
 
 ## What to read
 

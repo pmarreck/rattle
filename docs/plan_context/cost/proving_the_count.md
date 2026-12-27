@@ -4,7 +4,7 @@ Owner decision, 2026-12-24: the counting itself has to be proved.
 
 ## Where we are
 
-`#[total]` has AnTT check that a function ends, on every input that meets its `requires`. A `cost` clause says more: that it ends within E steps, and optionally within B bytes of memory traffic and S bytes of space. The compiler's `bounded.rt` works out those numbers, and AnTT checks only that they fit under the clause. So if `bounded.rt` counts too low, a false limit passes. Audits have found that several times:
+`#[total]` has AnTT check that a function ends on every input that meets its `requires`. A `cost` clause can also limit abstract steps, memory traffic and space. In the general case the compiler's `bounded.rt` works out those numbers and AnTT checks that they fit under the clause. A low count can let a false limit pass. The [event proof](#how-the-compiler-asks-for-a-proof) covers part of this job. These examples show why the rest matters.
 
 - Loops that never end were accepted, five ways in one round. Now a function with a `cost` clause that loops or calls itself has to be `#[total]`, so a mistake in the loop rules can't admit one that is endless on an input that meets its `requires`.
 - The compiler had a fixed charge for each of the small functions of `core` that it knows. For 187 of them the charge was lower than what the compiler itself computes from the body: all 187 in abstract space, and 26 of them also in steps. For `checked_index_mut` the compiler charged 12 steps and counted 100 in the body, and that count still used some of the low charges. The charge is 102 now.
@@ -12,6 +12,15 @@ Owner decision, 2026-12-24: the counting itself has to be proved.
 The second mistake let two published limits pass that the corrected compiler refuses, both in `lab/validator/conjunction_77`. `run` promised at most 256 bytes of abstract space, and the compiler now counts 288. `main` promised 512, and it counts 541. The limits of the 64-byte example, the zlib library and the PrintableBinary library still pass with the corrected charges.
 
 The compiler now compares each charge with the body when it checks `core`, and refuses `core` if one is too low. That is still the compiler's own counting. A mistake in its rules would be in both numbers, and the comparison wouldn't show it.
+
+The compiler also missed one step each time a counted loop went back
+to its header. The [event model](../../../rattle/logic/statements/src/Budget/Labels/Meaning.antt)
+records that return and [charges one step](../../../rattle/logic/statements/src/Budget/Prices.antt).
+In [the 77-byte example](../../../lab/validator/conjunction_77/src/main.rt),
+the loops start at 1 and 2 and run 76 and 75 times. The compiler
+budgets up to 77 returns in each loop. Including those 154 steps
+raises the checked limit from 2,186 to 2,340 for `run` and from 2,350 to
+2,504 for its caller `main`. A limit that passed before can now be refused.
 
 Until this is done, public text says that cost limits are **checked**, and never that they are proved.
 
@@ -37,11 +46,10 @@ Steps here are steps of the MIR. Limits on machine instructions and on the real 
 ## What the first experiment covers
 
 We tried the [proof](../../../lab/cost/README.md) on 52 real functions.
-The ordinary compiler checks the additional statements when the
-experiment asks for them. An author can still leave them out. A required
-check must demand the right statement for the right function and its
-declared limit. A reader must be able to see which limits still have only
-the ordinary checks.
+The [first experiment](../../../lab/cost/experiment/README.md) supplies
+its own list of functions and its own extra statements. An author could
+leave them out. This makes the experiment useful for reading a proof
+but insufficient to enforce a limit.
 
 Consider `roundtrip_byte`, which encodes one byte and decodes the result.
 It promises at most 1,536 abstract steps. In the experiment, AnTT accepted
@@ -51,8 +59,8 @@ work of the functions it calls. We don't know whether any input needs
 all 183. This tells us nothing about how many CPU instructions run.
 
 We used the compiler's generated bodies for the PrintableBinary source
-in `lab/codec/printable_binary`. The proof covered 52 of the 55 functions
-that declare a step limit. The other three use slices. Two more functions
+in `lab/codec/printable_binary`. The original proof covered 52 of the 55 functions
+that declared a step limit then. The other three used slices. Two more functions
 opted out. The theorem applies to any interpreter program that has the
 specified bodies and types at the stated identifiers, the x86-64 target
 and a positive type depth limit. We provide an example table that meets
@@ -80,3 +88,109 @@ their callees before the interpreter starts cleanup after return.
 Reservations are allowed. This leaves out memory used by the interpreter,
 the actual stack and the instructions the compiler emits. The proof
 doesn't cover the command-line program or zlib.
+
+## How the compiler asks for a proof
+
+If someone accidentally prices a helper at zero, we want the build to
+fail even if all the author's tests and proofs pass. There are two places
+to check the count.
+
+1. **When checking the crate**, the [compiler](../../../rattle/compiler/proving/prover/src/bounded/proofs.rt)
+   builds a row for each selected body with a cost declaration. For a call with
+   no generic arguments or extra contract parameters it tries to price
+   the body using the helpers it already priced. AnTT reduces the
+   [rule](../../../rattle/logic/statements/src/Budget/Plan.antt) on that
+   body. It has to get the proposed number or agree that this particular
+   table gives no price. When the rule gives a number and the step clause
+   is a decimal literal, that number must fit. The same applies when
+   all three fields of a cost record are decimal literals. AnTT checks
+   equality with the actual clause as a function, before applying it to
+   any arguments. A contradictory precondition cannot supply the equality.
+2. **At the ordinary linked verdict**, the [checker](../../../rattle/compiler/proving/prover/src/verdict/budgets.rt)
+   reconstructs the helper table from the intermediate code that will
+   go to the backend. It repeats the count and the literal comparisons.
+   It also checks the function and type lookups in the linked interpreter
+   program. This matters for types such as `Option` defined in another
+   crate. [Auto.deliver](../../../rattle/logic/statements/src/Budget/Auto.antt)
+   applies the event, memory and progress results to that program for
+   each priced body with a literal step limit.
+
+This path needs an x86-64 interpreter with a positive type depth limit.
+A theorem built with `--only` can cover just the selected bodies. For
+example, selecting `main` can omit an unused function with its own limit.
+Trial and sliced theorems do not supply these proofs. The compiler still
+selects which bodies and clauses to submit.
+The rule can give no price, for example on a loop or a memory read.
+A symbolic limit may still have only the ordinary check. The event
+proof leaves stack sizes, heap use, cleanup and native code outside its
+scope.
+
+## Reading a cost report
+
+Add `--cost-report` to a full `rattle verdict` command with tracked
+inputs and no extra axioms. On success the compiler writes a tab-separated
+report to standard output. Check the exit status and the final `# end`
+row count before using it. The code that prints the report is unproved.
+
+The verdict can include libraries with sliced theorems. For example,
+`# sliced core` means the report lists only the functions from `core`
+that appear in this link. Their rows say `not-examined`. Even a function
+with a declared limit gets that label. Use `no-limit` to find functions
+that were examined and have no clause for that resource.
+
+The [report test](../../../rattle/tests/prover/bounded.sh) includes a
+function that simply returns its argument. It promises 32 steps. The
+event rule gives an upper bound of two, so AnTT can prove it fits.
+These are selected columns from that test.
+
+| Function | Declared steps | Events | Step limit |
+|---|---|---|---|
+| `recorded` | 32 | 2 | proved |
+| `identity` | symbolic | 2 | checked |
+| `store` | 64 | no-price | checked |
+| `generic` | 32 | extra-parameters | checked |
+| `legacy` | – | – | no-limit |
+
+`identity` promises `x + 2`. The rule counts the events but leaves the
+comparison with that expression to the ordinary cost checker. For
+`store` the rule ran and declined to price the memory write. For
+`generic` it never ran because the function takes a type parameter.
+`legacy` opts out of the limit.
+
+Read each row as a claim about **one call in the x86-64 MIR interpreter**.
+The event proof covers work before cleanup. A fault or an exhausted
+resource can still stop the call. Every declared byte and space limit
+still relies on the compiler's counting. Even `no-access` permits
+reservations. The report gives no upper bound on retired instructions,
+elapsed time, heap use or native stack use.
+
+## What the two codec reports covered on December 27
+
+We ran the linked MIR verdict with `--cost-report` on x86-64 Linux.
+For each function with a step limit, we compared the report with the
+AnTT terms for that link. The first column of numbers counts functions
+where the proof bounds the cost of the events in one call and shows
+that it fits the declared limit.
+
+| Example | Proved | Compiler check only | Functions with step limits |
+|---|---:|---:|---:|
+| [PrintableBinary](../../../lab/codec/printable_binary/) | 52 | 4 | 56 |
+| [zlib](../../../lab/codec/zlib/) | 4 | 9 | 13 |
+
+For PrintableBinary, the proved upper bounds include 40 of 240 steps
+for `encode_byte`, 125 of 1,000 for `decode_glyph_raw` and 183 of
+1,536 for `roundtrip_byte`. The four that still rely on the compiler
+are `decode_glyph_slice`, `decode_glyph`, `encode_slice` and
+`decode_slice`.
+
+In zlib the four proofs cover `len_base` (44 of 256), `len_extra_bits`
+(16 of 128), `dist_base` (54 of 256) and `dist_extra_bits` (5 of 128).
+The compressor and decompressors still rely on the compiler's count.
+
+Neither `main` has a limit. Six generated PrintableBinary functions
+also have none. The reports exclude nine sliced core rows from these
+counts for PrintableBinary and one for zlib. The core build left four
+modules unproved, `any-outline-unproved`, `mem-unproved`,
+`object-unproved` and `slice-disjoint-unproved`. These results cover
+the two examples under `lab/codec`. They give no CPU or memory limit
+for an executable.
