@@ -85,6 +85,13 @@ latestDay =
           , proofDetail = "We tried a new proof on 52 of the 55 PrintableBinary functions that state a step limit. For one that encodes and decodes a byte, AnTT accepted an upper bound of 183 abstract steps, including its helpers. The source allows 1,536. Neither number tells you how many CPU instructions run."
           , controlNote = "Ask the same rule for 182 and AnTT refuses the proof. That leaves open whether a tighter proof could work. The experiment supplies its own program table and starts each function on its own. The compiler still lets authors leave out this proof. With AnTT you can check the rule in lab/cost. To repeat the experiment in lab/cost/experiment you also need the built compiler."
           }
+        , { commit = "test-counts"
+          , badge = "Testing"
+          , title = "Which Tests Does One Command Run?"
+          , summary = "Our test guide still said six scripts from lab/separate ran under ./test on x86-64 Linux. A seventh joined them in 7f59c4d0d. It checks the PrintableBinary cost example."
+          , proofDetail = "We also left an old count in the guide. That version has 4,468 Bazel test targets in rattle/. We run that suite separately."
+          , controlNote = "To check both counts, read the list in lab/separate and run bazel query 'tests(//...)' from rattle/. A list of tests tells you what is available. You need the results to know what passed."
+          }
         , { commit = "methods"
           , badge = "Compiler"
           , title = "Which Method Did You Mean?"
@@ -132,7 +139,7 @@ dayThree =
           , badge = "Testing"
           , title = "Six of Our Checks Weren't Part of the Main Test. Now They Are"
           , summary = "This project has one command, ./test, that should run everything before we publish. It didn't. Six checks had to be started by hand. Two of them were the proofs of our PrintableBinary and zlib libraries. If a change had broken one of those proofs, ./test would still have passed. On x86-64 Linux with AVX2, ./test now runs all six."
-          , proofDetail = "This is testing, and it proves nothing new. More is still missing from ./test, such as the 4,450 tests of the Rattle compiler and its libraries, which mostly come from the original project, and the proof checker's own tests. On ARM64 machines, ./test runs only a smaller set of checks."
+          , proofDetail = "This is testing, and it proves nothing new. More is still missing from ./test, such as the Bazel tests of the Rattle compiler and its libraries, which mostly come from the original project, and the proof checker's own tests. On ARM64 machines, ./test runs only a smaller set of checks."
           , controlNote = "A list now says which script runs each check. ./test stops at once if a file in our lab folder is named like a check and isn't on the list, or if the script that should run it doesn't mention it. We removed a line from the list, named the wrong script and commented out a check, and it noticed each time. It only reads names. It can't see whether a check really runs, and one with an unusual name could still slip past. A reviewing AI model found that the first version passed when it couldn't list the files at all."
           }
         , { commit = "pb3b_bytes"

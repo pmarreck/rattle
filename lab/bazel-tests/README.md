@@ -1,6 +1,6 @@
 # The compiler's own Bazel tests
 
-About 4,450 tests of Rattle's compiler and library, most of them from the original project. `../../test` doesn't run them yet.
+Run `bazel query 'tests(//...)'` in `rattle/` to list the compiler and library tests. Most come from the original project. Run them separately from `../../test`.
 
 | File | What it does |
 |---|---|
