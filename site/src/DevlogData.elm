@@ -37,7 +37,14 @@ latestDay =
     , headline = "How Much Work Can One Call Do?"
     , intro = "Suppose a function promises to use at most 1,536 steps. Where did that number come from? For a function that encodes one byte and decodes it again, the compiler now supplies a proof that the work fits. You can also see where it still relies on the compiler’s own count."
     , highlights =
-        [ { commit = "cost-report"
+        [ { commit = "table-costs"
+          , badge = "Correction"
+          , title = "Which Parts of zlib Have a Step Proof?"
+          , summary = "Our zlib example’s README said the compiler did all the counting. That missed four proofs in the linked report. They cover helpers that look up lengths and distances."
+          , proofDetail = "For example, the helper len_base promises at most 256 abstract steps. AnTT checked a proof of an upper bound of 44 for one call. The compressor and decompressors still rely on the compiler’s count."
+          , controlNote = "Look for len_base and adler32 in the same report. The first has a proof for its step limit. The second had only the compiler’s check in this run."
+          }
+        , { commit = "cost-report"
           , badge = "Proofs"
           , title = "What Fits in 1,536 Steps?"
           , summary = "For one call to roundtrip_byte, AnTT proved an upper bound of 183 against a limit of 1,536. The proof adds up charges for events such as comparing two numbers or taking a branch. It takes a separate argument to bound the instructions your processor executes."

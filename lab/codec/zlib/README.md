@@ -4,7 +4,9 @@ Upstream [rattle/examples/zlib/README.md](../../../rattle/examples/zlib/README.m
 
 > *"The crate is marked `#![total]`, so both functions are additionally proven to terminate and to never panic. The only way for them to fail is to run out of heap or stack memory."*
 
-This crate (`zlib_bounded`) is a separate, smaller implementation, and not upstream's. It has checked limits, and it lacks upstream's proof that decompression is correct. Its library functions have termination proofs under their preconditions, and checked limits on abstract steps, memory traffic and space. They allocate no heap memory. Cost limits are checked and not yet proved: the compiler works out the counts, and AnTT checks only that they fit ([what is missing](../../../docs/plan_context/cost/proving_the_count.md)).
+This smaller implementation, `zlib_bounded`, has termination proofs for its library functions under their preconditions. They allocate no heap memory. It lacks upstream's proof that decompression is correct.
+
+For 4 of the 13 library functions, AnTT proved that one call fits its abstract step limit in the linked intermediate code. These are the table helpers `len_base`, `len_extra_bits`, `dist_base` and `dist_extra_bits`. The other nine step limits, including those of the compressor and decompressors, still rely on the compiler to count. So do all the traffic and space limits. See [the two codec reports](../../../docs/plan_context/cost/proving_the_count.md#what-the-two-codec-reports-covered-on-december-27).
 
 The checksum functions and the header check (without a preset dictionary) agree with the definitions in [specs/Lib.antt](specs/Lib.antt). **No contract of the compressor or the decompressors says which bytes come out.** `zlib_decompress_fixed` supports one final `BTYPE=01` block, with a stream length and `max_out` below 100000.
 

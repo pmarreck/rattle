@@ -1,10 +1,10 @@
 // Copyright 2026 Peter Marreck / Mecha LLC
 // SPDX-License-Identifier: MIT
 
-// The zlib core of RFC 1950, 1951 and 1952, in part. All 13 library functions are `#![total]` and have
-// cost limits. The self-test `main` opts out. They allocate no heap memory. The limits, on steps, memory
-// traffic and space, are checked by the compiler's own counting and not proved. The checksums and the
-// header check agree with their definitions in specs/. No contract says which bytes the others write.
+// Parts of RFC 1950, 1951 and 1952. All 13 library functions have termination proofs and cost
+// limits. The self-test `main` opts out. The linked MIR verdict proves the step limits of four
+// table helpers. All other limits rely on the compiler to count. The checksums and header check
+// agree with specs/. No contract says which bytes the compressor and decompressors write.
 
 #![targets("x86_64-linux")]
 #![total]
