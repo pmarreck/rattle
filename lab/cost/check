@@ -51,6 +51,18 @@ refuse() {
 }
 
 # Event prices and worst-case continuations.
+# A change in what gets counted must fail even when the new claim is easier.
+refuse Prices 's/^steps_of _ = none/steps_of _ = some 0/' Pins unknown
+refuse Prices 's/bind (total rest) λ m. some (n + m)/some n/' Pins unpriced
+refuse Prices 's/steps_of (turns _) = some 1/steps_of (turns _) = some 2/' Pins turn_price
+refuse Labels/Meaning 's/^turning body (inl _) = \[ turns body \]/turning body (inl _) = []/' Pins back
+refuse Before 's/^  Until _ _ = ⊥/  Until _ _ = Unit {0}/' Pins answered
+refuse Before '/^  Until _ _/i\  Until (violates _ _ _ _ _) _ = Unit {0}' Pins undefined_too
+refuse Before '/^  Until _ _/i\  Until (spawns _ _ _) _ = Unit {0}' Pins only
+refuse Before '/^  Until _ _/i\  Until (spawn_fails _ _ _) _ = Unit {0}' Pins only
+refuse Before '/^  Until _ _/i\  Until (calls_platform _ _ _ _ _ _ _ _) _ = Unit {0}' Pins only
+refuse Before '/^  Until _ _/i\  Until (misuses_platform _ _ _ _ _ _) _ = Unit {0}' Pins only
+
 refuse Prices 's/steps_of (turns _) = some 1/steps_of (turns _) = some 0/' Count one
 refuse Log 's/((m + l ≤ n)/((m ≤ n)/' Log advance
 refuse Log 's/((m + l ≤ n)/((l ≤ n)/' Log advance

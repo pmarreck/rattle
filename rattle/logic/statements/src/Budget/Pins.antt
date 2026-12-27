@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- These fail when a definition behind a public sentence gets weaker.
+from RattleStatements.Budget.Labels.Labeled use also
+from RattleStatements.Budget.Labels.Meaning use Event, runs, turns, round, quietly
+from RattleStatements.Budget.Before use Until
+from RattleStatements.Budget.Prices use steps_of, total
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use normally
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Request, RequestAnswer
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Body, Statement, Ty
+from RattleMachine.Machine use State, StepBy, performs, violates, moves, cleans_up, halts, exhausts,
+    spawns, spawn_fails, calls_platform, misuses_platform
+from RattleMachine.Thread use Caller, Computation, Thread
+from RattleMachine.World use RequestChoice, World, perform
+from RattleMemory.Result use done, undefined
+from RattleTrees.Tree use pure
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+-- A head without a price leaves the whole log without one.
+pub unpriced : (e : Event) (es : List Event) → steps_of e ≡ none → total (e ∷ es) ≡ none
+unpriced e es h = ap (λ p. bind p λ n. bind (total es) λ m. some (n + m)) h
+
+mod _ (c : Context) (ts : List Ty) (l : Locals) where
+  -- Keep a witness for the case where a statement has no price.
+  pub unknown : steps_of (runs c ts Statement.unreachable l) ≡ none
+  unknown = refl
+
+
+-- Going back to the head of a loop leaves an event.
+pub back : (b : Body) (l : Locals) →
+    round b (normally l) ≡ also [ turns b ] (quietly (pure (inl l)))
+back _ _ = refl
+
+-- A request to the world before cleanup isn't accepted, whether it works or not.
+mod _ (P : Program) (ts : List Thread) (w : World) (me : ℕ) (r : Request)
+    (next : RequestAnswer r → Computation) (ks : List Caller) (x : RequestChoice r) where
+  pub answered : (v : RequestAnswer r) (after : World)
+      (h : perform P.declarations.target me r x w ≡ done (v, after)) →
+      Until P {threads = ts} {w = w} {me = me} (performs r next ks x v after h) (Unit {0}) → ⊥
+  answered _ _ _ h = h
+
+  pub undefined_too : (h : perform P.declarations.target me r x w ≡ undefined) →
+      Until P {threads = ts} {w = w} {me = me} (violates r next ks x h) (Unit {0}) → ⊥
+  undefined_too _ h = h
+
+-- A prefix of priced events cannot hide an unpriced one.
+missing : (x : Option ℕ) → bind x (λ n. bind none λ m. some (n + m)) ≡ none
+missing none = refl
+missing (some _) = refl
+
+pub anywhere : (prefix : List Event) (e : Event) (rest : List Event) →
+    steps_of e ≡ none → total (prefix ++ (e ∷ rest)) ≡ none
+anywhere [] e rest bad = unpriced e rest bad
+anywhere (x ∷ xs) e rest bad =
+    ap (λ o. bind (steps_of x) λ n. bind o λ m. some (n + m)) (anywhere xs e rest bad)
+    ∙ missing (steps_of x)
+
+pub turn_price : (b : Body) → steps_of (turns b) ≡ some 1
+turn_price _ = refl
+
+-- Before cleanup only internal moves, halts and exhaustion are possible.
+-- The first cleanup step itself is the end of this observation.
+mod _ (P : Program) {ts : List Thread} {w : World} {me : ℕ} where
+  abbrev pub Internal : {t : Thread} {b : State} → StepBy P ts w me t b → Type 0
+  Internal (moves _) = Unit {0}
+  Internal (halts _ _ _) = Unit {0}
+  Internal (exhausts _ _) = Unit {0}
+  Internal (cleans_up _ _ _ _) = Unit {0}
+  Internal _ = ⊥
+
+  pub only : {t : Thread} {b : State} (s : StepBy P ts w me t b) (next : Type 0) →
+      Until P s next → Internal s
+  only (moves _) _ _ = tt
+  only (halts _ _ _) _ _ = tt
+  only (exhausts _ _) _ _ = tt
+  only (cleans_up _ _ _ _) _ _ = tt
+  only (performs _ _ _ _ _ _ _) _ h = absurd h
+  only (violates _ _ _ _ _) _ h = absurd h
+  only (spawns _ _ _) _ h = absurd h
+  only (spawn_fails _ _ _) _ h = absurd h
+  only (calls_platform _ _ _ _ _ _ _ _) _ h = absurd h
+  only (misuses_platform _ _ _ _ _ _) _ h = absurd h

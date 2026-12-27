@@ -25,3 +25,4 @@ pub mod NoCycle
 pub mod Evidence
 pub mod Split
 pub mod Auto
+pub mod Pins
