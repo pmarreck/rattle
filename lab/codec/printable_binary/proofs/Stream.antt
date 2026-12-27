@@ -291,9 +291,11 @@ pub decoded_next : (input done : List ℕ) (pos b0 b1 b2 avail : ℕ) (v : Bool)
   → ((3 ≤ length input - pos) × (avail ≡ 3)) ⊎ ((length input - pos < 3) × (avail ≡ length input - pos))
   → (v, b, k) ≡ decode_raw b0 b1 b2 avail
   → (v ≡ true → (1 ≤ k) × (k ≤ 3) × (k ≤ avail))
-  → decode_list input ≡ cond v (onto (done ++ (b ∷ [])) (decode_list (drop (pos + k) input))) None
+  → (decode_list input ≡ cond v (onto (done ++ (b ∷ [])) (decode_list (drop (pos + k) input))) None)
+    × (decode_one (drop pos input) ≡ cond v (Some (b, drop (pos + k) input)) None)
 decoded_next input done pos b0 b1 b2 avail v b k lt so_far h0 h1 h2 ha raw ok =
-  so_far ∙ ap (onto done) (decode_turn (drop pos input) some_left ∙ ap then_rest glyph) ∙ close v
+  ( so_far ∙ ap (onto done) (decode_turn (drop pos input) some_left ∙ ap then_rest glyph) ∙ close v
+  , glyph ∙ ap (λ rest. cond v (Some (b, rest)) None) (drop-drop k pos input) )
   where
     len : length (drop pos input) ≡ length input - pos
     len = length-drop pos input

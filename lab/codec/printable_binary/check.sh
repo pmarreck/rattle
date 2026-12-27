@@ -4,8 +4,8 @@
 #   1. `rattle contracts` and `rattle theorem` on src, specs and proofs, with the 256 entries of the
 #      published ../character_map.txt compared with the specification.
 #   2. The program's own check, in a build without proofs.
-#   3. 17 controls: a wrong entry in the specification or in the published map, a second spelling, a recursion whose stack
-#      grows, seven false cost limits, and six programs that do the wrong thing. Where such a program
+#   3. 21 controls: a wrong entry in the specification or in the published map, a second spelling, a recursion whose stack
+#      grows, seven false cost limits, and ten programs that do the wrong thing. Where such a program
 #      needs a new branch, the changed function of a twin with the right value has to pass a trial proof.
 set -euo pipefail
 set +f
@@ -210,6 +210,15 @@ limit() {
 pair() {
   local change right wrong_value function headline detail=
   case $1 in
+    late_offset) # in bounds, one byte into the bad glyph
+      function=decode_slice right=pos wrong_value='pos + 1'
+      headline='where one has `known.if-rem-ge2-then-not-valid.value` (expected), right after `decode_one (drop`, and the other has `known.loop-step.pos` (found)'
+      change='s/err_pos: pos }/err_pos: if rem >= 2 { VALUE } else { pos } }/' ;;
+    before_ff) # a good byte immediately before an invalid final FF
+      function=decode_slice right=d.byte wrong_value=0
+      headline='where one has `way.after-if-rem-eq2.value` (expected)'
+      detail='      and the other has `way.decode_glyph_raw-d.result.byte` (found)'
+      change='s/out\[written\] = d\.byte;/out[written] = if rem == 2 \&\& b1 == 255 { VALUE } else { d.byte };/' ;;
     single_byte) # a single byte is decoded as 0
       function=decode_slice right=d.byte wrong_value=0
       headline='where one has `way.if-n-eq1.value` (expected)'
@@ -272,13 +281,24 @@ accepts_bad() { # calls malformed input good
     '`decode_slice` has goals that its tactic' '    goal returns-then-not-valid-clause-decodes, line '
 }
 
+wrong_offset() { # reports the output byte count as the input offset
+  wrong wrong_offset decode_slice 's/err_pos: pos }/err_pos: written }/' \
+    'where one has `known.loop-step.written` (expected), right after `decode_one (drop`, and the other has `known.loop-step.pos` (found)'
+}
+wrong_count() { # reports the input offset as the output byte count
+  wrong wrong_count decode_slice 's/len: written, err_pos: pos/len: pos, err_pos: pos/' \
+    'where one has `known.loop-step.pos` (expected), right after `Some (take known.loop-step.written known.loop-step.out) ≡ Some (take`' \
+    '      and the other has `known.loop-step.written` (found)'
+}
+
 # The jobs don't depend on each other. Four run at a time, and all have to pass.
 jobs=(the_crate native wrong_specification wrong_map growing_stack
   "limit glyph_steps" "limit glyph_bytes" "limit glyph_space"
   "limit encode_steps" "limit encode_bytes" "limit decode_steps" "limit decode_bytes"
   "pair single_byte twin" "pair single_byte wrong" "pair third_of_four twin" "pair third_of_four wrong"
   "pair long_input twin" "pair long_input wrong" "pair refuses_good twin" "pair refuses_good wrong"
-  misplaced_byte accepts_bad alternate_spelling)
+  misplaced_byte accepts_bad alternate_spelling wrong_offset wrong_count
+  "pair late_offset twin" "pair late_offset wrong" "pair before_ff twin" "pair before_ff wrong")
 running=0 status=0
 for i in "${!jobs[@]}"; do
   if ((running == 4)); then
@@ -298,4 +318,4 @@ if ((status != 0)); then
   echo "ERROR: a check failed" >&2
   exit 1
 fi
-echo "pb3b is proved, 4 twins passed a trial proof, and all 17 controls were refused"
+echo "pb3b is proved, 6 twins passed a trial proof, and all 21 controls were refused"

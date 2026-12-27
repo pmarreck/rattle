@@ -3,7 +3,7 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.pb3b.crate.given use decode_slice-given, encode_slice-given, main-given
 from Prim.Native.Nat use suc, zero
-from Rattle.pb3b.specs use decode_list, encode_list, onto
+from Rattle.pb3b.specs use ReadPrefix, decode_list, encode_list, onto
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
@@ -29,7 +29,8 @@ decode_slice = record {
       × now.written ≤ now.pos
       × length now.out.old ≡ length now.args.out.old
       × decode_list now.input.now ≡ onto (take now.written now.out.old) (decode_list (drop now.pos now.input.now))
-      × drop now.written now.out.old ≡ drop now.written now.args.out.old;
+      × drop now.written now.out.old ≡ drop now.written now.args.out.old
+      × ReadPrefix now.input.now now.pos (take now.written now.out.old);
   loop-step-measure = λ now. length now.input - now.step;
 }
 

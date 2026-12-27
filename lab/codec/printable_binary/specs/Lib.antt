@@ -1,5 +1,5 @@
 from Prim.Native.Nat use suc, zero, ℕ
-from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌++◌, ◌/◌, ◌||◌, ◌∷◌
+from RattleGenerated.Prelude use drop, take, ◌≡◌, ◌<◌, Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌++◌, ◌/◌, ◌||◌, ◌∷◌
 
 abbrev pub is_passthrough : ℕ → Bool
 is_passthrough b =
@@ -280,3 +280,12 @@ prefix_ok b =
 abbrev pub onto : List ℕ → Option (List ℕ) → Option (List ℕ)
 onto _ None = None
 onto front (Some rest) = Some (front ++ rest)
+
+-- A stronger loop invariant. The suffix is allowed to be malformed.
+-- The decoded part must already equal the bytes in the buffer.
+abbrev pub ReadPrefix : List ℕ → ℕ → List ℕ → Type 0
+ReadPrefix input pos done = decode_list (take pos input) ≡ Some done
+
+-- Failure is at a glyph boundary, with bytes remaining and no next glyph.
+abbrev pub Stuck : List ℕ → ℕ → List ℕ → Type 0
+Stuck input pos done = (pos < length input) × ReadPrefix input pos done × (decode_one (drop pos input) ≡ None)

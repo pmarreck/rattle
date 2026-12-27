@@ -65,6 +65,13 @@ latestDay =
           , proofDetail = "The proof covers arbitrary lists in the specification. The slice functions have size limits. On success, neither can turn a nonempty input into an empty output. The decoder also promises that encoding its output bytes gives back the exact input."
           , controlNote = "A is normally one byte, 41 in hex. We changed a copy of the decoder and its specification to accept C2 80 as well. The old round trips still worked. AnTT rejected the new proof at the branch for C2."
           }
+        , { commit = "first-bad-glyph"
+          , badge = "PrintableBinary"
+          , title = "Where Did the File Break?"
+          , summary = "A decoder reads five bytes and finds a cut-off character. How much can you keep? In C2 B7 41 E2 90, the first two bytes encode zero and the third means A. The last two start a character that needs a third byte. You can keep two bytes of output. The error starts at byte 3, counting from zero."
+          , proofDetail = "The decoder now promises the exact input offset, every output byte before the error and the number of bytes written. The rest of your buffer stays untouched. The proof checks the part already decoded after each trip around the loop, even if the rest of the file is bad."
+          , controlNote = "We changed a copy to return the output count as the error offset. The old proof accepted that change. Both 2 and 3 are inside the file. Only 3 points to the start of the broken character. The new proof rejected the change."
+          }
         ]
     }
 

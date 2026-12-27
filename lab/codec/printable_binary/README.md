@@ -24,7 +24,7 @@ describes an earlier version of this codec.
 - [proofs/Stream.antt](proofs/Stream.antt): one turn of the encoder's loop and one of the decoder's, against the specification.
 - [proofs/Invariants.antt](proofs/Invariants.antt): Supporting loop invariants and termination measures.
 - [published_map.lua](published_map.lua) writes one theorem for each entry of the [character map](../character_map.txt). Its `rows` mode generates the reverse proof cases. If the decoder changes branch order, the generator may need to change too. AnTT checks the generated cases against the specification.
-- [check.sh](check.sh) checks the source proofs and runs a separate native self-test built with `--unproved`. It requires 17 changes to be refused. Two change the specification or the published map. One changes the decoder and specification together to allow a second spelling. One makes the stack grow. Seven lower cost limits, including all three limits on `decode_glyph`. Six give wrong answers. For four of those six, the script also checks that a version with the same branches and the right answer passes a trial proof. The wrong programs and their twins get higher cost limits so that the proof of the result is what matters.
+- [check.sh](check.sh) checks the source proofs and runs a separate native self-test built with `--unproved`. It requires 21 changes to be refused. Two change the specification or the published map. One lets the decoder and specification agree on a second spelling. One makes the stack grow. Seven lower cost limits, including all three limits on `decode_glyph`. Ten give wrong answers. For six of those ten the script also checks that a version with the same branches and the right answer passes a trial proof. The wrong programs and their twins get higher cost limits so the checks can focus on the result.
 
 ## Exact Scope of What Is Proved vs. Open
 
@@ -41,6 +41,9 @@ describes an earlier version of this codec.
   - **What the Rattle slice functions write, for every input within their limits:**
     - `encode_slice` leaves exactly `encode_list input` at the front of the buffer, returns its length, and changes nothing after it.
     - `decode_slice` accepts exactly the inputs that `decode_list` accepts. It then has those bytes at the front of the buffer, returns their number, and changes nothing after them.
+    - On failure, `first_bad` identifies the first glyph that cannot be decoded. The zero-based input offset `err_pos` points to the **start** of that glyph, even if the problem is a missing last byte. The first `len` bytes of the output are the exact decoding of the input before that offset. The rest of the output buffer is unchanged.
+    - On either return, `len` fits the output buffer. On failure, `len ≤ err_pos ≤ 3 * len`. An error at the start gives an empty prefix.
+    - `find_failure` and `stuck_unique` prove that every refused input has exactly one such offset and decoded prefix. `stuck_rejects` proves that an input with such a split cannot succeed.
     - `encoded_input_decodes`: the decoder's size limit covers all that the encoder can write, and decoding gives the input back.
     - For an input of `n` bytes, the encoder writes at least `n` and at most `3 * n` bytes. A successful decode of `n` bytes writes `m` bytes with `m ≤ n ≤ 3 * m`. A nonempty input therefore gives nonempty output in either successful call.
     - The encoder promises that decoding the written prefix gives the original bytes. The decoder's `canonical` postcondition says that encoding its written prefix with `encode_list` reproduces the entire input.
@@ -49,11 +52,32 @@ describes an earlier version of this codec.
   - For `n` input bytes, `encode_slice` allows `300 * n + 28` abstract steps and `decode_slice` allows `1110 * n + 75`. Both allow `4 * n` bytes of memory traffic. Their abstract space limits are 512 and 784 bytes respectively. The compiler checks these slice limits. This version has no proof of the counts for these loops, and says nothing about CPU time or native stack use.
 - **Tested apart from this crate**: a Lua reference codec round-trips all 65,536 two-byte sequences ([../check.lua](../check.lua)). That test does not run this crate or its specification.
 - **Open follow-up**:
-  - When the decoder refuses an input, `err_pos` lies within the input. It isn't promised to be the first bad glyph, and nothing is promised about `len` or the bytes written before.
   - The crate has a self-test. It has no command-line tool for streaming files of arbitrary size.
   - These are proofs about the Rattle source. The native self-test is a build without proofs.
 
 Until December 24, 2026 the contracts of the two slice functions gave only lengths. A `decode_slice` that returned a zero for every single byte passed all checks, and so did one that spoiled the third byte of four. Both are among the controls now.
+
+## Two Bytes Written, Three Bytes Consumed
+
+Suppose a file ends with an incomplete character. The decoder needs to
+tell you both how much of your output buffer is good and where the
+problem starts in the file. Those numbers can differ.
+
+| Input in hex | Offset from zero | Decoded byte in hex |
+| --- | --- | --- |
+| `C2 B7` | 0 | `00` |
+| `41` | 2 | `41` |
+| `E2 90` | 3 | Incomplete glyph |
+
+For this input `decode_slice` returns `ok = false`, `len = 2` and
+`err_pos = 3`. The [proof](proofs/Lib.antt) calls the example
+`bad_at_three`. The native self-test checks the two output bytes and
+also checks that the unused bytes still contain the values it put there.
+
+An earlier contract required only that the error offset be inside the
+input. Changing a copy of the decoder to report the output count passed
+that proof. The new checks cover that mistake, the reverse mix-up, a
+position one byte too late and a wrong byte just before a final `FF`.
 
 ## Replay Command
 

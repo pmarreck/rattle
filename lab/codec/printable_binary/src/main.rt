@@ -1171,6 +1171,9 @@ pub fn decode_slice(input: &[u8], out: &mut [u8]) -> DecodeResult
     ensures canonical { result.ok ≡ true → specs.encode_list (take result.len out.new) ≡ input.now }
     ensures minimum { result.ok ≡ true → length input.now ≤ 3 * result.len }
     ensures refuses { result.ok ≡ false → specs.decode_list input.now ≡ None }
+    ensures fits { result.len ≤ length out.new }
+    ensures first_bad { result.ok ≡ false → specs.Stuck input.now result.err_pos (take result.len out.new) }
+    ensures prefix_size { result.ok ≡ false → (result.len ≤ result.err_pos) × (result.err_pos ≤ 3 * result.len) }
     ensures rest_kept { drop result.len out.new ≡ drop result.len out.old }
 {
     let mut pos: usize = 0;
@@ -1199,6 +1202,23 @@ pub fn decode_slice(input: &[u8], out: &mut [u8]) -> DecodeResult
 
 #[unbounded]
 fn main() -> u8 {
+    // Two valid glyphs (three input bytes), then a truncated one.
+    let short: [u8; 5] = [0xC2, 0xB7, 0x41, 0xE2, 0x90];
+    let mut prefix: [u8; 5] = [0xAA; 5];
+    let truncated = decode_slice(&short, &mut prefix);
+    if truncated.ok { return 10; }
+    if truncated.err_pos != 3 { return 11; }
+    if truncated.len != 2 { return 12; }
+    if prefix[0] != 0 || prefix[1] != 0x41 { return 13; }
+    if prefix[2] != 0xAA || prefix[3] != 0xAA || prefix[4] != 0xAA { return 14; }
+
+    // A valid last byte before an invalid glyph still belongs to the output.
+    let invalid: [u8; 2] = [0x41, 0xFF];
+    let mut part: [u8; 2] = [0xAA; 2];
+    let refused = decode_slice(&invalid, &mut part);
+    if refused.ok || refused.err_pos != 1 || refused.len != 1 { return 15; }
+    if part[0] != 0x41 || part[1] != 0xAA { return 16; }
+
     // Full 256-byte slice encode & decode round-trip
     let mut all_bytes: [u8; 256] = [0; 256];
     let mut i: usize = 0;

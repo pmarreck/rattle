@@ -4,12 +4,15 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Stream
 pub mod Canonical
 from Rattle.pb3b.crate.proofs.Canonical use Fits, Reply, one_exact
-from native.List use length-take_of_le, take_left, take-append-drop
+from std.List use append-nil, append_assoc
+from native.List use drop_left, length-drop, length-take_of_le, take_left, take-append-drop
 from std.Logic use ◌↔◌
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.pb3b.crate.needs use
+    decode_slice-returns-then-not-valid-clause-first_bad-goal,
+    decode_slice-returns-then-not-valid-clause-prefix_size-goal,
     encode_slice-returns-clause-roundtrips-goal,
     decode_slice-returns-clause-canonical-goal, decode_slice-returns-clause-minimum-goal,
     encode_slice-returns-clause-minimum-goal,
@@ -17,9 +20,10 @@ from Rattle.pb3b.crate.needs use
     decode_slice-returns-then-not-valid-clause-refuses-goal, encode_slice-loop-i-preserved-goal,
     encode_slice-returns-clause-bytes-goal, encode_slice-returns-clause-count-goal,
     roundtrip_byte-returns-clause-roundtrips-goal
-from Rattle.pb3b.crate.proofs.Stream use decoded_all, decoded_next, encoded_next, stored_byte
+from Rattle.pb3b.crate.proofs.Stream use encode_list-snoc, decoded_all, decoded_next, encoded_next, stored_byte
 from native.List use drop, get_elem?, length-set, set, take, take_of_length-le
 from Rattle.pb3b.specs use
+    ReadPrefix, Stuck,
     dec2, dec3, decode_list, decode_list_fuel, decode_one, decode_raw, encode_byte, encode_byte_list,
     encode_glyph_bytes, encode_list, is_passthrough, prefix_ok, rt_ok
 from RattleGenerated.Prelude use
@@ -404,6 +408,169 @@ pub nonempty_decodes : (input output : List ℕ) (n : ℕ) →
 nonempty_decodes input output n fits ok nonempty =
   omega ((decoded_size input output n fits ok).1, nonempty)
 
+-- The decoded prefix alone survives a later error.
+pub initial_prefix : (input : List ℕ) → ReadPrefix input 0 []
+initial_prefix input = refl
+
+snoc_bytes : (xs : List ℕ) (b : ℕ) → AllBytes xs → b < 256 → AllBytes (xs ++ (b ∷ []))
+snoc_bytes [] b _ h = (h, tt)
+snoc_bytes (x ∷ xs) b h small = (h.0, snoc_bytes xs b h.1 small)
+
+selected : (input front : List ℕ) (pos : ℕ) → pos ≤ length input →
+    input ≡ front ++ drop pos input → take pos input ≡ front
+selected input front pos fits parts =
+  let size : pos ≡ length front =
+    omega (fits, ap length parts, length_append front (drop pos input), length-drop pos input) in
+  ap (take pos) parts ∙ ap (λ i. take i (front ++ drop pos input)) size ∙ take_left front _
+
+pub advance_prefix : (input done : List ℕ) (pos k b : ℕ) →
+    ReadPrefix input pos done → pos + k ≤ length input →
+    decode_one (drop pos input) ≡ Some (b, drop (pos + k) input) →
+    ReadPrefix input (pos + k) (done ++ (b ∷ []))
+advance_prefix input done pos k b got inside glyph =
+  let old = decode_only_canonical (take pos input) done got in
+  let one = one_exact (drop pos input) b (drop (pos + k) input) glyph in
+  let tail = drop (pos + k) input in
+  let cut : input ≡ encode_list (done ++ (b ∷ [])) ++ tail =
+    sym (take-append-drop pos input)
+      ∙ ap (λ t. take pos input ++ t) (sym one.1)
+      ∙ ap (λ p. p ++ (encode_byte_list b ++ tail)) (sym old.1)
+      ∙ sym (append_assoc (encode_list done) (encode_byte_list b) tail)
+      ∙ ap (λ p. p ++ tail) (sym (encode_list-snoc done b)) in
+  ap decode_list (selected input _ _ inside cut)
+    ∙ roundtrip_list _ (snoc_bytes done b old.0 one.0)
+
+
+read_first : (x : ℕ) (xs rest : List ℕ) → x < 256 →
+    decode_one (encode_list (x ∷ xs) ++ rest) ≡ Some (x, encode_list xs ++ rest)
+read_first x xs rest small =
+  ap decode_one (append_assoc (encode_byte_list x) (encode_list xs) rest)
+    ∙ decode_one_prefix x small (encode_list xs ++ rest)
+
+-- An encoding followed by a suffix with no glyph has only one such split.
+unique_cut : (xs ys left right : List ℕ) →
+    AllBytes xs → AllBytes ys → decode_one left ≡ None → decode_one right ≡ None →
+    encode_list xs ++ left ≡ encode_list ys ++ right → (xs ≡ ys) × (left ≡ right)
+unique_cut [] [] left right _ _ _ _ same = (refl, same)
+unique_cut (x ∷ xs) [] left right xl _ _ bad same =
+  let impossible = sym (read_first x xs left xl.0) ∙ ap decode_one same ∙ bad in
+  absurd (grind_qf only (impossible))
+unique_cut [] (y ∷ ys) left right _ yl bad _ same =
+  let impossible = sym bad ∙ ap decode_one same ∙ read_first y ys right yl.0 in
+  absurd (grind_qf only (impossible))
+unique_cut (x ∷ xs) (y ∷ ys) left right xl yl end1 end2 same =
+  let both = sym (read_first x xs left xl.0) ∙ ap decode_one same ∙ read_first y ys right yl.0 in
+  let h : x ≡ y = grind_qf only (both) in
+  let t : encode_list xs ++ left ≡ encode_list ys ++ right = grind_qf only (both) in
+  let rest = unique_cut xs ys left right xl.1 yl.1 end1 end2 t in
+  (rw (h, rest.0) refl, rest.1)
+
+split_at : (input done : List ℕ) (pos : ℕ) → Stuck input pos done →
+    AllBytes done × (encode_list done ++ drop pos input ≡ input)
+split_at input done pos at =
+  let old = decode_only_canonical (take pos input) done at.1 in
+  (old.0, ap (λ xs. xs ++ drop pos input) old.1 ∙ take-append-drop pos input)
+
+pub stuck_unique : (input xs ys : List ℕ) (p q : ℕ) →
+    Stuck input p xs → Stuck input q ys → (p ≡ q) × (xs ≡ ys)
+stuck_unique input xs ys p q first second =
+  let l = split_at input xs p first in
+  let r = split_at input ys q second in
+  let same = unique_cut xs ys (drop p input) (drop q input)
+       l.0 r.0 first.2 second.2 (l.1 ∙ sym r.1) in
+  (omega (first.0, second.0, ap length same.1, length-drop p input, length-drop q input), same.0)
+
+-- The decoder's byte count is unique too, if it fits the buffer.
+pub refusal_unique : (input out1 out2 : List ℕ) (p q n m : ℕ) →
+    n ≤ length out1 → m ≤ length out2 →
+    Stuck input p (take n out1) → Stuck input q (take m out2) →
+    (p ≡ q) × (n ≡ m) × (take n out1 ≡ take m out2)
+refusal_unique input out1 out2 p q n m fits1 fits2 first second =
+  let same = stuck_unique input (take n out1) (take m out2) p q first second in
+  (same.0, omega (ap length same.1, length-take_of_le n out1 fits1, length-take_of_le m out2 fits2), same.1)
+
+-- A proper failure position rules out every successful decode.
+pub stuck_rejects : (input done : List ℕ) (p : ℕ) →
+    Stuck input p done → decode_list input ≡ None
+stuck_rejects input done p witness =
+  decide (decode_list input) refl
+  where
+    decide : (o : Option (List ℕ)) → decode_list input ≡ o → o ≡ None
+    decide None _ = refl
+    decide (Some bs) ok =
+      let all = decode_only_canonical input bs ok in
+      let left = split_at input done p witness in
+      let right = append-nil (encode_list bs) ∙ all.1 in
+      let same = unique_cut done bs (drop p input) [] left.0 all.0 witness.2 refl (left.1 ∙ sym right) in
+      absurd (omega (witness.0, length-drop p input, ap length same.1))
+
+abbrev Broken : List ℕ → Type 0
+Broken input =
+  (done suffix : List ℕ) × AllBytes done × (input ≡ encode_list done ++ suffix)
+    × (0 < length suffix) × (decode_one suffix ≡ None)
+
+prepend : (input tail : List ℕ) (b : ℕ) →
+    decode_one input ≡ Some (b, tail) → Broken tail → Broken input
+prepend input tail b ok (done, suffix, bytes, cut, more, stuck) =
+  let first = one_exact input b tail ok in
+  ( b ∷ done, suffix, (first.0, bytes),
+    sym first.1 ∙ ap (λ ys. encode_byte_list b ++ ys) cut
+      ∙ sym (append_assoc (encode_byte_list b) (encode_list done) suffix),
+    more, stuck )
+
+propagate : (b : ℕ) (o : Option (List ℕ)) →
+    (elim o [ None ↦ None | Some ys ↦ Some (b ∷ ys) ]) ≡ None → o ≡ None
+propagate b None _ = refl
+propagate b (Some _) bad = absurd (grind_qf only (bad))
+
+failed_fuel : (fuel : ℕ) (xs : List ℕ) → length xs ≤ fuel →
+    decode_list_fuel fuel xs ≡ None → Broken xs
+failed_fuel _ [] _ bad = absurd (grind_qf only (bad))
+failed_fuel zero (a ∷ tl) size _ = absurd (omega (size))
+failed_fuel (suc k) (a ∷ tl) size bad =
+  go (failed_fuel k) (decode_one (a ∷ tl)) refl bad
+  where
+    go : ((xs : List ℕ) → length xs ≤ k → decode_list_fuel k xs ≡ None → Broken xs) →
+      (o : Reply) → decode_one (a ∷ tl) ≡ o →
+      (elim o [ None ↦ None
+              | Some p ↦ elim (decode_list_fuel k p.1) [ None ↦ None | Some ys ↦ Some (p.0 ∷ ys) ] ]) ≡ None →
+      Broken (a ∷ tl)
+    go _ None eq _ = ([], a ∷ tl, tt, refl, omega, eq)
+    go ih (Some (b, tail)) eq fail =
+      let first = one_exact (a ∷ tl) b tail eq in
+      let positive : 1 ≤ length (encode_byte_list b) = omega in
+      let fits : length tail ≤ k =
+        omega (size, positive, length_append (encode_byte_list b) tail, ap length first.1) in
+      prepend (a ∷ tl) tail b eq (ih tail fits (propagate b (decode_list_fuel k tail) fail))
+
+pub find_failure : (input : List ℕ) → decode_list input ≡ None →
+    (p : ℕ) × (done : List ℕ) × Stuck input p done
+find_failure input fails =
+  let (done, suffix, bytes, cut, more, stuck) = failed_fuel (length input) input omega fails in
+  let front = encode_list done in
+  let p = length front in
+  let before : take p input ≡ front = ap (take p) cut ∙ take_left front suffix in
+  let after : drop p input ≡ suffix = ap (drop p) cut ∙ drop_left front suffix in
+  ( p, done, (omega (more, ap length cut, length_append front suffix),
+    ap decode_list before ∙ roundtrip_list done bytes, ap decode_one after ∙ stuck) )
+
+-- C2 B7 is the spelling for zero. A follows. E2 90 lacks its final byte.
+abbrev truncated : List ℕ
+truncated = 194 ∷ 183 ∷ 65 ∷ 226 ∷ 144 ∷ []
+
+pub bad_at_three : Stuck truncated 3 (0 ∷ 65 ∷ [])
+bad_at_three = (omega, refl, refl)
+
+pub no_success : decode_list truncated ≡ None
+no_success = stuck_rejects truncated (0 ∷ 65 ∷ []) 3 bad_at_three
+
+-- An unmapped glyph after the same good prefix.
+pub bad_glyph : Stuck (194 ∷ 183 ∷ 65 ∷ 194 ∷ 128 ∷ []) 3 (0 ∷ 65 ∷ [])
+bad_glyph = (omega, refl, refl)
+
+pub bad_initial : Stuck (255 ∷ 65 ∷ []) 0 []
+bad_initial = (omega, refl, refl)
+
 
 pub roundtrip_byte-returns-clause-roundtrips {𝓁} : roundtrip_byte-returns-clause-roundtrips-goal {𝓁}
 roundtrip_byte-returns-clause-roundtrips known =
@@ -450,25 +617,49 @@ encode_slice-returns-clause-bytes known =
     take_of_length-le known.args.input.now (omega (known.loop-i-test.is, known.len-n.ensures.value)) in
   known.end-out ∙ known.loop-i.invariant.4 ∙ ap (λ l. encode_list l ++ drop known.loop-i.pos known.args.out.old) all
 
-pub decode_slice-returns-then-not-valid-clause-refuses {𝓁} : decode_slice-returns-then-not-valid-clause-refuses-goal {𝓁}
-decode_slice-returns-then-not-valid-clause-refuses known _ =
+pub decode_slice-returns-then-not-valid-clause-first_bad {𝓁} : decode_slice-returns-then-not-valid-clause-first_bad-goal {𝓁}
+decode_slice-returns-then-not-valid-clause-first_bad known _ =
   let d = known.decode_glyph_raw-d.result in
   let size : length known.args.input.now ≡ known.len-n.result = omega (known.len-n.ensures.value) in
   let left : known.rem.result ≡ length known.args.input.now - known.loop-step.pos = omega (known.rem.is, size) in
-  decoded_next known.args.input.now (take known.loop-step.written known.loop-step.out) known.loop-step.pos
-    known.element-input.value known.if-rem-ge2.b1 known.if-rem-ge3.b2 known.if-rem-ge3-then-pos-n.avail
-    d.valid d.byte d.consumed (omega (known.if-pos-n.is, size)) known.loop-step.invariant.5 known.element-input.is
-    (elim known.if-rem-ge2.branch
-      [ inl way ↦ inl (omega (way.if-rem-ge2.is, left), rw way.b1-is way.element-input-2.is)
-      | inr way ↦ inr (omega (way.if-rem-ge2.is, left), way.b1-is) ])
-    (elim known.if-rem-ge3.branch
-      [ inl way ↦ inl (omega (way.if-rem-ge3.is, left), rw way.b2-is way.element-input-2.is)
-      | inr way ↦ inr (omega (way.if-rem-ge3.is, left), way.b2-is) ])
-    (elim known.if-rem-ge3-then-pos-n.branch
-      [ inl way ↦ inl (omega (way.if-rem-ge3-then-pos-n.is, left), way.avail-is)
-      | inr way ↦ inr (omega (way.if-rem-ge3-then-pos-n.is, left), omega (way.avail-is, way.avail.is, left)) ])
-    known.decode_glyph_raw-d.ensures.spec known.decode_glyph_raw-d.ensures.consumed_ok
-    ∙ rw known.if-not-valid.is refl
+  let next =
+    decoded_next known.args.input.now (take known.loop-step.written known.loop-step.out) known.loop-step.pos
+      known.element-input.value known.if-rem-ge2.b1 known.if-rem-ge3.b2 known.if-rem-ge3-then-pos-n.avail
+      d.valid d.byte d.consumed (omega (known.if-pos-n.is, size)) known.loop-step.invariant.5 known.element-input.is
+      (elim known.if-rem-ge2.branch
+        [ inl way ↦ inl (omega (way.if-rem-ge2.is, left), rw way.b1-is way.element-input-2.is)
+        | inr way ↦ inr (omega (way.if-rem-ge2.is, left), way.b1-is) ])
+      (elim known.if-rem-ge3.branch
+        [ inl way ↦ inl (omega (way.if-rem-ge3.is, left), rw way.b2-is way.element-input-2.is)
+        | inr way ↦ inr (omega (way.if-rem-ge3.is, left), way.b2-is) ])
+      (elim known.if-rem-ge3-then-pos-n.branch
+        [ inl way ↦ inl (omega (way.if-rem-ge3-then-pos-n.is, left), way.avail-is)
+        | inr way ↦ inr (omega (way.if-rem-ge3-then-pos-n.is, left), omega (way.avail-is, way.avail.is, left)) ])
+      known.decode_glyph_raw-d.ensures.spec known.decode_glyph_raw-d.ensures.consumed_ok in
+  ( omega (known.if-pos-n.is, size)
+  , known.loop-step.invariant.7 ∙ ap (λ l. Some (take known.loop-step.written l)) (sym known.end-out)
+  , next.1 ∙ rw known.if-not-valid.is refl )
+
+pub decode_slice-returns-then-not-valid-clause-refuses {𝓁} : decode_slice-returns-then-not-valid-clause-refuses-goal {𝓁}
+decode_slice-returns-then-not-valid-clause-refuses known bad =
+  stuck_rejects known.args.input.now (take known.loop-step.written known.args.out.new) known.loop-step.pos
+    (decode_slice-returns-then-not-valid-clause-first_bad known bad)
+
+-- Only the valid prefix contributes output. Even on failure each glyph
+-- before the cursor accounts for one to three input bytes.
+pub refusal_size : (input out : List ℕ) (pos n : ℕ) →
+    n ≤ length out → Stuck input pos (take n out) → (n ≤ pos) × (pos ≤ 3 * n)
+refusal_size input out pos n fits bad =
+  let used = length-take_of_le pos input (omega (bad.0)) in
+  let bounds = decoded_size (take pos input) out n fits bad.1 in
+  (omega (used, bounds.0), omega (used, bounds.1))
+
+pub decode_slice-returns-then-not-valid-clause-prefix_size {𝓁} : decode_slice-returns-then-not-valid-clause-prefix_size-goal {𝓁}
+decode_slice-returns-then-not-valid-clause-prefix_size known bad =
+  let inv = known.loop-step.invariant in
+  refusal_size known.args.input.now known.args.out.new known.loop-step.pos known.loop-step.written
+    (omega (inv.1, inv.3, inv.4, ap length known.end-out, known.requires.buf_fits))
+    (decode_slice-returns-then-not-valid-clause-first_bad known bad)
 
 pub decode_slice-loop-step-preserved {𝓁} : decode_slice-loop-step-preserved-goal {𝓁}
 decode_slice-loop-step-preserved known =
@@ -506,8 +697,13 @@ decode_slice-loop-step-preserved known =
             | inr s ↦ absurd (omega (s, way.if-pos-n.is, size)) ])
         , omega (way.written-is, way.written.is, way.pos-is, way.pos.is, used.0, inv.3)
         , omega (known.if-pos-n.out-keeps_length, inv.4)
-        , rw (way.out-is, way.written-is, way.written.is, way.pos-is, way.pos.is, kept.0) (next ∙ rw way.if-not-valid.is refl)
-        , rw (way.out-is, way.written-is, way.written.is) kept.1 )
+        , rw (way.out-is, way.written-is, way.written.is, way.pos-is, way.pos.is, kept.0) (next.0 ∙ rw way.if-not-valid.is refl)
+        , rw (way.out-is, way.written-is, way.written.is) kept.1
+        , rw (way.out-is, way.written-is, way.written.is, way.pos-is, way.pos.is, kept.0)
+            (advance_prefix known.args.input.now (take known.loop-step.written known.loop-step.out)
+              known.loop-step.pos d.consumed d.byte inv.7
+              (omega (used.2, avail, left, way.if-pos-n.is, size))
+              (next.1 ∙ rw way.if-not-valid.is refl)) )
     | inr way ↦
         let at_end : known.loop-step.pos ≡ length known.args.input.now = omega (inv.1, way.if-pos-n.is, size) in
         ( omega (known.step.is, known.loop-step-test.is, size)
@@ -516,7 +712,8 @@ decode_slice-loop-step-preserved known =
         , omega (way.written-is, way.pos-is, inv.3)
         , omega (known.if-pos-n.out-keeps_length, inv.4)
         , rw (way.out-is, way.written-is, way.pos-is) inv.5
-        , rw (way.out-is, way.written-is) inv.6 ) ]
+        , rw (way.out-is, way.written-is) inv.6
+        , rw (way.out-is, way.written-is, way.pos-is) inv.7 ) ]
 
 pub decode_slice-returns-clause-decodes {𝓁} : decode_slice-returns-clause-decodes-goal {𝓁}
 decode_slice-returns-clause-decodes known _ =
