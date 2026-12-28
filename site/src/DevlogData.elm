@@ -37,7 +37,14 @@ latestDay =
     , headline = "How Much Work Can One Call Do?"
     , intro = "Suppose a function promises to use at most 1,536 steps. Where did that number come from? For a function that encodes one byte and decodes it again, the compiler now supplies a proof that the work fits. You can also see where it still relies on the compiler’s own count."
     , highlights =
-        [ { commit = "table-costs"
+        [ { commit = "decoder-checks"
+          , badge = "Plan"
+          , title = "When Can the Decoder Skip a Check?"
+          , summary = "A valid PrintableBinary symbol consumes one to three bytes. Once the decoder knows a symbol is valid, testing that it consumed at least one byte would repeat work the proof already did. But an empty input consumes zero bytes."
+          , proofDetail = "The contract for decode_glyph_raw guarantees that range only on success. Our plan is to give the optimizer that fact alongside the code. We still need to prove the rewrite and measure what disappears from the machine code."
+          , controlNote = "The decoder has no explicit range check there today. We’ll add one for the experiment, then move it before the validity test. The same fact can no longer justify removing it."
+          }
+        , { commit = "table-costs"
           , badge = "Correction"
           , title = "Which Four Table Lookups Have Step Proofs?"
           , summary = "Our small test program, zlib_bounded, has four step proofs for length and distance lookups. Its README missed them. The original Rattle zlib is a separate program with its own proof of what it decodes."

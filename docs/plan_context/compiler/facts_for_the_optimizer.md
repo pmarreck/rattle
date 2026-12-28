@@ -7,7 +7,7 @@ Owner, 2026-12-24: "The optimizer being able to know things that normal compiler
 ## Today
 
 - The optimizer starts from MIR, and MIR (`rattle/logic/semantics/language/src/Syntax.antt`) has no contracts. The optimizer gets no general list of the facts that contracts establish. Some facts are implied by MIR's operations: strict unsigned arithmetic tells it that nothing overflows (`lowering/src/operator/overflow.rt:82–110`).
-- Ordinary operators and `a[i]` have no check at run time already, in the default dialect (`rattle/docs/REFERENCE.md:401–413`). So count which tests really are left: overlap, explicit checked operations, the Rust dialect.
+- The default dialect already requires proofs for ordinary arithmetic and indexing and omits those runtime checks (see [Operators need a proof](../../../rattle/docs/REFERENCE.md#operators-need-a-proof)). Count the remaining tests for overlap, explicit checked operations and the Rust dialect separately.
 - `simplify` (in `rattle/compiler/backend/codegen/optimizing/passes`) copies loops behind tests at run time, for whether two places in memory overlap, and to leave out overflow tests. Such a test can run on entry to a loop, and also in each turn (`motion/versions/search/tests.rt:26, 238–245`, `write.rt:428–440`). Sort them by kind before estimating a gain.
 
 ## The hint that exists, and what it does
@@ -19,6 +19,18 @@ Owner, 2026-12-24: "The optimizer being able to know things that normal compiler
 - So a hint isn't free today, and a poor result with hints doesn't show that facts are worthless. Compare with proved code that has no test at all.
 
 ## Facts beside MIR
+
+### First sidecar experiment
+
+Use [PrintableBinary's `decode_glyph_raw`](../../../lab/codec/printable_binary/src/main.rt#L1055). Its `consumed_ok` contract says that when `result.valid` is true the decoder consumed at least one byte, at most three and at most `avail`. With zero available bytes it returns an invalid result with zero consumed. The validity test matters.
+
+[`decode_slice`](../../../lab/codec/printable_binary/src/main.rt#L1190) rejects invalid input and then advances by `consumed`. It has no explicit range test there. Keep the rejection. For a controlled experiment, add a redundant range test after the rejection and check that the optimizer can remove it using the proved implication. Move the test before the rejection and check that the same fact alone cannot justify removing it. A zero-byte input to `decode_glyph_raw` exercises that distinction directly.
+
+In the unmodified decoder, look for a surviving native test that the fact would settle. Record its MIR point and the emitted instructions. If the baseline already omits the test, record zero savings.
+
+Compare identical builds with the sidecar enabled and disabled. Keep the source, proof obligations, target, optimization level and input fixed. Inspect the final native code for replacement guards and measure retired instructions and time. A hand edit to the source can suggest a target but can't demonstrate a compiler speedup.
+
+### Proof obligations
 
 - MIR and its meaning don't change, and no fault is put into proved MIR afterward on the word of a side file.
 - **Scalars first** (bounds and sums): one proved rewrite, before the general optimizer, uses up the facts at the tests that they settle. So the later passes' theorems needn't carry them. Its theorem covers every reachable prefix of the whole linked program, with all threads' interleavings. It is tied to the exact context, edge, turn and live values. The test that goes must be pure and always finish, or its effects must stay. No load moves because of a fact.
@@ -48,6 +60,14 @@ It comes after the price fix and the stack and step proofs of `printable-binary`
 - **From the result back:** for each test or branch that a fact removed, the build can say which fact did it, and which line of source that came from.
 - **As a relation through every pass** (astra-rattle), with clones, merges, removed tests and dropped facts. Where paths join, a fact has to be proved for each incoming edge. The digest only finds the facts: the theorem is checked against the linked code itself, the instance of the function, the target and the point. The record of a removed test is written before its fact is dropped.
 - Controls: a fact moved by one point, a fact for an older version of the MIR, and a pass that keeps a fact past a write that ends it. Each has to be refused.
+
+### A test for stale facts after a local is added
+
+Use zlib's `Code::find` in `rattle/examples/zlib/common/src/code.rt`. Build it twice. In the second copy, put `let mut fuel = 14u64;` immediately after the initialization of `length` and `fuel -= 1;` immediately before `length -= 1;`. Add `× (now.fuel + 15 ≡ 14 + now.length)` to the loop invariant and import addition and equality. Keep the signature and the existing proof terms.
+
+Pick a temporary whose local number changed, such as the address of the table entry read by the loop guard. Give the second build a fact for the first build's temporary. The optimizer must keep the check unless it can prove that the fact applies at the new use. Repeat with a fact about `length` whose local number stayed the same. The proof still has to cover the new program point. A matching number alone establishes neither case.
+
+Count loop body entries separately from guard evaluations. With two one-bit symbols and a zero input word, `length` falls from 15 to 1. The body runs 14 times and the guard runs 15 times. This example tests the connection between program versions. A proof about the copy still needs a transfer proof before it can justify a change to the original.
 
 ### Two inputs, and one of them optional
 

@@ -54,6 +54,14 @@ What stays outside: a killed process, broken hardware, a faulty kernel, and mist
 - **ARM64 comes in two steps**, and the page never blurs them. First the programs run there and pass their tests. Then the translation is proved. The second step is the largest piece of work here.
 - **No speed claim without its measurement**: the files, the machine, the versions, and repeated CPU times. Instruction counts alone don't show that a program is faster.
 
+## Show the limit beside ordinary runs
+
+Wherever we publish a proved limit, including the README and Show & Tell, put measured counts for ordinary files beside it. Readers should be able to see what a run typically costs as well as what the proof guarantees for every input the contract covers.
+
+Start with zlib decompression. Use a text document, source code and an image. Add a file chosen to make the decoder work particularly hard. Call it the worst case only if we can prove that. Give each file its own row with its input and output sizes, the limit evaluated at the relevant sizes and the observed cost. State the output capacity and other assumptions used to compute the limit. Include the files or a reproducible recipe and verify the output.
+
+Compare a step limit with counted abstract steps. Report retired instructions separately, alongside repeated CPU and elapsed times for the exact executable on each target. Only compare counts that cover the same work in the same units. For instance, bytes allocated over the run and peak live bytes answer different questions. Label measurements of C zlib and Zig PrintableBinary as measurements and use the same files and operations as for Rattle.
+
 ## Order of work
 
 1. Finish the reviews: the binary checker, and every public document.
