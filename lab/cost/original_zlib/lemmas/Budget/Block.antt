@@ -1,0 +1,107 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Count block and dynamic starts on an assumed Path. A successful
+-- step needs the parser equation from Gives and a tag in range.
+-- Adapt the first step of Fuel.coded_alike. Consume the strict
+-- inequality from Readers.one_both even on the end marker.
+from Rattle.lemmas.specs.Base use
+    List, Option, length, length-take-le, none, refl, some, suc, take, zero, ℕ, ◌*◌, ◌+◌,
+    ◌≤◌, ◌≡◌
+from Rattle.lemmas.specs.BitLaws use IsBits
+from Rattle.lemmas.specs.Chained.Deflate use block, coded_block, header, under_header
+from Rattle.lemmas.specs.Chained.Huffman use words
+from Rattle.lemmas.specs.Fuel use block_follows, coded_alike
+from Rattle.lemmas.specs.Num use ahead, ahead-bits, length-ahead
+from Rattle.lemmas.specs.Readers use Alike, both, held, neither, one_both, weaker
+from Rattle.lemmas.specs.Budget.Header use minimum
+
+abbrev Spent : (n : ℕ) (bs : List ℕ) → List ℕ × List ℕ → Type 0
+Spent n bs p = length p.1 + n ≤ length bs
+
+coded : (ws ds : List (List ℕ)) (f : ℕ) (bs out : List ℕ) →
+    length bs ≤ f →
+    Alike (Spent 1 bs) (coded_block ws ds (suc f) bs out) (coded_block ws ds (suc f) bs out)
+unfolding coded_block
+coded ws ds f bs out room =
+    one_both (Alike (Spent 1 bs)) neither ws ds (coded_block ws ds f) (coded_block ws ds f)
+      bs out (λ r l. both (out, r) omega)
+      λ r o l m. weaker (coded_alike ws ds f f r o omega omega) λ p h. omega h.1
+
+under : (bs out : List ℕ) (h : Option (List ℕ × List ℕ × List ℕ)) →
+    IsBits bs → header bs ≡ h →
+    Alike (Spent 43 bs) (under_header h out) (under_header h out)
+unfolding under_header
+under bs out none is ok = neither
+under bs out (some h) is ok =
+    weaker (coded (words h.0) (words h.1) (length h.2) h.2 out omega)
+      λ p done. omega (done, minimum bs h is ok)
+
+pub dynamic : (bs out : List ℕ) (p : List ℕ × List ℕ) → IsBits bs →
+    block 2 bs out ≡ some p → length p.1 + 43 ≤ length bs
+unfolding block
+dynamic bs out p is = held (under bs out (header bs) is refl) p
+
+abbrev pub charge : ℕ → ℕ
+charge zero = 0
+charge (suc zero) = 0
+charge (suc (suc zero)) = 1
+charge (suc (suc (suc _))) = 0
+
+mod _ (input : List ℕ) where
+  -- Extract the success equation in common/specs/Output.antt Gives.
+  -- at is the position after the three tag bits. k is the return position.
+  abbrev pub Answer : (kind at k : ℕ) (out next : List ℕ) → Type 0
+  Answer kind at k out next =
+      block kind (ahead input at) out ≡ some (next, ahead input k)
+
+  pub paid : (kind at k : ℕ) (out next : List ℕ) →
+      at ≤ length input * 8 → Answer kind at k out next → at + 43 * charge kind ≤ k
+  paid zero at k out next inside ok =
+      omega ((block_follows 0 _ _ _ ok).1, length-ahead input at, length-ahead input k)
+  paid (suc zero) at k out next inside ok =
+      omega ((block_follows 1 _ _ _ ok).1, length-ahead input at, length-ahead input k)
+  paid (suc (suc zero)) at k out next inside ok =
+      omega (dynamic (ahead input at) out _ (ahead-bits input at) ok,
+        length-ahead input at, length-ahead input k)
+  paid (suc (suc (suc n))) at k out next inside ok =
+      omega ((block_follows (suc (suc (suc n))) _ _ _ ok).1, length-ahead input at, length-ahead input k)
+
+  pub output : (kind at k end after : ℕ) (old new : List ℕ) →
+      end ≤ length old → after ≤ length new →
+      Answer kind at k (take end old) (take after new) → end ≤ after
+  output kind at k end after old new a b ok =
+      omega ((block_follows kind _ _ _ ok).0, length-take-le end old a, length-take-le after new b)
+
+  pub fee_le : (kind : ℕ) → charge kind ≤ 1
+  fee_le zero = omega
+  fee_le (suc zero) = omega
+  fee_le (suc (suc zero)) = omega
+  fee_le (suc (suc (suc _))) = omega
+
+  -- A path through decode's blocks. A visit paid at its beginning
+  -- includes all work until its success, failure, or interruption.
+  -- Stop before the next visit, during a short tag, or in block.
+  pub data Path : (i end b d : ℕ) → Type 0 where
+    stop : (i end : ℕ) → i ≤ length input * 8 → Path i end 0 0
+    short : (i end : ℕ) → i ≤ length input * 8 → Path i end 1 0
+    cut : (i end kind : ℕ) → i + 3 ≤ length input * 8 → Path i end 1 (charge kind)
+    success : (i end kind at k after b d : ℕ) (old new : List ℕ) →
+        i + 3 ≡ at → at ≤ length input * 8 → end ≤ length old → after ≤ length new →
+        Answer kind at k (take end old) (take after new) →
+        Path k after b d → Path i end (b + 1) (d + charge kind)
+
+  pub weighted : (i end b d : ℕ) → Path i end b d →
+      (i + 3 * b + 43 * d ≤ length input * 8 + 43) ×
+      (i + 3 * b ≤ length input * 8 + 3) × (d ≤ b)
+  weighted _ _ _ _ (stop _ _ ok) = (omega, omega, omega)
+  weighted _ _ _ _ (short _ _ ok) = (omega, omega, omega)
+  weighted _ _ _ _ (cut _ _ kind ok) = (omega (fee_le kind), omega, fee_le kind)
+  weighted _ _ _ _ (success i end kind at k after b d old new tag inside a z ok later) =
+      let h = weighted k after b d later in
+      let p = paid kind at k _ _ inside ok in
+      (omega (p, h.0), omega (p, h.1), omega (fee_le kind, h.2))
+
+  pub header_starts : (i end b d : ℕ) → Path i end b d →
+      i + 46 * d ≤ length input * 8 + 43
+  header_starts i end b d path =
+      let h = weighted i end b d path in omega (h.0, h.2)

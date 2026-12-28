@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The slot is fresh. Renaming is needed even for temporaries
+-- that never occur in a source-level invariant.
+from OriginalZlib.Join.Charge use word
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Value use Value
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff, ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use Bool, true, false, cond
+from std.Option use some
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+mod _ (slot : ℕ) where
+  abbrev pub shift : ℕ → ℕ
+  shift i = cond (ltb i slot) i (i + 1)
+
+  pub record Range (i : ℕ) : Type 0 where
+    pub lower : i ≤ shift i
+    pub upper : shift i ≤ i + 1
+    pub before : i < slot → shift i ≡ i
+    pub after : slot ≤ i → shift i ≡ i + 1
+
+  pub bounds : (i : ℕ) → Range i
+  bounds i = prove (ltb i slot) refl
+    where
+      prove : (b : Bool) → ltb i slot ≡ b → Range i
+      prove true h = record {
+        lower = omega (ap (λ k. cond k i (i + 1)) h);
+        upper = omega (ap (λ k. cond k i (i + 1)) h);
+        before = λ _. ap (λ k. cond k i (i + 1)) h;
+        after = λ hi. absurd (omega (hi, (ltb-eq-true_iff i slot).0 h))
+      }
+      prove false h = record {
+        lower = omega (ap (λ k. cond k i (i + 1)) h);
+        upper = omega (ap (λ k. cond k i (i + 1)) h);
+        before = λ lo. absurd (omega (lo, (ltb-eq-false_iff i slot).0 h));
+        after = λ _. ap (λ k. cond k i (i + 1)) h
+      }
+
+  pub apart : (i : ℕ) → eqb (shift i) slot ≡ false
+  apart i = (eqb-eq-false_iff (shift i) slot).1 λ bad.
+      let h = bounds i in
+      grind (bad, h.lower, h.upper, h.before, h.after)
+
+  pub same : (i j : ℕ) → shift i ≡ shift j → i ≡ j
+  same i j h =
+      let a = bounds i in let b = bounds j in
+      grind (h, a.lower, a.upper, a.before, a.after, b.lower, b.upper, b.before, b.after)
+
+  pub test : (i j : ℕ) → eqb (shift i) (shift j) ≡ eqb i j
+  test i j = decide (eqb i j) refl
+    where
+      decide : (b : Bool) → eqb i j ≡ b → eqb (shift i) (shift j) ≡ eqb i j
+      decide true p = (eqb-eq-true_iff (shift i) (shift j)).1
+          (ap shift ((eqb-eq-true_iff i j).0 p)) ∙ sym p
+      decide false p = (eqb-eq-false_iff (shift i) (shift j)).1
+          (λ e. (eqb-eq-false_iff i j).0 p (same i j e)) ∙ sym p
+
+  abbrev pub Mirrors : Locals → Locals → Type 0
+  Mirrors l r = (i : ℕ) → r (shift i) ≡ l i
+
+  pub hidden : (l r : Locals) (n : ℕ) → Mirrors l r → Mirrors l (update r slot (word n))
+  hidden l r n h i = ap (λ b. cond b (some (word n)) (r (shift i))) (apart i) ∙ h i
+
+  pub both : (l r : Locals) (i : ℕ) (v : Value) → Mirrors l r →
+      Mirrors (update l i v) (update r (shift i) v)
+  both l r i v h j =
+      ap (λ b. cond b (some v) (r (shift j))) (test j i)
+      ∙ ap (λ x. cond (eqb j i) (some v) x) (h j)
+
+  pub stays : (r : Locals) (i : ℕ) (v : Value) → update r (shift i) v slot ≡ r slot
+  stays r i v = ap (λ b. cond b (some v) (r slot))
+      ((eqb-eq-false_iff slot (shift i)).1 λ e. (eqb-eq-false_iff (shift i) slot).0 (apart i) (sym e))

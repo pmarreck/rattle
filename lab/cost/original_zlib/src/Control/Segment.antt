@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Related sections of MIR between marked edges. There is no fallback
+-- rule for unknown statements, and no rule for silently skipping a loop.
+from OriginalZlib.Express.Arguments use target, operands
+from OriginalZlib.Express.Values use expr
+from OriginalZlib.Join.Branch use rename
+from OriginalZlib.Join.Shift use shift
+from OriginalZlib.Rename.Places use place
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use Body, FunctionRef, Operand, Place, Rvalue,
+    Statement, assign, store, call, exit, return, block, skip, ◌⨾◌
+from std.List use List
+
+mod _ (slot : ℕ) where
+  pub data Segment : Body → Body → Type 0 where
+    end : Segment skip skip
+    write : {a b : Body} (i : ℕ) (v : Rvalue) → Segment a b →
+        Segment (assign i v ⨾ a) (assign (shift slot i) (expr slot v) ⨾ b)
+    save : {a b : Body} (p : Place) (x : Operand) → Segment a b →
+        Segment (store p x ⨾ a) (store (place slot p) (rename slot x) ⨾ b)
+    invoke : {a b : Body} (i : ℕ) (t : FunctionRef) (xs : List Operand) → Segment a b →
+        Segment (call i t xs ⨾ a) (call (shift slot i) (target slot t) (operands slot xs) ⨾ b)
+    finish : {a b : Body} (x : Operand) → Segment a b →
+        Segment (return x ⨾ a) (return (rename slot x) ⨾ b)
+    leave : {a b : Body} (d : ℕ) → Segment a b → Segment (exit d ⨾ a) (exit d ⨾ b)
+    within : {a b y z : Body} → Segment y z → Segment a b → Segment (block y ⨾ a) (block z ⨾ b)
+    decide : {a b y n u v : Body} (x : Operand) → Segment y u → Segment n v → Segment a b →
+        Segment (Statement.cond x y n ⨾ a) (Statement.cond (rename slot x) u v ⨾ b)

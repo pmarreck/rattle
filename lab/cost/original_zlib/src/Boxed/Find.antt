@@ -1,0 +1,238 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from upstream Code::find and its copy with a counter.
+-- Derived from the printed Code::find definitions.
+from OriginalZlib.Control.Segment use Segment, end, write, finish
+from OriginalZlib.Paid.Probe use Guard, compute, test
+from RattleLanguage.Syntax use ◌⨾◌, Body, Function, add, address_of, array_term, assign, binary, bit_and, block, bool, call, cast, cond, const_term, constant, construct, copy, deref, element_of, exit, field_of, function, ge, generic, int, load, loop, lt, named_term, non_null, operand, raw_pointer, return, shr, skip, strict, sub, type_term, u16, u32, u64, unit, usize
+from std.List use [], ◌∷◌
+
+abbrev pub source : Function
+source = (record { generics = (record { parameter_count = 0;
+    terms = ((type_term usize) ∷ ((named_term 6131031293254680128 (0 ∷ (0 ∷ []))) ∷ ((named_term 1259546118013088273 []) ∷ ((type_term (int u32)) ∷ ((const_term 16) ∷ ((array_term 3 4) ∷ ((type_term (int u16)) ∷ ((const_term 17) ∷ ((array_term 6 7) ∷ ((const_term 288) ∷ ((array_term 6 9) ∷ []))))))))))) });
+    parameters = (non_null ∷ ((int u64) ∷ []));
+    result = (generic 1);
+    variables = ((generic 1) ∷ ((int u32) ∷ (usize ∷ ((int u32) ∷ ((int u32) ∷ ((int u64) ∷ (bool ∷ (usize ∷ ((int u32) ∷ ((generic 1) ∷ (bool ∷ (usize ∷ ((int u32) ∷ ((int u32) ∷ (usize ∷ (usize ∷ ((int u32) ∷ (usize ∷ (usize ∷ (usize ∷ (usize ∷ (usize ∷ ((int u16) ∷ ((int u16) ∷ (non_null ∷ (non_null ∷ (usize ∷ ((int u32) ∷ (unit ∷ (raw_pointer ∷ (non_null ∷ (non_null ∷ []))))))))))))))))))))))))))))))));
+    body = ((assign 7 (binary bit_and (int u64) (copy 1) (constant (int u64) 32767))) ⨾
+      ((assign 6 (cast (int u64) (int u32) (copy 7))) ⨾
+      ((call 3 (function 2098044579789597774 []) ((copy 6) ∷ [])) ⨾
+      ((assign 9 (operand (constant usize 15))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 9)))) ⨾
+      ((assign 10 (load (deref (copy 32) (int u32)))) ⨾
+      ((assign 8 (binary ge (int u32) (copy 3) (copy 10))) ⨾
+      ((cond (copy 8) ((assign 11 (construct (generic 1) 0 ((constant usize 0) ∷ ((constant usize 0) ∷ [])))) ⨾
+      ((return (copy 11)) ⨾
+      skip)) skip) ⨾
+      ((assign 4 (operand (constant usize 15))) ⨾
+      ((block ((loop ((assign 13 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 13)))) ⨾
+      ((assign 14 (load (deref (copy 32) (int u32)))) ⨾
+      ((assign 12 (binary lt (int u32) (copy 3) (copy 14))) ⨾
+      ((cond (copy 12) ((assign 4 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      skip) ((exit 1) ⨾
+      skip)) ⨾
+      skip)))))) ⨾
+      skip)) ⨾
+      ((assign 16 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 16)))) ⨾
+      ((assign 18 (load (deref (copy 32) (int u32)))) ⨾
+      ((assign 15 (binary (sub strict) (int u32) (copy 3) (copy 18))) ⨾
+      ((assign 17 (binary (sub strict) usize (constant usize 15) (copy 4))) ⨾
+      ((assign 5 (binary (shr strict) (int u32) (copy 15) (copy 17))) ⨾
+      ((assign 22 (operand (copy 4))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 22)))) ⨾
+      ((assign 24 (load (deref (copy 32) (int u16)))) ⨾
+      ((assign 21 (cast (int u16) usize (copy 24))) ⨾
+      ((assign 23 (cast (int u32) usize (copy 5))) ⨾
+      ((assign 20 (binary (add strict) usize (copy 21) (copy 23))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 20)))) ⨾
+      ((assign 25 (load (deref (copy 32) (int u16)))) ⨾
+      ((assign 19 (cast (int u16) usize (copy 25))) ⨾
+      ((assign 2 (construct (generic 1) 0 ((copy 19) ∷ ((copy 4) ∷ [])))) ⨾
+      ((return (copy 2)) ⨾
+      skip))))))))))))))))))))))))))) })
+
+abbrev pub instrumented : Function
+instrumented = (record { generics = (record { parameter_count = 0;
+    terms = ((type_term usize) ∷ ((named_term 6131031293254680128 (0 ∷ (0 ∷ []))) ∷ ((named_term 1259546118013088273 []) ∷ ((type_term (int u32)) ∷ ((const_term 16) ∷ ((array_term 3 4) ∷ ((type_term (int u16)) ∷ ((const_term 17) ∷ ((array_term 6 7) ∷ ((const_term 288) ∷ ((array_term 6 9) ∷ []))))))))))) });
+    parameters = (non_null ∷ ((int u64) ∷ []));
+    result = (generic 1);
+    variables = ((generic 1) ∷ ((int u32) ∷ (usize ∷ ((int u64) ∷ ((int u32) ∷ ((int u32) ∷ ((int u64) ∷ (bool ∷ (usize ∷ ((int u32) ∷ ((generic 1) ∷ (bool ∷ (usize ∷ ((int u32) ∷ ((int u32) ∷ (usize ∷ (usize ∷ ((int u32) ∷ (usize ∷ (usize ∷ (usize ∷ (usize ∷ (usize ∷ ((int u16) ∷ ((int u16) ∷ (non_null ∷ (non_null ∷ (usize ∷ ((int u32) ∷ (unit ∷ (raw_pointer ∷ (non_null ∷ (non_null ∷ [])))))))))))))))))))))))))))))))));
+    body = ((assign 8 (binary bit_and (int u64) (copy 1) (constant (int u64) 32767))) ⨾
+      ((assign 7 (cast (int u64) (int u32) (copy 8))) ⨾
+      ((call 3 (function 2098044579789597774 []) ((copy 7) ∷ [])) ⨾
+      ((assign 10 (operand (constant usize 15))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 10)))) ⨾
+      ((assign 11 (load (deref (copy 33) (int u32)))) ⨾
+      ((assign 9 (binary ge (int u32) (copy 3) (copy 11))) ⨾
+      ((cond (copy 9) ((assign 12 (construct (generic 1) 0 ((constant usize 0) ∷ ((constant usize 0) ∷ [])))) ⨾
+      ((return (copy 12)) ⨾
+      skip)) skip) ⨾
+      ((assign 4 (operand (constant usize 15))) ⨾
+      ((assign 5 (operand (constant (int u64) 14))) ⨾
+      ((block ((loop ((assign 14 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 14)))) ⨾
+      ((assign 15 (load (deref (copy 33) (int u32)))) ⨾
+      ((assign 13 (binary lt (int u32) (copy 3) (copy 15))) ⨾
+      ((cond (copy 13) ((assign 5 (binary (sub strict) (int u64) (copy 5) (constant (int u64) 1))) ⨾
+      ((assign 4 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      skip)) ((exit 1) ⨾
+      skip)) ⨾
+      skip)))))) ⨾
+      skip)) ⨾
+      ((assign 17 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 17)))) ⨾
+      ((assign 19 (load (deref (copy 33) (int u32)))) ⨾
+      ((assign 16 (binary (sub strict) (int u32) (copy 3) (copy 19))) ⨾
+      ((assign 18 (binary (sub strict) usize (constant usize 15) (copy 4))) ⨾
+      ((assign 6 (binary (shr strict) (int u32) (copy 16) (copy 18))) ⨾
+      ((assign 23 (operand (copy 4))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 23)))) ⨾
+      ((assign 25 (load (deref (copy 33) (int u16)))) ⨾
+      ((assign 22 (cast (int u16) usize (copy 25))) ⨾
+      ((assign 24 (cast (int u32) usize (copy 6))) ⨾
+      ((assign 21 (binary (add strict) usize (copy 22) (copy 24))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 21)))) ⨾
+      ((assign 26 (load (deref (copy 33) (int u16)))) ⨾
+      ((assign 20 (cast (int u16) usize (copy 26))) ⨾
+      ((assign 2 (construct (generic 1) 0 ((copy 20) ∷ ((copy 4) ∷ [])))) ⨾
+      ((return (copy 2)) ⨾
+      skip)))))))))))))))))))))))))))) })
+
+abbrev pub plain : Body
+plain = ((block ((loop ((assign 13 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 13)))) ⨾
+      ((assign 14 (load (deref (copy 32) (int u32)))) ⨾
+      ((assign 12 (binary lt (int u32) (copy 3) (copy 14))) ⨾
+      ((cond (copy 12) ((assign 4 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      skip) ((exit 1) ⨾
+      skip)) ⨾
+      skip)))))) ⨾
+      skip)) ⨾
+      ((assign 16 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 16)))) ⨾
+      ((assign 18 (load (deref (copy 32) (int u32)))) ⨾
+      ((assign 15 (binary (sub strict) (int u32) (copy 3) (copy 18))) ⨾
+      ((assign 17 (binary (sub strict) usize (constant usize 15) (copy 4))) ⨾
+      ((assign 5 (binary (shr strict) (int u32) (copy 15) (copy 17))) ⨾
+      ((assign 22 (operand (copy 4))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 22)))) ⨾
+      ((assign 24 (load (deref (copy 32) (int u16)))) ⨾
+      ((assign 21 (cast (int u16) usize (copy 24))) ⨾
+      ((assign 23 (cast (int u32) usize (copy 5))) ⨾
+      ((assign 20 (binary (add strict) usize (copy 21) (copy 23))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 20)))) ⨾
+      ((assign 25 (load (deref (copy 32) (int u16)))) ⨾
+      ((assign 19 (cast (int u16) usize (copy 25))) ⨾
+      ((assign 2 (construct (generic 1) 0 ((copy 19) ∷ ((copy 4) ∷ [])))) ⨾
+      ((return (copy 2)) ⨾
+      skip))))))))))))))))))
+
+abbrev pub paid : Body
+paid = ((assign 5 (operand (constant (int u64) 14))) ⨾
+      ((block ((loop ((assign 14 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 14)))) ⨾
+      ((assign 15 (load (deref (copy 33) (int u32)))) ⨾
+      ((assign 13 (binary lt (int u32) (copy 3) (copy 15))) ⨾
+      ((cond (copy 13) ((assign 5 (binary (sub strict) (int u64) (copy 5) (constant (int u64) 1))) ⨾
+      ((assign 4 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      skip)) ((exit 1) ⨾
+      skip)) ⨾
+      skip)))))) ⨾
+      skip)) ⨾
+      ((assign 17 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 17)))) ⨾
+      ((assign 19 (load (deref (copy 33) (int u32)))) ⨾
+      ((assign 16 (binary (sub strict) (int u32) (copy 3) (copy 19))) ⨾
+      ((assign 18 (binary (sub strict) usize (constant usize 15) (copy 4))) ⨾
+      ((assign 6 (binary (shr strict) (int u32) (copy 16) (copy 18))) ⨾
+      ((assign 23 (operand (copy 4))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 23)))) ⨾
+      ((assign 25 (load (deref (copy 33) (int u16)))) ⨾
+      ((assign 22 (cast (int u16) usize (copy 25))) ⨾
+      ((assign 24 (cast (int u32) usize (copy 6))) ⨾
+      ((assign 21 (binary (add strict) usize (copy 22) (copy 24))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 21)))) ⨾
+      ((assign 26 (load (deref (copy 33) (int u16)))) ⨾
+      ((assign 20 (cast (int u16) usize (copy 26))) ⨾
+      ((assign 2 (construct (generic 1) 0 ((copy 20) ∷ ((copy 4) ∷ [])))) ⨾
+      ((return (copy 2)) ⨾
+      skip)))))))))))))))))))
+
+abbrev pub guard : Guard
+guard = (compute 13 (binary (sub strict) usize (copy 4) (constant usize 1))
+    (compute 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 13)))
+    (compute 14 (load (deref (copy 32) (int u32)))
+    (compute 12 (binary lt (int u32) (copy 3) (copy 14)) (test (copy 12))))))
+
+abbrev pub body : Body
+body = ((assign 4 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      skip)
+
+abbrev pub copy_body : Body
+copy_body = ((assign 4 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      skip)
+
+abbrev pub rest : Body
+rest = ((assign 16 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 16)))) ⨾
+      ((assign 18 (load (deref (copy 32) (int u32)))) ⨾
+      ((assign 15 (binary (sub strict) (int u32) (copy 3) (copy 18))) ⨾
+      ((assign 17 (binary (sub strict) usize (constant usize 15) (copy 4))) ⨾
+      ((assign 5 (binary (shr strict) (int u32) (copy 15) (copy 17))) ⨾
+      ((assign 22 (operand (copy 4))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 22)))) ⨾
+      ((assign 24 (load (deref (copy 32) (int u16)))) ⨾
+      ((assign 21 (cast (int u16) usize (copy 24))) ⨾
+      ((assign 23 (cast (int u32) usize (copy 5))) ⨾
+      ((assign 20 (binary (add strict) usize (copy 21) (copy 23))) ⨾
+      ((assign 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 20)))) ⨾
+      ((assign 25 (load (deref (copy 32) (int u16)))) ⨾
+      ((assign 19 (cast (int u16) usize (copy 25))) ⨾
+      ((assign 2 (construct (generic 1) 0 ((copy 19) ∷ ((copy 4) ∷ [])))) ⨾
+      ((return (copy 2)) ⨾
+      skip)))))))))))))))))
+
+abbrev pub copy_rest : Body
+copy_rest = ((assign 17 (binary (sub strict) usize (copy 4) (constant usize 1))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 17)))) ⨾
+      ((assign 19 (load (deref (copy 33) (int u32)))) ⨾
+      ((assign 16 (binary (sub strict) (int u32) (copy 3) (copy 19))) ⨾
+      ((assign 18 (binary (sub strict) usize (constant usize 15) (copy 4))) ⨾
+      ((assign 6 (binary (shr strict) (int u32) (copy 16) (copy 18))) ⨾
+      ((assign 23 (operand (copy 4))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 23)))) ⨾
+      ((assign 25 (load (deref (copy 33) (int u16)))) ⨾
+      ((assign 22 (cast (int u16) usize (copy 25))) ⨾
+      ((assign 24 (cast (int u32) usize (copy 6))) ⨾
+      ((assign 21 (binary (add strict) usize (copy 22) (copy 24))) ⨾
+      ((assign 33 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 21)))) ⨾
+      ((assign 26 (load (deref (copy 33) (int u16)))) ⨾
+      ((assign 20 (cast (int u16) usize (copy 26))) ⨾
+      ((assign 2 (construct (generic 1) 0 ((copy 20) ∷ ((copy 4) ∷ [])))) ⨾
+      ((return (copy 2)) ⨾
+      skip)))))))))))))))))
+
+abbrev pub body_ok : Segment 5 body copy_body
+body_ok = (write 4 (binary (sub strict) usize (copy 4) (constant usize 1))
+    end)
+
+abbrev pub rest_ok : Segment 5 rest copy_rest
+rest_ok = (write 16 (binary (sub strict) usize (copy 4) (constant usize 1))
+    (write 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 16)))
+    (write 18 (load (deref (copy 32) (int u32)))
+    (write 15 (binary (sub strict) (int u32) (copy 3) (copy 18))
+    (write 17 (binary (sub strict) usize (constant usize 15) (copy 4))
+    (write 5 (binary (shr strict) (int u32) (copy 15) (copy 17))
+    (write 22 (operand (copy 4))
+    (write 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 3) (copy 22)))
+    (write 24 (load (deref (copy 32) (int u16)))
+    (write 21 (cast (int u16) usize (copy 24))
+    (write 23 (cast (int u32) usize (copy 5))
+    (write 20 (binary (add strict) usize (copy 21) (copy 23))
+    (write 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 4) (copy 20)))
+    (write 25 (load (deref (copy 32) (int u16)))
+    (write 19 (cast (int u16) usize (copy 25))
+    (write 2 (construct (generic 1) 0 ((copy 19) ∷ ((copy 4) ∷ [])))
+    (finish (copy 2)
+    end)))))))))))))))))

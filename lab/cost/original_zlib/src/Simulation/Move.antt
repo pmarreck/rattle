@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Pruned.Relation use Cuts, E, View, view
+from OriginalZlib.Simulation.Frames use Face, Follows, Agree, Failed, pushed, look, unpack
+from RattleDenotation.Operations use Invocation, reserve
+from RattleDenotation.Program use Program, enter
+from RattleMachine.Thread use Thread, Computation, at_node, ThreadStep, chooses, reserves, calls, returns
+from RattleTrees.Node use op, choose, ret, fault, Choice, Arity
+from RattleTrees.Tree use root
+from std.List use ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst, sym, ◌≡◌
+
+pub on_op : (P : Face → Type 1) (o : E.Operation) (k : E.Answer o → Computation) {t : Face} →
+    View (op o k) t → ((j : E.Answer o → Computation) → Agree k j → P (op o j)) →
+    (t ≡ fault) ⊎ P t
+on_op P o k h f = elim (look h) [ inl e ↦ inl e | inr z ↦ inr (subst P (sym z.1) (f z.0 z.2)) ]
+
+pub on_choice : (P : Face → Type 1) (a : Arity) (k : Choice a → Computation) {t : Face} →
+    View (choose a k) t → ((j : Choice a → Computation) → Agree k j → P (choose a j)) →
+    (t ≡ fault) ⊎ P t
+on_choice P a k h f = elim (look h) [ inl e ↦ inl e | inr z ↦ inr (subst P (sym z.1) (f z.0 z.2)) ]
+
+abbrev pub Enters : Program → Program → Type 1
+Enters p q = (i : Invocation) → Cuts (enter p i) (enter q i)
+
+abbrev pub Match : Program → Thread → Thread → Type 1
+Match q s t = (u : Thread) × ThreadStep q t u × Follows s u
+
+mod _ (p q : Program) (invoke : Enters p q) where
+  pub move : {s a : Thread} → ThreadStep p s a → (t : Thread) → Follows s t →
+      Failed t ⊎ Match q a t
+  move (chooses a k ks x) (at_node t js) h =
+      on_choice (λ u. Match q (at_node (root (k x)) ks) (at_node u js)) a k h.0 λ j r.
+        (at_node (root (j x)) js, chooses a j js x, (view (r x), h.1))
+  move (reserves room k ks) (at_node t js) h =
+      on_op (λ u. Match q (at_node (root (k tt)) ks) (at_node u js)) (inl (reserve room)) k h.0 λ j r.
+        (at_node (root (j tt)) js, reserves room j js, (view (r tt), h.1))
+  move (calls i k ks) (at_node t js) h =
+      on_op (λ u. Match q (at_node (root (enter p i)) (k ∷ ks)) (at_node u js)) (inr i) k h.0 λ j r.
+        (at_node (root (enter q i)) (j ∷ js), calls i j js, (view (invoke i), pushed k j r h.1))
+  move (returns v k ks) (at_node t js) h =
+      let z = unpack h.1 in
+      let u = at_node (root (z.0 v)) z.1 in
+      elim (look h.0) [ inl e ↦ inl e
+           | inr r ↦ inr (u,
+               subst (λ s. ThreadStep q (at_node s js) u) (sym r.0)
+                 (subst (λ ls. ThreadStep q (at_node (ret v) ls) u) (sym z.2)
+                   (returns v z.0 z.1)), (view (z.3 v), z.4)) ]

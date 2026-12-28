@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- At a single supplied function id replace exactly the source MIR.
+-- The other functions (including foreign callbacks), declarations,
+-- statics and platform remain those of p.
+from OriginalZlib.ExactMir.Identity use base, marked
+from OriginalZlib.Pruned.Find use functions
+from OriginalZlib.Pruned.Relation use Cuts, same
+from OriginalZlib.Simulation.Move use Enters
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, tree_for
+from RattleLanguage.Syntax use FunctionId, Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, true, false
+from std.List use List
+from std.Option use Option, some, none
+from std.Path use ap, refl, sym, subst, ◌≡◌, ◌∙◌
+
+mod _ (p : Program) (key : FunctionId) where
+  abbrev pub copy : Program
+  copy = record p { functions = λ i. cond (eqb i key) (some marked) (p.functions i); }
+
+  mod _ (c : Callee) (xs : List Value) (t : Concrete) where
+    pub other : (f : Option Function) →
+        Cuts (tree_for p f (call c xs t)) (tree_for copy f (call c xs t))
+    other none = same _
+    other (some f) = same _
+
+    pub select : p.functions key ≡ some base → (b : Bool) → eqb c.id key ≡ b →
+        Cuts (tree_for p (p.functions c.id) (call c xs t))
+          (tree_for copy (cond b (some marked) (p.functions c.id)) (call c xs t))
+    select at false _ = other (p.functions c.id)
+    select at true e =
+        let eq = ap p.functions ((eqb-eq-true_iff c.id key).0 e) ∙ at in
+        subst (λ f. Cuts (tree_for p f (call c xs t)) (tree_for copy (some marked) (call c xs t)))
+          (sym eq) (functions p.declarations c.generic_args xs t)
+
+  pub program : p.functions key ≡ some base → Enters p copy
+  program at (call c xs t) = select c xs t at (eqb c.id key) refl

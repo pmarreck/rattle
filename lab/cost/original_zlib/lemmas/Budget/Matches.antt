@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Count two loop heads given a trace through at most 12 levels.
+-- Stable keeps a run width across charged slots. Loose allows changes.
+from Rattle.format.specs.Deflate use fixed_distances
+-- tables::fill, the matches loop and each reverse j loop, including
+-- the tests reached at a cut or at the end of an empty range.
+from Rattle.lemmas.specs.Base use
+    List, le_refl, length, mul-le-mul, replicate, suc-mul, refl, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+from Rattle.lemmas.specs.Counts use below, below_most, below_rises
+from native.Nat use mul-suc
+
+pub data Reverse : (lo j visits : ℕ) → Type 0 where
+  skip : (lo j : ℕ) → Reverse lo j 0
+  last : (lo j : ℕ) → Reverse lo j 1
+  dec : (lo j v : ℕ) → lo < j → Reverse lo (j - 1) v → Reverse lo j (v + 1)
+
+pub down : (lo j v : ℕ) → Reverse lo j v → v ≤ j - lo + 1
+down _ _ _ (skip _ _) = omega
+down _ _ _ (last _ _) = omega
+down _ _ _ (dec lo j v lt later) = omega (down lo (j - 1) v later)
+
+mod _ (ds : List ℕ) where
+  -- n completed levels, about to build the table indexed by n+1 bits.
+  abbrev part : (n r : ℕ) → ℕ
+  part n r = below ds (n - r + 1)
+
+  pub data Run : (n r v : ℕ) → Type 0 where
+    none : (n r : ℕ) → Run n r 0
+    call : (n r rest v : ℕ) → r < suc n → rest ≡ suc n - r →
+        Reverse (below ds rest) (below ds (rest + 1)) v → Run n r v
+
+  pub slot : (n r v : ℕ) → Run n r v →
+      part n r + v ≤ part (suc n) r + 1
+  slot _ _ _ (none n r) =
+      omega (below_rises ds (n - r + 1) (suc n - r + 1) omega)
+  slot _ _ _ (call n r rest v fits offset trace) =
+      let k : n - r + 1 ≡ rest = omega in
+      let h = down _ _ v trace in
+      let prior : part n r ≡ below ds rest = rw k refl in
+      let after : part (suc n) r ≡ below ds (rest + 1) = rw offset refl in
+      omega (prior, after, h, below_rises ds rest (rest + 1) omega)
+
+  mod _ (bits : ℕ → ℕ) where
+    abbrev credit : (n size : ℕ) → ℕ
+    credit n zero = 0
+    credit n (suc m) = credit n m + part n (bits m)
+
+    pub room : (n size : ℕ) → credit n size ≤ size * length ds
+    room n zero = omega
+    room n (suc m) =
+        omega (room n m, below_most ds (n - bits m + 1), suc-mul m (length ds))
+
+    -- Pad unvisited slots to SHORT. At a visited slot, charge one
+    -- matches test and at most one invocation of put_matches.
+    pub data Scan : (n size visits : ℕ) → Type 0 where
+      begin : (n : ℕ) → Scan n 0 0
+      pad : (n size v : ℕ) → Scan n size v → Scan n (suc size) v
+      next : (n size v w : ℕ) → Scan n size v → Run n (bits size) w →
+          Scan n (suc size) (v + 1 + w)
+
+    pub scan : (n size v : ℕ) → Scan n size v →
+        credit n size + v ≤ credit (suc n) size + 2 * size
+    scan _ _ _ (begin n) = omega
+    scan _ _ _ (pad n size v past) =
+        omega (scan n size v past, slot n (bits size) 0 (none n (bits size)))
+    scan _ _ _ (next n size v w past now) =
+        omega (scan n size v past, slot n (bits size) w now)
+
+    -- Only the charged slots need stable run lengths. No value is
+    -- required for a slot at a level before it has been appended.
+    pub data Stable : (n v : ℕ) → Type 0 where
+      empty : Stable 0 0
+      add : (n v w exit : ℕ) → Stable n v → Scan n 32 w → exit ≤ 1 →
+          Stable (suc n) (v + w + exit)
+
+    pub rising : (n v : ℕ) → Stable n v → v ≤ credit n 32 + 65 * n
+    rising _ _ empty = omega
+    rising _ _ (add n v w exit past now ends) =
+        omega (rising n v past, scan n 32 w now)
+
+    pub together : (n v : ℕ) → n ≤ 12 → Stable n v → v ≤ 32 * length ds + 780
+    together n v small path = omega (rising n v path, room n 32)
+
+  -- No preservation premise: choose a new run length at each level.
+  pub data Loose : (n v : ℕ) → Type 0 where
+    start : Loose 0 0
+    more : (n v w exit : ℕ) (bits : ℕ → ℕ) → Loose n v → Scan bits n 32 w → exit ≤ 1 →
+        Loose (suc n) (v + w + exit)
+
+  pub again : (n v : ℕ) → Loose n v → v ≤ (32 * length ds + 65) * n
+  again _ _ start = omega
+  again _ _ (more n v w exit bits past now ends) =
+      omega (again n v past, scan bits n 32 w now, room bits (suc n) 32,
+             mul-suc (32 * length ds + 65) n)
+
+  pub separate : (n v : ℕ) → n ≤ 12 → Loose n v → v ≤ 384 * length ds + 780
+  separate n v small path =
+      omega (again n v path, mul-le-mul (le_refl (32 * length ds + 65)) small)
+
+  pub relax : (bits : ℕ → ℕ) (n v : ℕ) → Stable bits n v → Loose n v
+  relax bits _ _ empty = start
+  relax bits _ _ (add n v w exit previous now end) =
+      more n v w exit bits (relax bits n v previous) now end
+
+  pub small : (bits : ℕ → ℕ) (n v : ℕ) → length ds ≤ 30 → n ≤ 12 →
+      Stable bits n v → v ≤ 1740
+  small bits n v few depth path = omega (together bits n v depth path)
+
+  pub general : (n v : ℕ) → length ds ≤ 288 → n ≤ 12 → Loose n v → v ≤ 111372
+  general n v few depth path = omega (separate n v depth path)
+
+pub fixed : (bits : ℕ → ℕ) (n v : ℕ) → n ≤ 12 →
+    Stable fixed_distances bits n v → v ≤ 1804
+unfolding fixed_distances replicate
+fixed bits n v depth path = omega (together fixed_distances bits n v depth path)

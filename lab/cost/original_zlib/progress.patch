@@ -1,0 +1,59 @@
+--- a/specs/Symbols.antt
++++ b/specs/Symbols.antt
+@@ -40,6 +40,7 @@
+     pub reads : Reads input q.bits n
+     pub looked : Looked t input q
+     pub bits : position p.bits ≤ position q.bits × p.bits.count ≤ q.bits.count + taken
++    pub advanced : position p.bits < position q.bits
+     pub end : p.end < q.end × q.end ≤ p.end + put
+     pub same :
+         from (lengths_of t.code) ds input (position p.bits) (take p.end old)
+--- a/proofs/Symbols.antt
++++ b/proofs/Symbols.antt
+@@ -86,6 +86,7 @@
+       reads = rw same (fewer after _ (omega w.bits));
+       looked = record { at = looked.at; total = looked.total };
+       bits = rw same (omega (w.bits, known.skip.ensures.count));
++      advanced = rw same (omega (w.bits, moved));
+       end = omega (whole_bounds w, known.write-end.ensures.end);
+       same =
+           whole_goes _ ds input _ r w omega (omega (after.inside, after.counted)) (
+@@ -161,6 +162,7 @@
+       reads = rw same reads;
+       looked = record { at = looked.at; total = looked.total };
+       bits = rw same (omega (split_bits it, known.skip.ensures.count));
++      advanced = rw same (omega (split_bits it, it.first.2, moved));
+       end = omega (last.bounds.1, known.copy-end.ensures.end);
+       same =
+           last.near (omega (after.inside, after.counted)) run (
+@@ -624,3 +626,30 @@
+               (take-paste end window.old (take step.now.count both) (omega lengths) _
+                 (omega lengths))
+       ])
++
++-- Source obligations for the two possible back edges of fast.
++-- Keep the existing output measure and prove input progress alongside.
++pub whole_consumes : (k : needs.symbols-fast-at-steps-preserved) →
++    position k.steps.p.bits < position k.if-total-then-total.p.bits
++whole_consumes k =
++    let r = once k.at-cast-then-total in
++    let v = first_move k.at-cast-then-total in
++    let same = k.refill-bits.ensures.stays in
++    elim k.if-total-then-total.branch [
++      | inl way ↦
++          let w =
++            (rw (k.view.ensures.value, way.in_ok-p-2.is) at
++                way.whole-p-then-total.ensures.value)
++              _ _ 0 k.requires.ready.main r.1 (fewer r.0.0 37 omega) in
++          rw way.p-is (omega (same, v.advanced, w.advanced))
++      | inr way ↦ rw way.p-is (omega (same, v.advanced))
++    ]
++
++pub split_consumes : (k : needs.symbols-fast-at-steps-preserved-2) →
++    position k.steps.p.bits < position k.in_ok-p-3.field-0.bits
++split_consumes k = omega (k.refill-bits.ensures.stays, (split_move k).advanced)
++
++-- The first step within each iteration of symbols comes before fast.
++pub slow_consumes : (k : needs.symbols-symbols-at-overflow_sub-len) →
++    position k.turns.bits < position k.in_ok-reached.field-0.0
++slow_consumes k = omega (k.fill-bits.ensures.stays, (took k).1)

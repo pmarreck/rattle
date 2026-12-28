@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- An argument changes which calls are well typed. This compares the
+-- original on its arguments with the copy on the extended list only.
+from OriginalZlib.PerCall.Inputs use well_typed
+from OriginalZlib.Join.Charge use ty, word, limit, typed
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context, have_types, type_layout
+from RattleDenotation.Denotation use can_start, goes_on, or_fault, run_body, returned_value,
+    run_function
+from RattleDenotation.Expressions use Locals, holds_of
+from RattleDenotation.Context use concrete
+from RattleLanguage.Options use all, is_some, bind, only_if
+from RattleLanguage.Syntax use Body, Function, Ty, local_types
+from RattleLanguage.Types use Concrete, same_type
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use ◌>>=◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false≢true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ap, ap₂, refl, sym, ◌≡◌, ◌∙◌
+
+abbrev pub extra : Function → Body → Function
+extra f b = record {
+  generics = f.generics;
+  parameters = f.parameters ++ (ty ∷ []);
+  result = f.result;
+  variables = f.variables;
+  body = b
+}
+
+pub present : {A B : Type 0} (u : Option A) (k : A → Option B) →
+    is_some (bind u k) ≡ true → is_some u ≡ true
+present none _ bad = absurd (false≢true bad)
+present (some _) _ _ = refl
+
+mod _ (c : Context) where
+  abbrev pub fits : Ty → Bool
+  fits t = is_some (type_layout c t)
+
+  pub fits_word : fits ty ≡ true
+  fits_word = present (type_layout c ty) (λ layout. layout.encode 0 (word 0)) (typed c 0 0 omega)
+
+  pub sizes : (ts vs : List Ty) → all fits ((ts ++ (ty ∷ [])) ++ vs) ≡ all fits (ts ++ vs)
+  sizes [] vs = ap (λ h. h && all fits vs) fits_word
+  sizes (t ∷ ts) vs = ap (λ h. fits t && h) (sizes ts vs)
+
+  pub starts : (f : Function) (b : Body) → can_start c (extra f b) ≡ can_start c f
+  starts f b = ap (λ h. all is_some c.environment && (fits f.result && h))
+    (sizes f.parameters f.variables)
+
+  pub proceeds : (f : Function) (b : Body) (args : List Value) (result : Concrete) (n : ℕ) →
+      n < limit → have_types c args f.parameters ≡ true →
+      goes_on c (extra f b) (args ++ (word n ∷ [])) result ≡ goes_on c f args result
+  proceeds f b args result n small ok =
+      let go = λ (s h : Bool). s || (all is_some c.environment
+            && not (holds_of (concrete c f.result) (λ own. same_type own result) && h)) in
+      ap₂ go (starts f b) (well_typed c n small args f.parameters ok)
+      ∙ ap (go (can_start c f)) (sym ok)
+
+  pub entered : (f : Function) (args : List Value) → have_types c args f.parameters ≡ true →
+      run_function c f args ≡
+        (run_body c (local_types f) f.body (get_elem? args) >>= λ flow. or_fault (returned_value c f.result flow))
+  entered f args ok =
+      let rest = λ (l : Locals). run_body c (local_types f) f.body l >>= λ flow.
+            or_fault (returned_value c f.result flow) in
+      ap (λ h. or_fault (only_if h (get_elem? args)) >>= rest) ok ∙ pure-bind (get_elem? args) rest
+
+  pub counted : (f : Function) (b : Body) (args : List Value) (n : ℕ) →
+      n < limit → have_types c args f.parameters ≡ true →
+      run_function c (extra f b) (args ++ (word n ∷ [])) ≡
+        (run_body c (local_types (extra f b)) b (get_elem? (args ++ (word n ∷ [])))
+          >>= λ flow. or_fault (returned_value c f.result flow))
+  counted f b args n small ok =
+      entered (extra f b) (args ++ (word n ∷ [])) (well_typed c n small args f.parameters ok)

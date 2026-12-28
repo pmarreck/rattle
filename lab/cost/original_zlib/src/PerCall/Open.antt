@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Keep both reserve operations. If one fails, the suffix is never run.
+from OriginalZlib.PerCall.Frame use extra, proceeds, counted, entered
+from OriginalZlib.Join.Charge use word, limit
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use denotation, run_function, run_body, returned_value,
+    aborting, or_fault, context_of, goes_on, check_result, prologue
+from RattleLanguage.Syntax use Function, Body, local_types, type_overflow
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use ◌>>=◌
+from native.List use get_elem?
+from std.Bool use true, cond
+from std.List use List, ◌++◌, ◌∷◌, []
+from std.Option use some
+from std.Path use ap, ◌≡◌, ◌∙◌
+
+mod _ (ds : Declarations) (gs : List Concrete) (t : Concrete) (c : Context) where
+  pub open_body : (f : Function) (xs : List Value) →
+      context_of ds f gs ≡ some c → goes_on c f xs t ≡ true → check_result c f t ≡ some tt →
+      denotation ds f gs xs t ≡ prologue f (run_function c f xs)
+  open_body f xs ctx go ok =
+      let checked = λ (k : Context). or_fault (check_result k f t) >>= λ _. run_function k f xs in
+      let run = λ (k : Context). cond (goes_on k f xs t) (checked k) (aborting type_overflow) in
+      ap (prologue f) (
+        ap (λ q. or_fault q >>= run) ctx
+        ∙ pure-bind c run
+        ∙ ap (λ h. cond h (checked c) (aborting type_overflow)) go
+        ∙ ap (λ q. or_fault q >>= λ _. run_function c f xs) ok
+        ∙ pure-bind tt (λ _. run_function c f xs))
+
+  mod _ (f : Function) (xs : List Value) (ctx : context_of ds f gs ≡ some c)
+        (go : goes_on c f xs t ≡ true) (ok : check_result c f t ≡ some tt)
+        (args : have_types c xs f.parameters ≡ true) where
+    pub original : denotation ds f gs xs t ≡ prologue f
+        (run_body c (local_types f) f.body (get_elem? xs) >>= λ flow. or_fault (returned_value c f.result flow))
+    original = open_body f xs ctx go ok ∙ ap (prologue f) (entered c f xs args)
+
+    pub copy : (b : Body) (n : ℕ) → n < limit →
+        denotation ds (extra f b) gs (xs ++ (word n ∷ [])) t ≡ prologue f
+          (run_body c (local_types (extra f b)) b (get_elem? (xs ++ (word n ∷ [])))
+            >>= λ flow. or_fault (returned_value c f.result flow))
+    copy b n small =
+        open_body (extra f b) (xs ++ (word n ∷ [])) ctx (proceeds c f b xs t n small args ∙ go) ok
+        ∙ ap (prologue f) (counted c f b xs n small args)

@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Control.State use State
+from OriginalZlib.Control.Pair use Run, Bodies, Steps, follow
+from OriginalZlib.Express.Arguments use target, operands, many, callee, depth_fn
+from OriginalZlib.Express.Assign use assignment, result
+from OriginalZlib.Express.Values use expr
+from OriginalZlib.Join.Branch use rename, read_same
+from OriginalZlib.Join.Shift use shift
+from OriginalZlib.Rename.Places use place, stored
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, as_bool, concrete
+from RattleDenotation.Denotation use Flow, normally, returning, run_action, choose_nans, or_fault,
+    run_body, finish_with, aborting
+from RattleDenotation.Expressions use Locals, read, read_callee, callee_too_deep, store_action
+from RattleDenotation.Operations use call as invoke
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Syntax use FunctionRef, Body, Operand, Ty, Rvalue, Place, Statement, assign, call, store, return,
+    type_overflow
+from RattleLanguage.Value use Value, Callee
+from RattleLanguage.Types use Concrete
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from RattleTrees.Tree use pure, trigger, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use true, false, cond
+from std.List use List
+from std.Logic use inr
+from std.Option use Option, some, none
+from std.Path use refl, ap, ap₂, sym, ◌≡◌, ◌∙◌
+
+mod _ (slot : ℕ) (srel : State slot) (X : Type 0) (c : Context) (ts us : List Ty) where
+  pub branch : (a : Operand) (y n u v : Body) →
+      Bodies slot srel X c ts us y u →
+      Bodies slot srel X c ts us n v →
+      Steps slot srel X c ts us (Statement.cond a y n) (Statement.cond (rename slot a) u v)
+  branch a y n u v taken other l r p f g h =
+      follow (or_fault (bind (read c l a) as_bool)) (or_fault (bind (read c r (rename slot a)) as_bool))
+        (λ q. cond q (run_body c ts y l) (run_body c ts n l))
+        (λ q. cond q (run_body c us u r) (run_body c us v r))
+        f g (ap (λ q. or_fault (bind q as_bool)) (read_same c slot l r a (srel.same l r p)))
+        (elim [ true ↦ taken l r p f g h | false ↦ other l r p f g h ])
+
+  pub give : (a : Operand) → Steps slot srel X c ts us (return a) (return (rename slot a))
+  give a l r p f g h = ap (λ q. out q >>= g) (read_same c slot l r a (srel.same l r p)) ∙ agree (read c l a)
+    where
+      out : Option Value → Run Flow
+      out q = or_fault (bind q λ v. some (returning v))
+      agree : (q : Option Value) → (out q >>= g) ≡ (out q >>= f)
+      agree none = fault-bind g ∙ sym (fault-bind f)
+      agree (some v) = pure-bind (returning v) g ∙ h.done v ∙ sym (pure-bind (returning v) f)
+
+  pub put : (dst : Place) (a : Operand) →
+      Steps slot srel X c ts us (store dst a) (store (place slot dst) (rename slot a))
+  put dst a l r p f g h =
+      let writing = λ (d : Place) (x : Operand) (s : Locals) (k : ℕ).
+            run_action (store_action c s d x k) >>= λ _. pure (normally s) in
+      follow (choose_nans (read c l a)) (choose_nans (read c r (rename slot a)))
+        (writing dst a l) (writing (place slot dst) (rename slot a) r) f g
+        (ap choose_nans (read_same c slot l r a (srel.same l r p))) λ k.
+          follow (run_action (store_action c l dst a k))
+            (run_action (store_action c r (place slot dst) (rename slot a) k))
+            (λ _. pure (normally l)) (λ _. pure (normally r)) f g
+            (ap run_action (stored slot c l r (srel.same l r p) dst a k)) λ _.
+              pure-bind (normally r) g ∙ h.go l r p ∙ sym (pure-bind (normally l) f)
+
+  mod _ (i : ℕ) (ok : get_elem? us (shift slot i) ≡ get_elem? ts i) where
+    pub set : (a : Rvalue) →
+        Steps slot srel X c ts us (assign i a) (assign (shift slot i) (expr slot a))
+    set a l r p f g h = assignment slot c l r srel p ts us i ok X f g h.go a
+
+    pub calling : (name : FunctionRef) (args : List Operand) →
+        Steps slot srel X c ts us (call i name args)
+          (call (shift slot i) (target slot name) (operands slot args))
+    calling name args l r p f g h =
+        let launch = λ (s : Locals) (t : FunctionRef).
+              cond (callee_too_deep c s t) (aborting type_overflow) (or_fault (read_callee c s t)) in
+        let argv = λ (s : Locals) (xs : List Operand). or_fault (traverse (read c s) xs) in
+        let output = λ (vs : List Ty) (j : ℕ). or_fault (bind (get_elem? vs j) (concrete c)) in
+        let send = λ (s : Locals) (vs : List Ty) (j : ℕ) (k : Callee)
+                     (values : List Value) (t : Concrete).
+              trigger (inr (invoke k values t)) >>= finish_with c vs s j in
+        let run = λ (s : Locals) (vs : List Ty) (j : ℕ) (xs : List Operand) (k : Callee).
+              argv s xs >>= λ values. output vs j >>= send s vs j k values in
+        let j = shift slot i in
+        follow (launch l name) (launch r (target slot name))
+          (run l ts i args) (run r us j (operands slot args)) f g
+          (ap₂ (λ d q. cond d (aborting type_overflow) (or_fault q))
+            (depth_fn slot c l r (srel.same l r p) name) (callee slot c l r (srel.same l r p) name)) λ k.
+        follow (argv l args) (argv r (operands slot args))
+          (λ values. output ts i >>= send l ts i k values)
+          (λ values. output us j >>= send r us j k values) f g
+          (ap or_fault (many slot c l r (srel.same l r p) args)) λ values.
+        follow (output ts i) (output us j) (send l ts i k values) (send r us j k values) f g
+          (ap (λ q. or_fault (bind q (concrete c))) ok) λ t.
+        follow (trigger (inr (invoke k values t))) (trigger (inr (invoke k values t)))
+          (finish_with c ts l i) (finish_with c us r j) f g refl
+          (result slot c l r srel p ts us i ok X f g h.go)

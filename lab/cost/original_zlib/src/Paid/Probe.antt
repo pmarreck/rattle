@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Probe the guard, including the final unsuccessful test, with all
+-- its real MIR actions. Both continuations see the resulting locals.
+from OriginalZlib.Control.State use during
+from OriginalZlib.Control.Pair use Run, Part, tables, follow
+from OriginalZlib.Control.Reserve use before
+from OriginalZlib.Express.Assign use assignment
+from OriginalZlib.Express.Values use expr
+from OriginalZlib.Join.Branch use rename, read_same
+from OriginalZlib.Join.Entry use Related
+from OriginalZlib.Join.Shift use shift
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, as_bool
+from RattleDenotation.Denotation use normally, exiting, returning, Flow, and_then, or_fault, run_statement,
+    run_body, reserving
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use for_tables
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use is_some, bind
+from RattleLanguage.Syntax use Statement, Body, Ty, Rvalue, Operand, assign, skip, ◌⨾◌
+from RattleTrees.Proofs.Tree use bind-pure, bind_assoc
+from RattleTrees.Tree use pure, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use true, false, cond
+from std.List use List
+from std.Path use ap, refl, sym, fun_ext, ◌≡◌, ◌∙◌
+
+pub data Guard : Type 0 where
+  test : Operand → Guard
+  compute : ℕ → Rvalue → Guard → Guard
+
+abbrev pub wrap : Guard → Body → Body → Body
+wrap (test op) a b = Statement.cond op a b ⨾ skip
+wrap (compute i v rest) a b = assign i v ⨾ wrap rest a b
+
+abbrev pub move : ℕ → Guard → Guard
+move slot (test op) = test (rename slot op)
+move slot (compute i v rest) = compute (shift slot i) (expr slot v) (move slot rest)
+
+mod _ (c : Context) (ts : List Ty) where
+  abbrev pub probe : Guard → Part → Part → Part
+  probe (test op) a b l = or_fault (bind (read c l op) as_bool) >>= λ q. cond q (a l) (b l)
+  probe (compute i v rest) a b l =
+      reserving (is_some (late_method (assign i v))) for_tables (run_statement c ts (assign i v) l)
+      >>= and_then (probe rest a b)
+
+  pub noop : (v : Flow) → and_then (run_body c ts skip) v ≡ pure v
+  noop (normally _) = refl
+  noop (exiting _ _) = refl
+  noop (returning _) = refl
+
+  pub unpack : (guard : Guard) (a b : Body) (l : Locals) →
+      run_body c ts (wrap guard a b) l ≡ probe guard (run_body c ts a) (run_body c ts b) l
+  unpack (test op) a b l =
+      let tree = run_statement c ts (Statement.cond op a b) l in
+      ap (λ k. tree >>= k) (fun_ext noop) ∙ bind-pure tree
+  unpack (compute i v rest) a b l =
+      let tree = reserving (is_some (late_method (assign i v))) for_tables (run_statement c ts (assign i v) l) in
+      ap (λ q. tree >>= and_then q) (fun_ext (unpack rest a b))
+
+mod _ (slot total used left : ℕ) (X : Type 0) (c : Context) (ts us : List Ty)
+    (types : (i : ℕ) → get_elem? us (shift slot i) ≡ get_elem? ts i)
+    (a b u v : Part) (f g : Flow → Run X) where
+  abbrev pub Match : Part → Part → Type 0
+  Match p q = (l r : Locals) → Related slot l r total used left → (q r >>= g) ≡ (p l >>= f)
+
+  mod _ (taken : Match a u) (other : Match b v) where
+    pub transfer : (guard : Guard) → Match (probe c ts guard a b) (probe c us (move slot guard) u v)
+    transfer (test op) l r p =
+        follow (or_fault (bind (read c l op) as_bool)) (or_fault (bind (read c r (rename slot op)) as_bool))
+          (λ q. cond q (a l) (b l)) (λ q. cond q (u r) (v r)) f g
+          (ap (λ q. or_fault (bind q as_bool)) (read_same c slot l r op p.mirror))
+          (elim [ true ↦ taken l r p | false ↦ other l r p ])
+    transfer (compute i x rest) l r p =
+        let s = assign i x in let t = assign (shift slot i) (expr slot x) in
+        let m = is_some (late_method s) in let n = is_some (late_method t) in
+        let first = run_statement c ts s l in let second = run_statement c us t r in
+        let F = and_then (probe c ts rest a b) in let G = and_then (probe c us (move slot rest) u v) in
+        let k = λ (q : Flow). F q >>= f in let h = λ (q : Flow). G q >>= g in
+        bind_assoc (reserving n for_tables second) G g
+        ∙ tables first second k h m n (before slot i x)
+          (assignment slot c l r (during slot total used left) p ts us i (types i) X k h (transfer rest) x)
+        ∙ sym (bind_assoc (reserving m for_tables first) F f)

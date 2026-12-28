@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The call and the function-pointer form of assignment can reserve
+-- space for late tables before the statement itself.
+from OriginalZlib.Express.Arguments use target
+from OriginalZlib.Express.Values use expr
+from OriginalZlib.Join.Shift use shift
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Tables use if_late, late_method
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use FunctionRef, method, function, indirect, indirect_c, known, from_table, table_part,
+    assign, Rvalue, operand, unary, binary, mul_add, cast, truncating_cast,
+    saturating_cast, rounding_cast, bit_cast, choose_bits, construct, extract, variant_of, load, address_of,
+    variant_at, size_of, align_of, size_from, align_from, const_value, is_same, function_pointer,
+    c_function_pointer, table_pointer, static_pointer, thread_local_pointer, intrinsic
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+mod _ (slot : ℕ) where
+  pub late : (t : FunctionRef) → is_some (if_late (target slot t)) ≡ is_some (if_late t)
+  late (function _ _) = refl
+  late (indirect _) = refl
+  late (indirect_c _) = refl
+  late (method (known _) _ _ _) = refl
+  late (method (from_table _) _ _ []) = refl
+  late (method (from_table _) _ _ (_ ∷ _)) = refl
+  late (method (table_part _ _) _ _ []) = refl
+  late (method (table_part _ _) _ _ (_ ∷ _)) = refl
+
+  pub before : (i : ℕ) (v : Rvalue) →
+      is_some (late_method (assign (shift slot i) (expr slot v))) ≡ is_some (late_method (assign i v))
+  before _ (operand a) = refl
+  before _ (unary op t a) = refl
+  before _ (binary op t a b) = refl
+  before _ (mul_add m t a b d) = refl
+  before _ (cast t u a) = refl
+  before _ (truncating_cast t u a) = refl
+  before _ (saturating_cast t u a) = refl
+  before _ (rounding_cast m t u a) = refl
+  before _ (bit_cast t u a) = refl
+  before _ (choose_bits f a) = refl
+  before _ (construct t i xs) = refl
+  before _ (extract a i j) = refl
+  before _ (variant_of a) = refl
+  before _ (load p) = refl
+  before _ (address_of p) = refl
+  before _ (variant_at p) = refl
+  before _ (size_of t) = refl
+  before _ (align_of t) = refl
+  before _ (size_from a) = refl
+  before _ (align_from a) = refl
+  before _ (const_value i) = refl
+  before _ (is_same a b) = refl
+  before _ (function_pointer t) = late t
+  before _ (c_function_pointer i) = refl
+  before _ (table_pointer i) = refl
+  before _ (static_pointer i) = refl
+  before _ (thread_local_pointer i) = refl
+  before _ (intrinsic n xs) = refl

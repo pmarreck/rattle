@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Related suspended calls must agree for every value the callee
+-- could return. The right stack need not be the identical list.
+from OriginalZlib.Pruned.Relation use Cuts, same, Head, View, identical, request, offered, done, halted, E
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Caller, Computation, Thread, at_node
+from RattleTrees.Node use op, choose, ret, fault, Choice
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub Agree : {A : Type 0} → (A → Computation) → (A → Computation) → Type 1
+Agree {A = A} k j = (x : A) → Cuts (k x) (j x)
+
+pub data Frames : List Caller → List Caller → Type 1 where
+  empty : Frames [] []
+  pushed : (k j : Caller) {ks js : List Caller} → Agree k j → Frames ks js → Frames (k ∷ ks) (j ∷ js)
+
+abbrev pub Top : List Caller → List Caller → Type 1
+Top [] ys = (ys ≡ []) × Unit {1}
+Top (k ∷ ks) ys = (j : Caller) × (js : List Caller) × (ys ≡ j ∷ js) × Agree k j × Frames ks js
+
+pub unpack : {xs ys : List Caller} → Frames xs ys → Top xs ys
+unpack empty = (refl, tt)
+unpack (pushed k j {js = js} a p) = (j, js, refl, a, p)
+
+abbrev pub Face : Type 0
+Face = Head Value
+
+abbrev pub Mirrors : Face → Face → Type 1
+Mirrors (ret v) t = (t ≡ ret v) × Unit {1}
+Mirrors fault t = (t ≡ fault) × Unit {1}
+Mirrors (op o k) t = (j : E.Answer o → Computation) × (t ≡ op o j) × Agree k j
+Mirrors (choose a k) t = (j : Choice a → Computation) × (t ≡ choose a j) × Agree k j
+
+pub look : {s t : Face} → View s t → (t ≡ fault) ⊎ Mirrors s t
+look (done v) = inr (refl, tt)
+look (halted h) = inl refl
+look (offered a k j p) = inr (j, refl, p)
+look (request o k j p) = inr (j, refl, p)
+
+abbrev pub Follows : Thread → Thread → Type 1
+Follows (at_node s ks) (at_node t js) = View s t × Frames ks js
+
+pub stack : (ks : List Caller) → Frames ks ks
+stack [] = empty
+stack (k ∷ ks) = pushed k k (λ x. same (k x)) (stack ks)
+
+pub stays : (s : Thread) → Follows s s
+stays (at_node h ks) = (identical h, stack ks)
+
+abbrev pub Failed : Thread → Type 0
+Failed (at_node t js) = t ≡ fault

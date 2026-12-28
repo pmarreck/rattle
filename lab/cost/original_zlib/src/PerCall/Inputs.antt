@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Last parameter of the proof copy. The existing variables shift up
+-- one place. The initial list of values contains no variables yet.
+from OriginalZlib.Join.Charge use word, ty, limit, typed
+from OriginalZlib.Join.Entry use Related
+from OriginalZlib.Join.Shift use shift, bounds
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from RattleDenotation.Context use Context, have_types, has_type
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Value use Value
+from native.List use get_elem?, length
+from std.Bool use true, and-eq-true_iff, false≢true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+pub zero_slot : (i : ℕ) → shift 0 i ≡ suc i
+zero_slot i = omega ((bounds 0 i).after omega)
+
+pub pushed : (n i : ℕ) → shift (suc n) (suc i) ≡ suc (shift n i)
+pushed n i =
+    let a = bounds n i in
+    let b = bounds (suc n) (suc i) in
+    grind (a.before, a.after, b.before, b.after)
+
+pub at : {A : Type 0} (xs : List A) (a : A) →
+    get_elem? (xs ++ (a ∷ [])) (length xs) ≡ some a
+at [] _ = refl
+at (_ ∷ tail) x = at tail x
+
+pub old : {A : Type 0} (xs : List A) (a : A) (i : ℕ) →
+    get_elem? (xs ++ (a ∷ [])) (shift (length xs) i) ≡ get_elem? xs i
+old [] a i = ap (get_elem? (a ∷ [])) (zero_slot i)
+old (x ∷ xs) a zero = ap (get_elem? ((x ∷ xs) ++ (a ∷ []))) ((bounds (suc (length xs)) 0).before omega)
+old (x ∷ xs) a (suc i) =
+    ap (get_elem? ((x ∷ xs) ++ (a ∷ []))) (pushed (length xs) i) ∙ old xs a i
+
+pub in_types : (ts vs : List Ty) →
+    get_elem? ((ts ++ (ty ∷ [])) ++ vs) (length ts) ≡ some ty
+in_types [] vs = refl
+in_types (_ ∷ ts) vs = in_types ts vs
+
+pub locals : (ts vs : List Ty) (i : ℕ) →
+    get_elem? ((ts ++ (ty ∷ [])) ++ vs) (shift (length ts) i) ≡ get_elem? (ts ++ vs) i
+locals [] vs i = ap (get_elem? (ty ∷ vs)) (zero_slot i)
+locals (t ∷ ts) vs zero =
+    ap (get_elem? (((t ∷ ts) ++ (ty ∷ [])) ++ vs)) ((bounds (suc (length ts)) 0).before omega)
+locals (t ∷ ts) vs (suc i) =
+    ap (get_elem? (((t ∷ ts) ++ (ty ∷ [])) ++ vs)) (pushed (length ts) i) ∙ locals ts vs i
+
+mod _ (c : Context) where
+  pub arity : (args : List Value) (ts : List Ty) → have_types c args ts ≡ true →
+      length ts ≡ length args
+  arity [] [] _ = refl
+  arity [] (_ ∷ _) h = absurd (false≢true h)
+  arity (_ ∷ _) [] h = absurd (false≢true h)
+  arity (x ∷ xs) (t ∷ ts) h = ap suc (arity xs ts
+      (((and-eq-true_iff (has_type c x t) (have_types c xs ts)).0 h).1))
+
+  mod _ (n : ℕ) (small : n < limit) where
+    pub well_typed : (args : List Value) (ts : List Ty) → have_types c args ts ≡ true →
+        have_types c (args ++ (word n ∷ [])) (ts ++ (ty ∷ [])) ≡ true
+    well_typed [] [] _ = (and-eq-true_iff (has_type c (word n) ty) true).1 (typed c 0 n small, refl)
+    well_typed [] (_ ∷ _) h = absurd (false≢true h)
+    well_typed (_ ∷ _) [] h = absurd (false≢true h)
+    well_typed (x ∷ xs) (t ∷ ts) h =
+        let both = (and-eq-true_iff (has_type c x t) (have_types c xs ts)).0 h in
+        (and-eq-true_iff (has_type c x t) (have_types c (xs ++ (word n ∷ [])) (ts ++ (ty ∷ [])))).1
+          (both.0, well_typed xs ts both.1)
+
+    pub initial : (args : List Value) (ts : List Ty) → have_types c args ts ≡ true →
+        Related (length ts) (get_elem? args) (get_elem? (args ++ (word n ∷ []))) n 0 n
+    initial args ts ok =
+        let eq = arity args ts ok in
+        let r = get_elem? (args ++ (word n ∷ [])) in
+        record {
+          mirror = λ i. ap (λ j. r (shift j i)) eq ∙ old args (word n) i;
+          held = ap r eq ∙ at args (word n);
+          valid = small;
+          balance = omega
+        }

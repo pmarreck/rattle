@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Whole invocation, including reservations before body entry.
+from OriginalZlib.AllFind.Execution use Method, start, enter, find, original_tree, counted_tree
+from OriginalZlib.Boxed.Check use ts, finish
+from OriginalZlib.Boxed.Find use guard, body, rest, source
+from OriginalZlib.Boxed.Within use back
+from OriginalZlib.Control.Pair use Run
+from OriginalZlib.ExactMir.Identity use base, marked
+from OriginalZlib.Control.Prefix use take
+from OriginalZlib.Pruned.Relation use Cuts, same, action
+from OriginalZlib.Pruned.Turn use before, after, next, loops
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use reserving, goes_on, context_of, or_fault, run_body, check_result, denotation
+from RattleDenotation.Operations use Room, reserve, for_tables, for_frame
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Options use only_if
+from RattleLanguage.Types use Declarations, Concrete
+from RattleLanguage.Value use Value
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.Logic use inl
+from std.List use List
+from std.Option use none, some
+from std.Path use sym, subst
+
+pub room : (need : Bool) (r : Room) {s t : Run Value} → Cuts s t →
+    Cuts (reserving need r s) (reserving need r t)
+room false r p = p
+room true r {s = s} {t = t} p = action (inl (reserve r)) (λ _. s) (λ _. t) (λ _. p)
+
+mod _ (c : Context) (xs : List Value) where
+  pub begin : Cuts (start c xs none) (start c xs (some 14))
+  begin =
+      before (or_fault (only_if (have_types c xs base.parameters) (get_elem? xs))) λ l.
+        after (before (run_body c ts (take 9 source.body) l)
+          (next (λ s. after (loops c ts guard body 14 s) (back c ts guard body rest)))) (finish c)
+
+  pub checked : (t : Concrete) (h : Bool) →
+      Cuts (enter c xs t h (start c xs none)) (enter c xs t h (start c xs (some 14)))
+  checked t false = same _
+  checked t true = before (or_fault (check_result c base t)) (λ _. begin)
+
+mod _ (ds : Declarations) (gs : List Concrete) (xs : List Value) (t : Concrete) where
+  pub calls : Cuts (find ds gs none xs t) (find ds gs (some 14) xs t)
+  calls = room true for_frame (room (builds_tables base) for_tables
+      (before (or_fault (context_of ds base gs)) λ c. checked c xs t (goes_on c base xs t)))
+
+  pub functions : Cuts (denotation ds base gs xs t) (denotation ds marked gs xs t)
+  functions =
+      subst (λ (f : Method). Cuts (f xs t) (denotation ds marked gs xs t)) (sym (original_tree ds gs))
+        (subst (λ (f : Method). Cuts (find ds gs none xs t) (f xs t)) (sym (counted_tree ds gs)) calls)

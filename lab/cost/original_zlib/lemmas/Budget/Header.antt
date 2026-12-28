@@ -1,0 +1,170 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- A successful dynamic header on a list of bits consumes at least
+-- 42 bits after the block tag. This describes the format parser.
+-- Derived from Ratio.antt with a stronger result for dynamic headers.
+from Rattle.lemmas.specs.Budget.Runs use OneRun, PaidRuns, plain, repeat_zero, finished, join_runs, sixteen
+from Rattle.format.specs.Bits use from_lsb
+use Rattle.format.specs.Deflate as Deflate
+from Rattle.format.specs.Parser use and_then
+from Rattle.lemmas.specs.Base use
+    Bool, List, Option, T, [], false, leb, length, lengths, ltb, ltb_no, none, not, pow-suc,
+    refl, replicate, some, subst, true, suc, zero, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌<◌, ◌==◌,
+    ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.lemmas.specs.BitLaws use IsBits
+from Rattle.lemmas.specs.Chained.Bits use pick, with_bits, with_number
+from Rattle.lemmas.specs.Chained.Deflate use
+    header, lengths_from, run_extra, run_least, run_value, split, with_triples
+from Rattle.lemmas.specs.Chained.Huffman use decode, whole, with_code, words
+from Rattle.lemmas.specs.HuffmanLaws use decode_leaves, decode_takes
+from Rattle.lemmas.specs.Readers use Holds
+-- r is what a reader left of bs, after k bits at least
+abbrev Left : (k : ℕ) (bs r : List ℕ) → Type 0
+Left k bs r = IsBits r × (length r + k ≤ length bs)
+
+after : (w r : List ℕ) → IsBits (w ++ r) → IsBits r
+unfolding IsBits
+after [] r h = h
+after (b ∷ w) r h = after w r h.1
+
+record Has {X : Type 0} (P : X → Type 0) (x : Option X) : Type 0 where
+  holds : Holds P x
+
+no : {X : Type 0} {P : X → Type 0} → Has P none
+no = record { holds = tt }
+
+yes : {X : Type 0} {P : X → Type 0} {x : X} → P x → Has P (some x)
+yes h = record { holds = h }
+
+mod _ {X : Type 0} (P : X → Type 0) where
+  tested : (c : Bool) {x y : Option X} → (T c → Has P x) → Has P y → Has P (pick c x y)
+  unfolding pick
+  tested true a b = a tt
+  tested false a b = b
+
+  picked : (c : Bool) {x y : Option X} → Has P x → Has P y → Has P (pick c x y)
+  picked c a = tested c λ _. a
+
+
+  weaker : {Q : X → Type 0} (x : Option X) → Has Q x → ((z : X) → Q z → P z) → Has P x
+  weaker none q f = no
+  weaker (some z) q f = yes (f z q.holds)
+
+  some_bits : (k : ℕ) (bs : List ℕ) (K : List ℕ → List ℕ → Option X)
+      → IsBits bs
+      → ((xs r : List ℕ) → Left k bs r → from_lsb xs < 2 ^ k → Has P (K xs r))
+      → Has P (with_bits k bs K)
+  unfolding with_bits from_lsb IsBits
+  some_bits zero bs K is h = h [] bs (is, omega) omega
+  some_bits (suc k) [] K is h = no
+  some_bits (suc k) (b ∷ bs) K is h =
+      some_bits k bs (λ xs. K (b ∷ xs)) is.1
+        λ xs r l small.
+          let value : from_lsb xs * 2 + b < 2 ^ suc k = omega (is.0, pow-suc 2 k) in
+          h (b ∷ xs) r (l.0, omega l.1) value
+
+  number : (k : ℕ) (bs : List ℕ) (K : ℕ → List ℕ → Option X)
+      → IsBits bs
+      → ((e : ℕ) (r : List ℕ) → Left k bs r → e < 2 ^ k → Has P (K e r))
+      → Has P (with_number k bs K)
+  unfolding with_number
+  number k bs K is h = some_bits k bs (λ xs. K (from_lsb xs)) is λ xs. h (from_lsb xs)
+
+  code : (ws : List (List ℕ)) (bs : List ℕ) (K : ℕ → List ℕ → Option X)
+      → IsBits bs
+      → ((v : ℕ) (r : List ℕ) → Left 1 bs r → Has P (K v r))
+      → Has P (with_code ws bs K)
+  unfolding with_code
+  code ws bs K is h = go (decode ws bs) refl
+    where
+      go : (d : Option (ℕ × List ℕ)) → decode ws bs ≡ d → Has P (and_then d K)
+      go none e = no
+      go (some p) e =
+          let found = decode_leaves ws bs p.0 p.1 e in
+          h p.0 p.1
+            (after found.0 p.1 (subst IsBits found.1 is), omega (decode_takes ws bs p.0 p.1 e))
+
+  triples : (k : ℕ) (bs : List ℕ) (K : List ℕ → List ℕ → Option X)
+      → IsBits bs
+      → ((ts r : List ℕ) → Left (3 * k) bs r → Has P (K ts r))
+      → Has P (with_triples k bs K)
+  unfolding with_triples
+  triples zero bs K is h = h [] bs (is, omega)
+  triples (suc k) bs K is h =
+      number 3 bs (λ t r. with_triples k r λ ts. K (t ∷ ts)) is
+        λ t r l _.
+          triples k r (λ ts. K (t ∷ ts)) l.0 λ ts r' m. h (t ∷ ts) r' (m.0, omega (l.1, m.1))
+
+  decide : (c : Bool) {x y : Option X} → Has P x → (T (not c) → Has P y) → Has P (pick c x y)
+  unfolding pick
+  decide true a b = a
+  decide false a b = b tt
+
+-- Factor the three picks from run_extra and run_least together.
+run_size : (a b c : Bool) (e : ℕ) →
+    e < 2 ^ pick a 0 (pick b 2 (pick c 3 7)) →
+    OneRun (pick a 0 (pick b 2 (pick c 3 7))) (pick a 1 (pick b 3 (pick c 3 11)) + e)
+unfolding pick
+run_size true b c e h = plain (1 + e) 0 omega
+run_size false true c e h = plain (3 + e) 2 omega
+run_size false false true e h = plain (3 + e) 3 omega
+run_size false false false e h = repeat_zero (11 + e) omega
+
+run_paid : (s e : ℕ) → e < 2 ^ run_extra s → OneRun (run_extra s) (run_least s + e)
+unfolding run_extra run_least
+run_paid s e = run_size (ltb s 16) (s == 16) (s == 17) e
+
+abbrev Covered : (total : ℕ) (acc bs : List ℕ) → List ℕ × List ℕ → Type 0
+Covered total acc bs p = IsBits p.1 × PaidRuns (length bs) (length p.1) (length acc) total
+
+lengths_left : (f : ℕ) (cs : List (List ℕ)) (total : ℕ) (acc bs : List ℕ)
+    → IsBits bs → Has (Covered total acc bs) (lengths_from f cs total acc bs)
+unfolding lengths_from
+lengths_left zero cs total acc bs is = no
+lengths_left (suc f) cs total acc bs is =
+    let P = Covered total acc bs in
+    decide P (ltb (length acc) total)
+      (code P cs bs _ is λ s r₁ l₁. number P (run_extra s) r₁ _ l₁.0 λ e r₂ l₂ small.
+        let more = acc ++ replicate (run_least s + e) (run_value s acc) in
+        let size : length more ≡ length acc + (run_least s + e) = omega lengths in
+        picked P (s == 16 && length acc == 0) no (
+          picked P (leb (length more) total)
+            (weaker P _ (lengths_left f cs total more r₂ l₂.0)
+              λ p h. (h.0, join_runs (length bs) (length r₂) (length p.1) (length acc) total
+                (run_extra s) (run_least s + e) (omega (l₁.1, l₂.1)) (run_paid s e small)
+                (rw size at h.1)))
+            no))
+      (λ done. yes {x = (acc, bs)} (is, finished _ _ _ (ltb_no done)))
+
+split_left : (k total : ℕ) (bs : List ℕ) (d : Option (List ℕ × List ℕ))
+    → 258 ≤ total → Has (Covered total [] bs) d
+    → Has (λ (h : List ℕ × List ℕ × List ℕ). Left 16 bs h.2) (split k d)
+unfolding split
+split_left k total bs none enough l = no
+split_left k total bs (some p) enough l =
+    picked (λ (h : List ℕ × List ℕ × List ℕ). Left 16 bs h.2) _
+      (yes (l.holds.0, sixteen (length bs) (length p.1) total enough l.holds.1)) no
+
+header_left :
+    (bs : List ℕ) → IsBits bs → Has (λ (h : List ℕ × List ℕ × List ℕ). Left 42 bs h.2) (header bs)
+unfolding header
+header_left bs is =
+    let P = λ (h : List ℕ × List ℕ × List ℕ). Left 42 bs h.2 in
+    number P 5 bs _ is λ hlit r₁ l₁ _. number P 5 r₁ _ l₁.0 λ hdist r₂ l₂ _.
+      number P 4 r₂ _ l₂.0 λ hclen r₃ l₃ _.
+        picked P (leb (hlit + 257) 286 && leb (hdist + 1) 30)
+          (triples P (hclen + 4) r₃ _ l₃.0 λ ts r₄ l₄.
+            let total = hlit + 257 + (hdist + 1) in
+            let cs = words (Deflate.length_code ts) in
+            picked P (whole (Deflate.length_code ts))
+              (weaker P _
+                (split_left (hlit + 257) total r₄ _ omega (lengths_left (suc total) cs total [] r₄ l₄.0))
+                λ p h. (h.0, omega (h.1, l₁.1, l₂.1, l₃.1, l₄.1)))
+              no)
+          no
+
+pub minimum : (bs : List ℕ) (h : List ℕ × List ℕ × List ℕ) → IsBits bs →
+    header bs ≡ some h → length h.2 + 42 ≤ length bs
+minimum bs h is ok =
+    (subst (Holds (λ (t : List ℕ × List ℕ × List ℕ). Left 42 bs t.2)) ok
+       (header_left bs is).holds).1

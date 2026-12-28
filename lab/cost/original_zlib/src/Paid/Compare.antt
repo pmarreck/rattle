@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Compare the real MIR loop with the original given a mathematical
+-- cutoff. No assumption that an arbitrary execution is fault free.
+from OriginalZlib.Control.State use during
+from OriginalZlib.Control.Pair use Agree, Part, Run
+from OriginalZlib.Control.Segment use Segment
+from OriginalZlib.Control.Proof use sound
+from OriginalZlib.Paid.Pay use tick, next
+from OriginalZlib.Paid.Probe use Guard, probe, move, transfer
+from OriginalZlib.Paid.Round use live, unroll, resume, cut, stop, stopping, leave
+from OriginalZlib.Join.Charge use ty, debit
+from OriginalZlib.Join.Entry use Related, set, spent
+from OriginalZlib.Join.Shift use shift
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, exiting, returning, run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty, ◌⨾◌
+from RattleTrees.Node use fault
+from RattleTrees.Proofs.Tree use bind_assoc, pure-bind, fault-bind, step-bind
+from RattleTrees.Tree use node, step, ◌>>=◌
+from native.List use get_elem?
+from std.List use List
+from std.Option use some
+from std.Path use ap, sym, ◌≡◌, ◌∙◌
+
+mod _ (slot total : ℕ) (X : Type 0) (c : Context) (ts us : List Ty)
+    (types : (i : ℕ) → get_elem? us (shift slot i) ≡ get_elem? ts i)
+    (declared : get_elem? us slot ≡ some ty)
+    (guard : Guard) (a b : Body) (same : Segment slot a b)
+    (f g : Flow → Run X) (done : (i j : ℕ) → Agree slot (during slot total i j) X f g) where
+
+  abbrev pub counted : Part
+  counted = live c us (move slot guard) (debit slot ⨾ b)
+
+  abbrev pub bounded : ℕ → Part
+  bounded = cut c ts guard a
+
+  abbrev after : Flow → Run X
+  after q = resume counted q >>= g
+
+  abbrev Identical : ℕ → ℕ → Part → Part → Type 0
+  Identical used n s t = (l r : Locals) → Related slot l r total used n → (t r >>= after) ≡ (s l >>= f)
+
+  abbrev Proved : ℕ → ℕ → Type 0
+  Proved used n = (l r : Locals) → Related slot l r total used n →
+      (counted r >>= g) ≡ (bounded n l >>= f)
+
+  finish : (used n : ℕ) → Identical used n leave (run_body c us stop)
+  finish used n l r p =
+      ap (λ q. q >>= after) (stopping c us r)
+      ∙ pure-bind (exiting 1 r) after
+      ∙ pure-bind (exiting 0 r) g ∙ (done used n).leave 0 l r p ∙ sym (pure-bind (exiting 0 l) f)
+
+  lift : (used n : ℕ) (yes_arm : Part) →
+      Identical used n yes_arm (run_body c us (debit slot ⨾ b)) →
+      (l r : Locals) → Related slot l r total used n →
+      (counted r >>= g) ≡ (probe c ts guard yes_arm leave l >>= f)
+  lift used n yes_arm hit l r p =
+      let k = run_body c us (debit slot ⨾ b) in let j = run_body c us stop in
+      ap (λ q. q >>= g) (unroll c us (move slot guard) (debit slot ⨾ b) r)
+      ∙ bind_assoc (probe c us (move slot guard) k j r) (resume counted) g
+      ∙ transfer slot total used n X c ts us types yes_arm leave k j f after hit (finish used n) guard l r p
+
+  go_on : (used n : ℕ) → Proved used n →
+      Agree slot (during slot total used n) X (λ q. resume (bounded n) q >>= f) after
+  go_on used n recurs = record {
+    go = more;
+    leave = leaving;
+    done = λ v. pure-bind (returning v) g ∙ (done used n).done v ∙ sym (pure-bind (returning v) f)
+  }
+    where
+      more : (l r : Locals) → Related slot l r total used n →
+          (step (counted r) >>= g) ≡ (step (bounded n l) >>= f)
+      more l r p = step-bind (counted r) g ∙ ap step (recurs l r p) ∙ sym (step-bind (bounded n l) f)
+      leaving : (d : ℕ) (l r : Locals) → Related slot l r total used n →
+          after (exiting d r) ≡ (resume (bounded n) (exiting d l) >>= f)
+      leaving zero l r p = more l r p
+      leaving (suc d) l r p =
+          pure-bind (exiting d r) g ∙ (done used n).leave d l r p ∙ sym (pure-bind (exiting d l) f)
+
+  none_left : (used : ℕ) → Identical used 0 (λ _. node fault) (run_body c us (debit slot ⨾ b))
+  none_left used l r p = ap (λ q. q >>= after) (spent slot c us b r p.held)
+      ∙ fault-bind after ∙ sym (fault-bind f)
+
+  one_less : (used n : ℕ) → Proved (used + 1) n →
+      Identical used (suc n) (λ l. run_body c ts a l >>= resume (bounded n)) (run_body c us (debit slot ⨾ b))
+  one_less used n recurs l r p =
+      let keep = sound slot (during slot total (used + 1) n) X c ts us types same in
+      ap (λ q. q >>= after) (tick slot c us declared b l r total used n p)
+      ∙ keep l (set slot r n) (next slot c us declared b l r total used n p)
+          (λ q. resume (bounded n) q >>= f) after (go_on (used + 1) n recurs)
+      ∙ sym (bind_assoc (run_body c ts a l) (resume (bounded n)) f)
+
+  pub compare : (used n : ℕ) → Proved used n
+  compare used zero = lift used 0 (λ _. node fault) (none_left used)
+  compare used (suc n) = lift used (suc n) (λ l. run_body c ts a l >>= resume (bounded n))
+      (one_less used n (compare (used + 1) n))

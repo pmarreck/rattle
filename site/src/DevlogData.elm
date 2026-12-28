@@ -37,7 +37,14 @@ latestDay =
     , headline = "How Much Work Can One Call Do?"
     , intro = "Suppose a function promises to use at most 1,536 steps. Where did that number come from? For a function that encodes one byte and decodes it again, the compiler now supplies a proof that the work fits. You can also see where it still relies on the compiler’s own count."
     , highlights =
-        [ { commit = "decoder-checks"
+        [ { commit = "zlib-counters"
+          , badge = "Experiment"
+          , title = "Can a Decoder Spend Its Last Turn?"
+          , summary = "One search in zlib starts at 15 and works down through possible code lengths. We gave a copy of the search 14 tokens and made it spend one each time through the loop. AnTT accepted the proof that the counter can pay every time. With 13, it refused."
+          , proofDetail = "In a copy of Code::find, we added one fact about the counter to the loop invariant. The existing proof steps worked unchanged. For Table::fill we extended the proof. Its two loops share 300 tokens. AnTT refused the proof with 299."
+          , controlNote = "We compared the full trees of possible operations for the two versions of find. The comparison still allows the copy to stop at a fault. We have yet to prove the limit for the original function or for zlib as a whole."
+          }
+        , { commit = "decoder-checks"
           , badge = "Plan"
           , title = "When Can the Decoder Skip a Check?"
           , summary = "A valid PrintableBinary symbol consumes one to three bytes. Once the decoder knows a symbol is valid, testing that it consumed at least one byte would repeat work the proof already did. But an empty input consumes zero bytes."

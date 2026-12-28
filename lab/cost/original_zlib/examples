@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Recreate just the files changed by each experiment in a fresh folder.
+# These comparisons check the source transformations. They do not run Bazel.
+set -euo pipefail
+here=$PWD/lab/cost/original_zlib
+upstream=$PWD/rattle/examples/zlib
+mkdir "$1"
+cd "$1"
+copy() {
+  local source=$1 dest=$2 path
+  shift 2
+  for path in "$@"; do
+    mkdir -p "$dest/$(dirname "$path")"
+    cp "$upstream/$source/$path" "$dest/$path"
+    chmod u+w "$dest/$path"
+  done
+}
+
+for n in 13 14; do
+  copy common "find-$n" src/code.rt proofs/{Code,Invariants/Code}.antt
+  luajit "$here/find/variant.lua" "find-$n" "$n"
+done
+for n in 299 300; do
+  copy inflate "fill-$n" src/table.rt proofs/{Table,Invariants/Table}.antt
+  luajit "$here/fill/variant.lua" "fill-$n" "$n"
+  luajit "$here/fill/proofs.lua" "fill-$n"
+done
+copy inflate progress {specs,proofs}/Symbols.antt
+copy lemmas/specs lemmas Lib.antt
+git apply --no-index --directory=progress --whitespace=error "$here/progress.patch"
+git apply --no-index --directory=lemmas --whitespace=error "$here/lemmas/add.patch"
+cp -r "$here"/lemmas/{Budget,Budget.antt} lemmas/
+# A Nix store directory is read-only. Allow cleanup of the private copy.
+chmod u+w lemmas/Budget
+sha256sum -c "$here/examples.sha256"

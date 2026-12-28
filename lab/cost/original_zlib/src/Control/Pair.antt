@@ -1,0 +1,105 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Control.State use State
+-- A region without a marked edge has identical operations, even
+-- for a continuation that can see all final locals and all exits.
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, normally, exiting, returning, run_statement, run_body,
+    reserving, and_then, after_block
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Call, Op, for_tables, reserve
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ty, Body, Statement, skip, block, exit, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Proofs.Tree use bind_assoc, node-bind, pure-bind
+from RattleTrees.Tree use Tree, node, pure, ◌>>=◌
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Logic use inl
+from std.Path use ap, ap₂, fun_ext, sym, ◌≡◌, ◌∙◌
+
+abbrev pub Run : Type 0 → Type 0
+Run X = Tree (Op ⊕ Call) X
+
+abbrev pub Part : Type 0
+Part = Locals → Run Flow
+
+pub follow : {A B X : Type 0} (a b : Run A) (u v : A → Run B) (f g : B → Run X) →
+    b ≡ a → ((x : A) → (v x >>= g) ≡ (u x >>= f)) →
+    (b >>= v >>= g) ≡ (a >>= u >>= f)
+follow a b u v f g same next = bind_assoc b v g ∙ ap₂ (λ q k. q >>= k) same (fun_ext next)
+    ∙ sym (bind_assoc a u f)
+
+pub tables : {X : Type 0} (a b : Run Flow) (f g : Flow → Run X)
+    (x y : Bool) → y ≡ x → (b >>= g) ≡ (a >>= f) →
+    (reserving y for_tables b >>= g) ≡ (reserving x for_tables a >>= f)
+tables a b f g x y eq same = ap (λ h. reserving h for_tables b >>= g) eq ∙ both x
+  where
+    both : (h : Bool) → (reserving h for_tables b >>= g) ≡ (reserving h for_tables a >>= f)
+    both false = same
+    both true =
+        node-bind (op (inl (reserve for_tables)) (λ _. b)) g
+        ∙ ap (λ q. node (op (inl (reserve for_tables)) (λ _. q))) same
+        ∙ sym (node-bind (op (inl (reserve for_tables)) (λ _. a)) f)
+
+mod _ (slot : ℕ) (srel : State slot) (X : Type 0) where
+  pub record Agree (f g : Flow → Run X) : Type 0 where
+    pub go : (l r : Locals) → srel.ties l r → g (normally r) ≡ f (normally l)
+    pub leave : (d : ℕ) (l r : Locals) → srel.ties l r → g (exiting d r) ≡ f (exiting d l)
+    pub done : (v : Value) → g (returning v) ≡ f (returning v)
+
+  abbrev pub Same : Part → Part → Type 0
+  Same a b = (l r : Locals) → srel.ties l r →
+      (f g : Flow → Run X) → Agree f g → (b r >>= g) ≡ (a l >>= f)
+
+  pub chain : (a b : Part) → Same a b → (f g : Flow → Run X) → Agree f g →
+      Agree (λ q. and_then a q >>= f) (λ q. and_then b q >>= g)
+  chain a b same f g h = record {
+    go = λ l r p. same l r p f g h;
+    leave = λ d l r p. pure-bind (exiting d r) g ∙ h.leave d l r p ∙ sym (pure-bind (exiting d l) f);
+    done = λ v. pure-bind (returning v) g ∙ h.done v ∙ sym (pure-bind (returning v) f)
+  }
+
+  pub pop : (f g : Flow → Run X) → Agree f g →
+      Agree (λ q. f (after_block q)) (λ q. g (after_block q))
+  pop f g h = record {
+    go = h.go;
+    leave = elim [ zero ↦ h.go | suc d ↦ h.leave d ];
+    done = h.done
+  }
+
+  mod _ (c : Context) (ts us : List Ty) where
+    abbrev pub Bodies : Body → Body → Type 0
+    Bodies a b = Same (run_body c ts a) (run_body c us b)
+    abbrev pub Steps : Statement → Statement → Type 0
+    Steps a b = Same (run_statement c ts a) (run_statement c us b)
+
+    pub empty : Bodies skip skip
+    empty l r p f g h = pure-bind (normally r) g ∙ h.go l r p ∙ sym (pure-bind (normally l) f)
+
+    pub jump : (d : ℕ) → Steps (exit d) (exit d)
+    jump d l r p f g h = pure-bind (exiting d r) g ∙ h.leave d l r p ∙ sym (pure-bind (exiting d l) f)
+
+    pub sequence : (u v : Statement) (a b : Body) →
+        is_some (late_method v) ≡ is_some (late_method u) →
+        Steps u v → Bodies a b → Bodies (u ⨾ a) (v ⨾ b)
+    sequence u v a b late one rest l r p f g h =
+        let m = is_some (late_method u) in let n = is_some (late_method v) in
+        let left_tree = run_statement c ts u l in let right_tree = run_statement c us v r in
+        let s = run_body c ts a in let t = run_body c us b in
+        let F = λ (q : Flow). and_then s q >>= f in let G = λ (q : Flow). and_then t q >>= g in
+        bind_assoc (reserving n for_tables right_tree) (and_then t) g
+        ∙ tables left_tree right_tree F G m n late (one l r p F G (chain s t rest f g h))
+        ∙ sym (bind_assoc (reserving m for_tables left_tree) (and_then s) f)
+
+    pub scope : (a b : Body) → Bodies a b → Steps (block a) (block b)
+    scope a b inner l r p f g h =
+        let resume = λ (q : Flow). pure (after_block q) in
+        let s = run_body c ts a l in let t = run_body c us b r in
+        bind_assoc t resume g
+        ∙ ap (λ k. t >>= k) (fun_ext λ q. pure-bind (after_block q) g)
+        ∙ inner l r p (λ q. f (after_block q)) (λ q. g (after_block q)) (pop f g h)
+        ∙ sym (ap (λ k. s >>= k) (fun_ext λ q. pure-bind (after_block q) f))
+        ∙ sym (bind_assoc s resume f)

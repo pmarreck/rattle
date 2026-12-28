@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Complete comparison at the call boundary for a body with no charged
+-- edges. This is also the base case needed for intervals between debits.
+from OriginalZlib.Control.State use during
+from OriginalZlib.Control.Pair use Agree
+from OriginalZlib.Control.Segment use Segment
+from OriginalZlib.Control.Proof use sound
+from OriginalZlib.PerCall.Frame use extra
+from OriginalZlib.PerCall.Inputs use initial, locals
+from OriginalZlib.PerCall.Open use original, copy
+from OriginalZlib.Join.Charge use word, limit
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use denotation, context_of, goes_on, check_result, prologue,
+    returned_value, or_fault
+from RattleLanguage.Syntax use Function, Body, local_types, Ty
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from native.List use length, get_elem?
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+pub returning : (slot total used left : ℕ) (c : Context) (t : Ty) →
+    Agree slot (during slot total used left) Value
+      (λ q. or_fault (returned_value c t q)) (λ q. or_fault (returned_value c t q))
+returning _ _ _ _ _ _ = record {
+  go = λ _ _ _. refl;
+  leave = λ _ _ _ _. refl;
+  done = λ _. refl
+}
+
+pub equal : (ds : Declarations) (gs : List Concrete) (t : Concrete) (c : Context)
+    (f : Function) (xs : List Value) (b : Body) (n : ℕ) →
+    context_of ds f gs ≡ some c → goes_on c f xs t ≡ true → check_result c f t ≡ some tt →
+    have_types c xs f.parameters ≡ true → n < limit →
+    Segment (length f.parameters) f.body b →
+    denotation ds (extra f b) gs (xs ++ (word n ∷ [])) t ≡ denotation ds f gs xs t
+equal ds gs t c f xs b n ctx go ok args small part =
+    let slot = length f.parameters in
+    let keep = sound slot (during slot n 0 n) Value c (local_types f) (local_types (extra f b))
+          (locals f.parameters f.variables) part in
+    copy ds gs t c f xs ctx go ok args b n small
+    ∙ ap (prologue f) (keep (get_elem? xs) (get_elem? (xs ++ (word n ∷ [])))
+        (initial c n small xs f.parameters args)
+        (λ q. or_fault (returned_value c f.result q)) (λ q. or_fault (returned_value c f.result q))
+        (returning slot n 0 n c f.result))
+    ∙ sym (original ds gs t c f xs ctx go ok args)

@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Join.Charge use ty, paid, debit
+from OriginalZlib.Join.Entry use Related, set, at_slot
+from OriginalZlib.Join.Shift use hidden
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌-◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body, and_then, normally
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, Body, ◌⨾◌
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use ◌>>=◌
+from native.List use get_elem?
+from std.List use List
+from std.Option use some
+from std.Path use ap, ◌≡◌, ◌∙◌
+
+mod _ (slot : ℕ) (c : Context) (us : List Ty) (declared : get_elem? us slot ≡ some ty)
+    (b : Body) (l r : Locals) (total used n : ℕ) (p : Related slot l r total used (suc n)) where
+
+  pub tick : run_body c us (debit slot ⨾ b) r ≡ run_body c us b (set slot r n)
+  tick =
+      let next = and_then (run_body c us b) in
+      let k = suc n - 1 in
+      let dec : k ≡ n = omega in
+      ap (λ q. q >>= next) (paid c slot us declared r (suc n) p.held omega (omega (p.balance, p.valid)))
+      ∙ pure-bind (normally (set slot r k)) next
+      ∙ ap (λ i. run_body c us b (set slot r i)) dec
+
+  pub next : Related slot l (set slot r n) total (used + 1) n
+  next = record {
+    mirror = hidden slot l r n p.mirror;
+    held = at_slot slot r n;
+    valid = p.valid;
+    balance = omega p.balance
+  }

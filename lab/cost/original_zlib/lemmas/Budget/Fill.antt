@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Count tests of first, second, and pairs on an assumed block path.
+-- Every invocation needs a Levels witness for that same block.
+from Rattle.lemmas.specs.Budget.Block use Path, charge, cut, short, stop, success, weighted
+from Rattle.format.specs.Deflate use fixed_lengths
+from Rattle.format.specs.Huffman use count
+from Rattle.lemmas.specs.Base use
+    List, add-zero, add-suc, le_refl, length, mul-le-mul, refl, replicate, subst, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌
+from Rattle.lemmas.specs.HuffmanLaws use Code
+from Rattle.lemmas.specs.Budget.Pairs use pairs
+from Rattle.lemmas.specs.Budget.Visits use Levels, total, twelve
+
+-- Even if a fixed table is built anew for every fixed block,
+-- the shortest fixed code has 7 bits. No two fit in 12.
+pub fixed_empty : pairs fixed_lengths 12 ≡ 0
+unfolding count fixed_lengths replicate
+fixed_empty = refl
+
+mono : (ls : List ℕ) (n k : ℕ) → pairs ls n ≤ pairs ls (n + k)
+mono ls n zero = rw (add-zero n) (le_refl _)
+mono ls n (suc k) = rw (add-suc n k) (omega (mono ls n k))
+
+pub fixed : (n v : ℕ) → n ≤ 12 → Levels fixed_lengths n v → v ≤ 144
+fixed n v small trace =
+    let end : n + (12 - n) ≡ 12 = omega in
+    let bound = subst (λ (k : ℕ). pairs fixed_lengths n ≤ pairs fixed_lengths k) end (mono fixed_lengths n (12 - n)) in
+    omega (total fixed_lengths n v trace, bound, fixed_empty, mul-le-mul small small)
+
+-- One potential invocation of tables::fill per block. An early
+-- failure can stop before fill or at any of its loop visits.
+pub data Work : (kind v : ℕ) → Type 0 where
+  empty : (kind : ℕ) → Work kind 0
+  static : (n v : ℕ) → n ≤ 12 → Levels fixed_lengths n v → Work 1 v
+  dynamic : (ls : List ℕ) (n v : ℕ) → Code ls → n ≤ 12 → Levels ls n v → Work 2 v
+
+pub one : (kind v : ℕ) → Work kind v → v ≤ 144 + 12288 * charge kind
+one _ _ (empty _) = omega
+one _ _ (static n v small path) = fixed n v small path
+one _ _ (dynamic ls n v c small path) = twelve ls n v c small path
+
+mod _ (input : List ℕ) where
+  abbrev pub Visits : (i end b d : ℕ) → Path input i end b d → ℕ → Type 0
+  Visits _ _ _ _ (stop _ _ _) v = v ≡ 0
+  Visits _ _ _ _ (short _ _ _) v = v ≡ 0
+  Visits _ _ _ _ (cut _ _ kind _) v = Work kind v
+  Visits _ _ _ _ (success i end kind at k after b d old new tag inside a z ok rest) v =
+      (w s : ℕ) × Work kind w × Visits k after b d rest s × (v ≡ w + s)
+
+  pub summed : (i end b d : ℕ) (p : Path input i end b d) (v : ℕ) →
+      Visits i end b d p v → v ≤ 144 * b + 12288 * d
+  summed _ _ _ _ (stop _ _ _) v hit = omega
+  summed _ _ _ _ (short _ _ _) v hit = omega
+  summed _ _ _ _ (cut _ _ kind _) v hit = omega (one kind v hit)
+  summed _ _ _ _ (success i end kind at k after b d old new tag inside a z ok rest) v hit =
+      let (w, s, here, later, eq) = hit in
+      omega (one kind w here, summed k after b d rest s later)
+
+  pub all_blocks : (i end b d : ℕ) (p : Path input i end b d) (v : ℕ) →
+      Visits i end b d p v → 46 * v ≤ 12432 * (length input * 8 + 43 - i)
+  all_blocks i end b d p v visits =
+      let h = weighted input i end b d p in
+      omega (h.0, h.2, summed i end b d p v visits)

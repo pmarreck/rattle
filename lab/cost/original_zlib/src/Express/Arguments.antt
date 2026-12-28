@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Join.Branch use rename, read_same
+from OriginalZlib.Join.Shift use Mirrors
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use Locals, read, read_as, read_generic, read_any, read_known,
+    read_callee, read_pointee, as_witness, impl_of, method_of, holds_of, declares_method,
+    part_too_deep, callee_too_deep
+from RattleDenotation.Intrinsics use as_callee, as_c_callee
+from RattleLanguage.Options use bind, only_if, traverse, is_some
+from RattleLanguage.Syntax use Operand, Ty, GenericArg, FunctionRef, known, from_table, table_part,
+    function, method, indirect, indirect_c
+from RattleLanguage.Types use part_of
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, ◌≡◌
+
+mod _ (slot : ℕ) where
+  abbrev pub operands : List Operand → List Operand
+  operands [] = []
+  operands (a ∷ rest) = rename slot a ∷ operands rest
+
+  abbrev pub arg : GenericArg → GenericArg
+  arg (known i) = known i
+  arg (from_table a) = from_table (rename slot a)
+  arg (table_part a i) = table_part (rename slot a) i
+
+  abbrev pub args : List GenericArg → List GenericArg
+  args [] = []
+  args (a ∷ rest) = arg a ∷ args rest
+
+  abbrev pub target : FunctionRef → FunctionRef
+  target (function i xs) = function i (args xs)
+  target (method a t i xs) = method (arg a) t i (args xs)
+  target (indirect a) = indirect (rename slot a)
+  target (indirect_c a) = indirect_c (rename slot a)
+
+  mod _ (c : Context) (l r : Locals) (same : Mirrors slot l r) where
+    pub typed : (t : Ty) (a : Operand) → read_as c r t (rename slot a) ≡ read_as c l t a
+    typed t a = ap (λ x. bind x λ v. only_if (has_type c v t) v) (read_same c slot l r a same)
+
+    pub many : (xs : List Operand) → traverse (read c r) (operands xs) ≡ traverse (read c l) xs
+    many [] = refl
+    many (a ∷ rest) = ap₂ (λ x y. bind x λ v. bind y λ vs. some (v ∷ vs))
+      (read_same c slot l r a same) (many rest)
+
+    pub generic : (a : GenericArg) → read_generic c r (arg a) ≡ read_generic c l a
+    generic (known _) = refl
+    generic (from_table a) = ap (λ x. bind x as_witness) (read_same c slot l r a same)
+    generic (table_part a i) =
+        ap (λ x. bind (bind x as_witness) λ w. part_of c.declarations c.declarations.limits.max_type_depth w i)
+          (read_same c slot l r a same)
+
+    pub any : (a : GenericArg) → read_any c r (arg a) ≡ read_any c l a
+    any a = ap (λ x. bind x λ w. bind (impl_of c.declarations w) λ impl.
+      only_if (eqb impl.trait c.declarations.any_trait) w) (generic a)
+
+    pub fixed : (a : GenericArg) → read_known c r (arg a) ≡ read_known c l a
+    fixed (known _) = refl
+    fixed (from_table _) = refl
+    fixed (table_part _ _) = refl
+
+    pub params : (xs : List GenericArg) →
+        traverse (read_known c r) (args xs) ≡ traverse (read_known c l) xs
+    params [] = refl
+    params (a ∷ rest) = ap₂ (λ x y. bind x λ v. bind y λ vs. some (v ∷ vs)) (fixed a) (params rest)
+
+    pub callee : (t : FunctionRef) → read_callee c r (target t) ≡ read_callee c l t
+    callee (function i xs) = ap (λ x. bind x λ vs. some (record { id = i; generic_args = vs })) (params xs)
+    callee (method a t i xs) =
+        ap₂ (λ x y. bind x λ w. bind y λ vs. method_of c.declarations w t i vs) (generic a) (params xs)
+    callee (indirect a) = ap (λ x. bind x as_callee) (read_same c slot l r a same)
+    callee (indirect_c a) = ap (λ x. bind x as_c_callee) (read_same c slot l r a same)
+
+    pub pointee : (t : FunctionRef) → read_pointee c r (target t) ≡ read_pointee c l t
+    pointee (function i xs) = callee (function i xs)
+    pointee (method a t i xs) = callee (method a t i xs)
+    pointee (indirect a) = callee (indirect a)
+    pointee (indirect_c _) = refl
+
+    pub depth : (a : GenericArg) → part_too_deep c r (arg a) ≡ part_too_deep c l a
+    depth (known _) = refl
+    depth (from_table _) = refl
+    depth (table_part a i) =
+        ap₂ (λ x y. not (is_some x) && holds_of (bind y (impl_of c.declarations))
+          λ impl. ltb i (length impl.parts)) (generic (table_part a i)) (generic (from_table a))
+
+    pub depth_fn : (t : FunctionRef) → callee_too_deep c r (target t) ≡ callee_too_deep c l t
+    depth_fn (function _ _) = refl
+    depth_fn (indirect _) = refl
+    depth_fn (indirect_c _) = refl
+    depth_fn (method a t i _) =
+        ap₂ (λ d x. d || holds_of x λ w. not (is_some (method_of c.declarations w t i []))
+          && holds_of (impl_of c.declarations w) (declares_method w t i)) (depth a) (generic a)

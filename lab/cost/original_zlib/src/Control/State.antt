@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A relation on locals preserved under matching assignments.
+from OriginalZlib.Join.Entry use Related
+from OriginalZlib.Join.Shift use Mirrors, both, stays, shift
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Value use Value
+from std.Path use ◌∙◌
+
+mod _ (slot : ℕ) where
+  pub record State : Type 1 where
+    pub ties : Locals → Locals → Type 0
+    pub same : (l r : Locals) → ties l r → Mirrors slot l r
+    pub change : (l r : Locals) (i : ℕ) (v : Value) → ties l r →
+        ties (update l i v) (update r (shift slot i) v)
+
+  abbrev pub before : State
+  before = record {
+    ties = Mirrors slot;
+    same = λ _ _ p. p;
+    change = both slot
+  }
+
+  abbrev pub during : ℕ → ℕ → ℕ → State
+  during total used left = record {
+    ties = λ l r. Related slot l r total used left;
+    same = λ _ _ p. p.mirror;
+    change = λ l r i v p. record {
+      mirror = both slot l r i v p.mirror;
+      held = stays slot r i v ∙ p.held;
+      valid = p.valid;
+      balance = p.balance
+    }
+  }

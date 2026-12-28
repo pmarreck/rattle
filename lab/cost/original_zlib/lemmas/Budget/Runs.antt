@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bound bits spent on length runs given a charge for each token.
+-- Header supplies these charges for successful parsing.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌≤◌
+
+-- A non-18 code adds at most three lengths per bit, including its
+-- extra bits. A long zero run can add 138 with 8 bits, 114 more.
+abbrev pub PaidRuns : (n left before total : ℕ) → Type 0
+PaidRuns n left before total =
+    (big : ℕ) × (left + 8 * big ≤ n)
+      × (total + 3 * left ≤ before + 3 * n + 114 * big)
+
+abbrev pub OneRun : (extra run : ℕ) → Type 0
+OneRun extra run =
+    (big : ℕ) × (8 * big ≤ 1 + extra) × (run ≤ 3 * (1 + extra) + 114 * big)
+
+pub plain : (run extra : ℕ) → run ≤ 3 * (1 + extra) → OneRun extra run
+plain run extra h = (0, omega, omega)
+
+pub repeat_zero : (run : ℕ) → run ≤ 138 → OneRun 7 run
+repeat_zero run h = (1, omega, omega)
+
+pub join_runs : (n rest left before total extra run : ℕ) →
+    rest + 1 + extra ≤ n → OneRun extra run →
+    PaidRuns rest left (before + run) total → PaidRuns n left before total
+join_runs n rest left before total extra run read here later =
+    (here.0 + later.0, omega (here.1, later.1), omega (here.2, later.2))
+
+pub finished : (n before total : ℕ) → total ≤ before → PaidRuns n n before total
+finished n before total fits = (0, omega, omega)
+
+pub sixteen : (n left total : ℕ) → 258 ≤ total → PaidRuns n left 0 total → left + 16 ≤ n
+sixteen n left total enough p = omega (p.1, p.2)

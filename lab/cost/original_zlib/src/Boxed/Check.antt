@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The comparison starts after the assignment of 15 to length.
+from OriginalZlib.Boxed.Find use source, instrumented, guard, body, copy_body, rest, copy_rest, body_ok, rest_ok
+from OriginalZlib.Boxed.Within use boxed, back, cap, run, plain as original_box
+from OriginalZlib.Control.Pair use Run
+from OriginalZlib.Control.Unmarked use returning
+from OriginalZlib.Join.Charge use start, debit, ty
+from OriginalZlib.Join.Shift use Mirrors, shift
+from OriginalZlib.Paid.Probe use move
+from OriginalZlib.Paid.Round use live
+from OriginalZlib.PerCall.Inputs use locals
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body, or_fault, returned_value, Flow
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, Body, local_types, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use ◌>>=◌
+from native.List use take, drop, get_elem?
+from std.List use List
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev pub tail : ℕ → Body → Body
+tail zero b = b
+tail (suc _) skip = skip
+tail (suc n) (_ ⨾ b) = tail n b
+
+pub before : tail 9 source.body ≡ boxed guard body rest
+before = refl
+
+pub after : tail 9 instrumented.body ≡ (start 5 14 ⨾ boxed (move 5 guard) (debit 5 ⨾ copy_body) copy_rest)
+after = refl
+
+abbrev pub ts : List Ty
+ts = local_types source
+abbrev pub us : List Ty
+us = local_types instrumented
+
+pub declared : get_elem? us 5 ≡ some ty
+declared = refl
+
+pub lookup : (i : ℕ) → get_elem? us (shift 5 i) ≡ get_elem? ts i
+lookup = locals (take 5 ts) (drop 5 ts)
+
+mod _ (c : Context) where
+  abbrev pub finish : Flow → Run Value
+  finish q = or_fault (returned_value c source.result q)
+
+  pub original : (l : Locals) → run_body c ts (tail 9 source.body) l ≡
+      (live c ts guard body l >>= back c ts guard body rest)
+  original l = original_box c ts guard body rest l
+
+  pub counted : (l r : Locals) → Mirrors 5 l r →
+      (run_body c us (tail 9 instrumented.body) r >>= λ q. or_fault (returned_value c instrumented.result q))
+      ≡ (cap c ts guard body rest 14 l >>= finish)
+  counted = run 5 14 omega c ts us lookup declared guard body copy_body rest copy_rest body_ok rest_ok
+      Value finish finish (λ i j. returning 5 14 i j c source.result)

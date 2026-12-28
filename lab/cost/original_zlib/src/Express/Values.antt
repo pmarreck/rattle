@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Express.Arguments use operands, arg, target, typed, many, generic, any, depth, pointee, depth_fn
+from OriginalZlib.Join.Branch use rename, read_same
+from OriginalZlib.Join.Shift use Mirrors
+from OriginalZlib.Rename.Places use place, alignment, resolve, loaded, address
+from Prim.Native.Nat use ℕ, max, min
+from RattleDenotation.Context use Context, Action, concrete, gives, performs, usize_value, with_layout
+from RattleDenotation.Expressions use Locals, read, read_as, read_any, evaluate, cast_by, with_bits,
+    gives_in, offset_by, unless_too_deep, any_pointer, part_too_deep
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Operations use on_memory
+from RattleIntegers.Integer use pos
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.Layout.Shapes use read_variant
+from RattleLanguage.MemoryOp use load as loading
+from RattleLanguage.Operators use binary_mode, binary_value, cast_value, mul_add_value, reinterpreted_value,
+    rounded_value, saturated_value, truncated_value, unary_mode, unary_value
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Ty, Operand, Rvalue, operand, unary, binary, mul_add, cast, truncating_cast,
+    saturating_cast, rounding_cast, bit_cast, choose_bits, construct, extract, variant_of, load, address_of,
+    variant_at, size_of, align_of, size_from, align_from, const_value, is_same, function_pointer,
+    c_function_pointer, table_pointer, static_pointer, thread_local_pointer, intrinsic, u32
+from RattleLanguage.Target use has_intrinsic, int_align
+from RattleLanguage.Types use Concrete, same_type, scalar
+from RattleLanguage.Value use Value, Pointer, aggregate, to_values, from_values, int, bool, to_function
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond, Bool
+from std.Option use Option, some, none
+from std.Path use ap, ap₂, refl, ◌≡◌, ◌∙◌
+
+mod _ (slot : ℕ) where
+  abbrev pub expr : Rvalue → Rvalue
+  expr (operand a) = operand (rename slot a)
+  expr (unary op t a) = unary op t (rename slot a)
+  expr (binary op t a b) = binary op t (rename slot a) (rename slot b)
+  expr (mul_add m t a b d) = mul_add m t (rename slot a) (rename slot b) (rename slot d)
+  expr (cast t u a) = cast t u (rename slot a)
+  expr (truncating_cast t u a) = truncating_cast t u (rename slot a)
+  expr (saturating_cast t u a) = saturating_cast t u (rename slot a)
+  expr (rounding_cast m t u a) = rounding_cast m t u (rename slot a)
+  expr (bit_cast t u a) = bit_cast t u (rename slot a)
+  expr (choose_bits f a) = choose_bits f (rename slot a)
+  expr (construct t i xs) = construct t i (operands slot xs)
+  expr (extract a i j) = extract (rename slot a) i j
+  expr (variant_of a) = variant_of (rename slot a)
+  expr (load p) = load (place slot p)
+  expr (address_of p) = address_of (place slot p)
+  expr (variant_at p) = variant_at (place slot p)
+  expr (size_of t) = size_of t
+  expr (align_of t) = align_of t
+  expr (size_from a) = size_from (arg slot a)
+  expr (align_from a) = align_from (arg slot a)
+  expr (const_value i) = const_value i
+  expr (is_same a b) = is_same (arg slot a) (arg slot b)
+  expr (function_pointer t) = function_pointer (target slot t)
+  expr (c_function_pointer i) = c_function_pointer i
+  expr (table_pointer i) = table_pointer i
+  expr (static_pointer i) = static_pointer i
+  expr (thread_local_pointer i) = thread_local_pointer i
+  expr (intrinsic n xs) = intrinsic n (operands slot xs)
+
+  mod _ (c : Context) (l r : Locals) (same : Mirrors slot l r) where
+    pub convert : (f : Ty → Value → Option Value) (t u : Ty) (a : Operand) →
+        cast_by c r f t u (rename slot a) ≡ cast_by c l f t u a
+    convert f t u a = ap (λ x. bind x λ v. bind (concrete c u) (elim [ scalar s ↦ f s v | _ ↦ none ]))
+      (typed slot c l r same t a)
+
+    pub action : (v : Rvalue) → evaluate c r (expr v) ≡ evaluate c l v
+    action (operand a) = ap (λ x. bind x gives) (read_same c slot l r a same)
+    action (unary op t a) =
+        ap (λ x. bind (bind x (unary_value op)) (gives_in (unary_mode op))) (typed slot c l r same t a)
+    action (binary op t a b) =
+        ap₂ (λ x y. bind x λ u. bind y λ v. bind (binary_value op u v) (gives_in (binary_mode op)))
+          (typed slot c l r same t a) (read_same c slot l r b same)
+    action (mul_add m t a b d) =
+        let get = λ (x y z : Option Value). bind x λ u. bind y λ v. bind z λ w.
+              bind (mul_add_value m u v w) (gives_in m) in
+        ap₂ (λ x y. get x y (read c r (rename slot d))) (typed slot c l r same t a) (read_same c slot l r b same)
+        ∙ ap (get (read_as c l t a) (read c l b)) (read_same c slot l r d same)
+    action (cast t u a) = ap (λ x. bind x gives) (convert cast_value t u a)
+    action (truncating_cast t u a) = ap (λ x. bind x gives) (convert truncated_value t u a)
+    action (saturating_cast t u a) = ap (λ x. bind x gives) (convert saturated_value t u a)
+    action (rounding_cast m t u a) = ap (λ x. bind x (gives_in m)) (convert (rounded_value m) t u a)
+    action (bit_cast t u a) = ap (λ x. bind x gives) (convert reinterpreted_value t u a)
+    action (choose_bits f a) = ap (λ x. bind x with_bits) (typed slot c l r same (Ty.maybe_nan f) a)
+    action (construct t i xs) =
+        ap (λ x. bind (concrete c t) λ u. bind x λ vs. gives (aggregate u i (to_values vs)))
+          (many slot c l r same xs)
+    action (extract a i j) =
+        ap (λ x. bind x (elim [
+          | aggregate _ own fields ↦ cond (eqb own i) (bind (get_elem? (from_values fields) j) gives) none
+          | _ ↦ none
+        ])) (read_same c slot l r a same)
+    action (variant_of a) =
+        ap (λ x. bind x (elim [ aggregate _ i _ ↦ gives (int u32 (pos i)) | _ ↦ none ]))
+          (read_same c slot l r a same)
+    action (load p) = loaded slot c l r same p
+    action (address_of p) = address slot c l r same p
+    action (variant_at p) =
+        let get = λ (k : (Pointer → Concrete → Option Action) → Option Action) (align : ℕ → ℕ).
+              k λ pointer ty. with_layout c ty λ _. bind (shape_of c.declarations ty) λ shape.
+                let at = shape.tag in
+                let t = c.declarations.target in
+                let a = max 1 (min (int_align t at.size) t.pointer_align) in
+                performs (on_memory (loading (offset_by pointer at.start) at.size (align a)))
+                  λ bytes. bind (read_variant shape t bytes) λ i. some (int u32 (pos i)) in
+        ap₂ get (resolve slot c l r same p) (alignment slot p)
+    action (size_of _) = refl
+    action (align_of _) = refl
+    action (size_from a) =
+        ap₂ (λ b x. unless_too_deep b (bind (bind x (layout_of c.declarations))
+          λ layout. gives (usize_value c layout.size))) (depth slot c l r same a) (generic slot c l r same a)
+    action (align_from a) =
+        ap₂ (λ b x. unless_too_deep b (bind (bind x (layout_of c.declarations))
+          λ layout. gives (usize_value c layout.align))) (depth slot c l r same a) (generic slot c l r same a)
+    action (const_value _) = refl
+    action (is_same a b) =
+        let get = λ (d : Bool) (x : Option Concrete) (e : Bool) (y : Option Concrete). unless_too_deep d (bind x λ u.
+              unless_too_deep e (bind y λ v. gives (bool (same_type u v)))) in
+        ap₂ (λ d x. get d x (part_too_deep c r (arg slot b)) (read_any c r (arg slot b)))
+          (depth slot c l r same a) (any slot c l r same a)
+        ∙ ap₂ (get (part_too_deep c l a) (read_any c l a)) (depth slot c l r same b) (any slot c l r same b)
+    action (function_pointer t) =
+        ap₂ (λ d x. unless_too_deep d (bind x λ f. any_pointer c r λ origin. to_function origin f))
+          (depth_fn slot c l r same t) (pointee slot c l r same t)
+    action (c_function_pointer _) = refl
+    action (table_pointer _) = refl
+    action (static_pointer _) = refl
+    action (thread_local_pointer _) = refl
+    action (intrinsic n xs) =
+        ap (λ x. cond (has_intrinsic c.declarations.target n) (bind x (intrinsic_action c n)) none)
+          (many slot c l r same xs)

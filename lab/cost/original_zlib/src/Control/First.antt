@@ -1,0 +1,23 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Adapted from upstream Code::find and its copy with a counter.
+-- The prefix of the printed Code::find function.
+from OriginalZlib.Boxed.Find use source, instrumented
+from OriginalZlib.Control.Segment use Segment, write, invoke, decide, finish, end
+from OriginalZlib.Control.Prefix use take
+from RattleLanguage.Syntax use address_of, binary, bit_and, cast, constant, construct, copy, deref, element_of, field_of, function, ge, generic, int, load, operand, u32, u64, usize
+from std.List use [], ◌∷◌
+
+pub first : Segment 5 (take 9 source.body) (take 9 instrumented.body)
+first = (write 7 (binary bit_and (int u64) (copy 1) (constant (int u64) 32767))
+    (write 6 (cast (int u64) (int u32) (copy 7))
+    (invoke 3 (function 2098044579789597774 []) ((copy 6) ∷ [])
+    (write 9 (operand (constant usize 15))
+    (write 32 (address_of (element_of (field_of (deref (copy 0) (generic 2)) 0 2) (copy 9)))
+    (write 10 (load (deref (copy 32) (int u32)))
+    (write 8 (binary ge (int u32) (copy 3) (copy 10))
+    (decide (copy 8) (write 11 (construct (generic 1) 0 ((constant usize 0) ∷ ((constant usize 0) ∷ [])))
+    (finish (copy 11)
+    end)) end
+    (write 4 (operand (constant usize 15))
+    end)))))))))

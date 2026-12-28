@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Keep the original budget, generic arguments, permissions and use
+-- premises. Only the method tree in the conclusion changes.
+mod Bridge {𝓁} where
+from OriginalZlib.AllFind.Execution use find
+from OriginalZlib.ExactMir.Identity use marked
+from OriginalZlib.Rows.Transport {𝓁} use meets
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Callable {𝓁} use row_at
+from RattleDescriptions.Function {𝓁} use FunctionContract, Size
+from RattleDescriptions.Linking.Goals {𝓁} use Goal, Budget, AreMet, MayRoam, own_floor, within_size
+from RattleDescriptions.Use {𝓁} use Basics, Use, UsesHold
+from RattleOwnership.Setting {𝓁} use Setting
+from RattleSpecs.Contract {𝓁} use Meets
+from std.List use List
+from std.Option use Option, some
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (uses : List Use) (f : FunctionContract) (size : Option (Size f)) where
+  abbrev pub Capped : Type (𝓁 + 2)
+  Capped =
+      (G : Basics) (B : Budget) (g : f.Generics) →
+      let it = f.at_generics S.declarations g in
+      UsesHold G B.callees uses →
+      AreMet G B.wanted.is_total B.witnesses it.constraints →
+      MayRoam f →
+      Meets (find S.declarations it.generic_args (some 14))
+        (row_at (within_size f size B.size g it.callable) B.wanted (own_floor B))
+
+  pub bridge : Goal uses marked f size → Capped
+  bridge proof G B g holds met roam =
+      let it = f.at_generics S.declarations g in
+      meets it.generic_args (row_at (within_size f size B.size g it.callable) B.wanted (own_floor B))
+        (proof G B g holds met roam)

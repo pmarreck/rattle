@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Count tests begun at first, second and pairs, including false
+-- guards. A trace may stop before or during any iteration.
+-- Levels supplies the calls in order, with both span bounds and the
+-- nonempty first range required by the guard in tables::fill.
+from Rattle.format.specs.Huffman use count
+from Rattle.lemmas.specs.Base use
+    List, mul-le-mul, pow_mono, suc, suc-mul, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌
+from Rattle.lemmas.specs.Counts use below, below_step
+from Rattle.lemmas.specs.HuffmanLaws use Code
+from Rattle.lemmas.specs.Budget.Pairs use pairs, row, limit
+from native.Nat use mul-suc
+
+pub data First : (i end visits : ℕ) → Type 0 where
+  before : (i end : ℕ) → First i end 0
+  test : (i end : ℕ) → First i end 1
+  inc : (i end f : ℕ) → i < end → First (i + 1) end f → First i end (f + 1)
+
+pub first : (i end f : ℕ) → First i end f → f ≤ (end - i) + 1
+first _ _ _ (before _ _) = omega
+first _ _ _ (test _ _) = omega
+first _ _ _ (inc i end f lt later) = omega (first (i + 1) end f later)
+
+mod _ (lo hi : ℕ) where
+  pub data Second : (j end visits : ℕ) → Type 0 where
+    absent : (j end : ℕ) → Second j end 0
+    final : (j end : ℕ) → Second j end 1
+    step : (j end f s : ℕ) → j < end → First lo hi f → Second (j + 1) end s →
+        Second j end (1 + f + s)
+
+  -- fill calls put_pairs only with a nonempty first range.
+  pub second : (j end s : ℕ) → lo < hi → Second j end s →
+      s ≤ 3 * ((hi - lo) * (end - j)) + 1
+  second _ _ _ ok (absent _ _) = omega
+  second _ _ _ ok (final _ _) = omega
+  second _ _ _ ok (step j end f s lt front rest) =
+      let one : end - j ≡ suc (end - (j + 1)) = omega in
+      let value : (hi - lo) * (end - j) ≡
+          (hi - lo) * (end - (j + 1)) + (hi - lo) =
+          rw one (mul-suc (hi - lo) (end - (j + 1))) in
+      omega (first lo hi f front, second (j + 1) end s ok rest, value)
+
+mod _ (ls : List ℕ) where
+  -- Two first equations from Canonical, and the ceiling of EndsLiterals.
+  abbrev pub Span : (a lo hi : ℕ) → Type 0
+  Span a lo hi = (lo ≡ below ls a) × (hi ≤ below ls (a + 1))
+
+  pub width : (a lo hi : ℕ) → Span a lo hi → hi - lo ≤ count ls a
+  width a lo hi h = omega (h, below_step ls a)
+
+  pub data Call : (a b visits : ℕ) → Type 0 where
+    skip : (a b : ℕ) → Call a b 0
+    run : (a b i end j last s : ℕ) → Span a i end → Span b j last → i < end →
+        Second i end j last s → Call a b s
+
+  pub call : (a b v : ℕ) → Call a b v → v ≤ 3 * (count ls a * count ls b) + 1
+  call _ _ _ (skip _ _) = omega
+  call _ _ _ (run a b i end j last s x y ok path) =
+      omega (second i end j last s ok path, mul-le-mul (width a i end x) (width b j last y))
+
+  -- Runs start at a=1 and continue to the current split. A missing
+  -- suffix after a cut costs no visits. Account for the last guard
+  -- separately, whether or not it is actually reached.
+  pub data Splits : (a b visits : ℕ) → Type 0 where
+    base : (b : ℕ) → Splits 0 b 0
+    pause : (a b v : ℕ) → Splits a (suc b) v → Splits (suc a) b v
+    next : (a b v w : ℕ) → Splits a (suc b) v → Call (suc a) b w →
+        Splits (suc a) b (v + 1 + w)
+
+  pub per_level : (a b v : ℕ) → Splits a b v → v ≤ 3 * row ls a b + 2 * a
+  per_level _ _ _ (base _) = omega
+  per_level _ _ _ (pause a b v past) = omega (per_level a (suc b) v past)
+  per_level _ _ _ (next a b v w past last) =
+      omega (per_level a (suc b) v past, call (suc a) b w last)
+
+  pub data Levels : (bits visits : ℕ) → Type 0 where
+    start : Levels 0 0
+    level : (n v w last : ℕ) → Levels n v → Splits n 1 w → last ≤ 1 →
+        Levels (suc n) (v + w + last)
+
+  pub total : (n v : ℕ) → Levels n v → v ≤ 3 * pairs ls n + n * n
+  total _ _ start = omega
+  total _ _ (level n v w last previous current ok) =
+      omega (total n v previous, per_level n 1 w current, suc-mul n (suc n), mul-suc n n)
+
+  pub twelve : (n v : ℕ) → Code ls → n ≤ 12 → Levels n v → v ≤ 12432
+  twelve n v c small path =
+      omega (total n v path, limit ls n c omega, pow_mono {i = n} {j = 12} small, mul-le-mul small small)

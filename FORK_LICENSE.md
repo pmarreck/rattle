@@ -27,6 +27,10 @@ In accordance with Section 7 and the Apache License 2.0 / GPLv3 compatibility te
   comply with `AGPL-3.0-only` (and therefore cannot be re-contributed under a permissive
   Apache-2.0-only inbound/outbound license without separate written permission).
 
+In [the zlib experiments](lab/cost/original_zlib/README.md#licenses), the zlib lemmas,
+patches, source generators and three adaptations of upstream MIR use Apache-2.0.
+The general proof machinery and test driver retain the fork default.
+
 ## Work of Others
 
 - [`wasm-model/`](wasm-model) is by the Open Rattle contributors, under the Apache License 2.0.

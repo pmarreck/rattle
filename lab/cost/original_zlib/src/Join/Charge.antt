@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- One fresh 64-bit counter in a caller-selected local slot.
+from Prim.Native.Nat use ℕ, suc, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, gives, has_type
+from RattleDenotation.Denotation use finish_with, normally, or_fault, run_action, run_statement
+from RattleDenotation.Expressions use Locals, evaluate, read_as, update
+from RattleIntegers.Integer use pos, difference, negsuc
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Operators use binary_value
+from RattleLanguage.Proofs.Value use fits_iff
+from RattleLanguage.Syntax use Statement, Ty, assign, operand, binary, constant, copy, strict, sub, u64
+from RattleLanguage.Value use Value, fits
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from RattleTrees.Tree use pure, node, ◌>>=◌
+from RattleTrees.Node use fault
+from native.Bool use leb-eq-true_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, true, false
+from std.List use List
+from native.List use get_elem?
+from std.Option use Option, some, none
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+abbrev pub ty : Ty
+ty = Ty.int u64
+abbrev pub word : ℕ → Value
+word n = Value.int u64 (pos n)
+
+abbrev pub limit : ℕ
+limit = 18446744073709551616
+
+abbrev pub start : ℕ → ℕ → Statement
+start slot n = assign slot (operand (constant ty n))
+abbrev pub debit : ℕ → Statement
+debit slot = assign slot (binary (sub strict) ty (copy slot) (constant ty 1))
+pub fits_small : (n : ℕ) → n < limit → fits u64 (pos n) ≡ true
+fits_small n h = (fits_iff u64 (pos n)).1 (omega, omega h)
+
+pub less : (n : ℕ) → 1 ≤ n → difference n 1 ≡ pos (n - 1)
+less n h = ap (λ b. cond b (pos (n - 1)) (negsuc (1 - suc n)))
+    ((leb-eq-true_iff 1 n).1 h)
+
+pub subtract : (n : ℕ) → 1 ≤ n → n < limit →
+    binary_value (sub strict) (word n) (word 1) ≡ some (word (n - 1))
+subtract n lo hi =
+    ap (λ i. only_if (fits u64 i) (Value.int u64 i)) (less n lo)
+    ∙ ap (λ b. only_if b (word (n - 1))) (fits_small (n - 1) (omega hi))
+
+mod _ (c : Context) (slot : ℕ) where
+  pub typed : (n : ℕ) → n < limit → has_type c (word n) ty ≡ true
+  typed n h = ok (fits u64 (pos n)) _ (fits_small n h)
+    where
+      ok : {A : Type 0} (b : Bool) (x : A) → b ≡ true → is_some (only_if b x) ≡ true
+      ok true _ _ = refl
+      ok false _ bad = grind_qf
+
+  pub read_fuel : (l : Locals) (n : ℕ) → l slot ≡ some (word n) → n < limit →
+      read_as c l ty (copy slot) ≡ some (word n)
+  read_fuel l n held h =
+      ap (λ a. bind a λ v. only_if (has_type c v ty) v) held
+      ∙ ap (λ b. only_if b (word n)) (typed n h)
+
+  pub calculated : (l : Locals) (n : ℕ) → l slot ≡ some (word n) → 1 ≤ n → n < limit →
+      evaluate c l (binary (sub strict) ty (copy slot) (constant ty 1)) ≡ gives (word (n - 1))
+  calculated l n held lo hi =
+      ap (λ a. bind a λ x. bind (binary_value (sub strict) x (word 1)) gives) (read_fuel l n held hi)
+      ∙ ap (λ a. bind a gives) (subtract n lo (omega hi))
+
+  pub empty : (l : Locals) → l slot ≡ some (word 0) →
+      evaluate c l (binary (sub strict) ty (copy slot) (constant ty 1)) ≡ none
+  empty l held = ap (λ a. bind a λ x. bind (binary_value (sub strict) x (word 1)) gives)
+      (read_fuel l 0 held omega)
+
+  pub literal : (l : Locals) (n : ℕ) → n < limit →
+      evaluate c l (operand (constant ty n)) ≡ gives (word n)
+  literal l n small =
+      let valid = λ (q : Option Value). bind (bind q λ v. only_if (has_type c v ty) v) gives in
+      let first = (ltb-eq-true_iff n limit).1 small in
+      let value = λ (b : Bool). Value.int u64 (cond b (pos n) (difference n limit)) in
+      ap (λ b. valid (only_if b (value (fits u64 (pos n))))) first
+      ∙ ap (λ b. valid (some (value b))) (fits_small n small)
+      ∙ ap (λ b. bind (only_if b (word n)) gives) (typed n small)
+
+  mod _ (ts : List Ty) (declared : get_elem? ts slot ≡ some ty) where
+    pub done : (l : Locals) (n : ℕ) → n < limit →
+        finish_with c ts l slot (word n) ≡ pure (normally (update l slot (word n)))
+    done l n small =
+        let write = λ (q : Option Ty). or_fault (bind (bind q λ t. only_if (has_type c (word n) t)
+              (update l slot (word n))) λ r. some (normally r)) in
+        ap write declared ∙ ap (λ b. or_fault (bind (only_if b (update l slot (word n))) λ r. some (normally r))) (typed n small)
+
+    pub ready : (l : Locals) (n : ℕ) → n < limit →
+        run_statement c ts (start slot n) l ≡ pure (normally (update l slot (word n)))
+    ready l n small =
+        let next = finish_with c ts l slot in
+        ap (λ q. run_action q >>= next) (literal l n small)
+        ∙ pure-bind (word n) next ∙ done l n small
+
+    pub paid : (l : Locals) (n : ℕ) → l slot ≡ some (word n) → 1 ≤ n → n < limit →
+        run_statement c ts (debit slot) l ≡ pure (normally (update l slot (word (n - 1))))
+    paid l n held lo hi =
+        let next = finish_with c ts l slot in
+        ap (λ q. run_action q >>= next) (calculated l n held lo hi)
+        ∙ pure-bind (word (n - 1)) next ∙ done l (n - 1) (omega hi)
+
+  pub exhausted : (ts : List Ty) (l : Locals) → l slot ≡ some (word 0) →
+      run_statement c ts (debit slot) l ≡ node fault
+  exhausted ts l held =
+      let next = finish_with c ts l slot in
+      ap (λ q. run_action q >>= next) (empty l held) ∙ fault-bind next

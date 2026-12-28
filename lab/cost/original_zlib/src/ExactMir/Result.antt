@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Same arguments, context, frame, table reservation, prefix and
+-- return path. Only the recursion at the loop head changes.
+from OriginalZlib.ExactMir.Identity use base, marked
+from OriginalZlib.Boxed.Check use original
+from OriginalZlib.Boxed.Find use guard, body, rest
+from OriginalZlib.Boxed.Within use back
+from OriginalZlib.Control.Pair use Part, Run
+from OriginalZlib.Control.Whole use model, unmodified, limited
+from OriginalZlib.Paid.Round use live, cut
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use context_of, goes_on, check_result, denotation, prologue
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use ◌>>=◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List
+from std.Option use some
+from std.Path use ap, fun_ext, ◌≡◌, ◌∙◌
+
+mod _ (c : Context) (xs : List Value) (ds : Declarations) (gs : List Concrete) (t : Concrete) where
+  abbrev pub with_loop : Part → Run Value
+  with_loop turn =
+      prologue base (model c (λ l. turn l >>= back c (local_types base) guard body rest) (get_elem? xs))
+
+  pub comparison : have_types c xs base.parameters ≡ true → context_of ds base gs ≡ some c →
+      goes_on c base xs t ≡ true → check_result c base t ≡ some tt →
+      (denotation ds base gs xs t ≡ with_loop (live c (local_types base) guard body))
+      × (denotation ds marked gs xs t ≡ with_loop (cut c (local_types base) guard body 14))
+  comparison args ctx go ok =
+      (unmodified c xs args ds gs t ctx go ok
+       ∙ ap (λ p. prologue base (model c p (get_elem? xs))) (fun_ext (original c)),
+       limited c xs args ds gs t ctx go ok)

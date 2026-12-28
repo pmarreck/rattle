@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Split only at a top-level sequence point. Exits and early returns
+-- bypass the tail by the language's own and_then.
+from OriginalZlib.Control.Pair use Part
+from OriginalZlib.Control.Pair use Agree, Run
+from OriginalZlib.Control.Proof use sound
+from OriginalZlib.Control.State use before
+from OriginalZlib.Control.Segment use Segment
+from OriginalZlib.Join.Shift use shift, Mirrors
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, normally, exiting, returning, run_body, run_statement, and_then, reserving
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Tables use late_method
+from RattleDenotation.Operations use for_tables
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Body, skip, Ty, ◌⨾◌
+from RattleTrees.Proofs.Tree use pure-bind, bind_assoc
+from RattleTrees.Tree use ◌>>=◌
+from native.List use get_elem?
+from std.Path use ap, refl, sym, fun_ext, ◌≡◌, ◌∙◌
+from std.List use List
+
+abbrev pub take : ℕ → Body → Body
+take zero _ = skip
+take (suc _) skip = skip
+take (suc n) (s ⨾ rest) = s ⨾ take n rest
+
+abbrev pub glue : Body → Body → Body
+glue skip b = b
+glue (s ⨾ a) b = s ⨾ glue a b
+
+mod _ (c : Context) (ts : List Ty) where
+  pub split : (a b : Body) (l : Locals) → run_body c ts (glue a b) l ≡
+      (run_body c ts a l >>= and_then (run_body c ts b))
+  split skip b l = sym (pure-bind (normally l) (and_then (run_body c ts b)))
+  split (s ⨾ a) b l =
+      let k = reserving (is_some (late_method s)) for_tables (run_statement c ts s l) in
+      ap (λ h. k >>= h) (fun_ext (apply (split a b)))
+      ∙ sym (bind_assoc k (and_then (run_body c ts a)) (and_then (run_body c ts b)))
+    where
+      apply : ((s0 : Locals) → run_body c ts (glue a b) s0 ≡ (run_body c ts a s0 >>= and_then (run_body c ts b))) → (q : Flow) → and_then (run_body c ts (glue a b)) q ≡
+          (and_then (run_body c ts a) q >>= and_then (run_body c ts b))
+      apply ih (normally x) = ih x
+      apply _ (exiting d x) = sym (pure-bind (exiting d x) (and_then (run_body c ts b)))
+      apply _ (returning v) = sym (pure-bind (returning v) (and_then (run_body c ts b)))
+
+mod _ (slot : ℕ) (X : Type 0) (c : Context) (ts us : List Ty)
+    (types : (i : ℕ) → get_elem? us (shift slot i) ≡ get_elem? ts i)
+    (a b : Body) (part : Segment slot a b)
+    (p q : Part) (out : Flow → Run X)
+    (exit_done : (d : ℕ) (l r : Locals) → Mirrors slot l r → out (exiting d r) ≡ out (exiting d l))
+    (later : (l r : Locals) → Mirrors slot l r → (q r >>= out) ≡ (p l >>= out)) where
+
+  pub compatible : Agree slot (before slot) X (λ v. and_then p v >>= out) (λ v. and_then q v >>= out)
+  compatible = record {
+    go = later;
+    leave = λ d l r h. pure-bind (exiting d r) out ∙ exit_done d l r h ∙ sym (pure-bind (exiting d l) out);
+    done = λ _. refl
+  }
+
+  pub carry : (l r : Locals) → Mirrors slot l r →
+      (run_body c us b r >>= and_then q >>= out) ≡ (run_body c ts a l >>= and_then p >>= out)
+  carry l r rel =
+      bind_assoc (run_body c us b r) (and_then q) out
+      ∙ sound slot (before slot) X c ts us types part l r rel
+          (λ v. and_then p v >>= out) (λ v. and_then q v >>= out) compatible
+      ∙ sym (bind_assoc (run_body c ts a l) (and_then p) out)

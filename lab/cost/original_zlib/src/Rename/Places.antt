@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Join.Branch use rename, read_same
+from OriginalZlib.Join.Shift use Mirrors
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Action, Context, as_pointer, as_usize, concrete, with_layout, gives, performs
+from RattleDenotation.Expressions use Locals, read, store_action, evaluate, with_field, with_place, needed_align
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleDenotation.Operations use on_memory
+from RattleLanguage.MemoryOp use load as loading, store as storing
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Operand, Place, load, deref, field_of, element_of, further, unaligned, address_of
+from RattleLanguage.Types use Concrete, array_of, simd_of
+from RattleLanguage.Value use Pointer, Value, ptr, unit
+from RattleIntegers.Integer use pos, ◌*ℤ◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, fun_ext, ◌≡◌, ◌∙◌
+
+abbrev Next : Type 0
+Next = Pointer → Concrete → Option Action
+abbrev Resolve : Type 0
+Resolve = Next → Option Action
+
+mod _ (slot : ℕ) where
+  abbrev pub place : Place → Place
+  place (deref op t) = deref (rename slot op) t
+  place (field_of p tag i) = field_of (place p) tag i
+  place (element_of p i) = element_of (place p) (rename slot i)
+  place (further p count) = further (place p) (rename slot count)
+  place (unaligned p) = unaligned (place p)
+
+  pub alignment : (p : Place) → needed_align (place p) ≡ needed_align p
+  alignment (deref _ _) = refl
+  alignment (field_of p _ _) = alignment p
+  alignment (element_of p _) = alignment p
+  alignment (further p _) = alignment p
+  alignment (unaligned _) = refl
+
+  mod _ (c : Context) (l r : Locals) (same : Mirrors slot l r) where
+    pub resolve : (p : Place) → with_place c r (place p) ≡ with_place c l p
+    resolve (deref op t) =
+        fun_ext λ next. ap (λ v. bind (bind v as_pointer) λ pointer. bind (concrete c t) (next pointer))
+          (read_same c slot l r op same)
+    resolve (field_of p tag i) =
+        fun_ext λ next. ap (λ k. k (with_field c l tag i next)) (resolve p)
+    resolve (element_of p i) =
+        fun_ext λ next.
+          let get = λ (v : Option Value) (k : Resolve). bind (bind v (as_usize c)) λ index.
+              k λ pointer. elim [
+                | array_of element count ↦ with_field c l 0 index next pointer (array_of element count)
+                | simd_of lane count ↦ with_field c l 0 index next pointer (simd_of lane count)
+                | _ ↦ none
+              ] in
+          ap₂ get (read_same c slot l r i same) (resolve p)
+    resolve (further p count) =
+        fun_ext λ next.
+          let get = λ (v : Option Value) (k : Resolve). bind (bind v (as_word c)) λ n.
+              k λ pointer ty. with_layout c ty λ layout.
+                next (moved_by c pointer (n *ℤ pos layout.size)) ty in
+          ap₂ get (read_same c slot l r count same) (resolve p)
+    resolve (unaligned p) = resolve p
+
+    pub address : (p : Place) → evaluate c r (address_of (place p)) ≡ evaluate c l (address_of p)
+    address p = ap (λ k. k (λ pointer _. gives (ptr pointer))) (resolve p)
+
+    pub loaded : (p : Place) → evaluate c r (load (place p)) ≡ evaluate c l (load p)
+    loaded p =
+        let get = λ (k : Resolve) (align : ℕ → ℕ). k λ pointer t. with_layout c t λ layout.
+            performs (on_memory (loading pointer layout.size (align layout.align))) layout.decode in
+        ap₂ get (resolve p) (alignment p)
+
+    pub stored : (p : Place) (op : Operand) (nans : ℕ) →
+        store_action c r (place p) (rename slot op) nans ≡ store_action c l p op nans
+    stored p op nans =
+        let put = λ (k : Resolve) (align : ℕ → ℕ) (q : Option Value). k λ pointer t.
+              with_layout c t λ layout. bind (bind q (layout.encode nans)) λ bytes.
+                performs (on_memory (storing pointer layout.size (align layout.align) bytes)) λ _. some unit in
+        ap₂ (λ k h. put k h (read c r (rename slot op))) (resolve p) (alignment p)
+        ∙ ap (put (with_place c l p) (needed_align p)) (read_same c slot l r op same)

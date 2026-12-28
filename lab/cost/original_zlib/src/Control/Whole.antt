@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Boxed.Check use ts, us, tail, lookup, finish, counted
+from OriginalZlib.Boxed.Find use source, instrumented, guard, body, rest
+from OriginalZlib.Boxed.Within use cap
+from OriginalZlib.Control.Pair use Part, Run
+from OriginalZlib.Join.Shift use Mirrors, shift, bounds
+from OriginalZlib.Control.First use first
+from OriginalZlib.Control.Prefix use take, split, carry
+from OriginalZlib.PerCall.Frame use entered, sizes
+from OriginalZlib.PerCall.Inputs use arity
+from OriginalZlib.PerCall.Open use open_body
+from RattleDenotation.Context use Context, have_types, concrete
+from RattleDenotation.Denotation use run_body, and_then, run_function, denotation, prologue,
+    goes_on, context_of, check_result
+from RattleDenotation.Expressions use Locals, holds_of
+from RattleLanguage.Options use all, is_some
+from RattleLanguage.Types use Declarations, Concrete, same_type
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use ◌>>=◌
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from native.List use take as prefix, drop, get_elem?, length, get_elem?-eq-none
+from std.Bool use true, false, Bool, ◌&&◌, ◌||◌, not
+from std.List use List, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+pub untouched : (xs : List Value) → length xs ≡ 2 → Mirrors 5 (get_elem? xs) (get_elem? xs)
+untouched xs size i = prove (ltb i 5) refl
+  where
+    prove : (b : Bool) → ltb i 5 ≡ b → get_elem? xs (shift 5 i) ≡ get_elem? xs i
+    prove true p = ap (get_elem? xs) ((bounds 5 i).before ((ltb-eq-true_iff i 5).0 p))
+    prove false p =
+        let large = (ltb-eq-false_iff i 5).0 p in
+        get_elem?-eq-none xs (omega (size, large, (bounds 5 i).lower))
+        ∙ sym (get_elem?-eq-none xs (omega (size, large)))
+
+mod _ (c : Context) where
+  abbrev pub model : Part → Locals → Run Value
+  model part l = run_body c ts (take 9 source.body) l >>= and_then part >>= finish c
+
+  abbrev pub bounded : Locals → Run Value
+  bounded = model (cap c ts guard body rest 14)
+
+  pub paired : (l r : Locals) → Mirrors 5 l r →
+      (run_body c us instrumented.body r >>= finish c) ≡ bounded l
+  paired l r mirror =
+      ap (λ q. q >>= finish c) (split c us (take 9 instrumented.body) (tail 9 instrumented.body) r)
+      ∙ carry 5 Value c ts us lookup (take 9 source.body) (take 9 instrumented.body) first
+          (cap c ts guard body rest 14) (run_body c us (tail 9 instrumented.body)) (finish c)
+          (λ _ _ _ _. refl) (counted c) l r mirror
+
+  mod _ (xs : List Value) (args : have_types c xs source.parameters ≡ true) where
+    pub plain : run_function c source xs ≡ model (run_body c ts (tail 9 source.body)) (get_elem? xs)
+    plain = entered c source xs args
+      ∙ ap (λ q. q >>= finish c) (split c ts (take 9 source.body) (tail 9 source.body) (get_elem? xs))
+
+    pub marked : run_function c instrumented xs ≡ bounded (get_elem? xs)
+    marked = entered c instrumented xs args ∙ paired (get_elem? xs) (get_elem? xs)
+        (untouched xs (sym (arity c xs source.parameters args)))
+
+    pub goes : (t : Concrete) → goes_on c instrumented xs t ≡ goes_on c source xs t
+    goes t =
+        let k = λ (s : Bool). (all is_some c.environment && s) ||
+              (all is_some c.environment &&
+                not (holds_of (concrete c source.result) (λ a. same_type a t) && have_types c xs source.parameters)) in
+        ap k (sizes c (prefix 6 (source.result ∷ ts)) (drop 5 ts))
+
+    mod _ (ds : Declarations) (gs : List Concrete) (t : Concrete)
+        (ctx : context_of ds source gs ≡ some c) (go : goes_on c source xs t ≡ true)
+        (ok : check_result c source t ≡ some tt) where
+      pub unmodified : denotation ds source gs xs t ≡
+          prologue source (model (run_body c ts (tail 9 source.body)) (get_elem? xs))
+      unmodified = open_body ds gs t c source xs ctx go ok ∙ ap (prologue source) plain
+
+      pub limited : denotation ds instrumented gs xs t ≡ prologue source (bounded (get_elem? xs))
+      limited = open_body ds gs t c instrumented xs ctx (goes t ∙ go) ok
+        ∙ ap (prologue source) marked

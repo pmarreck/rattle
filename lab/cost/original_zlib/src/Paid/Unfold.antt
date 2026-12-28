@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Normalize the unmodified MIR loop with exactly the same guard and
+-- recurrence as the finite cutoff, without restricting its executions.
+from OriginalZlib.Control.Pair use Part, Run, tables
+from OriginalZlib.Paid.Probe use Guard, test, compute, probe
+from OriginalZlib.Paid.Round use live, unroll, leave, resume, stop, stopping
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, as_bool
+from RattleDenotation.Denotation use Flow, normally, exiting, run_statement, run_body, run_rvalue,
+    finish_with, write, or_fault, reserving, and_then
+from RattleDenotation.Expressions use Locals, evaluate, read
+from RattleDenotation.Operations use for_tables
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Syntax use Ty, Rvalue, assign, Body
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind, bind_assoc
+from RattleTrees.Tree use ◌>>=◌
+from std.Bool use cond, true, false
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, fun_ext, sym, ◌≡◌, ◌∙◌
+
+mod _ (c : Context) (ts : List Ty) where
+  pub binds : (i : ℕ) (x : Rvalue) (l : Locals) (f g : Flow → Run Flow) →
+      ((s : Locals) → g (normally s) ≡ f (normally s)) →
+      (run_statement c ts (assign i x) l >>= g) ≡ (run_statement c ts (assign i x) l >>= f)
+  binds i x l f g same =
+      let tree = run_rvalue c.declarations.target x (evaluate c l x) in
+      let k = finish_with c ts l i in
+      bind_assoc tree k g
+      ∙ ap (λ h. tree >>= h) (fun_ext λ v. check (write c ts l i v))
+      ∙ sym (bind_assoc tree k f)
+    where
+      out : Option Locals → Run Flow
+      out q = or_fault (bind q λ s. some (normally s))
+      check : (q : Option Locals) → (out q >>= g) ≡ (out q >>= f)
+      check none = fault-bind g ∙ sym (fault-bind f)
+      check (some s) = pure-bind (normally s) g ∙ same s ∙ sym (pure-bind (normally s) f)
+
+  pub distribute : (guard : Guard) (a b : Part) (k : Flow → Run Flow) (l : Locals) →
+      (probe c ts guard a b l >>= k) ≡ probe c ts guard (λ s. a s >>= k) (λ s. b s >>= k) l
+  distribute (test op) a b k l =
+      let tree = or_fault (bind (read c l op) as_bool) in
+      bind_assoc tree (λ h. cond h (a l) (b l)) k
+      ∙ ap (λ q. tree >>= q) (fun_ext (elim [ true ↦ refl | false ↦ refl ]))
+  distribute (compute i x rest) a b k l =
+      let s = assign i x in
+      let reserve = is_some (late_method s) in
+      let tree = run_statement c ts s l in
+      let F = and_then (probe c ts rest (λ u. a u >>= k) (λ u. b u >>= k)) in
+      let G = and_then (probe c ts rest a b) in
+      let H = λ (q : Flow). G q >>= k in
+      bind_assoc (reserving reserve for_tables tree) G k
+      ∙ tables tree tree F H reserve reserve refl (binds i x l F H (distribute rest a b k))
+
+  mod _ (guard : Guard) (body : Body) where
+    pub original_turn : (l : Locals) → live c ts guard body l ≡
+        probe c ts guard (λ s. run_body c ts body s >>= resume (live c ts guard body)) leave l
+    original_turn l =
+        let k = resume (live c ts guard body) in
+        unroll c ts guard body l
+        ∙ distribute guard (run_body c ts body) (run_body c ts stop) k l
+        ∙ ap (λ b. probe c ts guard (λ s. run_body c ts body s >>= k) b l)
+            (fun_ext λ s. ap (λ t. t >>= k) (stopping c ts s) ∙ pure-bind (exiting 1 s) k)

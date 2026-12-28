@@ -52,6 +52,16 @@
             ./lab/backend/x86_64/main.rt
             ./lab/simd/arm ./lab/arm64
           ]))
+          # Inputs for the isolated zlib proof experiments in lab/cost.
+          ./rattle/examples/zlib/common/src/code.rt
+          ./rattle/examples/zlib/common/proofs/Code.antt
+          ./rattle/examples/zlib/common/proofs/Invariants/Code.antt
+          ./rattle/examples/zlib/inflate/src/table.rt
+          ./rattle/examples/zlib/inflate/proofs/Table.antt
+          ./rattle/examples/zlib/inflate/proofs/Invariants/Table.antt
+          ./rattle/examples/zlib/inflate/proofs/Symbols.antt
+          ./rattle/examples/zlib/inflate/specs/Symbols.antt
+          ./rattle/examples/zlib/lemmas/specs/Lib.antt
           (sources.stageFiles 5)
         ];
       };

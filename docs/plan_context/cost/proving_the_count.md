@@ -33,15 +33,9 @@ Until this is done, public text says that cost limits are **checked**, and never
 5. Negative controls that make `bounded.rt` count too low, one for each rule that it has now, and that AnTT refuses without help from the compiler.
 6. The threat model no longer lists `bounded.rt`.
 
-## A possible order
+## Order of work
 
-1. Take the `core` table out of the trusted code by giving those functions `cost` clauses, checked like any other.
-2. State the cost of a run, and prove the rules for straight-line code, branches and calls. `lab/determinism/rules/src/Cost.antt` has the algebra already.
-3. Loops: a ghost counter with the invariant that what is spent, plus what the measure still allows, is within the limit. `#[total]` already supplies the measure.
-4. Recursion, in the same way, over its size.
-5. Drop the recognizers from the trusted base, and then the word "checked" from the public text.
-
-Steps here are steps of the MIR. Limits on machine instructions and on the real stack frame are a separate commitment.
+Follow the `#bounded-release` items in [PLAN](../../../PLAN.md). The six criteria above cover the MIR count. A production release also needs [memory accounting](memory_limits.md) and [evidence for native limits](../goals/production.md#what-can-depend-on-bounded). A bound on abstract steps alone says nothing about how many processor instructions execute.
 
 ## What the first experiment covers
 

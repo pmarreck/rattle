@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The right tree may stop at a fault. At every other root, the
+-- operation, choice or return must be identical, including its data.
+from OriginalZlib.Control.Pair use Run
+from RattleDenotation.Operations use Op, Call
+from RattleTrees.Node use Signature, Arity, Choice, Node, ret, fault, op, choose, graft, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, root-bind
+from RattleTrees.Tree use root, node, ◌>>=◌
+from std.Path use sym, subst, ◌≡◌
+
+abbrev pub E : Signature
+E = Op ⊕ Call
+
+abbrev pub Head : Type 0 → Type 0
+Head A = Node E A (Run A)
+
+pub data Cuts : {A : Type 0} → Run A → Run A → Type 1 where
+  same : {A : Type 0} (s : Run A) → Cuts s s
+  stop : {A : Type 0} (s : Run A) → Cuts s (node fault)
+  action : {A : Type 0} (o : E.Operation) (k j : E.Answer o → Run A) →
+      ((x : E.Answer o) → Cuts (k x) (j x)) → Cuts (node (op o k)) (node (op o j))
+  pick : {A : Type 0} (a : Arity) (k j : Choice a → Run A) →
+      ((x : Choice a) → Cuts (k x) (j x)) → Cuts (node (choose a k)) (node (choose a j))
+  both : {A B : Type 0} (s t : Run A) (k j : A → Run B) → Cuts s t →
+      ((x : A) → Cuts (k x) (j x)) → Cuts (s >>= k) (t >>= j)
+
+pub data View {A : Type 0} : Head A → Head A → Type 1 where
+  done : (v : A) → View (ret v) (ret v)
+  halted : (h : Head A) → View h fault
+  request : (o : E.Operation) (k j : E.Answer o → Run A) →
+      ((x : E.Answer o) → Cuts (k x) (j x)) → View (op o k) (op o j)
+  offered : (a : Arity) (k j : Choice a → Run A) →
+      ((x : Choice a) → Cuts (k x) (j x)) → View (choose a k) (choose a j)
+
+pub identical : {A : Type 0} (h : Head A) → View h h
+identical (ret v) = done v
+identical fault = halted fault
+identical (op o k) = request o k k (λ x. same (k x))
+identical (choose a k) = offered a k k (λ x. same (k x))
+
+pub shift : {A : Type 0} {s t u v : Head A} → u ≡ s → v ≡ t → View s t → View u v
+shift {s = s} {v = v} l r h =
+    subst (λ q. View q v) (sym l) (subst (View s) (sym r) h)
+
+abbrev pub grafted : {A B : Type 0} → (A → Run B) → Head A → Head B
+grafted k = graft (λ a. root (k a)) (λ s. s >>= k)
+
+pub follow : {A B : Type 0} (k j : A → Run B) →
+    ((x : A) → Cuts (k x) (j x)) → ((x : A) → View (root (k x)) (root (j x))) →
+    {s t : Head A} → View s t → View (grafted k s) (grafted j t)
+follow k j cs vs (done v) = vs v
+follow k j cs vs (halted h) = halted (grafted k h)
+follow k j cs vs (request o u v ps) =
+    request o (λ x. u x >>= k) (λ x. v x >>= j) (λ x. both (u x) (v x) k j (ps x) cs)
+follow k j cs vs (offered a u v ps) =
+    offered a (λ x. u x >>= k) (λ x. v x >>= j) (λ x. both (u x) (v x) k j (ps x) cs)
+
+pub view : {A : Type 0} {s t : Run A} → Cuts s t → View (root s) (root t)
+view (same s) = identical (root s)
+view (stop s) = subst (View (root s)) (sym (root-node fault)) (halted (root s))
+view (action o k j ps) = shift (root-node (op o k)) (root-node (op o j)) (request o k j ps)
+view (pick a k j ps) = shift (root-node (choose a k)) (root-node (choose a j)) (offered a k j ps)
+view (both s t k j p cs) =
+    shift (root-bind s k) (root-bind t j) (follow k j cs (λ x. view (cs x)) (view p))

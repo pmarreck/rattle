@@ -1,0 +1,157 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Express.Values use expr, action
+from OriginalZlib.Control.State use State
+from OriginalZlib.Join.Shift use shift
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, Action, has_type
+from RattleDenotation.Denotation use Flow, normally, run_statement, finish_with, run_rvalue, or_fault
+from RattleDenotation.Expressions use Locals, evaluate, update
+from RattleDenotation.Operations use Op, Call
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use assign, Ty, Rvalue, operand, unary, binary, mul_add, cast, truncating_cast,
+    saturating_cast, rounding_cast, bit_cast, choose_bits, construct, extract, variant_of, load, address_of,
+    variant_at, size_of, align_of, size_from, align_from, const_value, is_same, function_pointer,
+    c_function_pointer, table_pointer, static_pointer, thread_local_pointer, intrinsic
+from RattleLanguage.Syntax use fetch, wide, funnel_shl, funnel_shr, select, repeat, black_box, transmute, prefetch, spin_loop, offset, distance, addr, with_addr, expose_provenance, with_exposed_provenance, map_pages, unmap_pages, remap_pages, atomic_load, atomic_store, swap, compare_exchange, fence, spawn, wait, wake, system_call,
+    add, sub, mul, div, rem, min, max, minimum, maximum, copy_sign, bit_and, bit_or, bit_xor, bit_nand, shl, shr, rotate_left, rotate_right, bit_deposit, bit_extract, carryless_mul, eq, ne, lt, le, gt, ge, three_way
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind, bind_assoc
+from RattleTrees.Tree use Tree, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Option use Option, some, none
+from std.Path use ap, ap₂, refl, sym, fun_ext, ◌≡◌, ◌∙◌
+
+mod _ (slot : ℕ) where
+  pub exec : (t : Target) (v : Rvalue) (x : Option Action) →
+      run_rvalue t (expr slot v) x ≡ run_rvalue t v x
+  exec _ (operand a) _ = refl
+  exec _ (unary op t a) _ = refl
+  exec _ (binary op t a b) _ = refl
+  exec _ (mul_add m t a b d) _ = refl
+  exec _ (cast t u a) _ = refl
+  exec _ (truncating_cast t u a) _ = refl
+  exec _ (saturating_cast t u a) _ = refl
+  exec _ (rounding_cast m t u a) _ = refl
+  exec _ (bit_cast t u a) _ = refl
+  exec _ (choose_bits f a) _ = refl
+  exec _ (construct t i xs) _ = refl
+  exec _ (extract a i j) _ = refl
+  exec _ (variant_of a) _ = refl
+  exec _ (load p) _ = refl
+  exec _ (address_of p) _ = refl
+  exec _ (variant_at p) _ = refl
+  exec _ (size_of t) _ = refl
+  exec _ (align_of t) _ = refl
+  exec _ (size_from a) _ = refl
+  exec _ (align_from a) _ = refl
+  exec _ (const_value i) _ = refl
+  exec _ (is_same a b) _ = refl
+  exec _ (function_pointer t) _ = refl
+  exec _ (c_function_pointer i) _ = refl
+  exec _ (table_pointer i) _ = refl
+  exec _ (static_pointer i) _ = refl
+  exec _ (thread_local_pointer i) _ = refl
+  exec _ (intrinsic (wide _ _) _) _ = refl
+  exec _ (intrinsic funnel_shl _) _ = refl
+  exec _ (intrinsic funnel_shr _) _ = refl
+  exec _ (intrinsic (select _) _) _ = refl
+  exec _ (intrinsic (repeat _) _) _ = refl
+  exec _ (intrinsic (black_box _) _) _ = refl
+  exec _ (intrinsic (transmute _ _) _) _ = refl
+  exec _ (intrinsic prefetch _) _ = refl
+  exec _ (intrinsic spin_loop _) _ = refl
+  exec _ (intrinsic offset _) _ = refl
+  exec _ (intrinsic distance _) _ = refl
+  exec _ (intrinsic addr _) _ = refl
+  exec _ (intrinsic with_addr _) _ = refl
+  exec _ (intrinsic expose_provenance _) _ = refl
+  exec _ (intrinsic with_exposed_provenance _) _ = refl
+  exec _ (intrinsic map_pages _) _ = refl
+  exec _ (intrinsic unmap_pages _) _ = refl
+  exec _ (intrinsic remap_pages _) _ = refl
+  exec _ (intrinsic (atomic_load _ _) _) _ = refl
+  exec _ (intrinsic (atomic_store _ _) _) _ = refl
+  exec _ (intrinsic (swap _ _) _) _ = refl
+  exec _ (intrinsic (compare_exchange _ _) _) _ = refl
+  exec _ (intrinsic fence _) _ = refl
+  exec _ (intrinsic spawn _) _ = refl
+  exec _ (intrinsic wait _) _ = refl
+  exec _ (intrinsic wake _) _ = refl
+  exec _ (intrinsic (system_call _) _) _ = refl
+  exec _ (intrinsic (fetch (add _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (sub _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (mul _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (div _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (rem _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (min _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (max _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (minimum _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (maximum _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch copy_sign _ _) _) _ = refl
+  exec _ (intrinsic (fetch bit_and _ _) _) _ = refl
+  exec _ (intrinsic (fetch bit_or _ _) _) _ = refl
+  exec _ (intrinsic (fetch bit_xor _ _) _) _ = refl
+  exec _ (intrinsic (fetch bit_nand _ _) _) _ = refl
+  exec _ (intrinsic (fetch (shl _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch (shr _) _ _) _) _ = refl
+  exec _ (intrinsic (fetch rotate_left _ _) _) _ = refl
+  exec _ (intrinsic (fetch rotate_right _ _) _) _ = refl
+  exec _ (intrinsic (fetch bit_deposit _ _) _) _ = refl
+  exec _ (intrinsic (fetch bit_extract _ _) _) _ = refl
+  exec _ (intrinsic (fetch carryless_mul _ _) _) _ = refl
+  exec _ (intrinsic (fetch eq _ _) _) _ = refl
+  exec _ (intrinsic (fetch ne _ _) _) _ = refl
+  exec _ (intrinsic (fetch lt _ _) _) _ = refl
+  exec _ (intrinsic (fetch le _ _) _) _ = refl
+  exec _ (intrinsic (fetch gt _ _) _) _ = refl
+  exec _ (intrinsic (fetch ge _ _) _) _ = refl
+  exec _ (intrinsic (fetch three_way _ _) _) _ = refl
+
+  mod _ (c : Context) (l r : Locals) (srel : State slot)
+        (rel : srel.ties l r) where
+
+    pub rhs : (v : Rvalue) →
+        run_rvalue c.declarations.target (expr slot v) (evaluate c r (expr slot v))
+        ≡ run_rvalue c.declarations.target v (evaluate c l v)
+    rhs v = ap (run_rvalue c.declarations.target (expr slot v)) (action slot c l r (srel.same l r rel) v)
+        ∙ exec c.declarations.target v (evaluate c l v)
+
+    pub changed : (i : ℕ) (v : Value) →
+        srel.ties (update l i v) (update r (shift slot i) v)
+    changed i v = srel.change l r i v rel
+
+    mod _ (ts us : List Ty) (i : ℕ) (match_type : get_elem? us (shift slot i) ≡ get_elem? ts i)
+          (X : Type 0) (f g : Flow → Tree (Op ⊕ Call) X)
+          (agree : (a b : Locals) → srel.ties a b → g (normally b) ≡ f (normally a)) where
+      pub result : (v : Value) →
+          (finish_with c us r (shift slot i) v >>= g) ≡ (finish_with c ts l i v >>= f)
+      result v =
+          ap (λ q. out q b >>= g) match_type ∙ check (get_elem? ts i)
+        where
+          a : Locals
+          a = update l i v
+          b : Locals
+          b = update r (shift slot i) v
+          out : Option Ty → Locals → Tree (Op ⊕ Call) Flow
+          out q s = or_fault (bind (bind q λ t. only_if (has_type c v t) s) λ z. some (normally z))
+          gate : Bool → Locals → Tree (Op ⊕ Call) Flow
+          gate ok s = or_fault (bind (only_if ok s) λ z. some (normally z))
+          decide : (ok : Bool) → (gate ok b >>= g) ≡ (gate ok a >>= f)
+          decide false = fault-bind g ∙ sym (fault-bind f)
+          decide true = pure-bind (normally b) g ∙ agree a b (changed i v) ∙ sym (pure-bind (normally a) f)
+          check : (q : Option Ty) → (out q b >>= g) ≡ (out q a >>= f)
+          check none = fault-bind g ∙ sym (fault-bind f)
+          check (some t) = decide (has_type c v t)
+
+      pub assignment : (v : Rvalue) →
+          (run_statement c us (assign (shift slot i) (expr slot v)) r >>= g)
+          ≡ (run_statement c ts (assign i v) l >>= f)
+      assignment v =
+          bind_assoc (run_rvalue c.declarations.target (expr slot v) (evaluate c r (expr slot v)))
+            (finish_with c us r (shift slot i)) g
+          ∙ ap₂ (λ q k. q >>= k) (rhs v) (fun_ext result)
+          ∙ sym (bind_assoc (run_rvalue c.declarations.target v (evaluate c l v)) (finish_with c ts l i) f)

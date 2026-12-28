@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- One marked true edge for arbitrary guard and arbitrary continuations.
+from OriginalZlib.Join.Charge use ty, debit
+from OriginalZlib.Join.Entry use Related, enter, set
+from OriginalZlib.Join.Shift use shift, Mirrors
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleDenotation.Context use Context, as_bool
+from RattleDenotation.Denotation use run_body, run_statement, or_fault
+from RattleDenotation.Expressions use Locals, read
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Operand, Ty, Body, Statement, constant, copy, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Node use fault
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use node, ◌>>=◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from std.Logic use ◌≢◌
+
+abbrev pub rename : ℕ → Operand → Operand
+rename slot (copy i) = copy (shift slot i)
+rename _ (constant t n) = constant t n
+
+pub read_same : (c : Context) (slot : ℕ) (l r : Locals) (g : Operand) →
+    Mirrors slot l r → read c r (rename slot g) ≡ read c l g
+read_same _ _ _ _ (copy i) p = p i
+read_same _ _ _ _ (constant _ _) _ = refl
+
+pub choose : (c : Context) (ts : List Ty) (l : Locals) (g : Operand) (y n : Body)
+    (h : Bool) → read c l g ≡ some (Value.bool h) →
+    run_statement c ts (Statement.cond g y n) l ≡ cond h (run_body c ts y l) (run_body c ts n l)
+choose c ts l g y n h test =
+    let next = λ (b : Bool). cond b (run_body c ts y l) (run_body c ts n l) in
+    ap (λ q. or_fault (bind q as_bool) >>= next) test ∙ pure-bind h next
+
+mod _ (slot : ℕ) (c : Context) (ts more : List Ty) (l r : Locals)
+    (g : Operand) (y n yc nc : Body) (total used left : ℕ)
+    (p : Related slot l r total used left) where
+  abbrev pub plain : Statement
+  plain = Statement.cond g y n
+  abbrev pub marked : Statement
+  marked = Statement.cond (rename slot g) (debit slot ⨾ yc) nc
+
+  pub yes : get_elem? more slot ≡ some ty → read c l g ≡ some (Value.bool true) →
+      run_statement c more marked r ≢ node fault →
+      let after = set slot r (left - 1) in
+      (run_statement c ts plain l ≡ run_body c ts y l)
+      × (run_statement c more marked r ≡ run_body c more yc after)
+      × (used + 1 ≤ total)
+      × Related slot l after total (used + 1) (left - 1)
+  yes declared test ok =
+      let same = read_same c slot l r g p.mirror ∙ test in
+      let taken = choose c more r (rename slot g) (debit slot ⨾ yc) nc true same in
+      let paid = enter slot c more declared yc l r total used left p (λ bad. ok (taken ∙ bad)) in
+      (choose c ts l g y n true test, taken ∙ paid.1, paid.0, paid.2)
+
+  pub no : read c l g ≡ some (Value.bool false) →
+      (run_statement c ts plain l ≡ run_body c ts n l)
+      × (run_statement c more marked r ≡ run_body c more nc r)
+      × Related slot l r total used left
+  no test =
+      let same = read_same c slot l r g p.mirror ∙ test in
+      (choose c ts l g y n false test, choose c more r (rename slot g) (debit slot ⨾ yc) nc false same, p)

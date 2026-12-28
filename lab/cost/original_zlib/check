@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Run at the repository root, with the repository's antt on PATH.
+set -euo pipefail
+root=$PWD
+given=$root/lab/cost/original_zlib
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+export ANTT_CACHE_DIR=$work/cache
+bash "$given/examples" "$work/examples"
+mkdir -p "$work/lab/cost/original_zlib"
+ln -s "$root/rattle" "$work/rattle"
+cd "$work/lab/cost/original_zlib"
+cp -r "$given/src" "$given/antt-project.json" .
+chmod -R u+w src
+
+positive() {
+  if ! antt check -j 2 "$@" src >log 2>&1 ||
+     ! grep -Fq '53 module(s), 260 declaration(s) admitted, 0 not, in ' log ||
+     grep -Eq '^src/.*warning:|[1-9][0-9]* with holes|ON TRUST' log; then
+    cat log >&2
+    exit 1
+  fi
+  tail -2 log
+}
+positive
+
+# Check the printed right sides against those extracted from the two
+# common.theorem.cache files. The hashes are observations, not a proof
+# that this checkout of the compiler produced the terms.
+antt print "$ANTT_CACHE_DIR/OriginalZlib.ExactMir.Identity.oantt" >printed
+for name in base marked; do
+  sed -n "s/^\"OriginalZlib.ExactMir.Identity.$name\" = //p" printed >"$name.term"
+  test "$(wc -l <"$name.term")" = 1
+done
+sha256sum -c "$given/terms.sha256"
+
+# Only a proof failure in the named declaration(s) counts. A typo, a
+# missing dependency or a no-op change must fail this test.
+count=0
+reject() {
+  local label=$1 file=src/$2.antt edit=$3 goals=$4 rc=0 target=${5:-$2}
+  sed "$edit" "$given/$file" >"$file"
+  if cmp -s "$given/$file" "$file"; then echo "No edit for $label" >&2; exit 1; fi
+  target=src/$target.antt
+  antt check --no-advice -j 1 "$target" >log 2>&1 || rc=$?
+  if [[ $rc != 1 ]] || ! awk -v file="$target" -v goals="$goals" '
+    BEGIN { n=split(goals, names, ",") }
+    index($0,file ":")==1 {
+      s=substr($0,length(file)+2)
+      if (s !~ /^[0-9]+:[0-9]+: (TacticRefused|TypeMismatch|NoProofFound): /) next
+      sub(/^[0-9]+:[0-9]+: [A-Za-z]+: /, "", s)
+      for (i=1;i<=n;i++) {
+        mark="in `" names[i] "`"
+        if (index(s, mark ":")==1 || substr(s,length(s)-length(mark)-1)=="(" mark ")") {
+          seen[i]++
+          next
+        }
+      }
+      unexpected++
+    }
+    END { for(i=1;i<=n;i++) if(!seen[i]) exit 1; exit unexpected!=0 }
+  ' log; then
+    echo "Expected $label to fail in $target ($goals), exit $rc" >&2
+    cat log >&2
+    exit 1
+  fi
+  cat "$given/$file" >"$file"
+  count=$((count + 1))
+}
+
+reject Join/trap Join/Charge 's/≡ node fault/≡ pure (normally l)/' exhausted
+reject Join/too_many Join/Entry 's/used + 1 ≤ total/used + 2 ≤ total/' enter
+reject Join/zero_start Join/Entry 's/Related l (set r n) n 0 n/Related l (set r n) n 1 n/' begin
+reject Join/stale Join/Branch 's/rename slot (copy i) = copy (shift slot i)/rename slot (copy i) = copy i/' read_same
+reject Join/double Join/Branch 's/total (used + 1) (left - 1)/total (used + 2) (left - 1)/' yes
+reject Join/no_charge Join/Branch 's/^  marked = Statement.cond (rename slot g) (debit slot ⨾ yc) nc/  marked = Statement.cond (rename slot g) yc nc/' yes,no
+reject Join/bad_else Join/Branch '/^  pub no :/,/^  no test/s/total used left/total (used + 1) left/' no
+reject Join/wrapped Join/Charge '/^  pub literal :/s/n < limit/n ≤ limit/' literal
+
+reject Rename/index Rename/Places 's/= element_of (place p) (rename slot i)/= element_of (place p) i/' resolve
+reject Rename/stride Rename/Places 's/= further (place p) (rename slot count)/= further (place p) count/' resolve
+reject Rename/stale_pointer Rename/Places 's/= deref (rename slot op) t/= deref op t/' resolve
+reject Rename/dropped_alignment Rename/Places 's/= unaligned (place p)/= place p/' alignment
+reject Rename/stale_store Rename/Places 's/store_action c r (place p) (rename slot op)/store_action c r (place p) op/' stored
+reject Rename/stale_load Rename/Places 's/evaluate c r (load (place p))/evaluate c r (load p)/' loaded
+
+reject Express/stale_argument Express/Arguments 's/= rename slot a ∷ operands rest/= a ∷ operands rest/' many
+reject Express/stale_table Express/Arguments 's/= table_part (rename slot a) i/= table_part a i/' generic
+reject Express/stale_method Express/Arguments 's/= method (arg a) t i/= method a t i/' callee,depth_fn
+reject Express/stale_right Express/Values 's/= binary op t (rename slot a) (rename slot b)/= binary op t (rename slot a) b/' action
+reject Express/stale_index Express/Values 's/= extract (rename slot a) i j/= extract (rename slot a) j i/' action
+reject Express/stale_tag Express/Values 's/= variant_at (place slot p)/= variant_at p/' action
+reject Express/stale_intrinsic Express/Values 's/= intrinsic n (operands slot xs)/= intrinsic n xs/' action
+reject Express/wrong_align Express/Values 's/= align_from (arg slot a)/= size_from (arg slot a)/' action
+reject Express/wrong_slot Express/Assign 's/assign (shift slot i) (expr slot v)/assign slot (expr slot v)/' assignment
+reject Express/stale_expr Express/Assign 's/assign (shift slot i) (expr slot v)/assign (shift slot i) v/' assignment
+reject Express/stale_type Express/Assign 's/match_type : get_elem? us (shift slot i)/match_type : get_elem? us i/' result
+
+reject PerCall/wrong_type PerCall/Inputs 's/get_elem? ((ts ++ (ty ∷ \[\])) ++ vs) (shift (length ts) i)/get_elem? ((ts ++ (ty ∷ [])) ++ vs) i/' locals
+reject PerCall/wrong_arity PerCall/Inputs 's/length ts ≡ length args/length ts ≡ suc (length args)/' arity
+reject PerCall/wrong_value PerCall/Inputs 's/(get_elem? (args ++ (word n ∷ \[\]))) n 0 n/(get_elem? (args ++ (word 0 ∷ []))) n 0 n/' initial
+reject PerCall/uncharged PerCall/Inputs 's/) n 0 n$/) n 0 0/' initial
+reject PerCall/no_argument PerCall/Frame 's/run_function c (extra f b) (args ++ (word n ∷ \[\])) ≡/run_function c (extra f b) args ≡/' counted
+reject PerCall/wrong_placement PerCall/Open 's/gs (xs ++ (word n ∷ \[\])) t ≡/gs (word n ∷ xs) t ≡/' copy
+reject PerCall/no_reserve PerCall/Open 's/gs xs t ≡ prologue f (run_function c f xs)/gs xs t ≡ (run_function c f xs)/' open_body
+reject PerCall/wrong_function PerCall/Open 's/(local_types (extra f b)) b (get_elem?/(local_types (extra f b)) f.body (get_elem?/' copy
+
+reject Control/swapped Control/Atoms 's/(Statement.cond (rename slot a) u v)/(Statement.cond (rename slot a) v u)/' branch
+reject Control/stale_store Control/Atoms 's/(store (place slot dst) (rename slot a))/(store dst (rename slot a))/' put
+reject Control/stale_call Control/Atoms 's/(target slot name) (operands slot args))/(target slot name) args)/' calling
+reject Control/stale_return Control/Atoms 's/(return (rename slot a))/(return a)/' give
+reject Control/wrong_exit Control/Pair 's/(exit d) (exit d)/(exit d) (exit (suc d))/' jump
+reject Control/no_pop Control/Pair 's/zero ↦ h.go/zero ↦ h.leave zero/' pop
+reject Control/no_reserve Control/Pair 's/(reserving y for_tables b >>= g)/(b >>= g)/' tables
+reject Control/invoke_dest Control/Segment 's/(call (shift slot i) (target slot t) (operands slot xs) ⨾ b)/(call i (target slot t) (operands slot xs) ⨾ b)/' sound Control/Proof
+reject Control/skip_rest Control/Segment 's/(assign (shift slot i) (expr slot v) ⨾ b)/(assign (shift slot i) (expr slot v) ⨾ skip)/' sound Control/Proof
+reject Control/unshifted Control/Unmarked 's/Segment (length f.parameters) f.body b/Segment 0 f.body b/' equal
+
+reject Paid/stale_guard Paid/Probe 's/= test (rename slot op)/= test op/' transfer
+reject Paid/stale_dest Paid/Probe 's/= compute (shift slot i) (expr slot v)/= compute i (expr slot v)/' transfer
+reject Paid/stale_operand Paid/Probe 's/= compute (shift slot i) (expr slot v)/= compute (shift slot i) v/' transfer
+reject Paid/drop_final_test Paid/Compare 's/lift used 0 (λ _. node fault) (none_left used)/λ l r p. fault-bind g/' compare
+reject Paid/waive_zero Paid/Compare 's/Identical used 0 (λ _. node fault)/Identical used 0 leave/' none_left
+reject Paid/omit_debit Paid/Pay 's/run_body c us (debit slot ⨾ b) r/run_body c us b r/' tick
+reject Paid/count_twice Paid/Pay 's/(used + 1) n/(used + 2) n/' next
+reject Paid/no_recursion Paid/Compare 's/(compare (used + 1) n)/(compare used n)/' compare
+reject Paid/wrong_exit Paid/Round 's/stop = exit 1/stop = exit 0/' stopping
+reject Paid/no_silent_step Paid/Round 's/resume k (normally l) = step (k l)/resume k (normally l) = k l/' repeats
+reject Paid/original_skips_body Paid/Unfold 's/guard (λ s. run_body c ts body s >>= resume (live c ts guard body)) leave l/guard leave leave l/' original_turn
+
+reject Boxed/stale_type Boxed/Check 's/(shift 5 i)/(shift 4 i)/' lookup
+reject Boxed/wrong_budget Boxed/Check 's/guard body rest 14 l/guard body rest 13 l/' counted
+reject Boxed/no_init Boxed/Check 's/start 5 14 ⨾ boxed/boxed/' after
+reject Boxed/no_debit Boxed/Check 's/(debit 5 ⨾ copy_body)/copy_body/' after
+reject Boxed/dropped_tail Boxed/Check 's/boxed guard body rest/boxed guard body skip/' before
+reject Boxed/wrong_start Boxed/Check 's/(tail 9 source.body) l/(tail 8 source.body) l/' original
+reject Boxed/wrong_point Boxed/Check 's/(tail 9 instrumented.body) r/(tail 10 instrumented.body) r/' counted
+
+reject Control/original_too_short Control/Whole 's/pub plain : run_function c source xs ≡ model (run_body c ts (tail 9 source.body))/pub plain : run_function c source xs ≡ model (run_body c ts (tail 10 source.body))/' plain
+reject Control/wrong_loop Control/Whole 's/pub limited : denotation ds instrumented/pub limited : denotation ds source/' limited
+reject Control/missing_reserve Control/Whole 's/≡ prologue source (bounded (get_elem? xs))/≡ (bounded (get_elem? xs))/' limited
+reject Control/dropped_input Control/Whole 's/length xs ≡ 2/length xs ≡ 6/' untouched
+reject Control/wrong_prefix Control/First 's/(take 9 instrumented.body)/(take 8 instrumented.body)/' first
+reject Control/wrong_target Control/First 's/function 2098044579789597774/function 2098044579789597775/' first
+reject Control/exit_skips Control/Prefix 's/out (exiting d r) ≡ out (exiting d l)/out (exiting d l) ≡ out (exiting d l)/' compatible
+
+reject ExactMir/budget ExactMir/Result 's/guard body 14/guard body 13/' comparison
+reject ExactMir/swap ExactMir/Result 's/denotation ds marked/denotation ds base/' comparison
+reject ExactMir/wrong_prefix ExactMir/Identity '/^base =/,/^abbrev pub marked/s/2098044579789597774/2098044579789597773/' base_equal
+reject ExactMir/stale_start ExactMir/Identity '/^marked =/,$s/constant (int u64) 14/constant (int u64) 15/' marked_equal
+
+reject AllFind/budget AllFind/Execution '/pub counted_tree/s/some 14/some 13/' counted_tree
+reject AllFind/swapped AllFind/Execution '/pub original_tree/s/find none/find (some 14)/' original_tree
+reject AllFind/stale AllFind/Execution '/pub transport/s/ds marked/ds base/' transport
+
+reject Rows/budget Rows/Bridge 's/some 14/some 13/' bridge
+reject Rows/shifted Rows/Transport '/HasSpec (find/s/some 14/some 15/' exported
+reject Rows/wrong_method Rows/Transport 's/use marked/use marked, base/; /Meets (denotation/s/marked/base/' meets
+
+reject Pruned/reversed Pruned/Relation '/^view (stop s)/s/(halted (root s))/(identical (root s))/' view
+reject Pruned/different_child Pruned/Relation '/^    request o (λ/s/λ x. v x/λ x. u x/' follow
+reject Pruned/continue Pruned/Turn '/^again p (exiting zero l)/s/delay (p l)/(p l)/' again
+reject Pruned/earlier Pruned/Find '/^  begin =/,/^  pub checked/s/guard body 14/guard body 13/' begin
+reject Pruned/swapped Pruned/Find '/^  pub functions/s/ds base gs xs t/ds marked gs xs t/; /^  pub functions/s/ds marked gs xs t)$/ds base gs xs t)/' functions
+
+reject Simulation/wrong_id Simulation/Copy 's/eqb i key/eqb i 0/' program
+reject Simulation/stale_mir Simulation/Copy '/pub program/s/some base/some marked/' program
+reject Simulation/pop Simulation/Move 's/root (enter q i)) (j ∷ js)/root (enter q i)) js/' move
+reject Simulation/missing_case Simulation/Move 's/(view (r x), h.1)/(view (r x), empty)/;s/Failed, pushed/Failed, empty, pushed/' move
+
+echo "$count changes refused in the expected proofs"
+diff -ru "$given/src" src
+positive --no-cache

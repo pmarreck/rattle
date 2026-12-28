@@ -1,6 +1,6 @@
 # Goal: two programs that can't let you down
 
-Owner decision, 2026-12-24. This is the near-term goal, and other work gives way to it.
+Owner decision, 2026-12-24. The two programs depend on the production release of `#![bounded]` (priority decision, 2026-12-27).
 
 We build two command-line programs in Rattle, `zlib` (with gzip) and `printable-binary`. Each states strong promises about itself, and the build fails if a promise isn't proved. Anyone can watch that happen in the browser, and see why it matters.
 
@@ -64,13 +64,9 @@ Compare a step limit with counted abstract steps. Report retired instructions se
 
 ## Order of work
 
-1. Finish the reviews: the binary checker, and every public document.
-2. Rebuild the compiler with the stricter rules for loops, the corrected costs and the soundness fixes.
-3. One small, complete case of `printable-binary`: the stream functions tied to the specification, on x86-64 and natively on an Apple Silicon Mac, and in the browser. The visitor changes one byte of the mapping, sees which theorem refuses it, repairs it and runs it. Next to it stands the old promise about lengths, which accepts the wrong byte.
-4. All of `printable-binary`: the command line, streaming, limits and speed.
-5. The same for zlib with gzip.
-6. Prove the cost counting. This runs beside 3 to 5, and tells them what their limits may say.
-7. Prove the ARM64 translation.
+[PLAN](../../../PLAN.md) sets the order. Finish the general [production requirements](production.md) for `#![bounded]` first. A real codec may expose a missing rule. Use it to refine and retest the rule while keeping the codec task open.
+
+Then apply the released guarantees to upstream zlib, gzip and PrintableBinary. Qualify the exact binaries on both architectures before crediting any performance improvement to a proof. Recheck any changed build. Show the evidence in the browser before asking for approval to announce.
 
 ## After this
 

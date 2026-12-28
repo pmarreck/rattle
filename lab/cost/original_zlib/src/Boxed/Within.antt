@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A guard with arbitrary effects, an unmarked body and the loop exit
+-- followed by an arbitrary related tail. Slot may be uninitialized.
+from OriginalZlib.Control.State use during
+from OriginalZlib.Control.Pair use Agree, Part, Run, chain, pop
+from OriginalZlib.Control.Segment use Segment
+from OriginalZlib.Control.Proof use sound
+from OriginalZlib.Join.Charge use start, debit, ty, limit
+from OriginalZlib.Join.Entry use begin, set
+from OriginalZlib.Join.Shift use Mirrors, shift
+from OriginalZlib.Paid.Compare use compare
+from OriginalZlib.Paid.Probe use Guard, wrap, move, noop
+from OriginalZlib.Paid.Round use live, cut, stop
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_body, and_then, Flow, after_block
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty, loop, block, skip, ◌⨾◌
+from RattleTrees.Proofs.Tree use pure-bind, bind_assoc, bind-pure
+from RattleTrees.Tree use pure, ◌>>=◌
+from native.List use get_elem?
+from std.List use List
+from std.Option use some
+from std.Path use ap, fun_ext, sym, ◌≡◌, ◌∙◌
+
+abbrev pub boxed : Guard → Body → Body → Body
+boxed guard a rest = block (loop (wrap guard a stop) ⨾ skip) ⨾ rest
+
+mod _ (c : Context) (ts : List Ty) (guard : Guard) (a rest : Body) where
+  abbrev pub back : Flow → Run Flow
+  back q = and_then (run_body c ts rest) (after_block q)
+
+  pub plain : (l : Locals) →
+      run_body c ts (boxed guard a rest) l ≡ (live c ts guard a l >>= back)
+  plain l =
+      let next = and_then (run_body c ts rest) in
+      let k = λ (q : Flow). pure (after_block q) in
+      let tree = live c ts guard a l in
+      let p = ap (λ h. tree >>= h) (fun_ext (noop c ts)) ∙ bind-pure tree in
+      ap (λ t. t >>= k >>= next) p
+      ∙ bind_assoc tree k next
+      ∙ ap (λ h. tree >>= h) (fun_ext λ q. pure-bind (after_block q) next)
+
+  abbrev pub cap : ℕ → Part
+  cap n l = cut c ts guard a n l >>= back
+
+mod _ (slot n : ℕ) (small : n < limit) (c : Context) (ts us : List Ty)
+    (types : (i : ℕ) → get_elem? us (shift slot i) ≡ get_elem? ts i)
+    (declared : get_elem? us slot ≡ some ty)
+    (guard : Guard) (a b rest tail : Body)
+    (same : Segment slot a b) (then_same : Segment slot rest tail)
+    (X : Type 0) (f g : Flow → Run X) (agree : (i j : ℕ) → Agree slot (during slot n i j) X f g) where
+  pub run : (l r : Locals) → Mirrors slot l r →
+      (run_body c us (start slot n ⨾ boxed (move slot guard) (debit slot ⨾ b) tail) r >>= g)
+      ≡ (cap c ts guard a rest n l >>= f)
+  run l r mirror =
+      let marked = move slot guard in let body = debit slot ⨾ b in
+      let p = begin slot c us declared (boxed marked body tail) l r n mirror small in
+      let s = set slot r n in
+      let F = back c ts guard a rest in let G = back c us marked body tail in
+      let h = λ (i j : ℕ). pop slot (during slot n i j) X
+            (λ q. and_then (run_body c ts rest) q >>= f) (λ q. and_then (run_body c us tail) q >>= g)
+            (chain slot (during slot n i j) X (run_body c ts rest) (run_body c us tail)
+              (sound slot (during slot n i j) X c ts us types then_same) f g (agree i j)) in
+      ap (λ q. q >>= g) (p.0 ∙ plain c us marked body tail s)
+      ∙ bind_assoc (live c us marked body s) G g
+      ∙ compare slot n X c ts us types declared guard a b same
+          (λ q. F q >>= f) (λ q. G q >>= g) h 0 n l s p.1
+      ∙ sym (bind_assoc (cut c ts guard a n l) F f)

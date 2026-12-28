@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bound the number of pairs of codewords by the number of slots.
+-- Assume a valid Huffman code and a maximum width at most 15.
+-- tables.rt, fill: at level t the call with a and b = t - a
+-- can write no more than count(ls,a) * count(ls,b) entries.
+from Rattle.format.specs.Huffman use count
+from Rattle.lemmas.specs.Base use
+    List, add-mul, ap, le_refl, mul-le-mul, mul-one, mul_assoc, mul_comm, pow-suc, refl,
+    suc, sym, zero, zero-mul, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌∙◌, ◌≡◌, ◌≤◌
+from Rattle.lemmas.specs.Chained.Huffman use used
+from Rattle.lemmas.specs.HuffmanLaws use Code, room_at
+from native.Nat use mul-add, mul-zero
+
+-- Scale by one more bit.
+push : (x b : ℕ) → x * 2 ^ suc b ≡ x * 2 * 2 ^ b
+push x b = ap (λ (n : ℕ). x * n) (pow-suc 2 b ∙ mul_comm (2 ^ b) 2)
+    ∙ sym (mul_assoc x 2 (2 ^ b))
+
+mod _ (ls : List ℕ) where
+  -- Traverse one level backwards. The left symbol ranges from a bits
+  -- down to 1. The right ranges from b bits up to a+b-1.
+  abbrev pub row : ℕ → ℕ → ℕ
+  row zero b = 0
+  row (suc a) b = row a (suc b) + count ls (suc a) * count ls b
+
+  -- Each slot with spare bits is counted with every suffix.
+  abbrev pub slots : ℕ → ℕ → ℕ
+  slots zero b = 0
+  slots (suc a) b = slots a (suc b) + count ls (suc a) * used ls b
+
+  pub fits : (a b : ℕ) → Code ls → a + b ≤ 15 → slots a b ≤ used ls a * 2 ^ b
+  unfolding used
+  fits zero b c small = omega (zero-mul (2 ^ b))
+  fits (suc a) b c small =
+      let x = used ls a in
+      let y = count ls (suc a) in
+      let prev = fits a (suc b) c omega in
+      let now : y * used ls b ≤ y * 2 ^ b = mul-le-mul (le_refl y) (room_at c b omega) in
+      omega (prev, push x b, now, add-mul (x * 2) y (2 ^ b))
+
+  pub grow : (a b : ℕ) →
+      slots a (suc b) ≡ slots a b * 2 + row a (suc b)
+  unfolding used
+  grow zero b = refl
+  grow (suc a) b =
+      let y = count ls (suc a) in
+      let u = used ls b in
+      omega (grow a (suc b), mul-add y (u * 2) (count ls (suc b)), mul_assoc y u 2)
+
+  -- Level n+1 calls only for a=1..n. Zero lengths are never symbols.
+  abbrev pub pairs : ℕ → ℕ
+  pairs zero = 0
+  pairs (suc n) = pairs n + row n 1
+
+  pub enough : (n : ℕ) → pairs n ≤ slots n 0
+  unfolding used
+  enough zero = omega
+  enough (suc n) = omega (enough n, grow n 0, mul-zero (count ls (suc n)))
+
+  pub limit : (n : ℕ) → Code ls → n ≤ 15 → pairs n ≤ 2 ^ n
+  limit n c small = omega (enough n, fits n 0 c omega, mul-one (used ls n), room_at c n small)

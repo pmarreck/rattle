@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The actual loop, including its silent step on a back edge.
+from OriginalZlib.Paid.Probe use Guard, probe, wrap, unpack
+from OriginalZlib.Control.Pair use Part, Run
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, normally, exiting, returning, after_iteration, and_then,
+    run_body, run_statement
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, Body, skip, exit, loop, ◌⨾◌
+from RattleTrees.Node use fault
+from RattleTrees.Proofs.Tree use again, iterate_unfold, bind_assoc, pure-bind
+from RattleTrees.Tree use pure, node, step, ◌>>=◌
+from std.Logic use ◌⊎◌
+from std.List use List
+from std.Path use ap, refl, fun_ext, ◌≡◌, ◌∙◌
+
+abbrev pub stop : Body
+stop = exit 1 ⨾ skip
+
+abbrev pub leave : Part
+leave l = pure (exiting 0 l)
+
+abbrev pub resume : Part → Flow → Run Flow
+resume k (normally l) = step (k l)
+resume k (exiting zero l) = step (k l)
+resume k (exiting (suc d) l) = pure (exiting d l)
+resume k (returning v) = pure (returning v)
+
+mod _ (c : Context) (ts : List Ty) where
+  pub stopping : (l : Locals) → run_body c ts stop l ≡ pure (exiting 1 l)
+  stopping l = pure-bind (exiting 1 l) (and_then (run_body c ts skip))
+
+  mod _ (guard : Guard) (body : Body) where
+    abbrev pub live : Part
+    live = run_statement c ts (loop (wrap guard body stop))
+
+    abbrev pub turn : Locals → Run (Locals ⊎ Flow)
+    turn l = run_body c ts (wrap guard body stop) l >>= λ q. pure (after_iteration q)
+
+    pub repeats : (q : Flow) → again turn (after_iteration q) ≡ resume live q
+    repeats (normally _) = refl
+    repeats (exiting zero _) = refl
+    repeats (exiting (suc _) _) = refl
+    repeats (returning _) = refl
+
+    pub unroll : (l : Locals) → live l ≡
+        (probe c ts guard (run_body c ts body) (run_body c ts stop) l >>= resume live)
+    unroll l =
+        let t = run_body c ts (wrap guard body stop) l in
+        iterate_unfold turn l
+        ∙ bind_assoc t (λ q. pure (after_iteration q)) (again turn)
+        ∙ ap (λ k. t >>= k) (fun_ext λ q. pure-bind (after_iteration q) (again turn) ∙ repeats q)
+        ∙ ap (λ q. q >>= resume live) (unpack c ts guard body stop l)
+
+    -- On zero there is still a last test. A true test now faults.
+    abbrev pub cut : ℕ → Part
+    cut zero = probe c ts guard (λ _. node fault) leave
+    cut (suc n) = probe c ts guard (λ l. run_body c ts body l >>= resume (cut n)) leave

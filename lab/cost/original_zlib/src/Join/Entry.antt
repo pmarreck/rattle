@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The only safety premise here says that this entry of the copy
+-- cannot be an immediate fault. It must follow from the verdict
+-- and a simulation of the prefix ending at this same entry.
+from OriginalZlib.Join.Charge use word, ty, limit, ready, paid, exhausted, debit, start
+from OriginalZlib.Join.Shift use Mirrors, hidden
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use and_then, normally, run_body
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Syntax use Body, Ty, ◌⨾◌
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from RattleTrees.Node use fault
+from RattleTrees.Tree use node, ◌>>=◌
+from native.Bool use eqb-eq-true_iff
+from native.List use get_elem?
+from std.List use List
+from std.Bool use cond
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from std.Logic use ◌≢◌
+
+mod _ (slot : ℕ) where
+  abbrev pub set : Locals → ℕ → Locals
+  set r n = update r slot (word n)
+
+  pub at_slot : (r : Locals) (n : ℕ) → set r n slot ≡ some (word n)
+  at_slot r n = ap (λ b. cond b (some (word n)) (r slot)) ((eqb-eq-true_iff slot slot).1 refl)
+
+  pub record Related (l r : Locals) (total used left : ℕ) : Type 0 where
+    pub mirror : Mirrors slot l r
+    pub held : r slot ≡ some (word left)
+    pub valid : total < limit
+    pub balance : used + left ≡ total
+
+  mod _ (c : Context) (ts : List Ty) where
+    pub spent : (b : Body) (r : Locals) → r slot ≡ some (word 0) →
+        run_body c ts (debit slot ⨾ b) r ≡ node fault
+    spent b r zeroed =
+        let next = and_then (run_body c ts b) in
+        ap (λ q. q >>= next) (exhausted c slot ts r zeroed) ∙ fault-bind next
+
+    pub enough : (b : Body) (r : Locals) (n : ℕ) → r slot ≡ some (word n) →
+        run_body c ts (debit slot ⨾ b) r ≢ node fault → 1 ≤ n
+    enough b r zero held ok = absurd (ok (spent b r held))
+    enough b r (suc n) _ _ = omega
+
+    mod _ (declared : get_elem? ts slot ≡ some ty) where
+      pub begin : (b : Body) (l r : Locals) (n : ℕ) → Mirrors slot l r → n < limit →
+          (run_body c ts (start slot n ⨾ b) r ≡ run_body c ts b (set r n))
+          × Related l (set r n) n 0 n
+      begin b l r n same small =
+          let next = and_then (run_body c ts b) in
+          (ap (λ q. q >>= next) (ready c slot ts declared r n small)
+           ∙ pure-bind (normally (set r n)) next,
+           record { mirror = hidden slot l r n same; held = at_slot r n; valid = small; balance = omega })
+
+      pub enter : (b : Body) (l r : Locals) (total used left : ℕ) → Related l r total used left →
+          run_body c ts (debit slot ⨾ b) r ≢ node fault →
+          let after = set r (left - 1) in
+          (used + 1 ≤ total)
+          × (run_body c ts (debit slot ⨾ b) r ≡ run_body c ts b after)
+          × Related l after total (used + 1) (left - 1)
+      enter b l r total used left p ok =
+          let one = enough b r left p.held ok in
+          let next = and_then (run_body c ts b) in
+          (omega (one, p.balance),
+           ap (λ q. q >>= next) (paid c slot ts declared r left p.held one (omega (p.valid, p.balance)))
+             ∙ pure-bind (normally (set r (left - 1))) next,
+           record { mirror = hidden slot l r (left - 1) p.mirror; held = at_slot r (left - 1);
+             valid = p.valid; balance = omega (one, p.balance) })

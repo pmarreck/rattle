@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from OriginalZlib.Control.State use State
+-- Related sections of MIR between marked edges. There is no fallback
+-- rule for unknown statements, and no rule for silently skipping a loop.
+from OriginalZlib.Control.Atoms use calling, set, put, give, branch
+from OriginalZlib.Control.Pair use Bodies, empty, sequence, scope, jump
+from OriginalZlib.Control.Reserve use late, before
+from OriginalZlib.Control.Segment use Segment, end, write, save, invoke, finish, leave, within, decide
+from OriginalZlib.Express.Arguments use target, operands
+from OriginalZlib.Express.Values use expr
+from OriginalZlib.Join.Branch use rename
+from OriginalZlib.Join.Shift use shift
+from OriginalZlib.Rename.Places use place
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use Body, Ty, Statement, assign, store, call, exit, return, block
+from native.List use get_elem?
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+mod _ (slot : ℕ) where
+  mod _ (srel : State slot) (X : Type 0) (c : Context) (ts us : List Ty)
+      (types : (i : ℕ) → get_elem? us (shift slot i) ≡ get_elem? ts i) where
+    pub sound : {a b : Body} → Segment slot a b → Bodies slot srel X c ts us a b
+    sound end = empty slot srel X c ts us
+    sound (write {a} {b} i v rest) =
+        sequence slot srel X c ts us (assign i v) (assign (shift slot i) (expr slot v)) a b
+          (before slot i v) (set slot srel X c ts us i (types i) v) (sound rest)
+    sound (save {a} {b} p x rest) =
+        sequence slot srel X c ts us (store p x) (store (place slot p) (rename slot x)) a b
+          refl (put slot srel X c ts us p x) (sound rest)
+    sound (invoke {a} {b} i t xs rest) =
+        sequence slot srel X c ts us (call i t xs) (call (shift slot i) (target slot t) (operands slot xs)) a b
+          (late slot t) (calling slot srel X c ts us i (types i) t xs) (sound rest)
+    sound (finish {a} {b} x rest) =
+        sequence slot srel X c ts us (return x) (return (rename slot x)) a b
+          refl (give slot srel X c ts us x) (sound rest)
+    sound (leave {a} {b} d rest) =
+        sequence slot srel X c ts us (exit d) (exit d) a b
+          refl (jump slot srel X c ts us d) (sound rest)
+    sound (within {a} {b} {y} {z} body rest) =
+        sequence slot srel X c ts us (block y) (block z) a b
+          refl (scope slot srel X c ts us y z (sound body)) (sound rest)
+    sound (decide {a} {b} {y} {n} {u} {v} x yes_part no_part rest) =
+        sequence slot srel X c ts us (Statement.cond x y n) (Statement.cond (rename slot x) u v) a b
+          refl (branch slot srel X c ts us x y n u v (sound yes_part) (sound no_part)) (sound rest)

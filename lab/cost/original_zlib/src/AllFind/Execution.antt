@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The index changes one loop. Every other test, including failure to
+-- enter the body at all, is retained for every list of arguments.
+from OriginalZlib.ExactMir.Identity use base, marked
+from OriginalZlib.Boxed.Check use original, ts
+from OriginalZlib.Boxed.Find use guard, body, rest
+from OriginalZlib.Boxed.Within use back
+from OriginalZlib.Control.Pair use Part, Run
+from OriginalZlib.Control.Whole use plain, marked as counts, model
+from OriginalZlib.Paid.Round use live, cut
+from OriginalZlib.PerCall.Frame use sizes
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, have_types, concrete
+from RattleDenotation.Denotation use denotation, prologue, context_of, check_result, goes_on,
+    run_function, or_fault, aborting, returned_value, run_body
+from RattleDenotation.Expressions use Locals, holds_of
+from RattleLanguage.Options use all, is_some, only_if
+from RattleLanguage.Syntax use type_overflow, Function, local_types
+from RattleLanguage.Types use Declarations, Concrete, same_type
+from RattleLanguage.Value use Value
+from RattleTrees.Node use fault
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from RattleTrees.Tree use node, ◌>>=◌
+from native.List use get_elem?, take, drop
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.List use List, ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ap, ap₂, sym, refl, fun_ext, subst, ◌≡◌, ◌∙◌
+
+abbrev pub Method : Type 0
+Method = List Value → Concrete → Run Value
+
+abbrev pub loop_at : Option ℕ → Context → Part
+loop_at none c = live c ts guard body
+loop_at (some n) c = cut c ts guard body n
+
+mod _ (c : Context) (xs : List Value) where
+  abbrev pub start : Option ℕ → Run Value
+  start budget =
+      or_fault (only_if (have_types c xs base.parameters) (get_elem? xs)) >>= λ l.
+        model c (λ s. loop_at budget c s >>= back c ts guard body rest) l
+
+  pub proceeds : (t : Concrete) → goes_on c marked xs t ≡ goes_on c base xs t
+  proceeds t =
+      let k = λ (s : Bool). (all is_some c.environment && s) ||
+            (all is_some c.environment &&
+              not (holds_of (concrete c base.result) (λ a. same_type a t) && have_types c xs base.parameters)) in
+      ap k (sizes c (take 6 (base.result ∷ ts)) (drop 5 ts))
+
+  pub fails : (f : Function) → have_types c xs f.parameters ≡ false → run_function c f xs ≡ node fault
+  fails f bad =
+      let k = λ (l : Locals). run_body c (local_types f) f.body l >>= λ q. or_fault (returned_value c f.result q) in
+      ap (λ h. or_fault (only_if h (get_elem? xs)) >>= k) bad ∙ fault-bind k
+
+  pub works : (budget : Option ℕ) → have_types c xs base.parameters ≡ true →
+      start budget ≡ model c (λ s. loop_at budget c s >>= back c ts guard body rest) (get_elem? xs)
+  works budget ok =
+      let k = model c (λ s. loop_at budget c s >>= back c ts guard body rest) in
+      ap (λ h. or_fault (only_if h (get_elem? xs)) >>= k) ok ∙ pure-bind (get_elem? xs) k
+
+  pub rejected : (budget : Option ℕ) → have_types c xs base.parameters ≡ false → start budget ≡ node fault
+  rejected budget bad =
+      let k = model c (λ s. loop_at budget c s >>= back c ts guard body rest) in
+      ap (λ h. or_fault (only_if h (get_elem? xs)) >>= k) bad ∙ fault-bind k
+
+  pub same_run : (run_function c base xs ≡ start none) × (run_function c marked xs ≡ start (some 14))
+  same_run = decide (have_types c xs base.parameters) refl
+    where
+      decide : (b : Bool) → have_types c xs base.parameters ≡ b →
+          (run_function c base xs ≡ start none) × (run_function c marked xs ≡ start (some 14))
+      decide true ok =
+          (plain c xs ok ∙ ap (λ p. model c p (get_elem? xs)) (fun_ext (original c)) ∙ sym (works none ok),
+           counts c xs ok ∙ sym (works (some 14) ok))
+      decide false bad =
+          (fails base bad ∙ sym (rejected none bad),
+           fails marked bad ∙ sym (rejected (some 14) bad))
+
+  abbrev pub enter : Concrete → Bool → Run Value → Run Value
+  enter t proceed run = cond proceed (or_fault (check_result c base t) >>= λ _. run) (aborting type_overflow)
+
+mod _ (ds : Declarations) (gs : List Concrete) where
+  abbrev pub find : Option ℕ → Method
+  find budget xs t = prologue base (or_fault (context_of ds base gs) >>= λ c.
+      enter c xs t (goes_on c base xs t) (start c xs budget))
+
+  pub original_tree : denotation ds base gs ≡ find none
+  original_tree = fun_ext λ xs. fun_ext λ t.
+      ap (λ k. prologue base (or_fault (context_of ds base gs) >>= k))
+        (fun_ext λ c. ap (enter c xs t (goes_on c base xs t)) (same_run c xs).0)
+
+  pub counted_tree : denotation ds marked gs ≡ find (some 14)
+  counted_tree = fun_ext λ xs. fun_ext λ t.
+      ap (λ k. prologue base (or_fault (context_of ds base gs) >>= k))
+        (fun_ext λ c. ap₂ (enter c xs t) (proceeds c xs t) (same_run c xs).1)
+
+  pub transport {ℓ} : (P : Method → Type ℓ) → P (denotation ds marked gs) → P (find (some 14))
+  transport P = subst P counted_tree
