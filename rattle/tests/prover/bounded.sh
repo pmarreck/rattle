@@ -94,7 +94,7 @@ END
 step_app contracts
 step_app theorem --contracts "$work/contracts"
 run verdict --mir --cost-report "$work/theorem" > "$work/report"
-grep -qFx '# rattle-cost-v1 x86_64-linux' "$work/report"
+grep -qFx '# rattle-cost-v2 x86_64-linux' "$work/report"
 grep -qFx '# end 7' "$work/report"
 awk -F '\t' 'NR > 1 && $1 ~ /^[0-9]+$/ {
     if (NF != 11 || $11 != "x86_64-linux" || seen["id" $1]++) exit 1
@@ -237,6 +237,46 @@ low::extern-f - - no-limit
 END
 tracking=(--untracked)
 echo "PASS bounded report: complete layers, stale source, untracked inputs and sliced theorem"
+
+# A public proof request is binding. A typo or unsupported declaration
+# must fail, even if the ordinary price rule could handle this function.
+cat > "$work/main.rt" <<'END'
+#![bounded]
+pub fn scalar(x: u64) -> u64
+    cost steps { 32 } cost mem_bytes { 0 } cost space { 128 }
+{ x }
+pub fn incomplete(x: u64) -> u64 cost steps { 32 } { x }
+pub fn generic<T>(x: u64) -> u64
+    cost steps { 32 } cost mem_bytes { 0 } cost space { 128 }
+{ x }
+pub fn recorded(x: u64) -> u64
+    cost { record { steps = 32; mem_bytes = 0; space = 128 } }
+{ x }
+fn main() -> u8 cost steps { 2 } cost mem_bytes { 0 } cost space { 128 } { 0 }
+END
+step_app contracts
+reject_loop_proof() {
+  local name=$1 expected=$2
+  cat > "$work/Lib.antt" <<END
+from Prim.Native.Nat use ℕ
+abbrev pub $name-loop-proof : ℕ
+$name-loop-proof = 5
+END
+  if ! fails step_app theorem --contracts "$work/contracts" --antt "Lib.antt=$work/Lib.antt" ||
+      ! grep -qF "$expected" "$work/errors"; then
+    echo "FAIL bounded loop proof ($name)"
+    cat "$work/errors"
+    exit 1
+  fi
+}
+reject_loop_proof missing "no selected function for missing-loop-proof"
+for function_name in generic recorded incomplete; do
+  reject_loop_proof "$function_name" "$function_name-loop-proof needs a monomorphic function"
+done
+for function_name in scalar main; do
+  reject_loop_proof "$function_name" "$function_name-loop-proof needs exactly two parameters, &[u8] followed by &mut [u8]"
+done
+echo "PASS bounded loop proof requests: unknown function, extra parameters, combined and incomplete clauses, scalar and main"
 
 # Positive controls
 # ---------------------------------------------------------------------------

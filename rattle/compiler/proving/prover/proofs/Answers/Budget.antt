@@ -18,7 +18,8 @@ bounded-inventory-impl-Encode-for-Budget-encode-returns known =
               Writes-bind _ known.encode-6.ensures.value (
                 Writes-bind _ known.encode-7.ensures.value (
                   Writes-bind _ known.encode-8.ensures.value (
-                    Writes-return _ grind_qf grind_qf))))))))
+                    Writes-bind _ known.encode-9.ensures.value (
+                      Writes-return _ grind_qf grind_qf)))))))))
 
 pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-id :
     goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-id-goal
@@ -109,6 +110,19 @@ bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-count known =
                 Reads-bind _ (rw known.in_ok-space.is at known.decode-space.ensures.value) (
                   Reads-bind_fails _ (rw known.in_err-count.is at known.decode-count.ensures.value) refl)))))))
 
+pub bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-receipt :
+    goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-receipt-goal
+bounded-inventory-impl-Encode-for-Budget-decode-returns-in_err-receipt known =
+    Reads-bind _ (rw known.in_ok-id.is at known.decode-id.ensures.value) (
+      Reads-bind _ (rw known.in_ok-visible.is at known.decode-visible.ensures.value) (
+        Reads-bind _ (rw known.in_ok-binders.is at known.decode-binders.ensures.value) (
+          Reads-bind _ (rw known.in_ok-plain.is at known.decode-plain.ensures.value) (
+            Reads-bind _ (rw known.in_ok-steps.is at known.decode-steps.ensures.value) (
+              Reads-bind _ (rw known.in_ok-mem_bytes.is at known.decode-mem_bytes.ensures.value) (
+                Reads-bind _ (rw known.in_ok-space.is at known.decode-space.ensures.value) (
+                  Reads-bind _ (rw known.in_ok-count.is at known.decode-count.ensures.value) (
+                    Reads-bind_fails _ (rw known.in_err-receipt.is at known.decode-receipt.ensures.value) refl))))))))
+
 pub bounded-inventory-impl-Encode-for-Budget-decode-returns :
     goal.bounded-inventory-impl-Encode-for-Budget-decode-returns-goal
 bounded-inventory-impl-Encode-for-Budget-decode-returns known =
@@ -120,4 +134,5 @@ bounded-inventory-impl-Encode-for-Budget-decode-returns known =
               Reads-bind _ (rw known.in_ok-mem_bytes.is at known.decode-mem_bytes.ensures.value) (
                 Reads-bind _ (rw known.in_ok-space.is at known.decode-space.ensures.value) (
                   Reads-bind _ (rw known.in_ok-count.is at known.decode-count.ensures.value) (
-                    Reads-return _ refl refl))))))))
+                    Reads-bind _ (rw known.in_ok-receipt.is at known.decode-receipt.ensures.value) (
+                      Reads-return _ refl refl)))))))))

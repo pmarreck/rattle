@@ -1,0 +1,105 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.src use enc_hi_0 as mir_enc_hi_0
+from Rattle.pb3b.crate.src use enc_hi_1 as mir_enc_hi_1
+from Rattle.pb3b.crate.src use enc_hi_10 as mir_enc_hi_10
+from Rattle.pb3b.crate.src use enc_hi_11 as mir_enc_hi_11
+from Rattle.pb3b.crate.src use enc_hi_12 as mir_enc_hi_12
+from Rattle.pb3b.crate.src use enc_hi_13 as mir_enc_hi_13
+from Rattle.pb3b.crate.src use enc_hi_14 as mir_enc_hi_14
+from Rattle.pb3b.crate.src use enc_hi_15 as mir_enc_hi_15
+from Rattle.pb3b.crate.src use enc_hi_2 as mir_enc_hi_2
+from Rattle.pb3b.crate.src use enc_hi_3 as mir_enc_hi_3
+from Rattle.pb3b.crate.src use enc_hi_4 as mir_enc_hi_4
+from Rattle.pb3b.crate.src use enc_hi_5 as mir_enc_hi_5
+from Rattle.pb3b.crate.src use enc_hi_6 as mir_enc_hi_6
+from Rattle.pb3b.crate.src use enc_hi_7 as mir_enc_hi_7
+from Rattle.pb3b.crate.src use enc_hi_8 as mir_enc_hi_8
+from Rattle.pb3b.crate.src use enc_hi_9 as mir_enc_hi_9
+from Rattle.pb3b.crate.src use encode_byte as mir_encode_byte
+from Rattle.pb3b.crate.src use is_passthrough as mir_is_passthrough
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
+from RattleStatements.Budget.Bundle use Proof, call, item
+from RattleStatements.Budget.Plan use Prices
+from RattleStatements.Budget.Loop.Platform use Platform
+from std.Option use Option, none
+from std.Path use refl
+
+mod _ (sys : Platform) where
+  abbrev pub empty : Prices (P sys) 0
+  empty _ = none
+
+  pub p6 : Proof (P sys) 1 0x151e6e8159a06737 mir_is_passthrough 26
+  p6 = call (P sys) 0 0x151e6e8159a06737 mir_is_passthrough 26 empty (P sys).declarations refl refl refl refl
+
+  pub p7 : Proof (P sys) 1 0x04d38abb135a562f mir_enc_hi_0 7
+  p7 = call (P sys) 0 0x04d38abb135a562f mir_enc_hi_0 7 empty (P sys).declarations refl refl refl refl
+
+  pub p8 : Proof (P sys) 1 0x04d78abb135e3f06 mir_enc_hi_1 7
+  p8 = call (P sys) 0 0x04d78abb135e3f06 mir_enc_hi_1 7 empty (P sys).declarations refl refl refl refl
+
+  pub p9 : Proof (P sys) 1 0x04cd8abb1355ea81 mir_enc_hi_2 7
+  p9 = call (P sys) 0 0x04cd8abb1355ea81 mir_enc_hi_2 7 empty (P sys).declarations refl refl refl refl
+
+  pub p10 : Proof (P sys) 1 0x04cf8abb13566d58 mir_enc_hi_3 7
+  p10 = call (P sys) 0 0x04cf8abb13566d58 mir_enc_hi_3 7 empty (P sys).declarations refl refl refl refl
+
+  pub p11 : Proof (P sys) 1 0x04c58abb134e18d3 mir_enc_hi_4 5
+  p11 = call (P sys) 0 0x04c58abb134e18d3 mir_enc_hi_4 5 empty (P sys).declarations refl refl refl refl
+
+  pub p12 : Proof (P sys) 1 0x04c98abb135201aa mir_enc_hi_5 7
+  p12 = call (P sys) 0 0x04c98abb135201aa mir_enc_hi_5 7 empty (P sys).declarations refl refl refl refl
+
+  pub p13 : Proof (P sys) 1 0x04bf8abb1349ad25 mir_enc_hi_6 7
+  p13 = call (P sys) 0 0x04bf8abb1349ad25 mir_enc_hi_6 7 empty (P sys).declarations refl refl refl refl
+
+  pub p14 : Proof (P sys) 1 0x04c18abb134a2ffc mir_enc_hi_7 7
+  p14 = call (P sys) 0 0x04c18abb134a2ffc mir_enc_hi_7 7 empty (P sys).declarations refl refl refl refl
+
+  pub p15 : Proof (P sys) 1 0x04b78abb1341db77 mir_enc_hi_8 7
+  p15 = call (P sys) 0 0x04b78abb1341db77 mir_enc_hi_8 7 empty (P sys).declarations refl refl refl refl
+
+  pub p16 : Proof (P sys) 1 0x04bb8abb1345c44e mir_enc_hi_9 7
+  p16 = call (P sys) 0 0x04bb8abb1345c44e mir_enc_hi_9 7 empty (P sys).declarations refl refl refl refl
+
+  pub p17 : Proof (P sys) 1 0x9618b4e1e71a9818 mir_enc_hi_10 7
+  p17 = call (P sys) 0 0x9618b4e1e71a9818 mir_enc_hi_10 7 empty (P sys).declarations refl refl refl refl
+
+  pub p18 : Proof (P sys) 1 0x9614b4e1e716af41 mir_enc_hi_11 7
+  p18 = call (P sys) 0 0x9614b4e1e716af41 mir_enc_hi_11 7 empty (P sys).declarations refl refl refl refl
+
+  pub p19 : Proof (P sys) 1 0x961eb4e1e71f03c6 mir_enc_hi_12 7
+  p19 = call (P sys) 0 0x961eb4e1e71f03c6 mir_enc_hi_12 7 empty (P sys).declarations refl refl refl refl
+
+  pub p20 : Proof (P sys) 1 0x961cb4e1e71e80ef mir_enc_hi_13 7
+  p20 = call (P sys) 0 0x961cb4e1e71e80ef mir_enc_hi_13 7 empty (P sys).declarations refl refl refl refl
+
+  pub p21 : Proof (P sys) 1 0x960ab4e1e70e5abc mir_enc_hi_14 7
+  p21 = call (P sys) 0 0x960ab4e1e70e5abc mir_enc_hi_14 7 empty (P sys).declarations refl refl refl refl
+
+  pub p22 : Proof (P sys) 1 0x9606b4e1e70a71e5 mir_enc_hi_15 7
+  p22 = call (P sys) 0 0x9606b4e1e70a71e5 mir_enc_hi_15 7 empty (P sys).declarations refl refl refl refl
+
+  abbrev pub book : Prices (P sys) 1
+  book =
+      item (P sys) 1 0x151e6e8159a06737 26 mir_is_passthrough p6 (
+      item (P sys) 1 0x04d38abb135a562f 7 mir_enc_hi_0 p7 (
+      item (P sys) 1 0x04d78abb135e3f06 7 mir_enc_hi_1 p8 (
+      item (P sys) 1 0x04cd8abb1355ea81 7 mir_enc_hi_2 p9 (
+      item (P sys) 1 0x04cf8abb13566d58 7 mir_enc_hi_3 p10 (
+      item (P sys) 1 0x04c58abb134e18d3 5 mir_enc_hi_4 p11 (
+      item (P sys) 1 0x04c98abb135201aa 7 mir_enc_hi_5 p12 (
+      item (P sys) 1 0x04bf8abb1349ad25 7 mir_enc_hi_6 p13 (
+      item (P sys) 1 0x04c18abb134a2ffc 7 mir_enc_hi_7 p14 (
+      item (P sys) 1 0x04b78abb1341db77 7 mir_enc_hi_8 p15 (
+      item (P sys) 1 0x04bb8abb1345c44e 7 mir_enc_hi_9 p16 (
+      item (P sys) 1 0x9618b4e1e71a9818 7 mir_enc_hi_10 p17 (
+      item (P sys) 1 0x9614b4e1e716af41 7 mir_enc_hi_11 p18 (
+      item (P sys) 1 0x961eb4e1e71f03c6 7 mir_enc_hi_12 p19 (
+      item (P sys) 1 0x961cb4e1e71e80ef 7 mir_enc_hi_13 p20 (
+      item (P sys) 1 0x960ab4e1e70e5abc 7 mir_enc_hi_14 p21 (
+      item (P sys) 1 0x9606b4e1e70a71e5 7 mir_enc_hi_15 p22 (
+        λ _. none)))))))))))))))))
+
+  pub byte_price : Proof (P sys) 2 0xd32543914d469281 mir_encode_byte 40
+  byte_price = call (P sys) 1 0xd32543914d469281 mir_encode_byte 40 book
+      (P sys).declarations refl refl refl refl

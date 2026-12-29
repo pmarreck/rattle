@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer, ts, P, rest, encoder, nineteen
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Apply use extra, More, loop_rule
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Exit use ret, suffix, block_end, end, finished
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Pieces use turn, init, finish
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Index use Valid, word, begin, remaining, limit, rank, less
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Order use pull, assoc
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleStatements.Budget.Labels.Meaning use
+    Event, Priced, do_body, do_statement, go_on, runs, quietly
+from RattleStatements.Budget.Prefix use Fits
+from RattleDenotation.Denotation use Flow, after_block, normally, finish_with
+from RattleDenotation.Expressions use Locals, update
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use Body, loop, block, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleOwnership.Values use slice_length
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌, ◌<◌, ◌-◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, sym, refl, subst, ◌≡◌, ◌∙◌
+
+mod _ (sys : Platform) where
+  abbrev fits : Priced Value → ℕ → Type 0
+  fits = Allows (P sys) none
+
+  pub prefix : (es : List Event) (t : Priced Value) (k m n : ℕ) → k + m ≤ n → Fits es k →
+      fits t m → fits (also es t) n
+  prefix _ _ _ _ _ _ _ _ zero = tt
+  prefix es t k m n room bill tail (suc j) =
+      extra (P sys) none es j t k m n room bill (tail (suc j))
+
+  widen : (t : Priced Value) (m n : ℕ) → m ≤ n → fits t m → fits t n
+  widen _ _ _ _ _ zero = tt
+  widen t m n h a (suc j) =
+      let p = a (suc j) in
+      (p.0, p.1, (omega (p.2.0, h), p.2.1, p.2.2))
+
+  abbrev after : Body → Flow → Priced Flow
+  after b = go_on (do_body (outer sys) ts b)
+
+  abbrev finish_block : Flow → Priced Flow
+  finish_block f = quietly (pure (after_block f))
+
+  abbrev pub inside : Body
+  inside = loop (turn sys) ⨾ skip
+
+  abbrev pub entry : Body
+  entry = block inside ⨾ finish
+
+  statement : (x : Priced Flow) (es : List Event) (tail : Flow → Priced Flow)
+      (next : Flow → Priced Value) (k m n : ℕ) → k + m ≤ n → Fits es k →
+      fits (x >>> λ f. tail f >>> next) m →
+      fits ((also es x >>> tail) >>> next) n
+  statement x es tail next k m n room bill h =
+      let follow = λ (f : Flow). tail f >>> next in
+      let law = assoc (also es x) tail next ∙ pull es follow x in
+      subst (λ t. fits t n) (sym law)
+        (prefix es (x >>> follow) k m n room bill h)
+
+  pub loop_paid : (n : ℕ) → More sys none (end sys) n → (l : Locals) →
+      (h : Valid sys n l) →
+      fits (do_body (outer sys) ts entry l >>> ret sys) (remaining sys n l * 85 + 5)
+  loop_paid n more l h =
+      let cost = remaining sys n l * 85 + 5 in
+      let body = do_statement (outer sys) ts (loop (turn sys)) l in
+      let events = [ runs (outer sys) ts (loop (turn sys)) l ] in
+      let inner = do_body (outer sys) ts inside l in
+      let result = loop_rule sys none (end sys) n (finished sys n) more l h in
+      let paid = statement body events (after skip) (block_end sys) 0 cost cost
+          omega (0, (refl, omega)) result in
+      let block_paid = subst (λ t. fits t cost) (sym (assoc inner finish_block (suffix sys))) paid in
+      statement (inner >>> finish_block) [ runs (outer sys) ts (block inside) l ]
+          (after finish) (ret sys) 0 cost cost omega (0, (refl, omega)) block_paid
+
+  abbrev pub start : Locals → Locals
+  start l = update (update l 4 (word sys 0)) 5 (word sys 0)
+
+  initialize : (l : Locals) (d : ℕ) (b : Body) (m : ℕ) →
+      do_statement (outer sys) ts (init d) l ≡ quietly (pure (normally (update l d (word sys 0)))) →
+      fits (do_body (outer sys) ts b (update l d (word sys 0)) >>> ret sys) m →
+      fits (do_body (outer sys) ts (init d ⨾ b) l >>> ret sys) (1 + m)
+  initialize l d b m set h =
+      let x = do_statement (outer sys) ts (init d) l in
+      let next = λ (f : Flow). after b f >>> ret sys in
+      let a = normally (update l d (word sys 0)) in
+      let law = ap (λ t. t >>> next) (set ∙ lift-pure a) ∙ done-then [] a next in
+      let paid = prefix [] (next a) 0 m m omega (0, (refl, omega)) h in
+      statement x [ runs (outer sys) ts (init d) l ] (after b) (ret sys) 1 m (1 + m)
+        omega (1, (refl, omega)) (subst (λ t. fits t m) (sym law) paid)
+
+  pub after_len : (n : ℕ) → More sys none (end sys) n → (l : Locals) →
+      n < limit → l 3 ≡ some (word sys n) →
+      fits (do_body (outer sys) ts (rest sys) l >>> ret sys) (85 * n + 7)
+  after_len n more l small count =
+      let h = begin sys n l small count in
+      let t = do_body (outer sys) ts entry (start l) >>> ret sys in
+      let recost = λ (i : ℕ). fits t (i * 85 + 5) in
+      let paid = subst recost (rank sys n (start l) h) (loop_paid n more (start l) h) in
+      let first = update l 4 (word sys 0) in
+      let a = ap quietly (pure-bind (word sys 0) (finish_with (outer sys) ts first 5)) in
+      let b = ap quietly (pure-bind (word sys 0) (finish_with (outer sys) ts l 4)) in
+      let later = initialize first 5 entry ((n - h.i) * 85 + 5) a paid in
+      let first_paid = initialize l 4 (init 5 ⨾ entry) (1 + ((n - h.i) * 85 + 5)) b later in
+      widen (do_body (outer sys) ts (rest sys) l >>> ret sys)
+          (1 + (1 + ((n - h.i) * 85 + 5))) (85 * n + 7) omega first_paid
+
+  pub body : (l : Locals) (s : Value) → l 0 ≡ some s → More sys none (end sys) (slice_length s) →
+      Allows (P sys) none (do_body (outer sys) ts encoder.body l >>> ret sys) (85 * slice_length s + 26)
+  body l s input more =
+      let n = slice_length s in
+      let t = do_body (outer sys) ts encoder.body l >>> ret sys in
+      widen t (19 + (85 * n + 7)) (85 * n + 26) omega
+        (nineteen sys l s (ret sys) none (85 * n + 7) input
+            λ _ small _. after_len n more (update l 3 (word sys n)) small refl)
+
+  pub zero_more : More sys none (end sys) 0
+  zero_more l h go = absurd (omega (less h.i 0 go))
+
+  pub empty_input : (l : Locals) (s : Value) → l 0 ≡ some s → slice_length s ≡ 0 →
+      Allows (P sys) none (do_body (outer sys) ts encoder.body l >>> ret sys) 26
+  empty_input l s input is_empty =
+      let rate = λ (n : ℕ). More sys none (end sys) n →
+            Allows (P sys) none (do_body (outer sys) ts encoder.body l >>> ret sys) (85 * n + 26) in
+      subst rate is_empty (body l s input) zero_more

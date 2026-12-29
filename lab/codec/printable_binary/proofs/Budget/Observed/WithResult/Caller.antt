@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Empty use empty
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Loop.WithResult.Run use Bounded
+from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post
+from RattleStatements.Budget.Labels.Labeled use asks, also, lift, noting, plain, root-lift, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, do_body, go_on, quietly, runs
+from RattleStatements.Budget.Prefix use Fits
+from RattleDenotation.Context use Context, concrete, has_type
+from RattleDenotation.Denotation use Flow, finish_with, normally, or_fault, run_statement
+from RattleDenotation.Expressions use Locals, read, read_callee, update
+from RattleDenotation.Operations use Op, Call, Invocation, call
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Syntax use Body, Statement, Ty, copy, function, known, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, node-bind, trigger-bind, pure-bind, root_injective
+from RattleTrees.Tree use root, trigger, node, pure, Tree, ◌>>=◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use some, Option
+from std.Path use ap, sym, subst, ◌∙◌, ◌≡◌
+
+abbrev Raw : Type 0 → Type 0
+Raw A = Tree (Op ⊕ Call) A
+
+mod _ (c : Context) (ts : List Ty) (l : Locals) (id arg dst : ℕ)
+    (g : Callee) (s : Value) (r : Concrete) where
+  abbrev pub first : Statement
+  first = Statement.call dst (function id [ known arg ]) [ copy 0 ]
+
+  abbrev pub mark : List Event
+  mark = [ runs c ts first l ]
+
+  abbrev save : Value → Raw Flow
+  save = finish_with c ts l dst
+
+  abbrev send : Callee → List Value → Concrete → Raw Flow
+  send a vs t = trigger (inr (call a vs t)) >>= save
+
+  abbrev typed : Callee → List Value → Raw Flow
+  typed a vs = or_fault (bind (get_elem? ts dst) (concrete c)) >>= send a vs
+
+  abbrev arguments : Callee → Raw Flow
+  arguments a = or_fault (traverse (read c l) [ copy 0 ]) >>= typed a
+
+  pub actual :
+      read_callee c l (function id [ known arg ]) ≡ some g →
+      l 0 ≡ some s → bind (get_elem? ts dst) (concrete c) ≡ some r →
+      run_statement c ts first l ≡ node (op (inr (call g [ s ] r)) save)
+  actual name value ty =
+      ap (λ z. or_fault z >>= arguments) name
+      ∙ pure-bind g arguments
+      ∙ ap (λ z. or_fault (bind z λ a. some [ a ]) >>= typed g) value
+      ∙ pure-bind [ s ] (typed g)
+      ∙ ap (λ z. or_fault z >>= send g [ s ]) ty
+      ∙ pure-bind r (send g [ s ])
+      ∙ trigger-bind (inr (call g [ s ] r)) save
+
+  abbrev inv : Invocation
+  inv = call g [ s ] r
+
+  abbrev pub resume : Body → (Flow → Priced Value) → Value → Priced Value
+  resume rest end a = (quietly (save a) >>> go_on (do_body c ts rest)) >>> end
+
+  pub request : (rest : Body) (end : Flow → Priced Value) →
+      read_callee c l (function id [ known arg ]) ≡ some g →
+      l 0 ≡ some s → bind (get_elem? ts dst) (concrete c) ≡ some r →
+      (do_body c ts (first ⨾ rest) l >>> end) ≡ node (op (mark, asks (inr inv)) (resume rest end))
+  request rest end name value ty =
+      let follow = go_on (do_body c ts rest) in
+      let raw = op (inr inv) save in
+      let q = λ (a : Value). quietly (save a) in
+      let action = op ([], asks (inr inv)) q in
+      let tail = λ (t : Priced Flow). (t >>> follow) >>> end in
+      let lift_it = root_injective (root-lift (node raw)
+          ∙ ap (plain lift) (root-node raw) ∙ sym (root-node action)) in
+      ap (λ t. tail (also mark t)) (ap quietly (actual name value ty) ∙ lift_it)
+      ∙ ap (λ v. tail (node (noting mark v))) (root-node action)
+      ∙ ap (λ t. t >>> end) (node-bind (noting mark action) (λ it. also it.0 (follow it.1)))
+      ∙ node-bind (op (mark, asks (inr inv)) (λ a. q a >>> follow)) (λ it. also it.0 (end it.1))
+
+  pub store : (v : Value) (t : Ty) → get_elem? ts dst ≡ some t → has_type c v t ≡ true →
+      save v ≡ pure (normally (update l dst v))
+  store v t slot good =
+      let write = λ (z : Option Locals). or_fault (bind z λ x. some (normally x)) in
+      ap write (ap (λ z. bind z λ u. only_if (has_type c v u) (update l dst v)) slot
+                ∙ ap (λ ok. only_if ok (update l dst v)) good)
+
+  pub resumed : (P : Program) (post : Post) (rest : Body) (end : Flow → Priced Value)
+      (v : Value) (t : Ty) (n : ℕ) →
+      get_elem? ts dst ≡ some t → has_type c v t ≡ true →
+      Allows P post (do_body c ts rest (update l dst v) >>> end) n →
+      Allows P post (resume rest end v) n
+  resumed P post rest end v t n slot good h =
+      let follow = go_on (do_body c ts rest) in
+      let a = normally (update l dst v) in
+      let law = ap (λ x. x >>> follow) (ap quietly (store v t slot good) ∙ lift-pure a)
+              ∙ done-then [] a follow in
+      subst (λ x. Allows P post (x >>> end) n) (sym law)
+        (empty P post n end (do_body c ts rest (update l dst v)) h)
+
+  pub call_rule : (P : Program) (post : Post) (rest : Body) (end : Flow → Priced Value)
+      (v : Value) (t : Ty) (i m n : ℕ) →
+      read_callee c l (function id [ known arg ]) ≡ some g → l 0 ≡ some s →
+      get_elem? ts dst ≡ some t → concrete c t ≡ some r → has_type c v t ≡ true →
+      Fits mark i → Bounded P m inv (some v) →
+      Allows P post (do_body c ts rest (update l dst v) >>> end) n →
+      Allows P post (do_body c ts (first ⨾ rest) l >>> end) (i + (m + n))
+  call_rule _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ zero = tt
+  call_rule P post rest end v t i m n name value slot concrete_ty good fee callee later (suc j) =
+      let ty = ap (λ z. bind z (concrete c)) slot ∙ concrete_ty in
+      let start = ap root (request rest end name value ty)
+            ∙ root-node (op (mark, asks (inr inv)) (resume rest end)) in
+      let h = resumed P post rest end v t n slot good later j in
+      subst (λ x. Look P (suc j) post x (i + (m + n))) (sym start)
+        (i, m + n, (omega, fee, (m, n, some v, (omega, callee j,
+          λ a e. subst (λ x. Look P j post (root (resume rest end x)) n) (sym e) h))))

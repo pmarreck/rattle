@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post
+from RattleStatements.Budget.Loop.WithResult.Run use Bounded, Runs, run
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Call use WithinTwo, Outcome, length_call
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use stop
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Read use body
+from RattleStatements.Budget.Labels.Labeled use asks, faults
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, enters
+from RattleStatements.Budget.Labels.Done use done
+from RattleStatements.Budget.Prices use copied, total
+from RattleStatements.Budget.Prefix use Fits, parts
+from RattleDenotation.Context use Context, usize_value
+from RattleDenotation.Denotation use context_of, goes_on
+from RattleDenotation.Operations use call, Room, reserve, for_frame, for_tables
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Syntax use Function, local_types
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleOwnership.Values use slice_value, slice_length
+from RattleTrees.Node use ret, op
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root, node
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use subst, sym, refl, ◌≡◌
+
+mod _ (P : Program) where
+  abbrev pub Allows : Post → Priced Value → ℕ → Type 0
+  Allows q t n = (j : ℕ) → Look P j q (root t) n
+
+  pub reserved : (q : Post) (r : Room) (es : List Event) (t : Priced Value) (n : ℕ) →
+      Fits es 0 → Allows q t n →
+      Allows q (node (op (es, asks (inl (reserve r))) λ _. t)) n
+  reserved _ _ _ _ _ _ _ zero = tt
+  reserved q r es t n free h (suc j) =
+      subst (λ v. Look P (suc j) q v n)
+        (sym (root-node (op (es, asks (inl (reserve r))) λ _. t)))
+        (0, n, (omega, free, h j))
+
+  pub give : (v : Value) (es : List Event) (n : ℕ) →
+      Fits es n → Allows (some v) (done es v) n
+  give _ _ _ _ zero = tt
+  give v es n ok (suc j) =
+      subst (λ x. Look P (suc j) (some v) x n) (sym (root-node (ret (es, v))))
+        (n, 0, (omega, ok, refl))
+
+  pub failed : (q : Post) (es : List Event) (n : ℕ) → Fits es n → Allows q (stop es) n
+  failed _ _ _ _ zero = tt
+  failed q es n ok (suc j) =
+      subst (λ x. Look P (suc j) q x n)
+        (sym (root-node (op (es, faults) λ (x : ⊥). absurd x)))
+        (n, 0, (omega, ok, tt))
+
+mod _ (P : Program) (g : Callee) (f : Function) (c : Context) (ty : Concrete)
+    (p s : Value) (result : Concrete) where
+  abbrev word : Value
+  word = usize_value c (slice_length s)
+
+  tail : (ds : List Event) (m : ℕ) → total (enters f g.generic_args ∷ ds) ≡ some m → m ≤ 2 → Fits ds 2
+  tail ds m h small =
+      let a = parts (some 0) (total ds) m h in
+      (a.1, (a.2.1.0, omega (small, a.2.1.1)))
+
+  bill : (ds : List Event) → WithinTwo P g f c ty p word result ds → Fits ds 2
+  bill ds (inl h) = tail ds 0 h omega
+  bill ds (inr (inl h)) = tail ds 1 h omega
+  bill ds (inr (inr h)) = tail ds 2 h omega
+
+  after : (t : Priced Value) → Outcome P g f c ty p word result t → Allows P (some word) t 2
+  after _ (ds, (ok, inl e)) =
+      subst (λ x. Allows P (some word) x 2) (sym e) (give P word ds 2 (bill ds ok))
+  after _ (ds, (ok, inr e)) =
+      subst (λ x. Allows P (some word) x 2) (sym e) (failed P (some word) ds 2 (bill ds ok))
+
+  pub bounded :
+      P.functions g.id ≡ some f →
+      context_of P.declarations f g.generic_args ≡ some c →
+      goes_on c f [ s ] result ≡ true →
+      builds_tables f ≡ true → f.body ≡ body → get_elem? (local_types f) 1 ≡ some f.result →
+      copied c (get_elem? (local_types f) 1) ≡ some 1 →
+      s ≡ slice_value ty p word →
+      Bounded P 2 (call g [ s ] result) (some word) × Runs P 2 (call g [ s ] result)
+  bounded found ctx ready tables shape slot unit fields =
+      let h = (length_call P g f c ty p s result found ctx ready tables shape slot unit fields).1 in
+      let tables_ok = reserved P (some word) for_tables [] h.0 2 (0, (refl, omega))
+            (after h.0 h.1.2) in
+      let frame_ok = reserved P (some word) for_frame [ enters f g.generic_args ]
+            (node (op ([], asks (inl (reserve for_tables))) λ _. h.0)) 2 (0, (refl, omega)) tables_ok in
+      let ok = subst (λ x. Allows P (some word) x 2) (sym h.1.0) frame_ok in
+      (ok, run P 2 (call g [ s ] result) (some word) ok)

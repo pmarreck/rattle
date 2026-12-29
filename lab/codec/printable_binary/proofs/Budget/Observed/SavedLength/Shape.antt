@@ -1,0 +1,50 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Reuse the slice_parts argument from core/specs/Lemmas/Unsafe/Slices
+-- here without depending on the generated crate or a universe level.
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from RattleLanguage.Target use address_space
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value, aggregate, ptr
+from RattleOwnership.Values use
+    FieldValues, HasType, HasVariants, a_usize, non_null_type, or_else, pointer_of,
+    slice_length, slice_start, slice_value
+from RattleSep.Typing use HaveTypes, field_values
+from RattleSep.Places.Typing use is_aggregate
+from RattleSep.Statements.Scalars use as_raw, typed_raw, typed_usize, usize_type
+from native.List use get_elem?
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, ◌≡◌
+
+mod _ ⦃D : Declarations⦄ where
+  abbrev HasParts : Concrete → Value → Type 0
+  HasParts c v =
+      (v ≡ slice_value c (ptr (pointer_of (slice_start v))) (a_usize (slice_length v)))
+      × slice_length v < address_space D.target
+
+  two_fields : (c : Concrete) (k : ℕ) (field_list : List Concrete)
+      → get_elem? [ [ non_null_type, usize_type ] ] k ≡ some field_list
+      → (values : FieldValues field_list) → HaveTypes field_list values
+      → HasParts c (aggregate c k (field_values field_list values))
+  two_fields c (suc _) _ found = absurd cc
+  two_fields c zero field_list found =
+      subst
+        (λ those.
+          (values : FieldValues those)
+          → HaveTypes those values
+          → HasParts c (aggregate c 0 (field_values those values)))
+        (ap (or_else []) found)
+        λ values typed.
+          (λ j. slice_value c ((typed_raw (as_raw typed.0)).0 j) ((typed_usize (typed.1).0).0 j),
+            (typed_usize (typed.1).0).1)
+
+  pub slice_parts : {c : Concrete} {hides : Bool} {v : Value}
+      → HasVariants c hides [ [ non_null_type, usize_type ] ]
+      → HasType c v
+      → (v ≡ slice_value c (ptr (pointer_of (slice_start v))) (a_usize (slice_length v)))
+        × slice_length v < address_space D.target
+  slice_parts {c} fields typed =
+      let it = is_aggregate fields typed in
+      subst (HasParts c) it.is (two_fields c it.variant it.types it.found it.values it.typed)

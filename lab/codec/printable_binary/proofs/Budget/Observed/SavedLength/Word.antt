@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Context use Context, has_type, usize_value, as_usize
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use is_some, only_if
+from RattleLanguage.Proofs.Value use fits_iff
+from RattleLanguage.Syntax use usize, IntTy, u32, u64
+from RattleLanguage.Target use PointerSize, Target, address_space, bits32, bits64, unsigned_word, x86_64
+from RattleLanguage.Value use eqb_IntTy, fits
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev on : PointerSize → Target
+on size = record x86_64 { pointer_size = size }
+
+abbrev width : PointerSize → IntTy
+width size = unsigned_word (on size)
+
+accepted : {A : Type 0} (a b : Bool) (x : A) →
+    is_some (only_if (a && b) x) ≡ true → (a ≡ true) × (b ≡ true)
+accepted true true _ _ = (refl, refl)
+accepted true false _ h = grind_qf
+accepted false _ _ h = grind_qf
+
+small : (size : PointerSize) (n : ℕ) →
+    fits (width size) (pos n) ≡ true → n < address_space (on size)
+small bits32 n p = omega ((fits_iff u32 (pos n)).0 p).1
+small bits64 n p = omega ((fits_iff u64 (pos n)).0 p).1
+
+pub valid : (c source : Context) (n : ℕ) →
+    has_type c (usize_value source n) usize ≡ true →
+    (n < address_space c.declarations.target) × (as_usize c (usize_value source n) ≡ some n)
+valid c source n typed =
+    let t = c.declarations.target in
+    let a = unsigned_word source.declarations.target in
+    let b = unsigned_word t in
+    let h = accepted (eqb_IntTy a b) (fits b (pos n)) _ typed in
+    (small t.pointer_size n h.1, use_word (eqb_IntTy a b) h.0)
+  where
+    use_word : (ok : Bool) → ok ≡ true → only_if ok n ≡ some n
+    use_word true _ = refl
+    use_word false h = grind_qf

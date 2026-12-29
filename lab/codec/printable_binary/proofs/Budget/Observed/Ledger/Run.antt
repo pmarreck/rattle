@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use Weight
+mod Run (metric : Weight) where
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Stack metric use Look, Stock, advance, pop
+from RattleStatements.Budget.Loop.Storage.Count use Allowed, Supported, Audited, Covered
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use original, identical, price, refused, size, no_request, free, charge, fee, bytes
+from Rattle.pb3b.crate.proofs.Budget.Observed.Storage.Clean use clean
+from RattleDenotation.Operations use Invocation, on_memory, plain, on_world, reserve, for_frame, for_scope, for_tables, find_thread_local
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Value use Value
+from RattleLanguage.Syntax use AbortKind
+from RattleLanguage.MemoryOp use allocate_stack
+from RattleMachine.Thread use Thread, at_node, new_thread
+from RattleMachine.Machine use runs_out, State, running, halted, StepBy, moves, performs, violates,
+    halts, exhausts, calls_platform, misuses_platform, cleans_up, spawns, spawn_fails,
+    Step, schedules, wakes_up, pauses, Steps, no_steps, first_step
+from RattleMachine.World use World
+from RattleTrees.Tree use root, pure
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use root-node
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌-◌
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some, none, none-ne-some, some-injective
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev left : ℕ → ℕ → ℕ
+left n zero = n
+left n (suc k) = n - suc k
+
+left_eq : (n k : ℕ) → left n k ≡ n - k
+left_eq n zero = omega
+left_eq n (suc _) = refl
+
+mod _ (P : Program) where
+  abbrev pub Ready : ℕ → Thread → Type 0
+  Ready n t = (j : ℕ) → Stock P j t n
+
+  abbrev All : ℕ → List Thread → Type 0
+  All n (it ∷ []) = Ready n it
+  All _ _ = ⊥
+
+  abbrev pub Stable : ℕ → State → Type 0
+  Stable n (running ts _) = All n ts
+  Stable _ (halted _ _) = Unit {0}
+
+  blank : (a : Value) (j : ℕ) → Look P j none (root (pure a)) 0
+  blank _ zero = tt
+  blank a (suc j) = subst (λ v. Look P (suc j) none v 0)
+      (sym (root-node (ret a))) tt
+
+  abort_cost : (n : ℕ) (t : Thread) → Ready n t → refused metric t ≤ n
+  abort_cost n (at_node (op (inl (on_world (plain (allocate_stack a b)))) k) ks) h =
+    let t = at_node (op (inl (on_world (plain (allocate_stack a b)))) k) ks in
+    omega ((h 1).3.0, (h 1).3.1.1.1, size metric t a b refl)
+  abort_cost n t _ = omega (no_request metric t refl)
+
+  allowed : {kind : AbortKind} (n : ℕ) (t : Thread) → runs_out t ≡ some kind → Ready n t → Allowed t
+  allowed _ (at_node (op (inl (reserve for_frame)) _) _) _ _ = tt
+  allowed _ (at_node (op (inl (reserve (for_scope _))) _) _) _ _ = tt
+  allowed _ (at_node (op (inl (reserve for_tables)) _) _) _ _ = tt
+  allowed _ (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) _ _ = tt
+  allowed _ (at_node (op (inl (on_world (find_thread_local _ _ _))) _) _) _ h = absurd (h 1).3.1.1.0
+  allowed {kind} _ _ eq _ = absurd (none-ne-some kind eq)
+
+  mod _ (n : ℕ) (x : Thread) (w : World) where
+    pub safe : {t : Thread} {a : State} (s : StepBy P [ x ] w 0 t a) →
+        Ready n t → Supported P s × (charge P metric s ≤ n) × Stable (left n (charge P metric s)) a
+    safe (moves s) h = (tt, omega, λ j. advance P s j n (h (suc j)))
+    safe (performs req _ ks _ answer _ _) h =
+        ((h 1).3.1.1.0, omega ((h 1).3.0, (h 1).3.1.1.1), λ j.
+          let a = h (suc j) in
+          let b = a.3.1 in
+          (b.0, a.1, a.2, (omega (a.3.0, b.1.1, left_eq n (price metric req)), b.1.2 answer, pop P j a.2 ks a.1 a.3.2)))
+    safe (violates req _ _ _ _) h = ((h 1).3.1.1.0, omega ((h 1).3.0, (h 1).3.1.1.1), tt)
+    safe (halts _ _ _) _ = (tt, omega, tt)
+    safe (exhausts t eq) h = (allowed n t eq h, abort_cost n t h, tt)
+    safe (calls_platform _ _ _ _ _ _ _ _) h = absurd (h 1).3.1
+    safe (misuses_platform _ _ _ _ _ _) h = absurd (h 1).3.1
+    safe (spawns _ _ _) h = absurd (h 1).3.1
+    safe (spawn_fails _ _ _) h = absurd (h 1).3.1
+    safe (cleans_up v id o ok) _ = (clean 0 id (get_elem? w.memory id) o ok, omega, ready)
+      where
+        ready : Ready n (at_node (op (inl (on_memory o)) λ _. pure v) [])
+        ready zero = (0, 0, none, (omega, tt, tt))
+        ready (suc j) = let freed = clean 0 id (get_elem? w.memory id) o ok in
+            (0, 0, none, (omega, (0, (freed.0, omega (free metric (plain o) freed.0 freed.1), λ _. blank v j)), tt))
+
+  pub keep : (n : ℕ) {a b : State} (s : Step P a b) → Stable n a →
+      Audited P s × (fee P metric s ≤ n) × Stable (left n (fee P metric s)) b
+  keep _ (schedules [] _ _ _ _ _ _) h = absurd h
+  keep _ (schedules (_ ∷ _ ∷ _) _ _ _ _ _ _) h = absurd h
+  keep _ (schedules (_ ∷ []) _ (suc _) t is _ _) _ = absurd (none-ne-some t is)
+  keep n (schedules (x ∷ []) w zero t is _ s) h =
+      safe n x w s (subst (Ready n) (some-injective x t is) h)
+  keep _ (wakes_up _ _ _ _) h = (tt, omega, h)
+  keep _ (pauses _) h = (tt, omega, h)
+
+  pub limit : {a b : State} (s : Steps P a b) (n : ℕ) → Stable n a → Covered P s × (bytes P metric s ≤ n)
+  limit (no_steps _) _ _ = (tt, omega)
+  limit (first_step s rest) n h =
+      let p = keep n s h in
+      let q = limit rest (left n (fee P metric s)) p.2 in
+      ((p.0, q.0), omega (p.1, left_eq n (fee P metric s), q.1))
+
+  abbrev pub Bounded : ℕ → Invocation → Type 0
+  Bounded n inv = (j : ℕ) → Look P j none (root (enter P inv)) n
+
+  abbrev pub Runs : ℕ → Invocation → Type 0
+  Runs n inv = (w : World) (a : State) (s : Steps P (running [ new_thread inv ] w) a) → Covered P s × (original P metric s ≤ n)
+
+  pub run : (n : ℕ) (inv : Invocation) → Bounded n inv → Runs n inv
+  run n inv h w a s =
+    let ok = limit s n start in
+    (ok.0, omega (ok.1, identical P metric s))
+    where
+      start : Ready n (new_thread inv)
+      start zero = (0, 0, none, (omega, tt, tt))
+      start (suc j) = (n, 0, none, (omega, (n, 0, none, (omega, h j, λ v _. blank v j)), tt))

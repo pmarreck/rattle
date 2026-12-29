@@ -1,0 +1,144 @@
+from Rattle.pb3b.crate.prices use priced-code
+-- SPDX-License-Identifier: AGPL-3.0-only
+use Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Core
+from Rattle.pb3b.crate.src use encode_slice as mir_encode_slice
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.All use Length, all_inputs
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Prefix use Site, Later, encode, first
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Encode use read
+from RattleStatements.Budget.Loop.WithResult.Run use Runs
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Loop.WithResult.Stack use Post
+from RattleSep.Places.Typing use declared_variants
+from RattleGuarantees.Crates use CrateCode
+from RattleStatements.Budget.Auto use Scope, scope
+from RattleStatements.Budget.Split use combined
+from RattleStatements.Budget.Loop.Platform use overlay
+from RattleGuarantees.Verified use with_statics
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_body
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, context_of, can_start
+from RattleDenotation.Operations use call
+from RattleDenotation.Expressions use Locals
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Body, Function, Ty, generic, local_types, int, u8, u64, skip, seq, ◌⨾◌
+from RattleLanguage.Types use Concrete, scalar, instance_of, to_args
+from RattleLanguage.Value use Value, Callee
+from RattleOwnership.Values use slice_length
+from RattleOwnership.Model use Model, unlisted
+from RattleOwnership.Ends use Ends
+from RattleOwnership.References use decode_list
+from RattleOwnership.Slice {0} use HasLength
+from native.List use length as count, length-map
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from std.List use List, [], ◌∷◌
+from std.Bool use true, false
+from std.Option use some
+from std.Path use refl, sym, subst, ◌∙◌, ◌≡◌
+
+abbrev pub byte : Concrete
+byte = scalar (int u8)
+
+abbrev pub ty : Concrete
+ty = instance_of 0xb1118c56d123994e (to_args [ byte ])
+
+abbrev pub result : Concrete
+result = scalar (int u64)
+
+abbrev pub g : Callee
+g = record { id = 0x3ac7e3adf1e42764; generic_args = [ byte ] }
+
+abbrev pub f : Function
+f = Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Core.slice_len
+
+abbrev pub encoder : Function
+encoder = mir_encode_slice
+
+abbrev pub ts : List Ty
+ts = local_types encoder
+
+abbrev pub table : Scope
+table = priced-code
+
+mod _ (sys : Platform) where
+  abbrev pub P : Program
+  P = with_statics sys.extra (overlay table [ (g.id, f) ] sys.whole sys.depth)
+
+  abbrev pub c : Context
+  c = record { declarations = P.declarations; environment = [ some byte, some ty ] }
+
+  pub facts : Length P g f c ty
+  facts = record {
+    found = refl;
+    ctx = refl;
+    ready = refl;
+    tables = refl;
+    shape = refl;
+    slot = refl;
+    cost = refl;
+    arg = generic 1;
+    parameter = refl;
+    concrete_arg = refl;
+    hides = false;
+    fields = declared_variants ⦃D = c.declarations⦄ {id = 0xb1118c56d123994e}
+        {definition = Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Core.slice_type} refl (to_args [ byte ]) refl;
+  }
+
+  pub length : (args : List Value) (r : Concrete) → Runs P 2 (call g args r)
+  length = all_inputs P g f c ty facts
+
+  abbrev pub outer : Context
+  outer = record { declarations = P.declarations; environment = [
+    some byte, some ty, some (instance_of 0xb55e188f11d76915 (to_args [ byte ])),
+    some (instance_of 0x9bc1f32c6969fe90 (to_args [])) ] }
+
+  pub lookup : P.functions 0x62510f13e8b9f839 ≡ some encoder
+  lookup = refl
+  pub ctx_ok : context_of P.declarations encoder [] ≡ some outer
+  ctx_ok = refl
+  pub ready : can_start outer encoder ≡ true
+  ready = refl
+
+  pub here : Site P g f c ty outer ts result
+  here = record { len = facts; target = refl; place = refl; to = refl; dst = refl; src = refl }
+
+  abbrev after : Body → Body
+  after skip = skip
+  after (seq _ tail) = tail
+
+  abbrev pub rest : Body
+  rest = after encoder.body
+
+  pub opening : encoder.body ≡ (read ⨾ rest)
+  opening = refl
+
+  pub linked : (l : Locals) (s : Value) (end : Flow → Priced Value) (post : Post) →
+      l 0 ≡ some s →
+      Later P g f c ty outer ts result l s rest end post (300 * slice_length s + 9) →
+      Allows P post (do_body outer ts encoder.body l >>> end) (300 * slice_length s + 28)
+  linked l s end post = encode P g f c ty outer ts result l s rest end post here
+
+  pub nineteen : (l : Locals) (s : Value) (end : Flow → Priced Value) (post : Post) (k : ℕ) →
+      l 0 ≡ some s → Later P g f c ty outer ts result l s rest end post k →
+      Allows P post (do_body outer ts encoder.body l >>> end) (19 + k)
+  nineteen l s end post k at_zero later =
+      let price : 17 + (2 + k) ≡ 19 + k = omega in
+      subst (Allows P post (do_body outer ts encoder.body l >>> end)) price
+            (first P g f c ty outer ts result l s rest end post here at_zero k later)
+
+  mod _ {A : Type 0} (decode : Ends → Model → A) (π : Ends) (m : Model) (s : Value) where
+    abbrev pub n : ℕ
+    n = count (decode_list decode π m)
+
+    pub same : HasLength (slice_length s) m → slice_length s ≡ n
+    same held = sym held.1 ∙ sym (length-map (unlisted m) (decode π))
+
+    pub modeled : (l : Locals) (end : Flow → Priced Value) (post : Post) →
+        HasLength (slice_length s) m → l 0 ≡ some s →
+        Later P g f c ty outer ts result l s rest end post (300 * n + 9) →
+        Allows P post (do_body outer ts encoder.body l >>> end) (300 * n + 28)
+    modeled l end post held at_zero =
+        subst (λ size. Later P g f c ty outer ts result l s rest end post (300 * size + 9) →
+                Allows P post (do_body outer ts encoder.body l >>> end) (300 * size + 28))
+              (same held) (linked l s end post at_zero)

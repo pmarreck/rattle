@@ -343,6 +343,18 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     let mut sources = Sources::new(arguments.crate_name, &session, computed, expansions);
     let specs = sources.read_library(&arguments.spec_files, arguments.tests)?;
     let proofs = sources.read_library(&arguments.antt_files, arguments.tests)?;
+    let mut trial_costs = false;
+    if arguments.is_trial {
+        for file in &proofs {
+            if file.text().contains("-loop-proof") {
+                for name in file.public_functions() {
+                    if name.ends_with("-loop-proof") {
+                        trial_costs = true;
+                    }
+                }
+            }
+        }
+    }
     let mut inputs = Inputs::new(arguments, &session, &summed, &sources)?;
     let (contracts, interfaces) = read_contracts(arguments, &known, &mut inputs, pool)?;
     if !specs.is_empty()
@@ -396,6 +408,9 @@ pub fn theorem(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String>
     std::mem::forget((bodies, mir, batches, session));
     let (proved, _) = proved?;
     disk::warn(&warnings)?;
+    if trial_costs {
+        disk::note("trial only. The loop proofs have not been checked against the linked helper bodies. A full verdict must check the limits.")?;
+    }
     match proved {
         Some((theorem, interface)) => write_theorem(
             &known,

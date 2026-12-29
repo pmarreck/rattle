@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Labels.Labeled use asks, faults, picks
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Threads use
+    Logged, LoggedNode, arrive, label_of, do_enter, LoggedStep, calls_one, has_room, picks_one, picks_silently, returns_one
+from RattleStatements.Budget.Cover use raise, together
+from RattleStatements.Budget.Prefix use Fits
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use RequestAnswer, on_world, reserve, abort, system_call, spawn
+from RattleLanguage.Value use Value
+from RattleTrees.Node use Choice, ret, op, choose, fault
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Post : Type 0
+Post = Option Value
+
+abbrev pub meets : Post → Value → Type 0
+meets none _ = Unit {0}
+meets (some want) got = got ≡ want
+
+abbrev pub Check : Type 1
+Check = Post → LoggedNode → ℕ → Type 0
+
+abbrev pub Stack : Type 0
+Stack = List (Value → Priced Value)
+
+mod _ (P : Program) where
+  -- The current node's labels have already been paid. At a call the
+  -- same postcondition applies to both the actual callee and the
+  -- saved continuation. There is no free choice of a return value.
+  abbrev pub Future : Check → Check
+  Future _ post (ret (_, v)) _ = meets post v
+  Future _ _ (op (_, faults) _) _ = Unit {0}
+  Future see post (op (_, picks arity) k) n = (i : Choice arity) → see post (root (k i)) n
+  Future see post (op (_, asks (inl (reserve _))) k) n = see post (root (k tt)) n
+  Future see post (op (_, asks (inl (on_world req))) k) n =
+      (v : RequestAnswer req) → see post (root (k v)) n
+  Future see post (op (_, asks (inr inv)) k) n =
+      (a b : ℕ) × (q : Post) × ((a + b ≤ n)
+          × see q (root (do_enter P inv)) a
+          × ((v : Value) → meets q v → see post (root (k v)) b))
+  Future _ _ _ _ = ⊥
+
+  abbrev pub Look : ℕ → Check
+  Look zero _ _ _ = Unit {0}
+  Look (suc j) post v n = (a b : ℕ) ×
+      ((a + b ≤ n) × Fits (label_of v) a × Future (Look j) post v b)
+
+  abbrev sub : Check → Check → Type 0
+  sub s t = (q : Post) (v : LoggedNode) (n : ℕ) → s q v n → t q v n
+
+  map : (s t : Check) → sub s t → sub (Future s) (Future t)
+  map _ _ _ _ (ret _) _ h = h
+  map _ _ _ _ (op (_, faults) _) _ h = h
+  map _ _ f q (op (_, asks (inl (reserve _))) k) n h = f q (root (k tt)) n h
+  map _ _ f q (op (_, asks (inl (on_world _))) k) n h = λ x. f q (root (k x)) n (h x)
+  map _ _ f q (op (_, asks (inr inv)) k) _ (a, b, p, (h, r, u)) =
+      (a, b, p, (h, f p (root (do_enter P inv)) a r, λ x e. f q (root (k x)) b (u x e)))
+  map _ _ _ _ (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
+  map _ _ _ _ (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
+  map _ _ _ _ (op (_, asks (inl (abort _))) _) _ h = absurd h
+  map _ _ f q (op (_, picks _) k) n h = λ x. f q (root (k x)) n (h x)
+  map _ _ _ _ fault _ h = absurd h
+  map _ _ _ _ (choose _ _) _ h = absurd h
+
+  pub shorter : (j : ℕ) → sub (Look (suc j)) (Look j)
+  shorter zero _ _ _ _ = tt
+  shorter (suc j) q v _ (a, b, (h, e, u)) =
+      (a, b, (h, e, map (Look (suc j)) (Look j) (shorter j) q v b u))
+
+  abbrev pub Saved : ℕ → Post → Stack → ℕ → Type 0
+  Saved _ _ [] _ = Unit {0}
+  Saved j want (k ∷ ks) n = (a b : ℕ) × (post : Post) ×
+      ((a + b ≤ n) × ((v : Value) → meets want v → Look j post (root (k v)) a)
+          × Saved j post ks b)
+
+  pub pop : (j : ℕ) (q : Post) (ks : Stack) (n : ℕ) → Saved (suc j) q ks n → Saved j q ks n
+  pop _ _ [] _ _ = tt
+  pop j _ (k ∷ ks) _ (a, b, post, (h, f, u)) =
+      (a, b, post, (h, λ v e. shorter j post (root (k v)) a (f v e), pop j post ks b u))
+
+  abbrev pub Stock : ℕ → Logged → ℕ → Type 0
+  Stock j it n = (i m l : ℕ) × (q : Post) ×
+      ((i + m + l ≤ n) × Fits it.log i × Future (Look j) q it.now m × Saved j q it.callers l)
+
+  pub move : (j : ℕ) (q : Post) (log : List Event) (t : Priced Value) (ks : Stack) (i m l n : ℕ)
+      → i + m + l ≤ n → Fits log i → Look (suc j) q (root t) m → Saved j q ks l
+      → Stock j (arrive log t ks) n
+  move j q log t ks i m l n enough paid (a, b, (bound, events, next)) tail =
+      (i + a, b, l, q, (omega (enough, bound),
+        together log (label_of (root t)) i a paid events, next, tail))
+
+  pub paid : (j : ℕ) (it : Logged) (n : ℕ) → Stock j it n → Fits it.log n
+  paid _ it n (i, m, l, _, (h, ok, _, _)) = raise it.log i n (omega h) ok
+
+  pub advance : {it then : Logged} → LoggedStep P it then →
+      (j n : ℕ) → Stock (suc j) it n → Stock j then n
+  advance (picks_silently _ _ _ _ _) _ _ (_, _, _, _, (_, _, p, _)) = absurd p
+  advance (picks_one _ _ k ks log x) j n (i, m, l, q, (h, past, ready, tail)) =
+      move j q log (k x) ks i m l n h past (ready x) (pop j q ks l tail)
+  advance (has_room _ _ k ks log) j n (i, m, l, q, (h, past, ready, tail)) =
+      move j q log (k tt) ks i m l n h past ready (pop j q ks l tail)
+  advance (calls_one _ inv k ks log) j n (i, m, l, q, (h, past, (a, b, p, (u, x, f)), tail)) =
+      move j p log (do_enter P inv) (k ∷ ks) i a (b + l) n (omega (h, u)) past x
+        (b, l, q, (omega, λ v e. shorter j q (root (k v)) b (f v e), pop j q ks l tail))
+  advance (returns_one _ v k ks log) j n (i, m, l, q, (h, past, got, (a, b, p, (u, f, tail)))) =
+      move j p log (k v) ks i a b n (omega (h, u)) past (f v got) (pop j p ks b tail)

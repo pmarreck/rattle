@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleDenotation.Operations use Request, plain, on_world, reserve, for_frame, for_scope, for_tables
+from RattleLanguage.MemoryOp use load, store, free_thread_local, allocate_stack, free_stack
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use
+    State, StepBy, Step, Steps, moves, cleans_up, halts, exhausts, performs, violates, schedules, no_steps, first_step
+from RattleMachine.Thread use Thread, at_node
+from RattleMachine.World use World
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List
+from std.Path use ◌≡◌
+from RattleTrees.Node use op
+from std.Logic use inl
+
+-- The request carries the width even if no valid answer exists.
+abbrev pub amount : Request → ℕ
+amount (plain (load _ size _)) = size
+amount (plain (store _ size _ _)) = size
+amount (plain (allocate_stack n _)) = n
+amount _ = 0
+
+abbrev pub Known : Request → Type 0
+Known (plain (load _ _ _)) = Unit {0}
+Known (plain (store _ _ _ _)) = Unit {0}
+Known (plain (free_thread_local _ _)) = Unit {0}
+Known (plain (allocate_stack _ _)) = Unit {0}
+Known (plain (free_stack _ _)) = Unit {0}
+Known _ = ⊥
+
+-- Exhaustion has its own transition, without performs or violates.
+-- The full explicit request was pending, even though no block was allocated.
+abbrev pub attempt : Thread → ℕ
+attempt (at_node (op (inl (on_world (plain (allocate_stack n _)))) _) _) = n
+attempt _ = 0
+-- Frame, scope and table reservations have no price in this payload metric.
+-- Thread-local lookup remains outside the model even if the request fails.
+abbrev pub Allowed : Thread → Type 0
+Allowed (at_node (op (inl (reserve for_frame)) _) _) = Unit {0}
+Allowed (at_node (op (inl (reserve (for_scope _))) _) _) = Unit {0}
+Allowed (at_node (op (inl (reserve for_tables)) _) _) = Unit {0}
+Allowed (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) = Unit {0}
+Allowed _ = ⊥
+
+
+mod _ (P : Program) where
+  abbrev pub charge : {ts : List Thread} {w : World} {i : ℕ} {t : Thread} {a : State} →
+      StepBy P ts w i t a → ℕ
+  charge (performs req _ _ _ _ _ _) = amount req
+  charge (violates req _ _ _ _) = amount req
+  charge (exhausts t _) = attempt t
+  charge _ = 0
+
+  abbrev pub fee : {a b : State} → Step P a b → ℕ
+  fee (schedules _ _ _ _ _ _ s) = charge s
+  fee _ = 0
+
+  abbrev pub bytes : {a b : State} → Steps P a b → ℕ
+  bytes (no_steps _) = 0
+  bytes (first_step s rest) = fee s + bytes rest
+
+  abbrev pub Supported : {ts : List Thread} {w : World} {i : ℕ} {t : Thread} {a : State} →
+      StepBy P ts w i t a → Type 0
+  Supported (performs req _ _ _ _ _ _) = Known req
+  Supported (violates req _ _ _ _) = Known req
+  Supported (moves _) = Unit {0}
+  Supported (cleans_up _ _ o _) = Known (plain o) × (amount (plain o) ≡ 0)
+  Supported (halts _ _ _) = Unit {0}
+  Supported (exhausts t _) = Allowed t
+  Supported _ = ⊥
+
+  abbrev pub Audited : {a b : State} → Step P a b → Type 0
+  Audited (schedules _ _ _ _ _ _ s) = Supported s
+  Audited _ = Unit {0}
+
+  abbrev pub Covered : {a b : State} → Steps P a b → Type 0
+  Covered (no_steps _) = Unit {0}
+  Covered (first_step s rest) = Audited s × Covered rest

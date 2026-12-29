@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Storage.Count use Known, amount
+from RattleDenotation.Operations use plain
+from RattleLanguage.MemoryOp use MemoryOp, free_thread_local
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Value use Pointer, BlockId
+from RattleMemory.Memory use Block, BlockKind, ThreadId, pointer_into, stack, pages, thread_local, static
+from RattleMemory.ThreadLocals use cleanup
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Option use Option, some, none
+from std.Path use subst, refl, ◌≡◌
+
+abbrev pub Free : Option MemoryOp → Type 0
+Free none = Unit {0}
+Free (some o) = Known (plain o) × (amount (plain o) ≡ 0)
+
+free : (b : Bool) (p : Pointer) (size : ℕ) → Free (only_if b (free_thread_local p size))
+free false _ _ = tt
+free true _ _ = (tt, refl)
+
+mod _ (me : ThreadId) (id : BlockId) where
+  check : (b : Block) (k : BlockKind) → Free (cleanup me id (record b { kind = k }))
+  check _ stack = tt
+  check _ pages = tt
+  check _ (static _) = tt
+  check b (thread_local _ owner) =
+      free (eqb owner me && b.live) (pointer_into id b.addresses.start) b.addresses.size
+
+  body : (x : Option Block) → Free (bind x (cleanup me id))
+  body none = tt
+  body (some b) = check b b.kind
+
+  pub clean : (x : Option Block) (o : MemoryOp) →
+      bind x (cleanup me id) ≡ some o → Known (plain o) × (amount (plain o) ≡ 0)
+  clean x o h = subst Free h (body x)

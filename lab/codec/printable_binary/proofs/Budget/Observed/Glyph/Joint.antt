@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.Generated use cost_of_decode_glyph_raw
+from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.NoAccess use glyph_call, any
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Adapt use adopt
+from RattleStatements.Budget.Loop.WithResult.Run use Result, Bounded, Runs, run
+from RattleStatements.Budget.Loop.Meter.Count use bytes, Covered
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Exact, all
+from RattleStatements.Budget.Labels.Runs use carries_all, starts, bare-starts
+from RattleDenotation.Operations use Invocation, call
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use new_thread
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.World use World
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+mod _ (sys : Platform) (args : List Value) (res : Concrete) where
+  abbrev inv : Invocation
+  inv = call glyph_call args res
+
+  pub glyph : Bounded (P sys) 125 inv none
+  glyph = adopt (P sys) 5 inv 125 (refl, (_, cost_of_decode_glyph_raw sys))
+
+  pub fits : Runs (P sys) 125 inv
+  fits = run (P sys) 125 inv none glyph
+
+  pub both : (w : World) (z : State) (s : Steps (P sys) (running [ new_thread inv ] w) z) →
+      Result (P sys) 125 (carries_all (P sys) (starts inv w) (bare-starts inv w) s).0
+      × Covered (P sys) s × Exact (P sys) s (bytes (P sys) s) × (bytes (P sys) s ≡ 0)
+  both w z s =
+      let h = any sys args res w z s in
+      (fits w z s, h.0, all (P sys) s h.0, omega h.1)
+
+abbrev pub ticket : (sys : Platform) →
+    (n : ℕ) × ((args : List Value) (res : Concrete) → Bounded (P sys) n (call glyph_call args res) none)
+ticket sys = (125, glyph sys)

@@ -6,89 +6,51 @@ set +f
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
-RATTLE="${RATTLE:-$(command -v rattle || echo "$root/rattle/build/rattle")}"
-RF="${RATTLE_LOGIC_RUNFILES:-$root/rattle/bazel-bin/tests/prover/bounded_test.sh.runfiles/_main}"
-CHECKED_LOGIC="${RATTLE_CHECKED_LOGIC:-$root/rattle/bazel-bin/bazel/checked_linux_logic}"
-LOGIC_HASHES="${RATTLE_LOGIC_HASHES:-$root/rattle/bazel-bin/bazel/linux_logic.hashes}"
-CORE_DIR="${RATTLE_CORE_DIR:-$root/rattle/bazel-bin/library/core}"
+# shellcheck source=lab/codec/printable_binary/logic.sh
+source "$here/../printable_binary/logic.sh"
 
-[[ -x "$RATTLE" ]] || { echo "rattle executable not found at $RATTLE" >&2; exit 1; }
-[[ -d "$RF" && -d "$CHECKED_LOGIC" && -f "$LOGIC_HASHES" && -f "$CORE_DIR/core.contracts" ]] || {
-  echo "Missing Bazel checked logic artifacts; run 'bazel test --jobs=4 //tests/prover:bounded_test' in rattle/ first." >&2
-  exit 1
-}
-
-LOGIC_ARGS=(
-  --checked-logic "$CHECKED_LOGIC"
-  --logic-hashes "$LOGIC_HASHES"
-  --logic "std=$RF/antt/lib/src"
-  --logic "native=$RF/antt/lib/native/src"
-  --logic "collections=$RF/antt/port/collections/src"
-  --logic "seplogic=$RF/antt/port/seplogic/src"
-  --logic "RattleIntegers=$RF/logic/semantics/integers/src"
-  --logic "RattleTrees=$RF/logic/semantics/trees/src"
-  --logic "RattleIeee=$RF/logic/semantics/ieee/src"
-  --logic "RattleLanguage=$RF/logic/semantics/language/src"
-  --logic "RattleTypeCheck=$RF/logic/guarantees/typecheck/src"
-  --logic "RattleMemory=$RF/logic/semantics/memory/src"
-  --logic "RattleDenotation=$RF/logic/semantics/denotation/src"
-  --logic "RattleMachine=$RF/logic/semantics/machine/src"
-  --logic "RattleGuarantees=$RF/logic/guarantees/src"
-  --logic "RattleLinuxInputs=$RF/logic/linux/inputs/src"
-  --logic "RattleAssembly=$RF/logic/assembly/src"
-  --logic "RattleRoutines=$RF/logic/routines/src"
-  --logic "RattleCallTable=$RF/../+call_table+call_table/src"
-  --logic "RattleLinux=$RF/logic/linux/calls/src"
-  --logic "RattleAssertions=$RF/logic/assertions/src"
-  --logic "RattleTriples=$RF/logic/triples/src"
-  --logic "RattleOwnership=$RF/logic/ownership/src"
-  --logic "RattleSpecs=$RF/logic/specs/src"
-  --logic "RattleLinuxSignatures=$RF/logic/linux/signatures/src"
-  --logic "RattleDescriptions=$RF/logic/descriptions/src"
-  --logic "RattleGenerated=$RF/logic/generated/src"
-  --logic "RattleSep=$RF/logic/sep/src"
-  --logic "RattleTypes=$RF/logic/types/src"
-  --logic "RattleContracts=$RF/logic/contracts/src"
-  --logic "RattleStatements=$RF/logic/statements/src"
-  --logic "RattleCoroutines=$RF/logic/coroutines/src"
-  --logic "RattleTyping=$RF/logic/typing/src"
-  --logic "RattleFutures=$RF/logic/futures/src"
-  --logic "RattleGlue=$RF/logic/glue/src"
-  --logic "reals=$RF/antt/lib/reals/src"
-  --logic "RattleFloats=$RF/logic/floats/src"
-  --logic "RattleForeign=$RF/logic/foreign/src"
-  --logic "RattleSwapping=$RF/logic/swapping/src"
-  --logic "text=$RF/antt/lib/native-text/src"
-  --logic "RattleChecker=$RF/logic/checker/src"
-  --logic "RattleLinuxDescriptors=$RF/logic/linux/descriptors/src"
-  --logic "RattleReordering=$RF/logic/reordering/src"
-  --logic "RattleLinuxHost=$RF/logic/linux/host/src"
-)
-
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+if [[ ${1:-} == --cost-report && -n ${2:-} ]]; then
+  work=$2
+  mkdir -- "$work"
+else
+  work=$(mktemp -d)
+  trap 'rm -rf -- "${work:?}"' EXIT
+fi
 
 cp -r "$here/src" "$here/specs" "$here/proofs" "$work/"
 
-echo "=== 1. Checking zlib_bounded contracts ==="
-"$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name zlib_bounded --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --antt "Lib.antt=$work/specs/Lib.antt" \
-  --output "$work/zlib_bounded.contracts" \
-  "$work/src/main.rt"
+tracking=(--untracked --threads 8)
+if [[ ${1:-} == --cost-report ]]; then tracking=(--threads 2); fi
+prove() {
+  echo "=== 1. Checking zlib_bounded contracts ==="
+  "$RATTLE" contracts "${LOGIC_ARGS[@]}" "${tracking[@]}" \
+    --crate-name zlib_bounded --library-crates core \
+    --interface "$CORE_DIR/core.rti" \
+    --contracts "$CORE_DIR/core.contracts" \
+    --antt "Lib.antt=$work/specs/Lib.antt" \
+    --output "$work/zlib_bounded.contracts" \
+    "$work/src/main.rt"
 
-echo "=== 2. Proving zlib_bounded theorems (all 13 library fns #![total] + #![bounded]) ==="
-"$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-  --crate-name zlib_bounded --library-crates core \
-  --interface "$CORE_DIR/core.rti" \
-  --contracts "$CORE_DIR/core.contracts" \
-  --contracts "$work/zlib_bounded.contracts" \
-  --antt "Invariants.antt=$work/proofs/Invariants.antt" \
-  --antt "Lib.antt=$work/proofs/Lib.antt" \
-  --output "$work/zlib_bounded.theorem" \
-  "$work/src/main.rt"
+  echo "=== 2. Proving zlib_bounded theorems (all 13 library fns #![total] + #![bounded]) ==="
+  "$RATTLE" theorem "${LOGIC_ARGS[@]}" "${tracking[@]}" \
+    --crate-name zlib_bounded --library-crates core \
+    --interface "$CORE_DIR/core.rti" \
+    --contracts "$CORE_DIR/core.contracts" \
+    --contracts "$work/zlib_bounded.contracts" \
+    --antt "Invariants.antt=$work/proofs/Invariants.antt" \
+    --antt "Lib.antt=$work/proofs/Lib.antt" \
+    --output "$work/zlib_bounded.theorem" \
+    "$work/src/main.rt"
+}
+if [[ ${1:-} == --cost-report ]]; then
+  prove >&2
+  "$RATTLE" typing "${LOGIC_ARGS[@]}" --threads 2 --crate-name zlib_bounded \
+    --contracts "$CORE_DIR/core.contracts" --output "$work/zlib_bounded.typing" "$work/zlib_bounded.theorem"
+  "$RATTLE" verdict "${LOGIC_ARGS[@]}" --threads 2 --crate-name zlib_bounded --mir --cost-report \
+    --output "$work/zlib_bounded.verdict" "$CORE_DIR/core.theorem" "$work/zlib_bounded.theorem"
+  exit 0
+fi
+prove
 
 echo "=== 3. Building & executing zlib_bounded native self-check binary ==="
 "$RATTLE" build --unproved --threads 8 \

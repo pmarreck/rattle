@@ -17,6 +17,7 @@ export VALIDATOR_IS_CHECKED=1 # `./test` has run lab/validator/check, through ni
 export TMPDIR=$work
 
 checks=(
+  lab/codec/check-costs
   lab/codec/printable_binary/check.sh
   lab/codec/zlib/check.sh
   lab/cost/experiment/check

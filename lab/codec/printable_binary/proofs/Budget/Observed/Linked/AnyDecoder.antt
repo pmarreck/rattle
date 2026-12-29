@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Auto use Matches
+from RattleStatements.Budget.Loop.Platform use Helpers, Links, unchanged, overlay
+from RattleStatements.Budget.Loop.Demand use Rates, Charged, Shape, Named, on_input
+from RattleStatements.Budget.Loop.Prices use fixed
+from RattleStatements.Budget.Loop.Required use Receipt
+from Rattle.pb3b.crate.proofs.Budget.Observed.Linked.Decoder use tight, tighter
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use g, f, table
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use decoder
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Entry use target, cost
+from RattleDenotation.Program use Program
+from RattleDescriptions.Function {0} use FunctionContract
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from std.List use [], ◌∷◌
+from std.Path use refl, subst
+
+abbrev pub needs : Helpers
+needs = [ (g.id, f) ]
+
+abbrev pub rates : Rates
+rates = record { step = tight; movement = cost; request = fixed 0 }
+
+abbrev charge : Program → Type 0
+charge p = Charged p target.id decoder rates
+
+mod _ (p : Program) (j : ℕ) where
+  abstracted : charge (overlay table needs p j)
+  abstracted = record { found = refl; monomorphic = refl;
+      paid = λ more. tighter (record { whole = p; depth = j; extra = more }) }
+
+  pub charged : Matches table p j → Links p needs → charge p
+  charged h ok = subst charge (unchanged table needs p j h ok) abstracted
+
+abbrev pub make : (fn : FunctionContract) (G : Type 0) → G →
+    ((p : Program) → Named p target.id fn) → ((p : Program) → Shape p fn) →
+    Receipt table target.id decoder fn G
+      (on_input (λ n. 1110 * n + 75)) (on_input (λ n. 4 * n))
+make fn G example name form = record {
+    example = example; found = refl; helpers = needs; rates = rates;
+    s = λ n. 1110 * n + 75; t = λ n. 4 * n; step_clause = refl; traffic_clause = refl;
+    room = λ vs. (omega, omega); which = name; shape = form; proof = charged
+  }

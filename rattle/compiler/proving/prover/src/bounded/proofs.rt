@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Generate both the statement and proof of the price for a local body.
-//! No file of the author's supplies the statement, proof or helper table.
+//! The optional loop proof is checked against a compiler-generated goal.
 
 use super::inventory::{Budget, inventory};
 use crate::headers::Headers;
@@ -182,6 +182,12 @@ pub(super) fn generate(
         };
         let loc = Some(row.location);
         let limit = equations(krate, &mut module, id, row);
+        if row.declared.receipt {
+            let symbol = crate::code::antt_name(row.body.name());
+            let ty = Term::global(&super::loops::path(krate), &format!("{symbol}-loop-goal"));
+            let proof = Library::Proofs.cite(krate, &format!("{symbol}-loop-proof"));
+            module.define(&evidence(id, "receipt"), ty, for_the_build(proof), loc);
+        }
         if !row.enabled {
             continue;
         }

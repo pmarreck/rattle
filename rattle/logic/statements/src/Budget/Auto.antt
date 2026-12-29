@@ -64,7 +64,7 @@ mod _ (c : Scope) (P : Program) (j : ℕ) where
     known i none _ = refl
     known i (some ty) eq = sym (h.types i ty eq)
 
-    agrees : local ≡ P.declarations
+    pub agrees : local ≡ P.declarations
     agrees =
         let d = P.declarations in
         let eq : table ≡ d.types = fun_ext λ i. known i (with_id c.code.types i) refl in
@@ -163,6 +163,7 @@ pub record Row : Type 0 where
   pub mem_bytes : Option (Option ℕ)
   pub space : Option (Option ℕ)
   pub count : Option (Option ℕ)
+  pub receipt : Bool
 
 abbrev pub Inventory : Type 0
 Inventory = List Row

@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Caller use request, resume, resumed, mark, first
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows, failed
+from RattleStatements.Budget.Loop.WithResult.Run use Bounded
+from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use early, ended, stop
+from RattleStatements.Budget.Labels.Labeled use asks, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_body, go_on, quietly
+from RattleStatements.Budget.Prefix use Fits
+from RattleDenotation.Context use Context, concrete, has_type
+from RattleDenotation.Denotation use Flow, normally, or_fault
+from RattleDenotation.Expressions use Locals, read_callee, update
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use Body, Ty, function, known, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.List use get_elem?
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use some, Option
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+mod _ (c : Context) (ts : List Ty) (l : Locals) (id arg dst : ℕ)
+    (g : Callee) (s : Value) (r : Concrete) (P : Program) (post : Post)
+    (rest : Body) (end : Flow → Priced Value) (v : Value) (t : Ty) where
+
+  abbrev next : Value → Priced Value
+  next = resume c ts l id arg dst g s r rest end
+
+  abbrev inv : Invocation
+  inv = call g [ s ] r
+
+  pub no_write : get_elem? ts dst ≡ some t → has_type c v t ≡ false → next v ≡ stop []
+  no_write slot bad =
+      let write = λ (z : Option Locals). or_fault (bind z λ x. some (normally x)) in
+      let wrong = ap write (ap (λ z. bind z λ u. only_if (has_type c v u) (update l dst v)) slot
+                ∙ ap (λ ok. only_if ok (update l dst v)) bad) in
+      let follow = go_on (do_body c ts rest) in
+      ap (λ x. (x >>> follow) >>> end) (ap quietly wrong ∙ early)
+      ∙ ap (λ x. x >>> end) (ended [] follow)
+      ∙ ended [] end
+
+  abbrev pub OnSuccess : ℕ → Type 0
+  OnSuccess n = has_type c v t ≡ true →
+      Allows P post (do_body c ts rest (update l dst v) >>> end) n
+
+  pub write_or_stop : (n : ℕ) → get_elem? ts dst ≡ some t →
+      OnSuccess n → Allows P post (next v) n
+  write_or_stop n slot k = split (has_type c v t) refl
+    where
+      split : (b : Bool) → has_type c v t ≡ b → Allows P post (next v) n
+      split true allowed = resumed c ts l id arg dst g s r P post rest end v t n slot allowed (k allowed)
+      split false bad = subst (λ x. Allows P post x n) (sym (no_write slot bad))
+          (failed P post [] n (0, (refl, omega)))
+
+  pub checked : (i m n : ℕ) →
+      read_callee c l (function id [ known arg ]) ≡ some g → l 0 ≡ some s →
+      get_elem? ts dst ≡ some t → concrete c t ≡ some r →
+      Fits (mark c ts l id arg dst g s r) i → Bounded P m inv (some v) →
+      OnSuccess n →
+      Allows P post (do_body c ts (first c ts l id arg dst g s r ⨾ rest) l >>> end) (i + (m + n))
+  checked _ _ _ _ _ _ _ _ _ _ zero = tt
+  checked i m n name value slot concrete_ty fee callee later (suc j) =
+      let ty = ap (λ z. bind z (concrete c)) slot ∙ concrete_ty in
+      let start = ap root (request c ts l id arg dst g s r rest end name value ty)
+            ∙ root-node (op (mark c ts l id arg dst g s r, asks (inr inv)) next) in
+      let h = write_or_stop n slot later j in
+      subst (λ x. Look P (suc j) post x (i + (m + n))) (sym start)
+        (i, m + n, (omega, fee, (m, n, some v, (omega, callee j,
+          λ a e. subst (λ x. Look P j post (root (next x)) n) (sym e) h))))

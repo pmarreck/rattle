@@ -136,6 +136,27 @@ viewHighlight item =
                 ]
             , dd [] [ text item.controlNote ]
             ]
+        , if item.commit == "slice-costs" then
+            details [ Attr.class "tcb-disclosure" ]
+                [ summary [ Attr.class "tcb-summary" ] [ text "How to check this yourself" ]
+                , p [ Attr.class "prose-compact" ]
+                    [ text "Find "
+                    , code [] [ text "encode_slice" ]
+                    , text " in the PrintableBinary report. The step_limit and mem_bytes_limit columns say "
+                    , strong [] [ text "proved" ]
+                    , text ". The space_limit column says "
+                    , strong [] [ text "checked" ]
+                    , text ". These are limits on one call in the intermediate code. They give no bound here on CPU time or native stack use."
+                    ]
+                , a
+                    [ Attr.href "https://github.com/pmarreck/rattle/tree/main/lab/codec/costs"
+                    , Attr.class "inline-link"
+                    ]
+                    [ text "See the edit, both reports and how to rerun the proofs" ]
+                ]
+
+          else
+            text ""
         ]
 
 

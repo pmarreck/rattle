@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared arguments for the PrintableBinary proof and the cost experiment.
+# Shared arguments for the two codecs and the cost experiment.
 RATTLE="${RATTLE:-$(command -v rattle || echo "$root/rattle/build/rattle")}"
 RF="${RATTLE_LOGIC_RUNFILES:-$root/rattle/bazel-bin/tests/prover/bounded_test.sh.runfiles/_main}"
 CHECKED_LOGIC="${RATTLE_CHECKED_LOGIC:-$root/rattle/bazel-bin/bazel/checked_linux_logic}"
@@ -8,7 +8,7 @@ CORE_DIR="${RATTLE_CORE_DIR:-$root/rattle/bazel-bin/library/core}"
 
 [[ -x "$RATTLE" ]] || { echo "rattle executable not found at $RATTLE" >&2; exit 1; }
 [[ -d "$RF" && -d "$CHECKED_LOGIC" && -f "$LOGIC_HASHES" && -f "$CORE_DIR/core.contracts" ]] || {
-  echo "Missing Bazel checked logic artifacts; run 'bazel test --jobs=4 //tests/prover:bounded_test' in rattle/ first." >&2
+  echo "Missing Bazel checked logic artifacts; build //bazel:checked_linux_logic, //library/core and //tests/prover:bounded_test in rattle/ first." >&2
   exit 1
 }
 
@@ -58,3 +58,17 @@ LOGIC_ARGS=(
   --logic "RattleReordering=$RF/logic/reordering/src"
   --logic "RattleLinuxHost=$RF/logic/linux/host/src"
 )
+
+# Two independent checks, with their own outputs. Wait for both even
+# on a failure so the parent never cleans up under a running child.
+run_cost_pair() {
+  local first second rc=0
+  ( export ANTT_CACHE_DIR="$work/cache-$1" TIMEFORMAT="$1 took %R seconds"; time "$1" ) >"$work/$1.log" 2>&1 &
+  first=$!
+  ( export ANTT_CACHE_DIR="$work/cache-$2" TIMEFORMAT="$2 took %R seconds"; time "$2" ) >"$work/$2.log" 2>&1 &
+  second=$!
+  wait "$first" || rc=1
+  wait "$second" || rc=1
+  cat "$work/$1.log" "$work/$2.log"
+  return "$rc"
+}

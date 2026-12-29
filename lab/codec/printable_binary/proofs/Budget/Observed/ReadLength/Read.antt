@@ -1,0 +1,153 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use stop, early, before, ended
+from std.Logic use ◌⊎◌, inl, inr
+from Prim.Native.Nat use ◌+◌
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, do_body, do_function, go_on, quietly, runs
+from RattleStatements.Budget.Labels.Done use also-done, done, done-then, lift-pure
+from RattleStatements.Budget.Prices use copied, total
+from RattleDenotation.Context use Context, has_type, have_types
+from RattleDenotation.Denotation use Flow, returned_value, finish_with, normally, or_fault, returning, run_statement
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Options use only_if, bind
+from RattleLanguage.Syntax use local_types, Body, Function, Rvalue, Statement, Ty, assign, copy, skip, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, aggregate, to_values
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from std.Bool use true, false, Bool
+from std.List use List, [], ◌∷◌
+from std.Option use some, Option
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub project : Statement
+project = assign 1 (Rvalue.extract (copy 0) 0 1)
+
+abbrev pub give : Statement
+give = Statement.return (copy 1)
+
+abbrev pub body : Body
+body = project ⨾ give ⨾ skip
+
+mod _ (c : Context) (ts : List Ty) (ty : Concrete) (p v : Value) where
+  abbrev pub args : List Value
+  args = [ aggregate ty 0 (to_values [ p, v ]) ]
+
+  abbrev start : Locals
+  start = get_elem? args
+
+  abbrev filled : Locals
+  filled = update start 1 v
+
+  abbrev pub labels : List Event
+  labels = [ runs c ts project start, runs c ts give filled ]
+
+  pub extraction : run_statement c ts project start ≡ finish_with c ts start 1 v
+  extraction = pure-bind v (finish_with c ts start 1)
+
+  pub answer : run_statement c ts give filled ≡ pure (returning v)
+  answer = refl
+
+  abbrev tail : Flow → Priced Flow
+  tail = go_on (do_body c ts skip)
+
+  pub returning_value : do_body c ts (give ⨾ skip) filled ≡ done [ runs c ts give filled ] (returning v)
+  returning_value =
+      let flow = returning v in
+      let es = [ runs c ts give filled ] in
+      ap (λ t. also es t >>> tail) (ap quietly answer ∙ lift-pure flow)
+      ∙ ap (λ t. t >>> tail) (also-done es [] flow)
+      ∙ done-then es flow tail
+      ∙ ap (also es) (lift-pure flow)
+      ∙ also-done es [] flow
+
+  abbrev after : Flow → Priced Flow
+  after = go_on (do_body c ts (give ⨾ skip))
+
+  pub read_body : finish_with c ts start 1 v ≡ pure (normally filled) →
+      do_body c ts body start ≡ done labels (returning v)
+  read_body writes =
+      let flow = normally filled in
+      let es = [ runs c ts project start ] in
+      ap (λ t. also es t >>> after) (ap quietly (extraction ∙ writes) ∙ lift-pure flow)
+      ∙ ap (λ t. t >>> after) (also-done es [] flow)
+      ∙ done-then es flow after
+      ∙ ap (also es) returning_value
+      ∙ also-done es [ runs c ts give filled ] (returning v)
+
+  pub two : copied c (get_elem? ts 1) ≡ some 1 → total labels ≡ some 2
+  two unit =
+      ap (λ x. bind x λ n.
+        bind (bind x λ m. some (m + 0))
+          λ k. some (n + k)) unit
+
+  pub assigning : (t : Ty) → get_elem? ts 1 ≡ some t → has_type c v t ≡ true →
+      finish_with c ts start 1 v ≡ pure (normally filled)
+  assigning t slot valid =
+      let write = λ (o : Option Locals). or_fault (bind o λ x. some (normally x)) in
+      ap write (ap (λ z. bind z λ u. only_if (has_type c v u) filled) slot
+                ∙ ap (λ ok. only_if ok filled) valid)
+
+  abbrev deliver : Ty → Flow → Priced Value
+  deliver t flow = quietly (or_fault (returned_value c t flow))
+
+  pub read_value : (f : Function) → f.body ≡ body → local_types f ≡ ts →
+      have_types c args f.parameters ≡ true →
+      get_elem? ts 1 ≡ some f.result → has_type c v f.result ≡ true →
+      do_function c f args ≡ done labels v
+  read_value f shape types accepts slot valid =
+      let rest = λ (l : Locals). do_body c (local_types f) f.body l >>> deliver f.result in
+      let input = λ (ok : Bool). quietly (or_fault (only_if ok start)) in
+      let r = returning v in
+      let output = λ (ok : Bool). quietly (or_fault (only_if ok v)) in
+      let middle = ap (λ b. do_body c (local_types f) b start) shape
+            ∙ ap (λ xs. do_body c xs body start) types
+            ∙ read_body (assigning f.result slot valid) in
+      ap (λ t. t >>> rest) (ap input accepts ∙ lift-pure start)
+      ∙ done-then [] start rest
+      ∙ ap (also []) (
+          ap (λ t. t >>> deliver f.result) middle
+          ∙ done-then labels r (deliver f.result)
+          ∙ ap (also labels) (ap output valid ∙ lift-pure v)
+          ∙ also-done labels [] v)
+      ∙ also-done [] labels v
+
+  abbrev pub prefix : List Event
+  prefix = [ runs c ts project start ]
+
+  abbrev pub Paths : Priced Value → Type 0
+  Paths t = (t ≡ done labels v) ⊎ ((t ≡ stop []) ⊎ (t ≡ stop prefix))
+
+  invalid_slot : (t : Ty) → get_elem? ts 1 ≡ some t → has_type c v t ≡ false →
+      do_body c ts body start ≡ stop prefix
+  invalid_slot t slot invalid =
+      let write = λ (o : Option Locals). or_fault (bind o λ x. some (normally x)) in
+      let fails = ap write (ap (λ z. bind z λ u. only_if (has_type c v u) filled) slot
+                  ∙ ap (λ ok. only_if ok filled) invalid) in
+      ap (λ u. also prefix u >>> after) (ap quietly (extraction ∙ fails) ∙ early)
+      ∙ ap (λ u. u >>> after) (before prefix [])
+      ∙ ended prefix after
+
+  pub classify : (f : Function) → f.body ≡ body → local_types f ≡ ts →
+      get_elem? ts 1 ≡ some f.result → Paths (do_function c f args)
+  classify f shape types slot =
+      split (have_types c args f.parameters) (has_type c v f.result) refl refl
+    where
+      rest : Locals → Priced Value
+      rest l = do_body c (local_types f) f.body l >>> deliver f.result
+      input : Bool → Priced Locals
+      input ok = quietly (or_fault (only_if ok start))
+      middle : do_body c (local_types f) f.body start ≡ do_body c ts body start
+      middle = ap (λ b. do_body c (local_types f) b start) shape
+            ∙ ap (λ xs. do_body c xs body start) types
+      split : (a b : Bool) → have_types c args f.parameters ≡ a → has_type c v f.result ≡ b →
+          Paths (do_function c f args)
+      split true true h q = inl (read_value f shape types h slot q)
+      split false _ h _ = inr (inl (ap (λ t. t >>> rest) (ap input h ∙ early) ∙ ended [] rest))
+      split true false h q = inr (inr (
+          ap (λ t. t >>> rest) (ap input h ∙ lift-pure start)
+          ∙ done-then [] start rest
+          ∙ ap (also []) (ap (λ t. t >>> deliver f.result) (middle ∙ invalid_slot f.result slot q)
+                ∙ ended prefix (deliver f.result))
+          ∙ before [] prefix))

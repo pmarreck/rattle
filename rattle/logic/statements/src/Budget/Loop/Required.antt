@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Auto use Scope, Matches, Found
+from RattleStatements.Budget.Loop.Platform use Helpers, Links
+from RattleStatements.Budget.Loop.Demand use Rates, Charged, Named, Shape, Clause, on_input, Fits
+from RattleStatements.Budget.Loop.Apply use Runs, consume
+from RattleStatements.Budget.Loop.Argument use count
+from RattleDenotation.Program use Program
+from RattleDescriptions.Function {0} use FunctionContract
+from RattleLanguage.Syntax use Function, Static
+from RattleGuarantees.Verified use with_statics
+from RattleStatements.Budget.Loop.Prices use One
+from RattleLanguage.Value use Value
+from Prim.Native.Nat use ℕ
+from std.List use List, []
+from RattleDescriptions.Calls use ThisCall
+from RattleTriples.Measure use unbounded
+from RattleOwnership.Stage use everything
+from RattleOwnership.Model use nil
+from native.List use replicate, length-replicate
+from std.Path use ◌≡◌, ◌∙◌, ap, sym, subst
+
+-- Every length has a representative on which to evaluate both clauses.
+-- This is a value for the formula. No call with these buffers is required.
+abbrev pub sample : ThisCall
+sample = record { ends = λ _. nil; lock_limit = 0; alive = everything; depth = unbounded }
+
+abbrev pub at_length : {G : Type 0} → G → Clause G → ℕ → ℕ
+at_length g cost n = cost g sample (record { now = replicate n 0 }) (record { old = []; new = [] })
+
+pub reads : {G : Type 0} (g : G) (cost : Clause G) (h : ℕ → ℕ) →
+    cost ≡ on_input h → (n : ℕ) → h n ≡ at_length g cost n
+reads g cost h eq n =
+    ap h (sym (length-replicate n 0)) ∙ ap (λ c. at_length g c n) (sym eq)
+
+-- The verdict uses the same level-zero instance as the receipt. The
+-- declaration is polymorphic and the general event checker has its own
+-- logic level. Fix the projections together before applying that checker.
+pub record Limits : Type 2 where
+  pub contract : FunctionContract
+  pub ghosts : Type 0
+  pub steps : Clause ghosts
+  pub traffic : Clause ghosts
+
+mod _ (c : Scope) (id : ℕ) (f : Function) (fn : FunctionContract)
+      (G : Type 0) (steps traffic : Clause G) where
+  pub record Receipt : Type 1 where
+    pub example : G
+    pub found : Found c id f
+    pub helpers : Helpers
+    pub rates : Rates
+    pub s : ℕ → ℕ
+    pub t : ℕ → ℕ
+    pub step_clause : steps ≡ on_input s
+    pub traffic_clause : traffic ≡ on_input t
+    pub room : (vs : List Value) → Fits rates vs (s (count vs)) (t (count vs))
+    pub which : (p : Program) → Named p id fn
+    pub shape : (p : Program) → Shape p fn
+    pub proof : (p : Program) (j : ℕ) → Matches c p j → Links p helpers → Charged p id f rates
+
+  mod _ (r : Receipt) (p : Program) (j : ℕ) where
+    -- Requests are a separate measure. They are not the source space limit.
+    pub record Linked : Type 0 where
+      pub requests : List Value → ℕ
+      pub bounded : (vs : List Value) (more : List Static) →
+          One (with_statics more p) id vs (at_length r.example steps (count vs))
+            (at_length r.example traffic (count vs)) (requests vs)
+
+    pub deliver : Matches c p j → Links p r.helpers → Linked
+    deliver matched helpers = record {
+      requests = r.rates.request;
+      bounded = λ vs.
+        let n = count vs in
+        let goal = Runs p id f r.rates vs in
+        let bound = consume p id f r.rates (r.proof p j matched helpers) vs (r.s n) (r.t n) (r.room vs) in
+        let a = reads r.example steps r.s r.step_clause n in
+        let b = reads r.example traffic r.t r.traffic_clause n in
+        subst (goal (at_length r.example steps n)) b
+          (subst (λ m. goal m (r.t n)) a bound)
+    }

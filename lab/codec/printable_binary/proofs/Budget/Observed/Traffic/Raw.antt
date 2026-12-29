@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Meter.Count use Known, amount
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Spend use Paid, See, free
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Outcome
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded
+from RattleStatements.Budget.Labels.Labeled use also, lift, plain, root-lift, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleStatements.Budget.Cover use View
+from RattleDenotation.Denotation use or_fault
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Op, Call, Request, RequestAnswer, on_world, Invocation
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Value use Value
+from RattleTrees.Node use Node, fault, op, choose, Arity, Choice, graft, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, root-bind, pure-bind, root_injective
+from RattleTrees.Tree use Tree, pure, root, node, ◌>>=◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from std.List use []
+from std.Logic use inl, inr
+from std.Option use Option, some, none
+from std.Path use ap, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev pub Raw : Type 0 → Type 0
+Raw = Tree (Op ⊕ Call)
+
+mod _ {A : Type 0} (k : A → Priced Outcome) where
+  abbrev pub topped : Node (Op ⊕ Call) A (Raw A) → View Outcome
+  topped v = graft (λ it. root (also it.0 (k it.1))) (λ u. u >>> k) (plain lift v)
+
+  pub unroll : (v : Node (Op ⊕ Call) A (Raw A)) →
+      root (quietly (node v) >>> k) ≡ topped v
+  unroll v =
+      root-bind (quietly (node v)) (λ it. also it.0 (k it.1))
+      ∙ ap (graft (λ it. root (also it.0 (k it.1))) (λ u. u >>> k))
+          (root-lift (node v) ∙ ap (plain lift) (root-node v))
+
+mod _ (sys : Platform) (n : ℕ) (l : Locals) {A : Type 0}
+    (k : A → Priced Outcome) (m : ℕ) where
+  abbrev pub Accept : Raw A → Type 0
+  Accept t = Paid sys n l (quietly t >>> k) m
+
+  pub pass : (a : A) → Paid sys n l (k a) m → Accept (pure a)
+  pass a h =
+      subst (λ t. Paid sys n l t m) (sym (ap (λ t. t >>> k) (lift-pure a) ∙ done-then [] a k))
+        (free sys n l (k a) m h)
+
+  pub stopped : Accept (node fault)
+  stopped zero = tt
+  stopped (suc j) = subst (λ v. See sys n l (suc j) v m)
+      (sym (unroll k fault)) tt
+
+  pub choices : (a : Arity) (f : Choice a → Raw A) →
+      ((v : Choice a) → Accept (f v)) → Accept (node (choose a f))
+  choices _ _ _ zero = tt
+  choices a f h (suc j) = subst (λ v. See sys n l (suc j) v m)
+      (sym (unroll k (choose a f))) (λ v. h v j)
+
+  pub invoked : (inv : Invocation) (f : Value → Raw A) (a b : ℕ) →
+      a + b ≤ m → Bounded (P sys) a inv →
+      ((v : Value) → Paid sys n l (quietly (f v) >>> k) b) → Accept (node (op (inr inv) f))
+  invoked _ _ _ _ _ _ _ zero = tt
+  invoked inv f a b room cost h (suc j) =
+      subst (λ v. See sys n l (suc j) v m) (sym (unroll k (op (inr inv) f)))
+        (a, b, none, (omega room, cost j, λ v _. h v j))
+
+  pub maybe : {B : Type 0} (x : Option B) (f : B → Raw A) →
+      ((b : B) → Accept (f b)) → Accept (or_fault x >>= f)
+  maybe none f _ = subst Accept (sym (root_injective
+      (root-bind (node fault) f ∙ ap (graft (λ b. root (f b)) (λ u. u >>= f))
+      (root-node fault) ∙ sym (root-node fault)))) stopped
+  maybe (some b) f h = subst Accept (sym (pure-bind b f)) (h b)
+
+  pub world : (req : Request) (f : RequestAnswer req → Raw A) (a : ℕ) → Known req →
+      amount req ≤ a → ((v : RequestAnswer req) → Accept (f v)) →
+      Paid sys n l (quietly (node (op (inl (on_world req)) f)) >>> k) (a + m)
+  world _ _ _ _ _ _ zero = tt
+  world req f a known small h (suc j) = subst (λ v. See sys n l (suc j) v (a + m))
+      (sym (unroll k (op (inl (on_world req)) f))) (m, (known, omega small, λ v. h v j))

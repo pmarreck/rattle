@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Labels.Labeled use also, faults, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Cover use View
+from RattleTrees.Node use ret, op, choose, fault, graft
+from RattleTrees.Proofs.Tree use bind_assoc, root-bind, root-node, root_injective
+from RattleTrees.Tree use root, ◌>>=◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, sym, fun_ext, refl, ◌≡◌, ◌∙◌
+
+append : (a b c : List Event) → (a ++ b) ++ c ≡ a ++ (b ++ c)
+append [] _ _ = refl
+append (e ∷ es) b c = ap (λ t. e ∷ t) (append es b c)
+
+mod _ {A B : Type 0} (es : List Event) where
+  pub twice : (fs : List Event) (v : View B) →
+      noting (es ++ fs) v ≡ noting es (noting fs v)
+  twice fs (ret (gs, a)) = ap (λ l. ret (l, a)) (append es fs gs)
+  twice fs (op (gs, act) k) = ap (λ l. op (l, act) k) (append es fs gs)
+  twice _ (choose _ _) = refl
+  twice _ fault = refl
+
+  mod _ (k : A → Priced B) where
+    abbrev next : List Event × A → Priced B
+    next it = also it.0 (k it.1)
+
+    abbrev go : View A → View B
+    go = graft (λ it. root (next it)) (λ t. t >>> k)
+
+    swap : (v : View A) → go (noting es v) ≡ noting es (go v)
+    swap (ret (fs, a)) =
+        let u = root (k a) in
+        root-node (noting (es ++ fs) u) ∙ twice fs u
+        ∙ sym (ap (noting es) (root-node (noting fs u)))
+    swap (op _ _) = refl
+    swap (choose _ _) = refl
+    swap fault =
+        ap (op (es, faults))
+          (fun_ext {f = λ (a : ⊥). absurd a >>> k} {g = λ (a : ⊥). absurd a} (λ a. absurd a))
+
+    pub pull : (t : Priced A) → (also es t >>> k) ≡ also es (t >>> k)
+    pull t = root_injective (
+        root-bind (also es t) next
+        ∙ ap go (root-node (noting es (root t)))
+        ∙ swap (root t)
+        ∙ sym (root-node (noting es (root (t >>> k))) ∙ ap (noting es) (root-bind t next)))
+
+pub assoc : {A B C : Type 0} (t : Priced A) (f : A → Priced B) (g : B → Priced C) →
+    ((t >>> f) >>> g) ≡ (t >>> λ a. f a >>> g)
+assoc {A} {B} t f g =
+    let first = λ (it : List Event × A). also it.0 (f it.1) in
+    let last = λ (it : List Event × B). also it.0 (g it.1) in
+    bind_assoc t first last ∙ ap (λ k. t >>= k) (fun_ext λ it. pull it.0 g (f it.1))

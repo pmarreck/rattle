@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Prices use One, AtCall, fixed, Rate
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P, same
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Entry use declared, every_call
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Entry use target, count, cost, bounded
+from Rattle.pb3b.crate.proofs.Budget.Observed.Travel.Include use adopt as movement
+from Rattle.pb3b.crate.proofs.Budget.Observed.Demand.Include use adopt as requests
+from Rattle.pb3b.crate.proofs.Budget.Observed.Travel.Run use run as debit
+from Rattle.pb3b.crate.proofs.Budget.Observed.Demand.Run use run as collect
+from RattleStatements.Budget.Loop.Storage.Domain use all
+from RattleStatements.Budget.Loop.Storage.Split use separate
+from RattleDenotation.Operations use call
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Value use Value
+from RattleOwnership.Model use Model
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Slice {0} use HasLength
+from RattleOwnership.Values use slice_length
+from RattleOwnership.References use decode_list
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from native.List use length
+from std.List use List, ◌∷◌
+from std.Path use subst
+
+abbrev pub tight : Rate
+tight args = 224 * count args + 73
+
+abbrev pub price : Rate
+price args = 1110 * count args + 75
+
+mod _ (sys : Platform) where
+  abbrev pub Limits : List Value → ℕ → Type 0
+  Limits args n = One (P sys) target.id args (1110 * n + 75) (4 * n) 0
+
+  pub decoder : AtCall (P sys) target.id price cost (fixed 0)
+  decoder args r w z prefix =
+      let p = P sys in
+      let inv = call target args r in
+      let old = bounded sys args r in
+      let bill = debit p (cost args) inv (movement p (cost args) inv old) w z prefix in
+      let stack = collect p 0 inv (requests p (cost args) inv old) w z prefix in
+      (declared sys args r w z prefix, bill.0, all p prefix bill.0,
+          separate p prefix bill.0, bill.1, stack.1)
+
+  pub tighter : AtCall (P sys) target.id tight cost (fixed 0)
+  tighter args r w z prefix =
+      let h = decoder args r w z prefix in
+      (every_call sys args r w z prefix, h.1, h.2, h.3, h.4, h.5)
+
+  pub modeled : (v : Value) (rest : List Value)
+      {A : Type 0} (decode : Ends → Model → A) (π : Ends) (m : Model) →
+      HasLength (slice_length v) m → Limits (v ∷ rest) (length (decode_list decode π m))
+  modeled v rest decode π m held =
+      subst (Limits (v ∷ rest)) (same sys decode π m v held) (decoder (v ∷ rest))

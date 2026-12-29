@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Labels.Labeled use also, faults, lift, noting, plain, root-lift, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly
+from RattleTrees.Node use fault, op
+from RattleTrees.Proofs.Tree use node-bind, root-node, root_injective
+from RattleTrees.Tree use node
+from std.List use List, [], ◌++◌
+from std.Path use ap, fun_ext, sym, ◌∙◌, ◌≡◌
+
+abbrev pub stop : {A : Type 0} → List Event → Priced A
+stop es = node (op (es, faults) λ (x : ⊥). absurd x)
+
+pub early : {A : Type 0} → quietly {A = A} (node fault) ≡ stop []
+early = root_injective (root-lift (node fault)
+    ∙ ap (plain lift) (root-node fault) ∙ sym (root-node _))
+
+pub before : {A : Type 0} → (es ds : List Event) → also {A = A} es (stop ds) ≡ stop (es ++ ds)
+before es ds = ap (λ v. node (noting es v)) (root-node (op (ds, faults) λ (x : ⊥). absurd x))
+
+pub ended : {A B : Type 0} → (es : List Event) → (k : A → Priced B) →
+    (stop es >>> k) ≡ stop es
+ended es k =
+    node-bind (op (es, faults) λ (x : ⊥). absurd x) (λ it. also it.0 (k it.1))
+    ∙ ap (λ h. node (op (es, faults) h)) (fun_ext λ (x : ⊥). absurd x)

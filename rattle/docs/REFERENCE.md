@@ -66,13 +66,56 @@ event bound for one call in the x86-64 MIR interpreter fits within 32.
 The call may still fault or run out of resources. The number says
 nothing about how many instructions the processor executes.
 
-`checked` relies on the compiler's count. This includes every declared
-byte and space limit. `no-limit` means the function has no clause for
-that resource. A library named in a `# sliced` line has a sliced theorem.
+The first line identifies the format as `rattle-cost-v2`. Read the status
+of each limit separately. A number under `events` is the event rule's
+count. The comparison with the declared step limit is proved only when
+`step_limit` says `proved`. For example, a function that returns its
+argument may take two events and declare `x + 2`. The compiler checks
+the comparison with that expression and reports `checked`.
+
+`loop` means the verdict checked a proof supplied by the crate. The
+bound can depend on the input length. The verdict checks the proof
+against the linked body and the functions it uses. `load-store` counts
+the bytes requested by explicit loads and stores, including attempts
+that fault. With `no-access`, the proof excludes explicit loads and
+stores before cleanup but permits reservations. It leaves the comparison
+with the byte limit to the ordinary checker.
+After a thread returns, the interpreter frees its thread-local storage.
+This is cleanup. Destructor calls are ordinary MIR calls and count
+toward the cost of the call.
+
+`checked` relies on the compiler's count. This includes every space
+limit. `no-price` means the automatic event rule declined to give a count.
+`extra-parameters` means the rule was skipped. `no-limit` means the
+function has no clause for that resource. A library named in a `# sliced`
+line has a sliced theorem.
 Its linked functions say `not-examined` even if they declare limits.
 If you used `--only` to build a theorem, the report can omit functions
 left out of that selection. A verdict for a program still needs `main`
 and its required callees. The report printer itself is unproved.
+
+#### Supplying a loop proof
+
+The compiler can check a proof of both the step and traffic limits for
+a function with two parameters, `&[u8]` followed by `&mut [u8]`. Give
+the function separate `cost steps`, `cost mem_bytes` and `cost space`
+clauses. The step and traffic formulas must depend only on the length of
+the first slice. The function cannot have type or contract parameters.
+Combined `cost { … }` clauses still use the ordinary checker.
+
+For a function named `F` in crate `C`, import `F-loop-goal` from
+`Rattle.C.crate.prices` in your AnTT proofs. Export a public definition
+named `F-loop-proof` with that type. See [both PrintableBinary
+proofs](../../lab/codec/printable_binary/proofs/Rows.antt).
+An omitted proof leaves the ordinary checks in place. A public name
+ending in `-loop-proof` requests a proof and a mistake in it is an error.
+
+A trial, including `--trial --only F`, checks the supplied proofs
+against the crate's function table. It cannot check the bodies from
+other crates against the final program. Only the full verdict checks
+those lookups and can report the bounds as proved. Build the crate
+without `--only`, slicing or assembly stubs for that verdict.
+
 
 #### What a step counts
 

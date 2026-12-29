@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Spend use Paid
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Raw use Accept, pass, stopped
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Actions use Simple, act, nans
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Forms use stored
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Outcome
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_statement, quietly
+from RattleDenotation.Context use has_type
+from RattleDenotation.Denotation use Flow, normally, finish_with, or_fault, run_action
+from RattleDenotation.Expressions use Locals, evaluate, update, read, holds_of, store_action
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Syntax use Ty, Statement, Rvalue, Operand, assign, store, deref, int, u8
+from RattleLanguage.Value use Value, has_nan
+from RattleTrees.Tree use pure, ◌>>=◌
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.Option use Option, some, none
+from std.Path use ap, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev pub Keeps : Locals → Locals → Type 0
+Keeps l s = (s 5 ≡ l 5) × (s 6 ≡ l 6)
+
+abbrev pub Away : ℕ → Type 0
+Away d = (eqb 5 d ≡ false) × (eqb 6 d ≡ false)
+
+pub unchanged : (l s : Locals) (d : ℕ) (v : Value) →
+    Keeps l s → Away d → Keeps l (update s d v)
+unchanged l s d v same h =
+    (ap (λ b. cond b (some v) (s 5)) h.0 ∙ same.0, ap (λ b. cond b (some v) (s 6)) h.1 ∙ same.1)
+
+mod _ (sys : Platform) where
+  abbrev pub Resume : ℕ → Locals → (Flow → Priced Outcome) → ℕ → Type 0
+  Resume n l k m = (t : Locals) → Keeps l t → Paid sys n l (k (normally t)) m
+
+  abbrev pub Step : Statement → ℕ → Type 0
+  Step stmt a = (n : ℕ) (l s : Locals) (k : Flow → Priced Outcome) (m : ℕ) →
+      Keeps l s → Resume n l k m → Paid sys n l (do_statement (outer sys) ts stmt s >>> k) (a + m)
+
+  mod _ (n : ℕ) (l s : Locals) (k : Flow → Priced Outcome) (m : ℕ)
+      (same : Keeps l s) (later : Resume n l k m) where
+    pub written : (d : ℕ) → Away d → (v : Value) →
+        Accept sys n l k m (finish_with (outer sys) ts s d v)
+    written d away v = write_it (get_elem? ts d)
+      where
+        commit : (ok : Bool) →
+            Accept sys n l k m (or_fault (bind (only_if ok (update s d v)) λ t. some (normally t)))
+        commit false = stopped sys n l k m
+        commit true = pass sys n l k m (normally (update s d v))
+            (later (update s d v) (unchanged l s d v same away))
+        write_it : (slot : Option Ty) →
+            Accept sys n l k m (or_fault (bind (bind slot λ ty. only_if (has_type (outer sys) v ty)
+                (update s d v)) λ t. some (normally t)))
+        write_it none = stopped sys n l k m
+        write_it (some ty) = commit (has_type (outer sys) v ty)
+
+  pub compute : (a d : ℕ) (r : Rvalue) → Away d →
+      ((s : Locals) → Simple a (evaluate (outer sys) s r)) →
+      ((s : Locals) → do_statement (outer sys) ts (assign d r) s ≡
+          quietly (run_action (evaluate (outer sys) s r) >>= finish_with (outer sys) ts s d)) →
+      Step (assign d r) a
+  compute a d r away simple law n l s k m same later =
+      subst (λ t. Paid sys n l (t >>> k) (a + m)) (sym (law s))
+        (act sys n l k m a (evaluate (outer sys) s r) (finish_with (outer sys) ts s d)
+            (simple s) (written n l s k m same later d away))
+
+  pub put : (x y : Operand) → Step (store (deref x (int u8)) y) 1
+  put x y n l s k m same later =
+      let a = store_action (outer sys) s (deref x (int u8)) y in
+      let f = λ (_ : Value). pure (normally s) in
+      nans sys n l k (1 + m) (holds_of (read (outer sys) s y) has_nan)
+        (λ i. run_action (a i) >>= f)
+        λ i. act sys n l k m 1 (a i) f (stored sys s x y i)
+            λ _. pass sys n l k m (normally s) (later s same)

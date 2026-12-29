@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Prices use Rate, AtCall
+from RattleStatements.Budget.Loop.Storage.Count use bytes as full, Covered
+from RattleStatements.Budget.Loop.Storage.Domain use Exact
+from RattleStatements.Budget.Loop.Storage.Split use cumulative
+from RattleStatements.Budget.Loop.Meter.Count use bytes
+from RattleStatements.Budget.Loop.WithResult.Run use Result
+from RattleStatements.Budget.Labels.Runs use carries_all, starts, bare-starts, bare_state
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleGuarantees.Verified use Loader, loaded, with_statics, StartsWith, IsCorrectForAllInputs
+from RattleLanguage.Syntax use Static, Ty, u8
+from RattleLanguage.Types use scalar
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use State, Steps, running, halted, faulted, start, Starts, no_steps
+from RattleMachine.Statics use initial_memory
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result as Init, done, impossible, undefined
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.HLevel use ⊥_prop
+from std.List use List, [], ◌∷◌
+from std.Option use some, some-injective, none-ne-some
+from std.Path use ◌≡◌, sym, subst
+
+mod _ (p : Program) (k : ℕ) (steps moved opened : Rate) where
+  abbrev pub EveryLoad : Type 0
+  EveryLoad = (more : List Static) → AtCall (with_statics more p) k steps moved opened
+
+  -- The exact prefix supplied by the caller, including the initial world
+  -- and the specific return type and empty argument list of main_call.
+  abbrev pub FromStart : State → Type 0
+  FromStart first =
+      (w : World) × (eq : bare_state (starts (main_call k) w) ≡ first) ×
+      ((z : State) (s : Steps p first z) →
+        Result p (steps []) (carries_all p (starts (main_call k) w) eq s).0 ×
+        Covered p s × Exact p s (full p s) ×
+        (full p s ≡ bytes p s + cumulative p s) ×
+        (bytes p s ≤ moved []) × (cumulative p s ≤ opened []))
+
+  mod _ (bound : AtCall p k steps moved opened) where
+    ready : (w : World) → FromStart (running [ new_thread (main_call k) ] w)
+    ready w = (w, bare-starts (main_call k) w, bound [] (scalar (Ty.int u8)) w)
+
+    mod _ {κ μ} (claim : Claim {κ, μ}) (correct : IsCorrect p k claim) where
+      clean : Starts p (main_call k) (halted faulted []) → ⊥
+      clean h = ∥∥₁_rec ⊥_prop (λ it. it.lower)
+          (correct.ends_well faulted [] (halted faulted [], h, no_steps _))
+
+      begin : (m : Init Memory) (first : State) → start (main_call k) m ≡ some first →
+          Starts p (main_call k) first → FromStart first
+      begin (done mem) first eq _ =
+          let w : World = record { memory = mem; history = empty_history; sleepers = []; trace = [] } in
+          subst FromStart (some-injective (running [ new_thread (main_call k) ] w) first eq) (ready w)
+      begin undefined first eq h =
+          absurd (clean (subst (Starts p (main_call k)) (sym (some-injective (halted faulted []) first eq)) h))
+      begin impossible first eq _ = absurd (none-ne-some first eq)
+
+      pub entry : (first : State) → Starts p (main_call k) first → FromStart first
+      entry first h = begin (initial_memory p h.0) first h.1 h
+
+mod _ (p : Program) (k : ℕ) (steps moved opened : Rate) where
+  mod _ {κ μ} {Input : Type 0} (loader : Loader Input) (claim : Input → Claim {κ, μ})
+      (verified : IsCorrectForAllInputs loader p k claim) (cost : EveryLoad p k steps moved opened) where
+    -- Every legal placement, including those different from the one
+    -- exhibited by the functional proof.
+    pub for_input : (x : Input) → StartsWith loader p k x → (first : State) →
+        Starts (loaded loader p k x) (main_call k) first →
+        FromStart (loaded loader p k x) k steps moved opened first
+    for_input x supplied =
+        entry (loaded loader p k x) k steps moved opened (cost (loader.statics x))
+          (claim x) (verified.given x supplied)
+
+    pub witnessed : (x : Input) (given : StartsWith loader p k x) →
+        FromStart (loaded loader p k x) k steps moved opened given.starts.0
+    witnessed x given = for_input x given given.starts.0 given.starts.1

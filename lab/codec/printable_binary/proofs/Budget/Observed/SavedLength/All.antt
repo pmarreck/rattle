@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Invalid use invalid, begins
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Shape use slice_parts
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Read use body
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use bounded
+from RattleStatements.Budget.Loop.WithResult.Run use Bounded, Runs, run
+from RattleStatements.Budget.Prices use copied
+from RattleDenotation.Context use Context, concrete, has_type, have_types, usize_value
+from RattleDenotation.Denotation use can_start, context_of
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Layout use layout_of
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Syntax use Ty, Function, local_types
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee, ptr
+from RattleOwnership.Values use HasVariants, non_null_type, pointer_of, slice_start, slice_length, slice_value
+from RattleSep.Places.Typing use has_type_if
+from RattleSep.Statements.Scalars use usize_type
+from native.List use get_elem?
+from std.Bool use Bool, true, false, and-true, and-false
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from std.Path use refl, ap, sym, ◌∙◌, ◌≡◌
+
+mod _ (P : Program) (g : Callee) (f : Function) (c : Context) (ty : Concrete) where
+  -- Only facts about the program. No hypotheses about the invocation's
+  -- input value or even its requested return type.
+  pub record Length : Type 0 where
+    pub found : P.functions g.id ≡ some f
+    pub ctx : context_of P.declarations f g.generic_args ≡ some c
+    pub ready : can_start c f ≡ true
+    pub tables : builds_tables f ≡ true
+    pub shape : f.body ≡ body
+    pub slot : get_elem? (local_types f) 1 ≡ some f.result
+    pub cost : copied c (get_elem? (local_types f) 1) ≡ some 1
+    pub arg : Ty
+    pub parameter : f.parameters ≡ [ arg ]
+    pub concrete_arg : concrete c arg ≡ some ty
+    pub hides : Bool
+    pub fields : HasVariants ⦃D = c.declarations⦄ ty hides [ [ non_null_type, usize_type ⦃D = c.declarations⦄ ] ]
+
+  pub parts : (h : Length) (s : Value) → have_types c [ s ] f.parameters ≡ true →
+      s ≡ slice_value ty (ptr (pointer_of (slice_start s))) (usize_value c (slice_length s))
+  parts h s accepted =
+      let ok = sym (and-true (has_type c s h.arg))
+               ∙ sym (ap (have_types c [ s ]) h.parameter) ∙ accepted in
+      let read_back = ap (λ o. is_some (bind (bind o (layout_of c.declarations))
+                            λ layout. layout.encode 0 s)) h.concrete_arg in
+      let typed = has_type_if ⦃D = c.declarations⦄ ty s (sym read_back ∙ ok) in
+      (slice_parts ⦃D = c.declarations⦄ h.fields typed).0
+
+  pub every : (h : Length) (s : Value) (r : Concrete) →
+      Bounded P 2 (call g [ s ] r) (some (usize_value c (slice_length s)))
+  every h s r = split (have_types c [ s ] f.parameters) refl
+    where
+      split : (b : Bool) → have_types c [ s ] f.parameters ≡ b →
+          Bounded P 2 (call g [ s ] r) (some (usize_value c (slice_length s)))
+      split false bad = invalid P g f c [ s ] r h.found h.ctx h.ready h.tables bad 2
+          (some (usize_value c (slice_length s)))
+      split true accepted = (bounded P g f c ty (ptr (pointer_of (slice_start s))) s r
+          h.found h.ctx (begins c f [ s ] r h.ready) h.tables h.shape h.slot h.cost (parts h s accepted)).0
+
+  pub all_inputs : (h : Length) (args : List Value) (r : Concrete) →
+      Runs P 2 (call g args r)
+  all_inputs h [] r =
+      run P 2 (call g [] r) none (invalid P g f c [] r h.found h.ctx h.ready h.tables
+          (ap (have_types c []) h.parameter) 2 none)
+  all_inputs h (s ∷ []) r =
+      run P 2 (call g [ s ] r) (some (usize_value c (slice_length s))) (every h s r)
+  all_inputs h (s ∷ x ∷ rest) r =
+      let args = s ∷ x ∷ rest in
+      let wrong = ap (have_types c args) h.parameter ∙ and-false (has_type c s h.arg) in
+      run P 2 (call g args r) none (invalid P g f c args r h.found h.ctx h.ready h.tables wrong 2 none)

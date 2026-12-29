@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Proves the Rattle PrintableBinary crate (`pb3b`), runs it, and tries changes that have to fail.
+# Use --cost-report with a tracked core build to print just the linked cost report.
+# Use --cost-controls with the same build to test the proof and link checks separately.
 #
 #   1. `rattle contracts` and `rattle theorem` on src, specs and proofs, with the 256 entries of the
 #      published ../character_map.txt compared with the specification.
@@ -15,8 +17,13 @@ root="$(cd "$here/../../.." && pwd)"
 # shellcheck source=lab/codec/printable_binary/logic.sh
 source "$here/logic.sh"
 
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+if [[ ${1:-} == --cost-report && -n ${2:-} ]]; then
+  work=$2
+  mkdir -- "$work"
+else
+  work=$(mktemp -d)
+  trap 'rm -rf -- "${work:?}"' EXIT
+fi
 cp -r "$here/src" "$here/specs" "$here/proofs" "$work/"
 # The proof follows the decoder's branch order. Recreate its cases from
 # the map and compare with what every consumer of the proof compiles.
@@ -36,7 +43,15 @@ fail() {
   echo "ERROR: $message" >&2
   exit 1
 }
-crate=(--untracked --threads 8 --crate-name pb3b --library-crates core
+threads=8
+tracking=(--untracked)
+report=()
+if [[ ${1:-} == --cost-report || ${1:-} == --cost-controls ]]; then
+  threads=2
+  tracking=()
+  report=(--cost-report)
+fi
+crate=("${tracking[@]}" --threads "$threads" --crate-name pb3b --library-crates core
   --interface "$CORE_DIR/core.rti" --contracts "$CORE_DIR/core.contracts")
 
 # contracts_of DIR: DIR has main.rt, and may have its own Spec.antt.
@@ -52,9 +67,18 @@ theorem_of() {
   shift
   if [[ -f $d/Invariants.antt ]]; then invariants=$d/Invariants.antt; fi
   if [[ -f $d/Lib.antt ]]; then lib=$d/Lib.antt; fi
+  # Only the real program asks for a proof about the whole link. Trials
+  # change the MIR and check individual functional or cost obligations.
+  local extra=() file
+  if [[ $d == "$work/crate" ]]; then
+    extra+=(--antt "Rows.antt=$work/proofs/Rows.antt" --antt "Budget.antt=$work/proofs/Budget.antt")
+    while IFS= read -r file; do
+      extra+=(--antt "${file#"$work/proofs/"}=$file")
+    done < <(find "$work/proofs/Budget" -name '*.antt' | LC_ALL=C sort)
+  fi
   "$RATTLE" theorem "${LOGIC_ARGS[@]}" "${crate[@]}" "$@" --contracts "$d/pb3b.contracts" \
     --antt "Invariants.antt=$invariants" --antt "Lib.antt=$lib" \
-    --antt "Canonical.antt=$work/proofs/Canonical.antt" \
+    "${extra[@]}" --antt "Canonical.antt=$work/proofs/Canonical.antt" \
     --antt "Stream.antt=$work/proofs/Stream.antt" --output "$d/pb3b.theorem" "$d/main.rt" >"$d/theorem.log" 2>&1
 }
 # changed FROM TO SED: a copy with a change, which has to change something.
@@ -73,9 +97,21 @@ refused() {
   echo "Refused: $label"
 }
 
+check_slice_report() {
+  awk -F '\t' '
+    NR == 1 && $0 != "# rattle-cost-v2 x86_64-linux" { exit 1 }
+    $1 ~ /^[0-9]+$/ { rows++ }
+    $2 == "pb3b::encode_slice" || $2 == "pb3b::decode_slice" {
+      if (seen[$2]++ || NF != 11 || $6 != "loop" || $7 != "proved" ||
+          $8 != "load-store" || $9 != "proved" || $10 != "checked") exit 1
+    }
+    END { if (length(seen) != 2 || $0 != "# end " rows) exit 1 }
+  ' "$1" || fail "$1" "missing evidence for either slice function"
+}
 the_crate() {
   local d=$work/crate
-  mkdir "$d"; cp "$work/src/main.rt" "$d/"; cp "$work/proofs/Lib.antt" "$d/"
+  mkdir "$d"; cp "$work/src/main.rt" "$d/"
+  changed "$work/proofs/Lib.antt" "$d/Lib.antt" '/^pub mod Stream$/i pub mod Budget\npub mod Rows'
   contracts_of "$d" || fail "$d/contracts.log" "the crate's contracts failed"
   theorem_of "$d" || {
     if grep -q "Canonical.antt:" "$d/theorem.log"; then
@@ -83,6 +119,18 @@ the_crate() {
     fi
     fail "$d/theorem.log" "the crate's theorem failed"
   }
+  "$RATTLE" typing "${LOGIC_ARGS[@]}" --threads 2 --crate-name pb3b \
+    "${tracking[@]}" --contracts "$CORE_DIR/core.contracts" --output "$d/pb3b.typing" \
+    "$d/pb3b.theorem" >"$d/typing.log" 2>&1 || fail "$d/typing.log" "the crate's typing proof failed"
+  "$RATTLE" verdict "${LOGIC_ARGS[@]}" --threads 2 --crate-name pb3b --mir \
+    "${tracking[@]}" "${report[@]}" --output "$d/pb3b.verdict" \
+    "$CORE_DIR/core.theorem" "$d/pb3b.theorem" >"$d/costs" 2>"$d/verdict.log" ||
+    fail "$d/verdict.log" "the linked MIR verdict failed"
+  if (( ${#report[@]} )); then
+    check_slice_report "$d/costs"
+    cat "$d/costs"
+    return
+  fi
   echo "Proved: pb3b, with all 256 entries of the published map"
 }
 native() {
@@ -290,6 +338,17 @@ wrong_count() { # reports the input offset as the output byte count
     'where one has `known.loop-step.pos` (expected), right after `Some (take known.loop-step.written known.loop-step.out) ≡ Some (take`' \
     '      and the other has `known.loop-step.written` (found)'
 }
+
+if [[ ${1:-} == --cost-controls ]]; then
+  # shellcheck source=lab/codec/printable_binary/cost-controls.sh
+  source "$here/cost-controls.sh"
+  exit 0
+fi
+
+if (( ${#report[@]} )); then
+  the_crate
+  exit 0
+fi
 
 # The jobs don't depend on each other. Four run at a time, and all have to pass.
 jobs=(the_crate native wrong_specification wrong_map growing_stack

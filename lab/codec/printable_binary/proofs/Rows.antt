@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Both goals come from the compiler. The verdict still has to compare
+-- the helpers with the linked program before it accepts the proof.
+from RattleGenerated.Prelude use ThisTarget
+from RattleGlue.Linking use targeting
+from RattleLanguage.Target use x86_64
+from Rattle.pb3b.crate.prices use decode_slice-loop-goal, encode_slice-loop-goal
+from Rattle.pb3b.crate.proofs.Budget.Observed.Linked.AnyDecoder use make as decode_bill
+from Rattle.pb3b.crate.proofs.Budget.Observed.Linked.AnyEncoder use make as encode_bill
+from RattleStatements.Budget.Loop.Demand use Named, Shape
+from Rattle.pb3b.contracts use encode_slice-declared, decode_slice-declared
+from RattleDenotation.Program use Program
+from std.Path use refl, sym, ◌≡◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from RattleStatements.Budget.Loop.Required use at_length, reads
+
+
+instance abbrev this_target : ThisTarget
+this_target = targeting x86_64
+
+mod _ (p : Program) where
+  pub DEC_name : Named p 6377800809820858613 (decode_slice-declared {0}).contract
+  DEC_name = record { instance = record {}; id = refl; selected = λ _. refl }
+
+  pub DEC_shape : Shape p (decode_slice-declared {0}).contract
+  DEC_shape = record {
+    by_value = λ _. refl;
+    slice_id = 12759133523821173070;
+    region = λ u g context. g.0 0;
+    first = λ u g. refl
+  }
+
+abbrev pub decode_slice-loop-proof : decode_slice-loop-goal
+decode_slice-loop-proof = decode_bill (decode_slice-declared {0}).contract (decode_slice-declared {0}).ghosts tt DEC_name DEC_shape
+
+pub DEC_cost : (n : ℕ) →
+    (at_length tt (decode_slice-declared {0}).steps n ≡ 1110 * n + 75) ×
+    (at_length tt (decode_slice-declared {0}).traffic n ≡ 4 * n)
+DEC_cost n = (sym (reads tt (decode_slice-declared {0}).steps (λ m. 1110 * m + 75) refl n),
+              sym (reads tt (decode_slice-declared {0}).traffic (λ m. 4 * m) refl n))
+
+
+mod _ (p : Program) where
+  pub ENC_name : Named p 7084460267013797945 (encode_slice-declared {0}).contract
+  ENC_name = record { instance = record {}; id = refl; selected = λ _. refl }
+
+  pub ENC_shape : Shape p (encode_slice-declared {0}).contract
+  ENC_shape = record {
+    by_value = λ _. refl;
+    slice_id = 12759133523821173070;
+    region = λ u g context. g.0 0;
+    first = λ u g. refl
+  }
+
+abbrev pub encode_slice-loop-proof : encode_slice-loop-goal
+encode_slice-loop-proof = encode_bill (encode_slice-declared {0}).contract (encode_slice-declared {0}).ghosts tt ENC_name ENC_shape
+
+pub ENC_cost : (n : ℕ) →
+    (at_length tt (encode_slice-declared {0}).steps n ≡ 300 * n + 28) ×
+    (at_length tt (encode_slice-declared {0}).traffic n ≡ 4 * n)
+ENC_cost n = (sym (reads tt (encode_slice-declared {0}).steps (λ m. 300 * m + 28) refl n),
+              sym (reads tt (encode_slice-declared {0}).traffic (λ m. 4 * m) refl n))

@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Shared.Prefix use extra
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Loop.WithResult.Stack use Look
+from RattleStatements.Budget.Labels.Labeled use also, asks, faults, picks, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use reserve, on_world, spawn, abort, system_call
+from RattleLanguage.Value use Value
+from RattleTrees.Node use graft, ret, op, fault, choose
+from RattleTrees.Tree use root
+from RattleTrees.Proofs.Tree use root-bind
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use subst, sym
+
+mod _ (p : Program) (k : Value → Priced Value) (free : (v : Value) → Allows p none (k v) 0) where
+  abbrev push : List Event × Value → Priced Value
+  push it = also it.0 (k it.1)
+
+  abbrev put : LoggedNode → LoggedNode
+  put = graft (λ it. root (push it)) (λ t. t >>> k)
+
+  abbrev Keep : ℕ → Type 0
+  Keep j = (t : Priced Value) (n : ℕ) →
+      Look p j none (root t) n → Look p j none (root (t >>> k)) n
+
+  step : (j : ℕ) → Keep j → (v : LoggedNode) (n : ℕ) →
+      Look p (suc j) none v n → Look p (suc j) none (put v) n
+  step j _ (ret (es, v)) n (a, _, (h, paid, _)) =
+      extra p none es j (k v) a 0 n (omega h) paid (free v (suc j))
+  step _ _ (op (_, faults) _) _ (a, b, (h, paid, _)) = (a, b, (h, paid, tt))
+  step _ ih (op (_, picks _) f) _ (a, b, (h, paid, next)) =
+      (a, b, (h, paid, λ i. ih (f i) b (next i)))
+  step _ ih (op (_, asks (inl (reserve _))) f) _ (a, b, (h, paid, next)) =
+      (a, b, (h, paid, ih (f tt) b next))
+  step _ ih (op (_, asks (inl (on_world _))) f) _ (a, b, (h, paid, next)) =
+      (a, b, (h, paid, λ i. ih (f i) b (next i)))
+  step _ ih (op (_, asks (inr _)) f) _ (a, b, (h, paid, (i, m, q, (r, callee, next)))) =
+      (a, b, (h, paid, (i, m, q, (r, callee, λ v ok. ih (f v) m (next v ok)))))
+  step _ _ (op (_, asks (inl (spawn _ _))) _) _ (_, _, (_, _, h)) = absurd h
+  step _ _ (op (_, asks (inl (abort _))) _) _ (_, _, (_, _, h)) = absurd h
+  step _ _ (op (_, asks (inl (system_call _ _))) _) _ (_, _, (_, _, h)) = absurd h
+  step _ _ (choose _ _) _ (_, _, (_, _, h)) = absurd h
+  step _ _ fault _ (_, _, (_, _, h)) = absurd h
+
+  carry : (j : ℕ) → Keep j
+  carry zero _ _ _ = tt
+  carry (suc j) t n h = subst (λ v. Look p (suc j) none v n) (sym (root-bind t push))
+      (step j (carry j) (root t) n h)
+
+  pub deliver : (t : Priced Value) (n : ℕ) → Allows p none t n → Allows p none (t >>> k) n
+  deliver t n ok j = carry j t n (ok j)

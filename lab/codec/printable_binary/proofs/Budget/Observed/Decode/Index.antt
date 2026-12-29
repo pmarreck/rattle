@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use check, bump
+from RattleDenotation.Denotation use or_fault, run_statement, run_action, finish_with, normally
+from RattleTrees.Proofs.Tree use pure-bind
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleDenotation.Context use as_usize, gives, has_type, usize_value
+from RattleDenotation.Expressions use Locals, evaluate, read_as, update
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use usize, u64, copy, constant, binary, lt, add, strict
+from RattleLanguage.Value use Value, fits
+from RattleLanguage.Operators use binary_value
+from RattleLanguage.Options use is_some, bind, only_if
+from RattleLanguage.Proofs.Value use fits_iff
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use Bool, true, false
+from std.Option use Option, some, none
+from std.Path use ap, sym, refl, ◌≡◌, ◌∙◌
+
+abbrev pub limit : ℕ
+limit = 18446744073709551616
+
+pub small : (i : ℕ) → i < limit → fits u64 (pos i) ≡ true
+small i h = (fits_iff u64 (pos i)).1 (omega, omega h)
+
+pub less : (i n : ℕ) → ltb (i + 0) (n + 0) ≡ true → i + 1 ≤ n
+less i n h = omega ((ltb-eq-true_iff (i + 0) (n + 0)).0 h)
+
+pub at_end : (i n : ℕ) → i ≤ n → ltb (i + 0) (n + 0) ≡ false → i ≡ n
+at_end i n le h = omega (le, (ltb-eq-false_iff (i + 0) (n + 0)).0 h)
+
+mod _ (sys : Platform) where
+  abbrev pub word : ℕ → Value
+  word = usize_value (outer sys)
+
+  pub typed : (i : ℕ) → i < limit → has_type (outer sys) (word i) usize ≡ true
+  typed i h = ok (fits u64 (pos i)) _ (small i h)
+    where
+      ok : {A : Type 0} (b : Bool) (x : A) → b ≡ true → is_some (only_if b x) ≡ true
+      ok true _ _ = refl
+      ok false _ bad = grind_qf
+
+  pub increment : (i : ℕ) → i + 1 < limit →
+      binary_value (add strict) (word i) (word 1) ≡ some (word (i + 1))
+  increment i safe = ap (λ b. only_if b (word (i + 1))) (small (i + 1) safe)
+
+  pub compare : (i n : ℕ) →
+      binary_value lt (word i) (word n) ≡ some (Value.bool (ltb (i + 0) (n + 0)))
+  compare _ _ = refl
+
+  pub read_i : (l : Locals) (i : ℕ) → l 6 ≡ some (word i) → i < limit →
+      read_as (outer sys) l usize (copy 6) ≡ some (word i)
+  read_i l i held safe =
+      ap (λ a. bind a λ v. only_if (has_type (outer sys) v usize) v) held
+      ∙ ap (λ b. only_if b (word i)) (typed i safe)
+
+  pub compare_action : (l : Locals) (i n : ℕ) → l 6 ≡ some (word i) → l 5 ≡ some (word n) →
+      i < limit →
+      evaluate (outer sys) l (binary lt usize (copy 6) (copy 5)) ≡ gives (Value.bool (ltb (i + 0) (n + 0)))
+  compare_action l i n held size safe =
+      let apply = λ (a b : Option Value). bind a λ x. bind b λ y. bind (binary_value lt x y) gives in
+      ap (λ a. apply a (l 5)) (read_i l i held safe) ∙ ap (apply (some (word i))) size
+
+  pub add_action : (l : Locals) (i : ℕ) → l 6 ≡ some (word i) → i + 1 < limit →
+      evaluate (outer sys) l (binary (add strict) usize (copy 6) (constant usize 1)) ≡ gives (word (i + 1))
+  add_action l i held safe =
+      ap (λ a. bind a λ x. bind (binary_value (add strict) x (word 1)) gives)
+          (read_i l i held (omega safe)) ∙ ap (λ a. bind a gives) (increment i safe)
+
+  pub checked : (l : Locals) (i n : ℕ) → l 6 ≡ some (word i) → l 5 ≡ some (word n) →
+      i < limit →
+      run_statement (outer sys) ts check l ≡ pure (normally (update l 7 (Value.bool (ltb (i + 0) (n + 0)))))
+  checked l i n held size safe =
+      let result = Value.bool (ltb (i + 0) (n + 0)) in
+      let done = finish_with (outer sys) ts l 7 in
+      ap (λ a. run_action a >>= done) (compare_action l i n held size safe)
+      ∙ pure-bind result done
+
+  pub advanced : (l : Locals) (i : ℕ) → l 6 ≡ some (word i) → i + 1 < limit →
+      run_statement (outer sys) ts bump l ≡ pure (normally (update l 6 (word (i + 1))))
+  advanced l i held safe =
+      let value = word (i + 1) in
+      let done = finish_with (outer sys) ts l 6 in
+      let store = λ (ok : Bool). or_fault (bind (only_if ok (update l 6 value)) λ x. some (normally x)) in
+      ap (λ a. run_action a >>= done) (add_action l i held safe)
+      ∙ pure-bind value done ∙ ap store (typed (i + 1) safe)
+
+  mod _ (n : ℕ) where
+    pub record Valid (l : Locals) : Type 0 where
+      pub i : ℕ
+      pub small_n : n < limit
+      pub within : i ≤ n
+      pub count : l 5 ≡ some (word n)
+      pub index : l 6 ≡ some (word i)
+
+    abbrev pub remaining : Locals → ℕ
+    remaining l = elim (bind (l 6) (as_usize (outer sys))) [ none ↦ 0 | some i ↦ n - i ]
+
+    pub rank : (l : Locals) (h : Valid l) → remaining l ≡ n - h.i
+    rank l h =
+        ap (λ a. elim (bind a (as_usize (outer sys))) [ none ↦ 0 | some i ↦ n - i ]) h.index
+
+    pub begin : (l : Locals) → n < limit → l 5 ≡ some (word n) →
+        Valid (update l 6 (word 0))
+    begin l small_n count = record { i = 0; small_n = small_n; within = omega; count = count; index = refl }
+
+    pub advance : (l : Locals) (h : Valid l) → ltb (h.i + 0) (n + 0) ≡ true →
+        (after : Locals) → after 5 ≡ l 5 → after 6 ≡ l 6 →
+        let next = update after 6 (word (h.i + 1)) in
+        (run_statement (outer sys) ts bump after ≡ pure (normally next))
+          × Valid next × (remaining next + 1 ≡ remaining l)
+    advance l h go after held same =
+        let k = less h.i n go in
+        let next = update after 6 (word (h.i + 1)) in
+        let good : Valid next = record { i = h.i + 1; small_n = h.small_n; within = k;
+              count = held ∙ h.count; index = refl } in
+        (advanced after h.i (same ∙ h.index) (omega (k, h.small_n)),
+          good, ap (λ a. a + 1) (rank next good) ∙ lower h.i k ∙ sym (rank l h))
+      where
+        lower : (i : ℕ) → i + 1 ≤ n → (n - (i + 1)) + 1 ≡ n - i
+        lower i le = omega le

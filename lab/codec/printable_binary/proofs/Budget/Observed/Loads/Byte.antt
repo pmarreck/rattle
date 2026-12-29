@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Pure use adopt, no_bytes
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Adapt use byte_call
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Helpers use byte_price
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
+from RattleDenotation.Operations use call
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from std.List use List
+from std.Option use Option
+from Rattle.pb3b.crate.src use encode_byte as mir_encode_byte
+
+mod _ (sys : Platform) (args : List Value) (res : Concrete) where
+  pub byte : Bounded (P sys) 0 (call byte_call args res)
+  byte = adopt (P sys) 2 byte_call.id mir_encode_byte 40 (byte_price sys) args res
+
+  pub any : Runs (P sys) 0 (call byte_call args res)
+  any = no_bytes (P sys) 2 byte_call.id mir_encode_byte 40 (byte_price sys) args res

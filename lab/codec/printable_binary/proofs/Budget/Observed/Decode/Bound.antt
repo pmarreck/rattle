@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.src use decode_slice as mir_decode_slice
+pub from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P, byte, ty, g, f, c, facts, result, same
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use context_of, can_start
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use Body, Function, Ty, local_types, seq, skip, Statement, function, known, copy
+from RattleLanguage.Types use instance_of, to_args
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Encode use id
+from std.List use List, [], ◌∷◌
+from std.Bool use true
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev pub decoder : Function
+decoder = mir_decode_slice
+
+abbrev pub ts : List Ty
+ts = local_types decoder
+
+abbrev pub read : Statement
+read = Statement.call 5 (function id [ known 1 ]) [ copy 0 ]
+
+abbrev after : Body → Body
+after skip = skip
+after (seq _ b) = b
+
+mod _ (sys : Platform) where
+  abbrev pub outer : Context
+  outer = record { declarations = (P sys).declarations; environment = [
+    some (instance_of 0xc7a2c5585263af25 (to_args [])),
+    some byte, some ty, some (instance_of 0xb55e188f11d76915 (to_args [ byte ])),
+    some (instance_of 0x029c1101c199cfc8 (to_args [])) ] }
+
+  pub lookup : (P sys).functions 0x5882800ba59228f5 ≡ some decoder
+  lookup = refl
+  pub ctx_ok : context_of (P sys).declarations decoder [] ≡ some outer
+  ctx_ok = refl
+  pub ready : can_start outer decoder ≡ true
+  ready = refl
+
+  abbrev pub rest : Body
+  rest = after (after (after decoder.body))

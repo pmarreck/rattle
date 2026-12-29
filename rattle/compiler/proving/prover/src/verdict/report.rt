@@ -25,6 +25,10 @@ fn checked(part: Option<Option<u64>>) -> &'static str {
 
 #[never_panics]
 fn describe(row: Budget) -> String {
+    if row.receipt {
+        return format!("{}\t{}\t{}\tloop\tproved\tload-store\tproved\t{}",
+            limit(row.steps), limit(row.mem_bytes), limit(row.space), checked(row.space));
+    }
     let count = match row.count {
         None => String::from("extra-parameters"),
         Some(None) => String::from("no-price"),
@@ -50,16 +54,21 @@ pub(super) fn render(
     if stacked.len() != layers.len() {
         return None;
     }
-    let mut out = String::from("# rattle-cost-v1 x86_64-linux\n");
+    let mut out = String::from("# rattle-cost-v2 x86_64-linux\n");
     out.push_str(&format!("# max_type_depth {}\n", limits.max_type_depth()));
     out.push_str("# AnTT checks the proof terms. The code printing this report is unproved.\n");
     out.push_str("# One MIR call at a time. No bound on CPU instructions, time, heap or native stack.\n");
-    out.push_str("# proved = event count fits the literal step limit. A call may fault or run out of resources.\n");
-    out.push_str("# checked = compiler counting trusted, including for byte and space limits.\n");
-    out.push_str("# no-access = no explicit memory access before cleanup. Reservations are allowed.\n");
-    out.push_str("# no-price = rule declined with these helpers. extra-parameters = rule not evaluated.\n");
-    out.push_str("# no-limit = no clause. A dash means no value. Symbolic limits use the compiler check.\n");
-    out.push_str("# not-examined = sliced crate. No claim about the presence or value of a limit.\n");
+    out.push_str("# proved = AnTT proved the declared limit holds at every point. A call may fault or run out of resources.\n");
+    out.push_str("# checked = the compiler counted and that count is trusted. This includes every space limit.\n");
+    out.push_str("# events: a number is what the event rule counted. It's a proved limit only where step_limit says proved.\n");
+    out.push_str("# events: loop = the crate supplied a proof for the linked code. There is no single count.\n");
+    out.push_str("# events: no-price = the rule declined. extra-parameters = the rule was not tried.\n");
+    out.push_str("# access: no-access = no explicit load or store before cleanup. Reservations are allowed.\n");
+    out.push_str("# Cleanup frees thread-local storage after a thread returns. Destructor calls count as ordinary MIR calls.\n");
+    out.push_str("# The no-access proof does not compare traffic with the byte limit.\n");
+    out.push_str("# access: load-store = mem_bytes counts bytes requested by explicit loads and stores, even on a fault.\n");
+    out.push_str("# no-limit = no such clause. A dash means no value.\n");
+    out.push_str("# not-examined = sliced crate. Its functions may have limits this report does not know.\n");
     for theorem in stacked {
         if theorem.is_sliced {
             let name = theorem.krate.as_str();

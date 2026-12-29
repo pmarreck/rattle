@@ -48,8 +48,9 @@ describes an earlier version of this codec.
     - For an input of `n` bytes, the encoder writes at least `n` and at most `3 * n` bytes. A successful decode of `n` bytes writes `m` bytes with `m ≤ n ≤ 3 * m`. A nonempty input therefore gives nonempty output in either successful call.
     - The encoder promises that decoding the written prefix gives the original bytes. The decoder's `canonical` postcondition says that encoding its written prefix with `encode_list` reproduces the entire input.
   - The encoder takes fewer than 1,000,000 bytes and a buffer three times as large. The decoder takes fewer than 3,000,000 bytes and a buffer as large as its input.
-- **Cost limits still awaiting proof**
-  - For `n` input bytes, `encode_slice` allows `300 * n + 28` abstract steps and `decode_slice` allows `1110 * n + 75`. Both allow `4 * n` bytes of memory traffic. Their abstract space limits are 512 and 784 bytes respectively. The compiler checks these slice limits. This version has no proof of the counts for these loops, and says nothing about CPU time or native stack use.
+- **Step and traffic proofs for the slice loops**
+  - For `n` input bytes, AnTT proves upper bounds of `300 * n + 28` abstract steps for `encode_slice` and `1110 * n + 75` for `decode_slice`. Both [proofs](proofs/Rows.antt) limit explicit loads and stores to `4 * n` bytes of traffic, including requests that fault. The link checks the helper bodies.
+  - These are bounds on one call in the x86-64 Linux MIR interpreter. The abstract space limits of 512 and 784 bytes still rely on the compiler's count. The [report](../costs/pb3b.tsv) also leaves two step limits to that count, `decode_glyph_slice` and `decode_glyph`. There is no bound here on processor instructions, time, heap or native stack use. [Reproduce the reports and try an extra read](../costs/README.md).
 - **Tested apart from this crate**: a Lua reference codec round-trips all 65,536 two-byte sequences ([../check.lua](../check.lua)). That test does not run this crate or its specification.
 - **Open follow-up**:
   - The crate has a self-test. It has no command-line tool for streaming files of arbitrary size.

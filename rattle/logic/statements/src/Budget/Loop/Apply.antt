@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Prices use One
+from RattleStatements.Budget.Loop.Demand use
+    Rates, Charged, Fits, Main, main_fits
+from RattleStatements.Budget.Cover use raise
+from RattleStatements.Budget.Loop.WithResult.Run use Result
+from RattleStatements.Budget.Labels.Runs use Kept
+from RattleDenotation.Program use Program
+from RattleDescriptions.Function {0} use FunctionContract
+from RattleDescriptions.Calls use ThisCall
+from RattleGuarantees.Verified use with_statics
+from RattleLanguage.Syntax use Function, Static
+from RattleLanguage.Value use Value
+from Prim.Native.Nat use ℕ, ◌≤◌
+from std.List use List
+
+pub enlarge : (p : Program) (m n : ℕ) (last : Kept) → m ≤ n → Result p m last → Result p n last
+enlarge p m n last h a =
+    (a.0, (a.1.0, raise a.0 m n h a.1.1,
+        λ left right split. raise left m n h (a.1.2 left right split)))
+
+mod _ (p : Program) (k : ℕ) (f : Function) (rates : Rates) where
+  abbrev pub Runs : List Value → ℕ → ℕ → Type 0
+  Runs vs s t = (more : List Static) → One (with_statics more p) k vs s t (rates.request vs)
+
+  pub consume : Charged p k f rates → (vs : List Value) (s t : ℕ) →
+      Fits rates vs s t → Runs vs s t
+  consume proof vs s t h more r w z prefix =
+      let a = proof.paid more vs r w z prefix in
+      (enlarge (with_statics more p) (rates.step vs) s _ h.0 a.0, a.1, a.2, a.3,
+          omega (a.4, h.1), a.5)
+
+  pub launch : (fn : FunctionContract) (G : Type 0) (steps traffic : G → ThisCall → ℕ)
+      (h : Main p k f fn rates G steps traffic) (g : G) (c : ThisCall) (vs : List Value) →
+      Runs vs (steps g c) (traffic g c)
+  launch fn G steps traffic h g c vs = consume h.actual vs (steps g c) (traffic g c)
+      (main_fits p k f fn rates G steps traffic h g c vs)

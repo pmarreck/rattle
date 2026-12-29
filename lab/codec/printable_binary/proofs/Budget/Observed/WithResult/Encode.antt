@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- First statement in the trial compiler's encode_slice.
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Caller use call_rule
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows, bounded
+from RattleStatements.Budget.Loop.WithResult.Stack use Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Read use body
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_body, runs
+from RattleStatements.Budget.Prefix use Fits
+from RattleStatements.Budget.Prices use surcharge
+from RattleDenotation.Context use Context, has_type, concrete, usize_value
+from RattleDenotation.Denotation use Flow, context_of, goes_on
+from RattleDenotation.Expressions use Locals, update, read_callee
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Body, Statement, Ty, Function, local_types, function, known, copy, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleOwnership.Values use slice_length, slice_value
+from RattleStatements.Budget.Prices use copied
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use some, Option
+from std.Path use ap, subst, ◌≡◌, ◌∙◌
+
+abbrev pub id : ℕ
+id = 4235604310792349540
+
+abbrev pub read : Statement
+read = Statement.call 3 (function id [ known 0 ]) [ copy 0 ]
+
+mod _ (c : Context) (ts : List Ty) (l : Locals) where
+  pub fee : surcharge c (get_elem? ts 3) ≡ some 0 → surcharge c (get_elem? ts 0) ≡ some 16 →
+      Fits [ runs c ts read l ] 17
+  fee dst src =
+      let cost = λ (x y : Option ℕ). bind (bind x λ i. bind (bind y λ j. some (j + 1)) λ k. some (i + k))
+                        λ u. some (u + 0) in
+      (17, (ap (λ x. cost x (surcharge c (get_elem? ts 0))) dst ∙ ap (cost (some 0)) src, omega))
+
+  mod _ (P : Program) (g : Callee) (f : Function) (inner : Context) (ty : Concrete)
+      (p s : Value) (result : Concrete) (rest : Body) (end : Flow → Priced Value) (post : Post) where
+    abbrev count : ℕ
+    count = slice_length s
+
+    abbrev word : Value
+    word = usize_value inner count
+
+    pub prefix :
+        P.functions g.id ≡ some f →
+        context_of P.declarations f g.generic_args ≡ some inner →
+        goes_on inner f [ s ] result ≡ true →
+        builds_tables f ≡ true → f.body ≡ body → get_elem? (local_types f) 1 ≡ some f.result →
+        copied inner (get_elem? (local_types f) 1) ≡ some 1 →
+        s ≡ slice_value ty p word →
+        read_callee c l (function id [ known 0 ]) ≡ some g → l 0 ≡ some s →
+        get_elem? ts 3 ≡ some Ty.usize → concrete c Ty.usize ≡ some result → has_type c word Ty.usize ≡ true →
+        surcharge c (get_elem? ts 3) ≡ some 0 → surcharge c (get_elem? ts 0) ≡ some 16 →
+        Allows P post (do_body c ts rest (update l 3 word) >>> end) (300 * count + 9) →
+        Allows P post (do_body c ts (read ⨾ rest) l >>> end) (300 * count + 28)
+    prefix found ctx ready tables shape slot unit fields name value place to good dst src later =
+        let call = bounded P g f inner ty p s result found ctx ready tables shape slot unit fields in
+        let h = call_rule c ts l id 0 3 g s result P post rest end word Ty.usize 17 2
+                    (300 * count + 9) name value place to good (fee dst src) call.0 later in
+        subst (Allows P post (do_body c ts (read ⨾ rest) l >>> end))
+          (arithmetic (300 * count)) h
+      where
+        arithmetic : (m : ℕ) → 17 + (2 + (m + 9)) ≡ m + 28
+        arithmetic m = omega

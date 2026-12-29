@@ -1,0 +1,113 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows, failed, reserved
+from RattleStatements.Budget.Loop.WithResult.Run use Bounded
+from RattleStatements.Budget.Loop.WithResult.Stack use Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use early, ended, before, stop
+from RattleStatements.Budget.Labels.Labeled use asks, also, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, do_body, do_function,
+    quietly, reserving_too, enters, leaves
+from RattleStatements.Budget.Labels.Threads use body_for, do_enter
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleDenotation.Context use Context, have_types, concrete
+from RattleDenotation.Denotation use can_start, goes_on, check_result, context_of,
+    or_fault, returned_value, aborting
+from RattleDenotation.Expressions use Locals, holds_of
+from RattleDenotation.Operations use call, reserve, for_tables, for_frame
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Options use only_if, all, is_some
+from RattleLanguage.Syntax use Function, local_types, type_overflow
+from RattleLanguage.Types use Concrete, same_type
+from RattleLanguage.Value use Value, Callee
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use root-node, node-bind
+from RattleTrees.Tree use node, pure
+from Prim.Native.Nat use ℕ
+from native.List use get_elem?
+from std.Bool use Bool, true, false, not, cond, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some, none, Option
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+-- Opus's Split.malformed, checked independently in split-audit.
+pub malformed : (c : Context) (f : Function) (args : List Value) →
+    have_types c args f.parameters ≡ false → do_function c f args ≡ stop []
+malformed c f args bad =
+    let run = λ (x : Locals). do_body c (local_types f) f.body x >>> λ flow. quietly (or_fault (returned_value c f.result flow)) in
+    ap (λ ok. quietly (or_fault (only_if ok (get_elem? args))) >>> run) bad
+    ∙ ap (λ u. u >>> run) early ∙ ended [] run
+
+pub begins : (c : Context) (f : Function) (args : List Value) (r : Concrete) →
+    can_start c f ≡ true → goes_on c f args r ≡ true
+begins c f args r ready =
+    let typed = holds_of (concrete c f.result) (λ own. same_type own r)
+                  && have_types c args f.parameters in
+    ap (λ b. b || (all is_some c.environment && not typed)) ready
+
+mod _ (P : Program) (g : Callee) (f : Function) (c : Context) (args : List Value) (r : Concrete) where
+  abbrev run : Unit {0} → Priced Value
+  run _ = do_function c f args
+
+  abbrev checked : Option (Unit {0}) → Priced Value
+  checked o = quietly (or_fault o) >>> run
+
+  no_result : have_types c args f.parameters ≡ false → (o : Option (Unit {0})) →
+      checked o ≡ stop []
+  no_result _ none = ap (λ x. x >>> run) early ∙ ended [] run
+  no_result bad (some tt) =
+      ap (λ x. x >>> run) (lift-pure tt) ∙ done-then [] tt run
+      ∙ ap (also []) (malformed c f args bad) ∙ before [] []
+
+  abbrev after : Context → Priced Value
+  after d = cond (goes_on d f args r)
+      (quietly (or_fault (check_result d f r)) >>> λ _. do_function d f args)
+      (quietly (aborting type_overflow))
+
+  abbrev inner : Priced Value
+  inner = quietly (or_fault (context_of P.declarations f g.generic_args)) >>> after
+
+  pub fails : context_of P.declarations f g.generic_args ≡ some c →
+      can_start c f ≡ true → have_types c args f.parameters ≡ false → inner ≡ stop []
+  fails ctx ready bad =
+      let go = λ (b : Bool). cond b (checked (check_result c f r)) (quietly (aborting type_overflow)) in
+      ap (λ o. quietly (or_fault o) >>> after) ctx
+      ∙ ap (λ x. x >>> after) (lift-pure c) ∙ done-then [] c after
+      ∙ ap (also []) (ap go (begins c f args r ready) ∙ no_result bad (check_result c f r))
+      ∙ before [] []
+
+  abbrev finish : Value → Priced Value
+  finish x = also [ leaves f g.generic_args ] (quietly (pure x))
+
+  abbrev frame : Priced Value → Priced Value
+  frame t = node (op ([ enters f g.generic_args ], asks (inl (reserve for_frame))) λ _.
+      reserving_too true for_tables t)
+
+  pub stopped : P.functions g.id ≡ some f →
+      context_of P.declarations f g.generic_args ≡ some c →
+      can_start c f ≡ true → builds_tables f ≡ true → have_types c args f.parameters ≡ false →
+      do_enter P (call g args r) ≡ frame (stop [])
+  stopped found ctx ready tables bad =
+      let later = reserving_too true for_tables inner in
+      let view = op ([], asks (inl (reserve for_frame))) λ _. later in
+      let mark = [ enters f g.generic_args ] in
+      let pass = λ (it : List Event × Value). also it.0 (finish it.1) in
+      ap (λ x. body_for P x (call g args r)) found
+      ∙ ap (λ b. also mark (reserving_too true for_frame
+        (reserving_too b for_tables inner)) >>> finish) tables
+      ∙ ap (λ x. node (noting mark x) >>> finish) (root-node view)
+      ∙ node-bind (noting mark view) pass
+      ∙ ap (λ x. node (op (mark, asks (inl (reserve for_frame))) λ _. x))
+           (node-bind (op ([], asks (inl (reserve for_tables))) λ _. inner) pass)
+      ∙ ap frame (ap (λ t. t >>> finish) (fails ctx ready bad) ∙ ended [] finish)
+
+  pub invalid : P.functions g.id ≡ some f →
+      context_of P.declarations f g.generic_args ≡ some c →
+      can_start c f ≡ true → builds_tables f ≡ true → have_types c args f.parameters ≡ false →
+      (n : ℕ) (post : Post) → Bounded P n (call g args r) post
+  invalid found ctx ready tables bad n post =
+      let after_tables = failed P post [] n (0, (refl, omega)) in
+      let after_frame = reserved P post for_tables [] (stop []) n (0, (refl, omega)) after_tables in
+      let start = reserved P post for_frame [ enters f g.generic_args ]
+          (reserving_too true for_tables (stop [])) n (0, (refl, omega)) after_frame in
+      subst (λ t. Allows P post t n) (sym (stopped found ctx ready tables bad)) start

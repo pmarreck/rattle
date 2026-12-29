@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from native.Nat use mul-le-mul_right
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Post, Look, meets
+from RattleStatements.Budget.Loop.Meter.Count use Known, amount
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, Fits, widen
+from RattleStatements.Budget.Labels.Labeled use
+    asks, faults, picks, also, erase, erase-also, strip, root-erase, grow_loop, turn, looping, root-looping, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, round, do_body, do_statement
+from RattleStatements.Budget.Labels.Threads use LoggedNode
+from RattleStatements.Budget.Cover use View
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use RequestAnswer, reserve, on_world, abort, system_call, spawn
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Syntax use Body, Ty, loop
+from RattleLanguage.Value use Value
+from RattleTrees.Node use Choice, ret, op, choose, fault, graft, map_children
+from RattleTrees.Proofs.Tree use root-bind, root-generate, root_injective
+from RattleTrees.Tree use root, generate
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌<◌, ◌≤◌, ◌-◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Outcome : Type 0
+Outcome = Locals ⊎ Flow
+
+abbrev pub Next : Type 1
+Next = View Outcome → ℕ → Type 0
+
+mod _ (P : Program) (post : Post) (end : Flow → Priced Value)
+      (valid : Locals → Type 0) (rank : Locals → ℕ) (step last : ℕ) where
+  abbrev pub cap : Locals → ℕ
+  cap x = rank x * step + last
+
+  abbrev pub At : Locals → ℕ → Next → Next
+  At x _ _ (ret (_, inl y)) n =
+      valid y × (rank y < rank x) × ((rank x - 1) * step + last ≤ n)
+  At _ j _ (ret (_, inr f)) n = Fits P (suc j) post (end f) n
+  At _ _ _ (op (_, faults) _) _ = Unit {0}
+  At _ _ next (op (_, picks arity) k) n = (i : Choice arity) → next (root (k i)) n
+  At _ _ next (op (_, asks (inl (reserve _))) k) n = next (root (k tt)) n
+  At _ _ next (op (_, asks (inl (on_world req))) k) n =
+      (a : ℕ) × (Known req × (amount req + a ≤ n) × ((v : RequestAnswer req) → next (root (k v)) a))
+  At _ j next (op (_, asks (inr inv)) k) n =
+      (a b : ℕ) × (q : Post) × ((a + b ≤ n) × Look P j q (root (enter P inv)) a
+          × ((v : Value) → meets q v → next (root (k v)) b))
+  At _ _ _ _ _ = ⊥
+
+  abbrev pub Turn : Locals → ℕ → Next
+  Turn _ zero _ _ = Unit {0}
+  Turn x (suc j) v n = At x j (Turn x j) v n
+
+  mod _ (body : Locals → Priced Outcome) where
+    abbrev pub Each : Type 0
+    Each = (x : Locals) → valid x → (j : ℕ) → Turn x j (root (body x)) (cap x)
+
+    abbrev run : Priced Outcome → Priced Flow
+    run = generate (grow_loop body)
+
+    abbrev wrap : View Flow → LoggedNode
+    wrap = graft (λ it. root (also it.0 (end it.1))) (λ u. u >>> end)
+
+    abbrev pub result : View Outcome → LoggedNode
+    result v = wrap (map_children run (turn body v))
+
+    pub law : (t : Priced Outcome) → root (run t >>> end) ≡ result (root t)
+    law t = root-bind (run t) (λ it. also it.0 (end it.1)) ∙ ap wrap (root-generate (grow_loop body) t)
+
+    abbrev pub Covers : ℕ → Type 0
+    Covers j = (x : Locals) (t : Priced Outcome) (n : ℕ) →
+        Turn x j (root t) n → Fits P j post (run t >>> end) n
+
+    less : (x y : Locals) (n : ℕ) →
+        rank y < rank x → (rank x - 1) * step + last ≤ n → cap y ≤ n
+    less x y n lower room =
+        let h : rank y ≤ rank x - 1 = omega lower in
+        omega (mul-le-mul_right step h, room)
+
+    pub forward : Each → (j : ℕ) → Covers j → (x : Locals) (v : View Outcome) (n : ℕ) →
+        At x j (Turn x j) v n → Look P (suc j) post (strip erase (result v)) n
+    forward each j ih x (ret (_, inl y)) n (ok, lower, room) =
+        λ _. widen P j post (root (erase (run (body y) >>> end))) (cap y) n
+            (less x y n lower room) (ih y (body y) (cap y) (each y ok j))
+    forward _ j _ _ (ret (es, inr f)) n h =
+        subst (λ u. Look P (suc j) post u n)
+          (ap root (sym (erase-also es (end f))) ∙ root-erase (also es (end f))) h
+    forward _ _ _ _ (op (_, faults) _) _ _ = tt
+    forward _ _ ih x (op (_, picks _) k) n h = λ i. ih x (k i) n (h i)
+    forward _ _ ih x (op (_, asks (inl (reserve _))) k) n h = ih x (k tt) n h
+    forward _ _ ih x (op (_, asks (inl (on_world _))) k) _ (a, (p, h, next)) =
+        (a, (p, h, λ i. ih x (k i) a (next i)))
+    forward _ _ ih x (op (_, asks (inr _)) k) _ (a, b, q, (h, callee, next)) =
+        (a, b, q, (h, callee, λ i ok. ih x (k i) b (next i ok)))
+    forward _ _ _ _ (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
+    forward _ _ _ _ (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
+    forward _ _ _ _ (op (_, asks (inl (abort _))) _) _ h = absurd h
+    forward _ _ _ _ fault _ h = absurd h
+    forward _ _ _ _ (choose _ _) _ h = absurd h
+
+    pub prefixes : Each → (j : ℕ) → Covers j
+    prefixes _ zero _ _ _ _ = tt
+    prefixes each (suc j) x t n h =
+        subst (λ u. Look P (suc j) post u n)
+          (sym (root-erase (run t >>> end) ∙ ap (strip erase) (law t)))
+          (forward each j (prefixes each j) x (root t) n h)
+
+    pub repeat : Each → (x : Locals) → valid x → Allows P post (looping body x >>> end) (cap x)
+    repeat each x ok =
+        let same = root_injective (root-looping body x ∙ sym (root-generate (grow_loop body) (body x))) in
+        subst (λ t. Allows P post (t >>> end) (cap x)) (sym same)
+          (λ j. prefixes each j x (body x) (cap x) (each x ok j))
+
+  pub statement : (c : Context) (ts : List Ty) (b : Body) →
+      Each (λ x. do_body c ts b x >>> round b) → (x : Locals) → valid x →
+      Allows P post (do_statement c ts (loop b) x >>> end) (cap x)
+  statement c ts b = repeat (λ x. do_body c ts b x >>> round b)

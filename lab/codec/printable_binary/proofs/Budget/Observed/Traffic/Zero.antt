@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use ret as finish_value, suffix, block_end
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, decoder
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly
+from RattleStatements.Budget.Labels.Done use done-then, lift-pure
+from RattleStatements.Budget.Caller use read
+from RattleStatements.Budget.Calls use Allows as Due, add
+from RattleDenotation.Denotation use Flow, returned_value, returning
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure as unit_tree
+from std.Path use refl
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Pure use quiet
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use end, exits
+from RattleStatements.Budget.Labels.Labeled use root-erase, erase, strip, asks, picks, faults
+from RattleStatements.Budget.Labels.Threads use LoggedNode
+from RattleStatements.Budget.Traffic use pure
+from RattleStatements.Budget.Calls use See
+from RattleStatements.Budget.Rank use price
+from RattleDenotation.Program use Program, tree_for
+from RattleDenotation.Denotation use denotation, exiting
+from RattleDenotation.Operations use call
+from RattleDenotation.Expressions use Locals
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleTrees.Tree use root
+from RattleTrees.Node use op, ret, fault, choose
+from Prim.Native.Nat use ℕ, suc, zero
+from std.List use []
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod _ (p : Program) where
+  pub none_requested : (j r : ℕ) (v : LoggedNode) (n : ℕ) →
+      See (price p r) j (λ _. 0) v n → Look p j none (strip erase v) 0
+  none_requested zero _ _ _ _ = tt
+  none_requested (suc _) _ (ret _) _ _ = tt
+  none_requested (suc _) _ (op (_, faults) _) _ _ = tt
+  none_requested (suc _) _ fault _ h = absurd h
+  none_requested (suc _) _ (choose _ _) _ h = absurd h
+  none_requested (suc _) _ (op (_, picks _) _) _ h = absurd h
+  none_requested (suc _) _ (op (_, asks (inl _)) _) _ h = absurd h
+  none_requested (suc _) zero (op (_, asks (inr _)) _) _ h = absurd h.3.2
+  none_requested (suc j) (suc r) (op (_, asks (inr (call g a t))) k) _
+      (_, m, l, (_, _, (generic, (f, (found, proof))), next)) =
+      let law = ap (λ x. tree_for p x (call g a t)) found
+            ∙ ap (λ ts. denotation p.declarations f ts a t) generic in
+      let child = quiet p j (root (denotation p.declarations f [] a t)) (pure p r f m proof a t j) in
+      (0, 0, none, (omega, subst (λ x. Look p j none (root x) 0) (sym law) child,
+          λ v _. subst (λ u. Look p j none u 0) (sym (root-erase (k v)))
+            (none_requested j (suc r) (root (k v)) l (next v))))
+
+mod _ (sys : Platform) (l : Locals) where
+  pub finish : Allows (P sys) none (end sys (exiting 0 l)) 0
+  finish j =
+      let t = end sys (exiting 0 l) in
+      subst (λ u. Look (P sys) j none u 0) (sym (root-erase t))
+        (none_requested (P sys) j 1 (root t) 48 (exits sys l j))
+
+mod _ (sys : Platform) where
+  abbrev due : Priced Value → Type 0
+  due t = Due (price (P sys) 1) (λ _. 0) t 0
+
+  step : (f : Flow) (k : Flow → Priced Value) → due (k f) → due (quietly (unit_tree f) >>> k)
+  step f k h =
+      let law = ap (λ t. t >>> k) (lift-pure f) ∙ done-then [] f k in
+      subst due (sym law)
+        (add (price (P sys) 1) (λ _. 0) [] (k f) 0 0 (0, (refl, omega)) h)
+
+  pub quick : (v : Value) → Allows (P sys) none (end sys (returning v)) 0
+  quick v j =
+      let f = returning v in
+      let t = end sys f in
+      let paid = read (P sys) 0 (returned_value (outer sys) decoder.result f) 0 in
+      let h = step f (block_end sys) (step f (suffix sys) (step f (finish_value sys) paid)) in
+      subst (λ u. Look (P sys) j none u 0) (sym (root-erase t))
+        (none_requested (P sys) j 1 (root t) 0 (h j))

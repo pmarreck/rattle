@@ -133,3 +133,141 @@ The observation is the full returned `u32`. This does not assert equal
 execution traces, timing or resource outcomes. The original `#[total]`
 contract and [upstream assumptions](../rattle/docs/THREAT_MODEL.md)
 still apply.
+
+## Loop cost proofs on x86-64 Linux
+
+Start with [one extra read](../lab/codec/costs/README.md). The output
+stays the same, but the read breaks a traffic limit. The following checks
+also exercise the compiler that handles those proofs.
+
+### Can a loop proof disappear in transit?
+
+The compiler writes a [budget record](../rattle/compiler/proving/prover/src/bounded/inventory.rt)
+for a function and reads it back. The last field, `receipt`, tells the
+[verdict builder](../rattle/compiler/proving/prover/src/verdict/budgets.rt)
+whether to look for a loop proof. The [format proof](../rattle/compiler/proving/prover/proofs/Answers/Budget.antt)
+has to agree with both the writer and the reader.
+
+To repeat the focused run after [building the compiler](../rattle/README.md#building-from-source),
+run this in `rattle/`. Allow hours for a cold build.
+
+```sh
+bazel test --define=checked=off --nocache_test_results \
+    //compiler/cli/rattle:rattle_verdict_test \
+    //compiler/proving/prover:prover_test \
+    //compiler/proving/statements:statements_test \
+    //logic/checker/tests:tests_test //logic/checker:checker_test \
+    //logic/statements/tests:tests_test //logic/statements:statements_test
+```
+
+Here [`checked=off`](../rattle/bazel/checked.bzl) disables importing
+proof results from a release. The normal proof actions still apply.
+
+In a disposable copy, make each change below separately, leaving the
+proof untouched. Rerun the command with only
+`//compiler/proving/prover:prover_test`. Each change stopped the build
+while checking the prover theorem. Line numbers refer to this revision.
+
+| Change in `inventory.rt` | Where `Answers/Budget.antt` failed |
+|---|---|
+| Omit the write of `receipt` | Line 21. The generated field `encode-9` disappeared. |
+| Read `receipt` before `count` | Lines 111, 123 and 136. The proof expects the original field order. |
+| Read the bit but store `true` unconditionally | Line 137. The stored value must match the bit read. |
+| Write `!self.receipt` via a local variable | Line 22. The checker found that `false` would be written as `true`. |
+
+The first change broke a generated name. By itself that failure says
+little about the bit's value. The last change keeps the write and flips
+the bit.
+
+All seven tests ran and passed before the changes and after restoration.
+All 438 entries in the three lists of output hashes matched. Bazel reused
+1,639 build actions on the restored run.
+
+### Which compiler has a verdict?
+
+The default [Nix package](../flake.nix) on x86-64 Linux gives you the
+[stage 5 compiler](../nix/bootstrap.nix) used to run these checks. The
+[bootstrap steps](../rattle/docs/THREAT_MODEL_DETAILS.md#L56) have no
+verdict. Stage 4 rebuilt the compiler byte for byte.
+
+Bazel also built a [separate optimized executable](../rattle/compiler/cli/rattle/BUILD.bazel)
+from the same compiler source. Its verdict covers `main`'s contract in
+MIR subject to 141 axioms for foreign functions. It does not cover the
+stage 5 binary. See `bazel-bin/compiler/cli/rattle/rattle.verdict.axioms`.
+
+### Build fingerprints
+
+| Artifact | SHA-256 |
+|---|---|
+| Stage 4 and stage 5 compilers, identical byte for byte | `d03bb9c1cce88e35f1bfbf2efa9718c44f1e2d84e51d145c095bb1c1a1377ca4` |
+| AnTT checker | `bb4a4c5de5f879fe8a6ec19c84d472edc759cbb6324dc348824bf86fdaa53ecc` |
+| Separate Bazel compiler with verdict (`rattle.verdict`) | `eeab70f4ce771f6a0ceabad6c23b39e1f90c2b697a36e113eda91a6db9a25024` |
+| Verdict assumptions | `44e81556f6d57b9cb33d118e845b869ddfdeb22ffd1b2ff6afc00179483327eb` |
+
+### Compiler suite on December 28
+
+From `rattle/`, `bazel query 'tests(//...)' | LC_ALL=C sort -u` listed
+4,468 tests. The SHA-256 of that list, with one label per line, was
+`5bd4bcf435f2e908bf4954cf3821e0aa59c6ce24923f7176927a2ece3d284efc`.
+We used Bazel 9.3.1 with `--define=checked=off --nocache_test_results`.
+The compiler was the stage 5 build listed above. `checked=off`
+disables importing prechecked proof results from a release. Bazel
+still runs the proof actions and can reuse local build results.
+Both tests in `//tests/ffi/large_values` and the single
+`//tests/programs:variants_test` passed in separate groups.
+
+Of the remaining 4,465 tests, 4,452 passed on the first run.
+Twelve hit an illegal instruction on the host without AVX-512.
+[The check of imports in specifications](../rattle/compiler/lemmas_test.sh)
+hit its 600-second timeout. It passed in 3 seconds in isolation with
+the files largely in memory. We observed almost no disk reads during
+those 3 seconds. A separate trace counted 52,047 successful opens,
+including directories and repeated opens. The same check on an earlier
+revision ran outside Bazel and spent much of its time waiting for I/O.
+The timeout is
+consistent with slow reads of files that were not in memory. We lack
+disk samples from the timeout itself.
+
+Before repeating the entire group, we read all 17,799 inputs under
+`compiler/` and `tools/` to compare their contents with the candidate
+tree and warm the filesystem cache. This leaves a [known reliability
+issue](../PLAN.md) open under B03a. The test must also work with cold
+files under load.
+
+The repeat executed all 4,465 tests, reusing 39,089 build actions and
+no test results. The process count matches two sandbox runs per test.
+We count this as a repeat of the tests only. The evidence for the
+proofs comes from the original builds. The import check took 3.6
+seconds. The same 12 AVX-512 cases were the only local failures.
+Across all three groups, 4,456 tests passed locally.
+
+On a second Linux machine with AVX-512, the 12 tests all passed.
+Eight programs returned 0 and matched their expected output files.
+Four returned the expected 7 and wrote no output. The
+[SHA-256 list](avx512.sha256) covers the 12 binaries, their 12 test
+scripts and two expected output files. After building the same targets,
+run `sha256sum -c ../docs/avx512.sha256` from `rattle/` to compare them.
+We tested the files from the first run on that processor, then checked
+that the repeat produced byte-for-byte identical test files.
+
+### A development check with the wrong proof
+
+We tried PrintableBinary with the whole crate, then with
+`--only roundtrip_byte` and `--only main`. All three development
+checks passed. We replaced the proof of the encoder loop with the
+natural number 1. The whole crate and `--only roundtrip_byte` both
+failed at `encode_slice-loop-goal`. Restoring the proof let
+`--only roundtrip_byte` pass again. These trials check the type of
+the proof. They leave the comparison with linked helper bodies to
+the full build.
+
+### AnTT workspace
+
+From the repository root, `JOBS=16 lab/checker-tests/run` ran the
+checker workspace on x86-64 Linux. Across 328 Rust test summaries,
+9,815 tests passed, none failed and 60 remained ignored. None were
+filtered out. The names and their active or ignored status matched an
+earlier inventory for the same AnTT sources. Four programs outside
+those totals also passed. Two compared repeated checks in one session
+and parallel runs with their reference runs. The other two exercised
+limits and insufficient stack space.

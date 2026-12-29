@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleLanguage.Value use Callee, Value
+from RattleOwnership.Values use slice_length
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+
+abbrev pub direct : ℕ → Callee
+direct i = record { id = i; generic_args = [] }
+
+abbrev pub count : List Value → ℕ
+count [] = 0
+count (s ∷ _) = slice_length s

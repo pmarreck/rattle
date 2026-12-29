@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.All use Length, every
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Write use checked
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Word use valid
+from RattleStatements.Budget.Loop.WithResult.Stack use Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Encode use id, fee, read
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_body
+from RattleStatements.Budget.Prices use surcharge
+from RattleDenotation.Context use Context, has_type, concrete, usize_value, as_usize
+from RattleDenotation.Denotation use Flow
+from RattleDenotation.Expressions use Locals, update, read_callee
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Ty, Body, Function, function, known, usize, ◌⨾◌
+from RattleLanguage.Target use address_space
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleOwnership.Values use slice_length
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌
+from native.List use get_elem?
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from std.Path use subst, ◌≡◌
+
+mod _ (P : Program) (g : Callee) (f : Function) (inner : Context) (ty : Concrete)
+    (outer : Context) (ts : List Ty) (result : Concrete) where
+
+  pub record Site : Type 0 where
+    pub len : Length P g f inner ty
+    pub target : read_callee outer (λ _. none) (function id [ known 0 ]) ≡ some g
+    pub place : get_elem? ts 3 ≡ some usize
+    pub to : concrete outer usize ≡ some result
+    pub dst : surcharge outer (get_elem? ts 3) ≡ some 0
+    pub src : surcharge outer (get_elem? ts 0) ≡ some 16
+
+  mod _ (l : Locals) (s : Value) (rest : Body) (end : Flow → Priced Value) (post : Post) where
+    abbrev n : ℕ
+    n = slice_length s
+
+    abbrev word : Value
+    word = usize_value inner n
+
+    abbrev pub Later : ℕ → Type 0
+    Later k = has_type outer word usize ≡ true →
+        n < address_space outer.declarations.target → as_usize outer word ≡ some n →
+        Allows P post (do_body outer ts rest (update l 3 word) >>> end) k
+
+    pub first : (h : Site) → l 0 ≡ some s → (k : ℕ) → Later k →
+        Allows P post (do_body outer ts (read ⨾ rest) l >>> end) (17 + (2 + k))
+    first h input k later =
+        checked outer ts l id 0 3 g s result P post rest end word usize 17 2 k
+          h.target input h.place h.to (fee outer ts l h.dst h.src)
+          (every P g f inner ty h.len s result)
+          λ good. let facts = valid outer inner n good in later good facts.0 facts.1
+
+    pub encode : (h : Site) → l 0 ≡ some s → Later (300 * n + 9) →
+        Allows P post (do_body outer ts (read ⨾ rest) l >>> end) (300 * n + 28)
+    encode h input later =
+        subst (Allows P post (do_body outer ts (read ⨾ rest) l >>> end))
+          (arithmetic (300 * n)) (first h input (300 * n + 9) later)
+      where
+        arithmetic : (m : ℕ) → 17 + (2 + (m + 9)) ≡ m + 28
+        arithmetic m = omega

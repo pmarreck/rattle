@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Order use pull, assoc
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts
+from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.NoAccess use glyph_call, glyph
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Spend use Paid, chain, pay
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Raw use Raw, Accept, maybe, invoked, pass, stopped
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Protect use Away, Keeps, Resume, written, Step as Local
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Outcome
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_body, do_statement, go_on, runs, quietly, reserving_too
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleDenotation.Context use concrete, as_bool
+from RattleDenotation.Denotation use Flow, finish_with, or_fault, normally, returning
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use call, for_tables
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use bind, traverse, is_some
+from RattleLanguage.Syntax use Body, Statement, Operand, skip, seq, function, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleTrees.Proofs.Tree use pure-bind, trigger-bind
+from RattleTrees.Tree use trigger, ◌>>=◌
+from Prim.Native.Nat use ℕ, max, ◌+◌
+from native.List use get_elem?
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use ap, subst, sym, refl, ◌≡◌, ◌∙◌
+
+abbrev pub append : Body → Body → Body
+append skip tail = tail
+append (seq s b) tail = seq s (append b tail)
+
+pub right : (b : Body) → append b skip ≡ b
+right skip = refl
+right (seq s b) = ap (seq s) (right b)
+
+mod _ (sys : Platform) where
+  abbrev pub Escapes : ℕ → Locals → (Flow → Priced Outcome) → Type 0
+  Escapes n l k = (v : Value) (m : ℕ) → Paid sys n l (k (returning v)) m
+
+  abbrev pub Step : Statement → ℕ → Type 0
+  Step stmt a = (n : ℕ) (l s : Locals) (k : Flow → Priced Outcome) (m : ℕ) →
+      Keeps l s → Resume sys n l k m → Escapes n l k →
+      Paid sys n l (do_statement (outer sys) ts stmt s >>> k) (a + m)
+
+  pub quiet : (stmt : Statement) (a : ℕ) → Local sys stmt a → Step stmt a
+  quiet stmt a h n l s k m same later escape =
+      h n l s k m same later
+
+  pub helper : (d : ℕ) (args : List Operand) → Away d →
+      Step (Statement.call d (function glyph_call.id []) args) 0
+  helper d args away n l s k m same later escape =
+      let c = outer sys in
+      let result = bind (get_elem? ts d) (concrete c) in
+      let values = traverse (read c s) args in
+      let next = finish_with c ts s d in
+      let send : Callee → List Value → Concrete → Raw Flow =
+          λ f a r. trigger (inr (call f a r)) >>= next in
+      let run : Callee → Raw Flow =
+          λ f. or_fault values >>= λ a. or_fault result >>= send f a in
+      let cost : ℕ = 0 in
+      let ok = Accept sys n l k (cost + m) in
+      subst ok (sym (pure-bind glyph_call run))
+        (maybe sys n l k (cost + m) values (λ a. or_fault result >>= send glyph_call a)
+          λ a. maybe sys n l k (cost + m) result (send glyph_call a)
+            λ r. subst ok (sym (trigger-bind (inr (call glyph_call a r)) next))
+              (invoked sys n l k (cost + m) (call glyph_call a r) next cost m omega
+                (glyph sys a r) (written sys n l s k m same later d away)))
+
+  abbrev pub Run : Body → ℕ → Locals → Locals → (Flow → Priced Outcome) → ℕ → Type 0
+  Run b n l s k = Paid sys n l (do_body (outer sys) ts b s >>> k)
+
+  abbrev pub Tail : Body → ℕ → Locals → (Flow → Priced Outcome) → ℕ → Type 0
+  Tail b n l k m = (s : Locals) → Keeps l s → Run b n l s k m
+
+  abbrev pub Plan : Body → ℕ → Type 0
+  Plan b a = (tail : Body) (n : ℕ) (l : Locals) (k : Flow → Priced Outcome) (m : ℕ) →
+      Tail tail n l k m → Escapes n l k → Tail (append b tail) n l k (a + m)
+
+  pub empty : Plan skip 0
+  empty tail n l k m h escape s same = subst (Run tail n l s k) omega (h s same)
+
+  pub prepend : (stmt : Statement) (b : Body) (a r : ℕ) →
+      late_method stmt ≡ none →
+      Step stmt a → Plan b r → Plan (stmt ⨾ b) (a + r)
+  prepend stmt b a r early h plan tail n l k m next escape s same =
+      let follow = go_on (do_body (outer sys) ts (append b tail)) in
+      let t = do_statement (outer sys) ts stmt s in
+      let es = [ runs (outer sys) ts stmt s ] in
+      let paid = h n l s (λ f. follow f >>> k) (r + m) same (plan tail n l k m next escape)
+          (λ v cost. pass sys n l k cost (returning v) (escape v cost)) in
+      let result = chain sys n l es (a + (r + m)) (a + r + m) omega t follow k paid in
+      subst (λ late. Paid sys n l ((also es (reserving_too (is_some late) for_tables t) >>> follow) >>> k)
+          (a + r + m)) (sym early) result
+
+  pub alone : (b : Body) (a : ℕ) → Plan b a → (n : ℕ) (l s : Locals)
+      (k : Flow → Priced Outcome) (m : ℕ) → Keeps l s → Resume sys n l k m → Escapes n l k → Run b n l s k (a + m)
+  alone b a plan n l s k m same later escape =
+      subst (λ t. Run t n l s k (a + m)) (right b)
+        (plan skip n l k m (λ u h. pass sys n l k m (normally u) (later u h)) escape s same)
+
+  pub branch : (x : Operand) (a b : Body) (i j : ℕ) → Plan a i → Plan b j →
+      Step (Statement.cond x a b) (max i j)
+  branch x a b i j left right_plan n l s k m same later escape =
+      take (bind (read (outer sys) s x) as_bool)
+    where
+      path : Bool → Priced Flow
+      path v = cond v (do_body (outer sys) ts a s) (do_body (outer sys) ts b s)
+
+      cost : ℕ
+      cost = max i j + m
+
+      cover : (v : Bool) → Paid sys n l (also [] (path v >>> k)) cost
+      cover true = pay sys n l [] (i + m) cost omega (path true >>> k)
+          (alone a i left n l s k m same later escape)
+      cover false = pay sys n l [] (j + m) cost omega (path false >>> k)
+          (alone b j right_plan n l s k m same later escape)
+
+      take : (o : Option Bool) → Paid sys n l ((quietly (or_fault o) >>> path) >>> k) cost
+      take none = subst (λ u. Paid sys n l u cost)
+          (sym (assoc (quietly (or_fault none)) path k))
+          (stopped sys n l (λ v. path v >>> k) cost)
+      take (some v) =
+          let law = ap (λ t. t >>> k)
+                (ap (λ t. t >>> path) (lift-pure v) ∙ done-then [] v path) ∙ pull [] k (path v) in
+          subst (λ t. Paid sys n l t cost) (sym law) (cover v)
+
+  pub returns : (x : Operand) → Step (Statement.return x) 0
+  returns x n l s k m same later escape = take (read (outer sys) s x)
+    where
+      take : (o : Option Value) → Accept sys n l k (0 + m)
+          (or_fault (bind o λ v. some (returning v)))
+      take none = stopped sys n l k (0 + m)
+      take (some v) = pass sys n l k (0 + m) (returning v) (escape v (0 + m))

@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Storage.Count use Known, amount, attempt, charge as charged, fee as full_fee, bytes as full
+from Rattle.pb3b.crate.proofs.Budget.Observed.Storage.Parts use parts
+from RattleStatements.Budget.Loop.Meter.Count use amount as access, charge as moved, fee as read_fee, bytes as traffic
+from RattleStatements.Budget.Loop.Storage.Split use opening_size, requested, fresh, cumulative
+from RattleDenotation.Operations use Request, plain
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use allocate_stack
+from RattleMachine.Machine use State, StepBy, moves, performs, violates, cleans_up,
+    halts, exhausts, calls_platform, misuses_platform, spawns, spawn_fails,
+    Step, schedules, wakes_up, pauses, Steps, no_steps, first_step
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+pub data Weight : Type 0 where
+  combined : Weight
+  movement : Weight
+  openings : Weight
+
+abbrev pub price : Weight → Request → ℕ
+price combined r = amount r
+price movement r = access r
+price openings r = opening_size r
+
+-- Exhaustion is a separate transition. A failed stack request still
+-- counts in full, even though it generated no memory traffic.
+abbrev pub refused : Weight → Thread → ℕ
+refused combined t = attempt t
+refused movement _ = 0
+refused openings t = attempt t
+
+pub free : (m : Weight) (r : Request) → Known r → amount r ≡ 0 → price m r ≡ 0
+free combined _ _ eq = eq
+free movement r h eq = (parts r h eq).0
+free openings r h eq = (parts r h eq).1
+
+pub no_request : (m : Weight) (t : Thread) → attempt t ≡ 0 → refused m t ≡ 0
+no_request combined _ eq = eq
+no_request movement _ _ = refl
+no_request openings _ eq = eq
+
+pub size : (m : Weight) (t : Thread) (n a : ℕ) → attempt t ≡ n →
+    refused m t ≡ price m (plain (allocate_stack n a))
+size combined _ _ _ eq = eq
+size movement _ _ _ _ = refl
+size openings _ _ _ eq = eq
+
+mod _ (P : Program) where
+  mod _ {ts : List Thread} {w : World} {i : ℕ} where
+    abbrev pub charge : (m : Weight) → {t : Thread} {a : State} → StepBy P ts w i t a → ℕ
+    charge m (performs r _ _ _ _ _ _) = price m r
+    charge m (violates r _ _ _ _) = price m r
+    charge m (exhausts t _) = refused m t
+    charge _ _ = 0
+
+    one : {t : Thread} {a : State} (s : StepBy P ts w i t a) →
+        (charge combined s ≡ charged P s) ×
+        (charge movement s ≡ moved P s) ×
+        (charge openings s ≡ requested P s)
+    one (performs _ _ _ _ _ _ _) = (refl, refl, refl)
+    one (violates _ _ _ _ _) = (refl, refl, refl)
+    one (moves _) = (refl, refl, refl)
+    one (cleans_up _ _ _ _) = (refl, refl, refl)
+    one (halts _ _ _) = (refl, refl, refl)
+    one (exhausts _ _) = (refl, refl, refl)
+    one (spawns _ _ _) = (refl, refl, refl)
+    one (spawn_fails _ _ _) = (refl, refl, refl)
+    one (calls_platform _ _ _ _ _ _ _ _) = (refl, refl, refl)
+    one (misuses_platform _ _ _ _ _ _) = (refl, refl, refl)
+
+  abbrev pub fee : Weight → {a b : State} → Step P a b → ℕ
+  fee m (schedules _ _ _ _ _ _ s) = charge m s
+  fee _ _ = 0
+
+  each : {a b : State} (s : Step P a b) →
+      (fee combined s ≡ full_fee P s) × (fee movement s ≡ read_fee P s) × (fee openings s ≡ fresh P s)
+  each (schedules _ _ _ _ _ _ s) = one s
+  each (wakes_up _ _ _ _) = (refl, refl, refl)
+  each (pauses _) = (refl, refl, refl)
+
+  abbrev pub bytes : Weight → {a b : State} → Steps P a b → ℕ
+  bytes _ (no_steps _) = 0
+  bytes m (first_step s rest) = fee m s + bytes m rest
+
+  pub agree : {a b : State} (s : Steps P a b) →
+      (bytes combined s ≡ full P s) ×
+      (bytes movement s ≡ traffic P s) ×
+      (bytes openings s ≡ cumulative P s)
+  agree (no_steps _) = (refl, refl, refl)
+  agree (first_step s rest) =
+    let head = each s in
+    let tail = agree rest in
+    (omega (head.0, tail.0), omega (head.1, tail.1), omega (head.2, tail.2))
+
+  -- Keep the public statements in terms of the original three counts.
+  abbrev pub original : Weight → {a b : State} → Steps P a b → ℕ
+  original combined s = full P s
+  original movement s = traffic P s
+  original openings s = cumulative P s
+
+  pub identical : (m : Weight) {a b : State} (s : Steps P a b) → bytes m s ≡ original m s
+  identical combined s = (agree s).0
+  identical movement s = (agree s).1
+  identical openings s = (agree s).2
+
+-- Convert a bound for the older load and store domain. It excludes
+-- allocations, even zero-sized ones. Its stack request bound is zero.
+abbrev pub transfer : Weight → ℕ → ℕ
+transfer combined n = n
+transfer movement n = n
+transfer openings _ = 0
+
+abbrev pub reserve_bytes : Weight → ℕ → ℕ
+reserve_bytes combined n = n
+reserve_bytes movement _ = 0
+reserve_bytes openings n = n
+
+pub split_limit : (m : Weight) (a b n : ℕ) → a + b ≤ n →
+    transfer m a + transfer m b ≤ transfer m n
+split_limit combined _ _ _ h = h
+split_limit movement _ _ _ h = h
+split_limit openings _ _ _ _ = omega
+
+pub transfer_limit : (m : Weight) (a n : ℕ) → a ≤ n → transfer m a ≤ transfer m n
+transfer_limit combined _ _ h = h
+transfer_limit movement _ _ h = h
+transfer_limit openings _ _ _ = omega
+
+pub smaller : (m : Weight) (a : ℕ) → transfer m a ≤ a
+smaller combined _ = omega
+smaller movement _ = omega
+smaller openings _ = omega

@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded
+from RattleStatements.Budget.Labels.Labeled use erase, also, erase-also
+from RattleStatements.Budget.Labels.Meaning use Priced, Event
+from RattleStatements.Budget.Labels.Threads use do_enter, erased-enter
+from RattleStatements.Budget.Traffic use Plain
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use reserve, on_world, abort, spawn, system_call, Invocation
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use root
+from RattleTrees.Node use ret, fault, op, choose
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use sym, subst
+
+mod _ (P : Program) where
+  pub widen : (j : ℕ) (q : Post) (v : Plain) (m n : ℕ) → m ≤ n → Look P j q v m → Look P j q v n
+  widen zero _ _ _ _ _ _ = tt
+  widen (suc _) _ (ret _) _ _ _ h = h
+  widen (suc _) _ fault _ _ _ _ = tt
+  widen (suc j) q (choose _ k) m n room h = λ i. widen j q (root (k i)) m n room (h i)
+  widen (suc j) q (op (inl (reserve _)) k) m n room h = widen j q (root (k tt)) m n room h
+  widen (suc _) _ (op (inl (on_world _)) _) _ _ room (a, (p, h, u)) =
+      (a, (p, omega (room, h), u))
+  widen (suc _) _ (op (inr _) _) _ _ room (a, b, q, (h, r, u)) =
+      (a, b, q, (omega (room, h), r, u))
+  widen (suc _) _ (op (inl (system_call _ _)) _) _ _ _ h = absurd h
+  widen (suc _) _ (op (inl (spawn _ _)) _) _ _ _ h = absurd h
+  widen (suc _) _ (op (inl (abort _)) _) _ _ _ h = absurd h
+
+  abbrev pub Fits : ℕ → Post → Priced Value → ℕ → Type 0
+  Fits j q t n = Look P j q (root (erase t)) n
+
+  abbrev pub Allows : Post → Priced Value → ℕ → Type 0
+  Allows q t n = (j : ℕ) → Fits j q t n
+
+  pub more : (q : Post) (t : Priced Value) (m n : ℕ) → m ≤ n → Allows q t m → Allows q t n
+  more q t m n h p j = widen j q (root (erase t)) m n h (p j)
+
+  pub extra : (q : Post) (es : List Event) (t : Priced Value) (m : ℕ) →
+      Allows q t m → Allows q (also es t) m
+  extra q es t m h j = subst (λ u. Look P j q (root u) m) (sym (erase-also es t)) (h j)
+
+  pub enter : (n : ℕ) (inv : Invocation) → Allows none (do_enter P inv) n → Bounded P n inv
+  enter n inv h j = subst (λ t. Look P j none (root t) n) (erased-enter P inv) (h j)

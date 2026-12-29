@@ -272,3 +272,20 @@ fn reach(uses: &UsesByItem, own: &BTreeSet<ItemId>, mut round: Vec<ItemId>) -> V
     }
     needs
 }
+
+/// The same ordering as the verdict, before a proof file can import it.
+/// The verdict checks equality with its own quotation.
+#[never_panics]
+pub(crate) fn price_table(
+    plan: &Plan<'_>,
+    selected: &Selected<'_, '_>,
+    contracts: &[Contracts],
+) -> Term {
+    let (lower, upper) = divide(plan, selected);
+    let mut table = crate::link::code_of(plan.krate(), contracts, &upper.selected.mir);
+    for part in lower {
+        let more = crate::link::code_of(plan.krate(), contracts, &part.selected.mir);
+        table = crate::bounded::scope::combine(table, more);
+    }
+    table
+}

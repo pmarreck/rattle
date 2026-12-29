@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Pure use adopt, no_bytes
+from RattleLanguage.Value use Callee
+from std.List use []
+from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.Generated use cost_of_decode_glyph_raw
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
+from RattleDenotation.Operations use call
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from std.List use List
+from Rattle.pb3b.crate.src use decode_glyph_raw as mir_decode_glyph_raw
+
+abbrev pub glyph_call : Callee
+glyph_call = record { id = 0xf18d15606f71f19a; generic_args = [] }
+
+mod _ (sys : Platform) (args : List Value) (res : Concrete) where
+  pub glyph : Bounded (P sys) 0 (call glyph_call args res)
+  glyph = adopt (P sys) 4 glyph_call.id mir_decode_glyph_raw 125 (cost_of_decode_glyph_raw sys) args res
+
+  pub any : Runs (P sys) 0 (call glyph_call args res)
+  any = no_bytes (P sys) 4 glyph_call.id mir_decode_glyph_raw 125 (cost_of_decode_glyph_raw sys) args res

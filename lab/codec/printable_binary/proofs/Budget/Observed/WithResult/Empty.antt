@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post
+from RattleStatements.Budget.Labels.Labeled use also, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode
+from RattleStatements.Budget.Cover use View
+from RattleDenotation.Denotation use Flow
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleTrees.Node use op, choose, ret, fault, graft
+from RattleTrees.Proofs.Tree use root-node, root-bind
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use List, []
+from std.Path use subst, sym, ap, ◌∙◌
+
+mod _ (P : Program) (q : Post) (n : ℕ) (end : Flow → Priced Value) where
+  abbrev attached : View Flow → LoggedNode
+  attached = graft (λ it. root (also it.0 (end it.1))) (λ u. u >>> end)
+
+  changed : (j : ℕ) (v : View Flow) →
+      Look P j q (attached v) n → Look P j q (attached (noting [] v)) n
+  changed _ (ret _) h = h
+  changed _ (op _ _) h = h
+  changed zero fault _ = tt
+  changed zero (choose _ _) _ = tt
+  changed (suc _) fault (_, _, (_, _, bad)) = absurd bad
+  changed (suc _) (choose _ _) (_, _, (_, _, bad)) = absurd bad
+
+  pub empty : (t : Priced Flow) → Allows P q (t >>> end) n →
+      Allows P q (also [] t >>> end) n
+  empty t ok j =
+      let k = λ (it : List Event × Flow). also it.0 (end it.1) in
+      let h = subst (λ v. Look P j q v n) (root-bind t k) (ok j) in
+      subst (λ v. Look P j q v n)
+        (sym (root-bind (also [] t) k ∙ ap attached (root-node (noting [] (root t)))))
+        (changed j (root t) h)

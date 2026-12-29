@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Storage.Count use bytes as full, Covered
+from RattleStatements.Budget.Loop.Storage.Domain use Exact as Detailed
+from RattleStatements.Budget.Loop.Storage.Split use cumulative
+from RattleStatements.Budget.Loop.Meter.Count use bytes
+from RattleStatements.Budget.Loop.WithResult.Run use Result
+from RattleStatements.Budget.Labels.Runs use carries_all, starts, bare-starts
+from RattleStatements.Budget.Loop.Argument use direct
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use new_thread
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.World use World
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- Each bound consumes exactly the arguments of the invocation in the prefix.
+abbrev pub Rate : Type 0
+Rate = List Value → ℕ
+
+abbrev pub fixed : ℕ → Rate
+fixed n _ = n
+
+mod _ (p : Program) (k : ℕ) where
+  abbrev pub One : List Value → ℕ → ℕ → ℕ → Type 0
+  One args steps moved opened = (r : Concrete) (w : World) (z : State) →
+      let inv = call (direct k) args r in
+      (prefix : Steps p (running [ new_thread inv ] w) z) →
+        Result p steps (carries_all p (starts inv w) (bare-starts inv w) prefix).0 ×
+        Covered p prefix × Detailed p prefix (full p prefix) ×
+        (full p prefix ≡ bytes p prefix + cumulative p prefix) ×
+        (bytes p prefix ≤ moved) × (cumulative p prefix ≤ opened)
+
+  abbrev pub AtCall : Rate → Rate → Rate → Type 0
+  AtCall steps moved opened = (args : List Value) → One args (steps args) (moved args) (opened args)

@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use rest, read, decoder
+from RattleLanguage.Syntax use
+  Statement, Rvalue, generic, bool, Body, block, loop, seq, assign, skip, copy, constant, operand, binary, lt,
+  add, strict, usize, exit, ◌⨾◌
+from RattleStatements.Budget.Loop.Platform use Platform
+from Prim.Native.Nat use ℕ
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev inside : Body → Body
+inside (seq _ (seq (block (seq (loop (seq _ (seq (Statement.cond _ y _) _))) _)) _)) = y
+inside _ = skip
+
+abbrev pub init : ℕ → Statement
+init i = assign i (operand (constant usize 0))
+
+abbrev pub check : Statement
+check = assign 7 (binary lt usize (copy 6) (copy 5))
+
+abbrev pub leave : Body
+leave = exit 1 ⨾ skip
+
+abbrev pub bump : Statement
+bump = assign 6 (binary (add strict) usize (copy 6) (constant usize 1))
+
+abbrev pub finish : Body
+finish = assign 2 (Rvalue.construct (generic 0) 0 [ constant bool 1, copy 4, constant usize 0 ]) ⨾ Statement.return (copy 2) ⨾ skip
+
+abbrev trim : Body → Body
+trim skip = skip
+trim (seq _ skip) = skip
+trim (seq s tail) = seq s (trim tail)
+
+abbrev pub close : Body → Body
+close skip = bump ⨾ skip
+close (seq s tail) = seq s (close tail)
+
+mod _ (sys : Platform) where
+  abbrev pub yes : Body
+  yes = inside (rest sys)
+
+  abbrev pub work : Body
+  work = trim yes
+
+  pub separates : yes ≡ close work
+  separates = refl
+
+  abbrev pub test : Statement
+  test = Statement.cond (copy 7) yes leave
+
+  abbrev pub turn : Body
+  turn = check ⨾ test ⨾ skip
+
+  pub shape : decoder.body ≡ (init 3 ⨾ init 4 ⨾ read ⨾ init 6 ⨾ block (loop turn ⨾ skip) ⨾ finish)
+  shape = refl

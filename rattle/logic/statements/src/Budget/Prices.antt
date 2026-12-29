@@ -8,7 +8,7 @@ from RattleStatements.Budget.Labels.Meaning use Event, enters, leaves, runs, tur
 from Prim.Native.Nat use ℕ, max, ◌+◌
 from RattleDenotation.Context use Context, type_layout
 from RattleLanguage.Options use bind
-from RattleLanguage.Syntax use Operand, Rvalue, Statement, Ty, assign, constant, copy
+from RattleLanguage.Syntax use deref, Operand, Rvalue, Statement, Ty, assign, constant, copy, repeat
 from native.Bool use ltb
 from native.List use get_elem?
 from std.Bool use cond
@@ -46,6 +46,8 @@ overhead c ts dst xs =
 
 -- `none` is no price at all. So a statement that this doesn't know yet can't count as free.
 abbrev pub steps_of : Event → Option ℕ
+steps_of (runs _ _ (Statement.with_storage _ _ _) _) = some 1
+steps_of (runs c _ (assign _ (Rvalue.intrinsic (repeat ty) _)) _) = built c ty
 steps_of (runs c ts (assign dst (Rvalue.extract _ _ _)) _) = copied c (get_elem? ts dst)
 steps_of (runs c ts (Statement.call dst _ args) _) = overhead c ts dst args
 steps_of (runs context types (assign _ (Rvalue.operand source)) _) = copied context (type_of types source)
@@ -55,6 +57,11 @@ steps_of (runs _ _ (assign _ (Rvalue.binary _ _ _ _)) _) = some 1
 steps_of (runs context types (Statement.return source) _) = copied context (type_of types source)
 steps_of (runs _ _ (Statement.cond _ _ _) _) = some 1
 steps_of (runs _ _ (Statement.switch _ _) _) = some 1
+steps_of (runs _ _ (Statement.loop _) _) = some 0
+steps_of (runs c _ (assign _ (Rvalue.load (deref _ t))) _) = built c t
+steps_of (runs c _ (Statement.store (deref _ t) _) _) = built c t
+steps_of (runs _ _ (assign _ (Rvalue.cast _ _ _)) _) = some 1
+steps_of (runs _ _ (assign _ (Rvalue.address_of _)) _) = some 1
 steps_of (runs _ _ (Statement.block _) _) = some 0
 steps_of (runs _ _ (Statement.exit _) _) = some 1
 steps_of (enters _ _) = some 0

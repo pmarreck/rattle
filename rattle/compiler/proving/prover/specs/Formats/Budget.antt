@@ -16,7 +16,8 @@ format = do
   mem_bytes ← option (option number)
   space ← option (option number)
   count ← option (option number)
+  receipt ← boolean
   return (record {
     id = id; visible = visible; binders = binders; plain = plain;
-    steps = steps; mem_bytes = mem_bytes; space = space; count = count;
+    steps = steps; mem_bytes = mem_bytes; space = space; count = count; receipt = receipt;
   })

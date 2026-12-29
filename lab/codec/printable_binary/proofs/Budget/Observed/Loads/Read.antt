@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, Fits, extra
+from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Length use length, failed
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Write use no_write
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Word use valid
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Caller use mark, request, resume, store
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Encode use id
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P, g, c, outer, ts, result, rest, encoder, here
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Order use pull
+from RattleStatements.Budget.Labels.Labeled use erase, root-erase, strip, asks, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_body, go_on, quietly
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleDenotation.Context use usize_value, has_type, concrete
+from RattleDenotation.Denotation use Flow, normally
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use call
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use usize
+from RattleLanguage.Target use address_space
+from RattleLanguage.Value use Value
+from RattleLanguage.Options use bind
+from RattleOwnership.Values use slice_length
+from RattleTrees.Tree use root
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use op
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌
+from std.Bool use Bool, true, false
+from std.List use [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, some, none
+from std.Path use ap, sym, subst, refl, ◌≡◌, ◌∙◌
+
+mod _ (sys : Platform) (l : Locals) (s : Value)
+    (end : Flow → Priced Value) (m : ℕ) where
+  abbrev word : Value
+  word = usize_value (c sys) (slice_length s)
+
+  abbrev next : Value → Priced Value
+  next = resume (outer sys) ts l id 0 3 g s result (rest sys) end
+
+  abbrev ok : Priced Value → Type 0
+  ok t = Allows (P sys) none t m
+
+  abbrev pub Later : Type 0
+  Later = slice_length s < address_space (outer sys).declarations.target →
+      ok (do_body (outer sys) ts (rest sys) (update l 3 word) >>> end)
+
+  resumed : Later → ok (next word)
+  resumed later = split (has_type (outer sys) word usize) refl
+    where
+      split : (b : Bool) → has_type (outer sys) word usize ≡ b → ok (next word)
+      split false bad =
+          let law = no_write (outer sys) ts l id 0 3 g s result (P sys) none (rest sys) end word usize
+              (here sys).place bad in
+          subst ok (sym law) (failed (P sys) none [] m)
+      split true good =
+          let a = normally (update l 3 word) in
+          let run = do_body (outer sys) ts (rest sys) in
+          let t = run (update l 3 word) in
+          let h = store (outer sys) ts l id 0 3 g s result word usize (here sys).place good in
+          let law = ap (λ x. x >>> go_on run) (ap quietly h ∙ lift-pure a)
+                   ∙ done-then [] a (go_on run) in
+          let val = (valid (outer sys) (c sys) (slice_length s) good).0 in
+          subst ok (sym (ap (λ x. x >>> end) law ∙ pull [] end t))
+            (extra (P sys) none [] (t >>> end) m (later val))
+
+  pub prefix : l 0 ≡ some s → Later → ok (do_body (outer sys) ts encoder.body l >>> end)
+  prefix _ _ zero = tt
+  prefix at_zero later (suc j) =
+      let h = here sys in
+      let ty = ap (λ z. bind z (concrete (outer sys))) h.place ∙ h.to in
+      let es = mark (outer sys) ts l id 0 3 g s result in
+      let inv = call g [ s ] result in
+      let t = do_body (outer sys) ts encoder.body l >>> end in
+      let start = ap root (request (outer sys) ts l id 0 3 g s result (rest sys) end h.target at_zero ty)
+                ∙ root-node (op (es, asks (inr inv)) next) in
+      subst (λ u. Look (P sys) (suc j) none u m) (sym (root-erase t ∙ ap (strip erase) start))
+        (0, m, some word, (omega, length sys s result j,
+          λ v e. subst (λ x. Fits (P sys) j none (next x) m) (sym e) (resumed later j)))

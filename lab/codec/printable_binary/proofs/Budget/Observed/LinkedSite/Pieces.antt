@@ -1,0 +1,117 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer, ts, rest
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Adapt use byte_call, ticket
+from RattleStatements.Budget.Labels.Meaning use runs, turns
+from RattleStatements.Budget.Prices use steps_of, total
+from RattleLanguage.Syntax use
+  Statement, Body, block, loop, seq, assign, skip, copy, constant, operand, binary, lt,
+  add, strict, usize, exit, function, ◌⨾◌
+from RattleLanguage.Options use bind
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleDenotation.Expressions use Locals
+from Prim.Native.Nat use ℕ, max, ◌+◌, ◌*◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+abbrev inside : Body → Body
+inside (seq _ (seq _ (seq (block (seq (loop (seq _ (seq (Statement.cond _ y _) _))) _)) _))) = y
+inside _ = skip
+
+abbrev pub init : ℕ → Statement
+init i = assign i (operand (constant usize 0))
+
+abbrev pub check : Statement
+check = assign 6 (binary lt usize (copy 4) (copy 3))
+
+abbrev pub leave : Body
+leave = exit 1 ⨾ skip
+
+abbrev pub bump : Statement
+bump = assign 4 (binary (add strict) usize (copy 4) (constant usize 1))
+
+abbrev pub finish : Body
+finish = assign 2 (operand (copy 5)) ⨾ Statement.return (copy 2) ⨾ skip
+
+abbrev trim : Body → Body
+trim skip = skip
+trim (seq _ skip) = skip
+trim (seq s tail) = seq s (trim tail)
+
+abbrev pub close : Body → Body
+close skip = bump ⨾ skip
+close (seq s tail) = seq s (close tail)
+
+abbrev combine : Option ℕ → Option ℕ → Option ℕ
+combine x y = bind x λ a. bind y λ b. some (a + b)
+
+abbrev keep : ℕ → Option ℕ → Option ℕ
+keep dst x = cond (eqb dst 3) none (cond (eqb dst 4) none x)
+
+mod _ (sys : Platform) where
+  abbrev pub yes : Body
+  yes = inside (rest sys)
+
+  abbrev pub work : Body
+  work = trim yes
+
+  pub separates : yes ≡ close work
+  separates = refl
+
+  abbrev pub test : Statement
+  test = Statement.cond (copy 6) yes leave
+
+  abbrev pub turn : Body
+  turn = check ⨾ test ⨾ skip
+
+  pub shape : rest sys ≡ (init 4 ⨾ init 5 ⨾ block (loop turn ⨾ skip) ⨾ finish)
+  shape = refl
+
+  mod _ (ls : Locals) where
+    abbrev pub charge : Statement → Option ℕ
+    charge s = steps_of (runs (outer sys) ts s ls)
+
+    abbrev pub flat : Statement → Option ℕ
+    flat (assign d r) = keep d (charge (assign d r))
+    flat (Statement.store p v) = charge (Statement.store p v)
+    flat (Statement.call d (function id []) args) =
+        cond (eqb id byte_call.id)
+          (keep d (combine (charge (Statement.call d (function id []) args)) (some (ticket sys).0))) none
+    flat _ = none
+
+    abbrev pub before : Body → Option ℕ
+    before skip = some 0
+    before (seq (Statement.cond t a b) later) =
+        combine (charge (Statement.cond t a b))
+          (combine (bind (before a) λ i. bind (before b) λ j. some (max i j)) (before later))
+    before (seq s later) = combine (flat s) (before later)
+
+
+    pub head : combine (charge check) (charge test) ≡ some 2
+    head = refl
+
+    pub positive : before work ≡ some 81
+    positive = refl
+
+    pub charged : charge bump ≡ some 1
+    charged = refl
+
+    pub back : steps_of (turns turn) ≡ some 1
+    back = refl
+
+    pub start : total [ runs (outer sys) ts (init 4) ls, runs (outer sys) ts (init 5) ls,
+        runs (outer sys) ts (block (loop turn ⨾ skip)) ls, runs (outer sys) ts (loop turn) ls ] ≡ some 2
+    start = refl
+
+    pub done : total [ runs (outer sys) ts check ls, runs (outer sys) ts test ls,
+        runs (outer sys) ts (exit 1) ls, runs (outer sys) ts (assign 2 (operand (copy 5))) ls,
+        runs (outer sys) ts (Statement.return (copy 2)) ls ] ≡ some 5
+    done = refl
+
+pub room : (n : ℕ) → 2 + (n * (2 + 82 + 1) + 5) ≤ 300 * n + 9
+room n = omega
+
+pub spare : (n : ℕ) → (19 + (2 + (n * (2 + 81 + 1 + 1) + 5))) + (215 * n + 2) ≡ 300 * n + 28
+spare n = omega

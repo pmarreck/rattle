@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Run after Bazel has checked the logic. A new directory as the only
+# argument keeps both reports, the compiler inputs and the proof files.
+set -euo pipefail
+set +f
+export LC_ALL=C
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+# shellcheck source=lab/codec/printable_binary/logic.sh
+source "$here/printable_binary/logic.sh"
+if (( $# > 1 )); then echo "usage: $0 [NEW_DIRECTORY]" >&2; exit 2; fi
+if (( $# )); then
+  mkdir -- "$1"
+  work=$(realpath -- "$1")
+else
+  work=$(mktemp -d)
+  trap 'rm -rf -- "${work:?}"' EXIT
+fi
+export RATTLE ANTT_CACHE_DIR="$work/cache"
+
+# Bazel uses --untracked for crate proofs because it manages the inputs
+# itself. The report requires tracking all the way down to core.
+core=$root/rattle/library/core
+export RATTLE_CORE_DIR="$work/core"
+mkdir "$RATTLE_CORE_DIR"
+skip=(any-outline-unproved mem-unproved object-unproved slice-disjoint-unproved)
+# Stop if this list no longer agrees with the library build.
+sed -n '/^    unproved = \[$/,/^    \],$/s/^        "\([^"]*\)",$/\1/p' "$core/BUILD.bazel" >"$work/unproved"
+diff -u <(printf '%s\n' "${skip[@]}") "$work/unproved"
+echo 'Sliced core. The following modules are unproved.'
+cat "$work/unproved"
+omit=()
+for name in "${skip[@]}"; do omit+=(--unproved-module "$name"); done
+# Read the same spec modules as the library, including the Impls proofs.
+find -L "$core/specs" -name '*.antt' -printf '%P=%p\n' >"$work/specs"
+find -L "$core/proofs" \( -path '*/proofs/Impls.antt' -o -path '*/proofs/Impls/*.antt' \) -printf '../proofs/%P=%p\n' >>"$work/specs"
+find -L "$core/proofs" -name '*.antt' -printf '%P=%p\n' >"$work/proofs"
+specs=()
+proofs=()
+while IFS= read -r file; do specs+=(--antt "$file"); done <"$work/specs"
+while IFS= read -r file; do proofs+=(--antt "$file"); done <"$work/proofs"
+flags=(--threads 8 --crate-name core --library-crates core)
+src=$core/src/lib.rt
+out=$RATTLE_CORE_DIR/core
+TIMEFORMAT="core interface took %R seconds"
+time "$RATTLE" interface "${flags[@]}" --output "$out.rti" "$src"
+flags+=("${LOGIC_ARGS[@]}" --max-type-depth 2)
+TIMEFORMAT="core contracts took %R seconds"
+time "$RATTLE" contracts "${flags[@]}" --output "$out.contracts" "${specs[@]}" "$src"
+TIMEFORMAT="core theorem took %R seconds"
+time "$RATTLE" theorem "${flags[@]}" --sliced "${omit[@]}" --contracts "$out.contracts" \
+  --output "$out.theorem" "${proofs[@]}" "$src"
+
+report() {
+  local name=$1 folder=$2
+  bash "$here/$folder/check.sh" --cost-report "$work/$name" >"$work/$name.tmp"
+  diff -u "$here/costs/$name.tsv" "$work/$name.tmp"
+  mv "$work/$name.tmp" "$work/$name.tsv"
+  echo "Matched every row for $name"
+}
+pb3b() { report pb3b printable_binary; }
+zlib_bounded() { report zlib_bounded zlib; }
+run_cost_pair pb3b zlib_bounded
+bash "$here/printable_binary/check.sh" --cost-controls

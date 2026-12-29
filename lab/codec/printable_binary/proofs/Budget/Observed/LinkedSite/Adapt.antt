@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Helpers use byte_price
+from RattleStatements.Budget.Loop.WithResult.Stack use Look, Future
+from RattleStatements.Budget.Loop.WithResult.Run use Bounded, Runs, run
+from RattleStatements.Budget.Labels.Labeled use asks, faults, picks
+from RattleStatements.Budget.Labels.Threads use LoggedNode, do_enter
+from RattleStatements.Budget.Log use Open, fresh, spend, enter, Future as Pending
+from RattleStatements.Budget.Rank use price
+from RattleDenotation.Program use Program
+from RattleDenotation.Operations use Invocation, on_world, reserve, abort, system_call, spawn, call
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleTrees.Node use ret, op, choose, fault
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use List, []
+from std.Option use Option, none
+from std.Logic use inl, inr
+from std.Path use refl
+
+mod _ (p : Program) where
+  abbrev pub Carry : ℕ → Type 0
+  Carry j = (v : LoggedNode) (n : ℕ) → Open p j v n → Look p (suc j) none v n
+
+  abbrev Next : ℕ → Type 0
+  Next j = (v : LoggedNode) (n : ℕ) → Pending p j v n → Future p (Look p j) none v n
+
+  base : Next 0
+  base (ret _) _ _ = tt
+  base (op (_, faults) _) _ _ = tt
+  base (op (_, asks (inl (reserve _))) _) _ _ = tt
+  base (op (_, asks (inl (on_world _))) _) _ _ = λ _. tt
+  base (op (_, asks (inr _)) _) _ (_, m, l, (h, _, _)) = (m, l, none, (h, tt, λ _ _. tt))
+  base (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
+  base (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
+  base (op (_, asks (inl (abort _))) _) _ h = absurd h
+  base (op (_, picks _) _) _ h = absurd h
+  base fault _ h = absurd h
+  base (choose _ _) _ h = absurd h
+
+  next : (j : ℕ) → Carry j → Next (suc j)
+  next _ _ (ret _) _ _ = tt
+  next _ _ (op (_, faults) _) _ _ = tt
+  next j ih (op (_, asks (inl (reserve _))) k) n (r, rs, h) =
+      ih (root (k tt)) n (fresh p j r rs (k tt) n h)
+  next j ih (op (_, asks (inl (on_world _))) k) n (r, h) =
+      λ v. ih (root (k v)) n (spend p j r (root (k v)) n (h v))
+  next j ih (op (_, asks (inr inv)) k) _ (r, m, l, (h, a, b)) =
+      (m, l, none, (h, ih (root (do_enter p inv)) m (enter p j r inv m a),
+        λ v _. ih (root (k v)) l (spend p j r (root (k v)) l (b v))))
+  next _ _ (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
+  next _ _ (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
+  next _ _ (op (_, asks (inl (abort _))) _) _ h = absurd h
+  next _ _ (op (_, picks _) _) _ h = absurd h
+  next _ _ fault _ h = absurd h
+  next _ _ (choose _ _) _ h = absurd h
+
+  pub carry : (j : ℕ) → Carry j
+  carry zero v _ (m, l, (h, past, future)) = (m, l, (h, past, base v l future))
+  carry (suc j) v _ (m, l, (h, past, future)) =
+      (m, l, (h, past, next j (carry j) v l future))
+
+  pub adopt : (r : ℕ) (inv : Invocation) (n : ℕ) → price p r inv n → Bounded p n inv none
+  adopt _ _ _ _ zero = tt
+  adopt r inv n h (suc j) = carry j (root (do_enter p inv)) n (enter p j r inv n h)
+
+abbrev pub byte_call : Callee
+byte_call = record { id = 0xd32543914d469281; generic_args = [] }
+
+mod _ (sys : Platform) (args : List Value) (res : Concrete) where
+  pub byte : Bounded (P sys) 40 (call byte_call args res) none
+  byte = adopt (P sys) 3 (call byte_call args res) 40 (refl, (_, byte_price sys))
+
+  pub any : Runs (P sys) 40 (call byte_call args res)
+  any = run (P sys) 40 (call byte_call args res) none byte
+
+-- Return the price together with its evidence for every call.
+abbrev pub ticket : (sys : Platform) →
+    (n : ℕ) × ((args : List Value) (res : Concrete) → Bounded (P sys) n (call byte_call args res) none)
+ticket sys = (40, byte sys)

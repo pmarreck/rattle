@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use Weight
+mod Stack (metric : Weight) where
+from RattleStatements.Budget.Loop.Storage.Count use Known
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use price
+from RattleStatements.Budget.Traffic use Plain
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Operations use RequestAnswer, on_world, reserve, system_call, abort, spawn
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Thread, Caller, ThreadStep, at_node, chooses, reserves, calls, returns
+from RattleTrees.Node use Choice, ret, op, choose, fault
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Post : Type 0
+Post = Option Value
+
+abbrev pub meets : Post → Value → Type 0
+meets none _ = Unit {0}
+meets (some want) got = got ≡ want
+
+mod _ (P : Program) where
+  abbrev pub Look : ℕ → Post → Plain → ℕ → Type 0
+  Look zero _ _ _ = Unit {0}
+  Look (suc _) post (ret v) _ = meets post v
+  Look (suc _) _ fault _ = Unit {0}
+  Look (suc j) post (choose arity k) n = (i : Choice arity) → Look j post (root (k i)) n
+  Look (suc j) post (op (inl (reserve _)) k) n = Look j post (root (k tt)) n
+  Look (suc j) post (op (inl (on_world req)) k) n =
+      (a : ℕ) × (Known req × (price metric req + a ≤ n) × ((v : RequestAnswer req) → Look j post (root (k v)) a))
+  Look (suc j) post (op (inr inv) k) n =
+      (a b : ℕ) × (q : Post) × ((a + b ≤ n)
+          × Look j q (root (enter P inv)) a
+          × ((v : Value) → meets q v → Look j post (root (k v)) b))
+  Look _ _ _ _ = ⊥
+
+  pub shorter : (j : ℕ) (q : Post) (v : Plain) (n : ℕ) → Look (suc j) q v n → Look j q v n
+  shorter zero _ _ _ _ = tt
+  shorter (suc _) _ (ret _) _ h = h
+  shorter (suc _) _ fault _ h = h
+  shorter (suc j) q (choose _ k) n h = λ x. shorter j q (root (k x)) n (h x)
+  shorter (suc j) q (op (inl (reserve _)) k) n h = shorter j q (root (k tt)) n h
+  shorter (suc j) q (op (inl (on_world _)) k) _ (a, (p, h, u)) =
+      (a, (p, h, λ x. shorter j q (root (k x)) a (u x)))
+  shorter (suc j) q (op (inr inv) k) _ (a, b, p, (h, r, u)) =
+      (a, b, p, (h, shorter j p (root (enter P inv)) a r, λ x e. shorter j q (root (k x)) b (u x e)))
+  shorter (suc _) _ (op (inl (system_call _ _)) _) _ h = absurd h
+  shorter (suc _) _ (op (inl (spawn _ _)) _) _ h = absurd h
+  shorter (suc _) _ (op (inl (abort _)) _) _ h = absurd h
+
+  abbrev pub Saved : ℕ → Post → List Caller → ℕ → Type 0
+  Saved _ _ [] _ = Unit {0}
+  Saved j want (k ∷ ks) n = (a b : ℕ) × (post : Post) ×
+      ((a + b ≤ n) × ((v : Value) → meets want v → Look j post (root (k v)) a)
+          × Saved j post ks b)
+
+  pub pop : (j : ℕ) (q : Post) (ks : List Caller) (n : ℕ) → Saved (suc j) q ks n → Saved j q ks n
+  pop _ _ [] _ _ = tt
+  pop j _ (k ∷ ks) _ (a, b, post, (h, f, u)) =
+      (a, b, post, (h, λ v e. shorter j post (root (k v)) a (f v e), pop j post ks b u))
+
+  abbrev pub Stock : ℕ → Thread → ℕ → Type 0
+  Stock j (at_node v ks) n = (a b : ℕ) × (q : Post) ×
+      ((a + b ≤ n) × Look j q v a × Saved j q ks b)
+
+  pub advance : {it then : Thread} → ThreadStep P it then →
+      (j n : ℕ) → Stock (suc j) it n → Stock j then n
+  advance (chooses _ _ ks x) j _ (a, b, q, (h, ready, tail)) =
+      (a, b, q, (h, ready x, pop j q ks b tail))
+  advance (reserves _ _ ks) j _ (a, b, q, (h, ready, tail)) =
+      (a, b, q, (h, ready, pop j q ks b tail))
+  advance (calls _ _ ks) j _ (_, l, q, (h, (a, b, p, (u, x, f)), tail)) =
+      (a, b + l, p, (omega (h, u), x, (b, l, q, (omega, f, pop j q ks l tail))))
+  advance (returns v k ks) j _ (_, _, _, (h, got, (a, b, p, (u, f, tail)))) =
+      (a, b, p, (omega (h, u), shorter j p (root (k v)) a (f v got), pop j p ks b tail))

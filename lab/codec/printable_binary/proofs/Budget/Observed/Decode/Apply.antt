@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts, P
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use turn, yes
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Head use set, bill, labels, header, leaving
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Index use Valid, remaining
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post, Future
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Loop use Turn, statement
+from RattleStatements.Budget.Labels.Labeled use asks, faults, picks, also, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, do_body, do_statement, round
+from RattleStatements.Budget.Labels.Threads use LoggedNode, label_of
+from RattleStatements.Budget.Prefix use Fits
+from RattleStatements.Budget.Cover use together
+from RattleDenotation.Denotation use Flow, exiting
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use reserve, on_world, abort, system_call, spawn
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use loop
+from RattleLanguage.Value use Value
+from RattleTrees.Node use ret, op, choose, fault
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false
+from std.List use List, ◌++◌, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use subst, ap, refl, sym, ◌≡◌, ◌∙◌
+
+mod _ (p : Program) (post : Post) (es : List Event) (j : ℕ) where
+  later : (v : LoggedNode) (b : ℕ) →
+      Future p (Look p j) post v b → Future p (Look p j) post (noting es v) b
+  later (ret _) _ h = h
+  later (op (_, faults) _) _ h = h
+  later (op (_, picks _) _) _ h = h
+  later (op (_, asks (inl (reserve _))) _) _ h = h
+  later (op (_, asks (inl (on_world _))) _) _ h = h
+  later (op (_, asks (inl (abort _))) _) _ h = absurd h
+  later (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
+  later (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
+  later (op (_, asks (inr _)) _) _ h = h
+  later fault _ h = absurd h
+  later (choose _ _) _ h = absurd h
+
+  right : (a : List Event) → a ++ [] ≡ a
+  right [] = refl
+  right (x ∷ xs) = ap (λ t. x ∷ t) (right xs)
+
+  marked : (v : LoggedNode) → label_of (noting es v) ≡ es ++ label_of v
+  marked (ret _) = refl
+  marked (op _ _) = refl
+  marked fault = sym (right es)
+  marked (choose _ _) = sym (right es)
+
+  pub extra : (t : Priced Value) (k m n : ℕ) → k + m ≤ n → Fits es k →
+      Look p (suc j) post (root t) m → Look p (suc j) post (root (also es t)) n
+  extra t k m n room fit (a, b, (h, paid, next)) =
+      let v = root t in
+      let whole = subst (λ xs. Fits xs (k + a)) (sym (marked v))
+                    (together es (label_of v) k a fit paid) in
+      subst (λ u. Look p (suc j) post u n) (sym (root-node (noting es v)))
+        (k + a, b, (omega (room, h), whole, later v b next))
+
+mod _ (sys : Platform) (post : Post) (end : Flow → Priced Value) (n : ℕ) where
+  abbrev cap : Locals → ℕ
+  cap l = remaining sys n l * 224 + 51
+
+  abbrev pub Finish : Type 0
+  Finish = (l : Locals) (h : Valid sys n l) → h.i ≡ n →
+      Allows (P sys) post (end (exiting 0 (set l false))) 48
+
+  abbrev pub More : Type 0
+  More = (l : Locals) (h : Valid sys n l) → ltb (h.i + 0) (n + 0) ≡ true → (j : ℕ) →
+      Turn (P sys) post end (Valid sys n) (remaining sys n) 224 51 l j
+        (root (bill sys l true (do_body (outer sys) ts (yes sys) (set l true)) >>> round (turn sys)))
+        (cap l)
+
+  abbrev aim : Locals → ℕ → Type 0
+  aim l j = Turn (P sys) post end (Valid sys n) (remaining sys n) 224 51 l j
+      (root (do_body (outer sys) ts (turn sys) l >>> round (turn sys))) (cap l)
+
+  cases : Finish → More → (l : Locals) (h : Valid sys n l) (b : Bool) →
+      ltb (h.i + 0) (n + 0) ≡ b → (j : ℕ) → aim l j
+  cases _ more l h true eq j =
+      subst (λ t. Turn (P sys) post end (Valid sys n) (remaining sys n) 224 51 l j
+               (root (t >>> round (turn sys))) (cap l))
+          (sym (header sys n l h true eq)) (more l h eq j)
+  cases _ _ _ _ false _ zero = tt
+  cases finish _ l h false eq (suc j) =
+      let x = exiting 0 (set l false) in
+      let p = leaving sys n l h eq in
+      let law = ap root p.2 ∙ root-node (ret (labels sys l, inr x)) in
+      let charged = extra (P sys) post (labels sys l) j (end x) 3 48 (cap l)
+            omega (3, (p.1, omega)) (finish l h p.0 (suc j)) in
+      subst (λ v. Turn (P sys) post end (Valid sys n) (remaining sys n) 224 51 l (suc j) v (cap l))
+            (sym law) charged
+
+  pub loop_rule : Finish → More → (l : Locals) → Valid sys n l →
+      Allows (P sys) post (do_statement (outer sys) ts (loop (turn sys)) l >>> end)
+        (remaining sys n l * 224 + 51)
+  loop_rule finish more =
+      statement (P sys) post end (Valid sys n) (remaining sys n) 224 51 (outer sys) ts (turn sys)
+          λ l h. cases finish more l h (ltb (h.i + 0) (n + 0)) refl

@@ -415,11 +415,37 @@ impl Prover {
         );
         add_given(krate, src, given, &mut project);
         let homes = authored.homes(krate);
+        // The author's loop proofs can cite any function in this crate.
+        // Keep the trial's ordinary obligations small, but give these
+        // proofs the same table even when --only picks another function.
+        let all_prices = if selection.is_trial && !selection.only.is_empty()
+            && by_hand.iter().any(|name| name.ends_with("-loop-proof"))
+        {
+            let mut full = selection;
+            full.only = &[];
+            full.skips_callees = false;
+            Some(select(&plan, contracts, whole, full, &words))
+        } else {
+            None
+        };
+        let (receipts, prices) = crate::bounded::loops::goals(
+            &plan, all_prices.as_ref().unwrap_or(&selected), &headers, whole,
+            contracts, type_depth, &by_hand, items,
+            (selection.is_trial || (!selection.is_sliced && selection.only.is_empty())) && stubs.is_none(),
+        )?;
+        if let Some(module) = prices {
+            project.add_module(crate::bounded::loops::path(krate), module);
+        }
         let proofs = authored.add_invariants(krate, &mut project);
         add_goals(krate, goals, needs, &mut project);
         add_if_any(assembly_goals, &mut hiding, &mut project);
         let calls = answers.take_calls();
         project.add_files(Library::Proofs.path(krate), proofs);
+        if selection.is_trial && !receipts.is_empty() {
+            let mut checks = crate::bounded::loops::trial(krate, &by_hand);
+            homes.redirect(&mut checks);
+            project.add_module(crate::bounded::proofs::path(krate), checks);
+        }
         hiding.add_on(&mut project, Library::Answers.path(krate), calls, pool);
         add_citing(
             Library::Theorems.path(krate),
@@ -483,7 +509,7 @@ impl Prover {
             None
         };
         if let Some((mut cost_checks, breakdowns, proof)) =
-            crate::bounded::check_crate(krate, &plan, &headers, items, whole, contracts, only_cost_ids.as_ref(), export_budgets, type_depth, &layers)?
+            crate::bounded::check_crate(krate, &plan, &headers, items, whole, contracts, only_cost_ids.as_ref(), export_budgets, &receipts, type_depth, &layers)?
         {
             let cost_path = ItemPath::root("Rattle")
                 .child(krate)
@@ -499,7 +525,12 @@ impl Prover {
         }
         if export_budgets {
             let path = crate::bounded::proofs::path(krate);
-            project.add_module(path.clone(), budget_module.unwrap_or_else(crate::bounded::proofs::empty));
+            let mut module = budget_module.unwrap_or_else(crate::bounded::proofs::empty);
+            if !receipts.is_empty() {
+                homes.redirect(&mut module);
+                project.export(&crate::bounded::loops::path(krate));
+            }
+            project.add_module(path.clone(), module);
             project.export(&path);
         }
         if let Some(mentions) = mentions {

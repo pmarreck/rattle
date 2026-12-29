@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Auto use Scope
+from RattleStatements.Budget.Loop.Demand use Clause
+from RattleStatements.Budget.Loop.Required use Receipt, sample
+from RattleDescriptions.Function {0} use FunctionContract
+from RattleLanguage.Syntax use Function
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌, ap, sym, ◌∙◌, fun_ext
+from std.List use [], ◌∷◌
+from native.List use length
+
+mod _ (c : Scope) (id : ℕ) (f : Function) (fn : FunctionContract) where
+  pub empty : (a b : Clause ⊥) → a ≡ b
+  empty a b = fun_ext λ g. absurd g
+
+  pub no_empty : (a b : Clause ⊥) → Receipt c id f fn ⊥ a b → ⊥
+  no_empty a b h = h.example
+
+  abbrev output : Clause (Unit {0})
+  output _ _ _ y = length y.old
+
+  pub no_output : (traffic : Clause (Unit {0})) →
+      Receipt c id f fn (Unit {0}) output traffic → ⊥
+  no_output traffic r =
+      let a = ap (λ h. h tt sample (record { now = [] }) (record { old = []; new = [] })) r.step_clause in
+      let b = ap (λ h. h tt sample (record { now = [] }) (record { old = [ 0 ]; new = [] })) r.step_clause in
+      let eq : 0 ≡ 1 = a ∙ sym b in
+      omega eq
+
+  abbrev ghost : Clause ℕ
+  ghost g _ _ _ = g
+
+  pub no_ghost : (traffic : Clause ℕ) → Receipt c id f fn ℕ ghost traffic → ⊥
+  no_ghost traffic r =
+      let a = ap (λ h. h 0 sample (record { now = [] }) (record { old = []; new = [] })) r.step_clause in
+      let b = ap (λ h. h 1 sample (record { now = [] }) (record { old = []; new = [] })) r.step_clause in
+      let eq : 0 ≡ 1 = a ∙ sym b in
+      omega eq

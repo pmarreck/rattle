@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! An optional proof of the step and traffic limits on the actual MIR.
+//! The verdict supplies its own scope, function and declaration.
+
+use super::{location_of, scope};
+use crate::code::antt_name;
+use crate::headers::Headers;
+use crate::select::Selected;
+use crate::target::for_the_build;
+use crate::{Contracts, Error};
+use antt::{Level, Location, Module, Term};
+use base::{ItemId, ItemPath};
+use codegen::Unit;
+use goals::{Library, Plan};
+use quote::quote_id;
+use std::collections::BTreeSet;
+use types::{ClosedItems, Head, HeadRef, IntTy, KindRef, LangItem, Scalar, TypeRef};
+
+#[never_panics]
+fn byte_slice(ty: TypeRef<'_>, mutable: bool) -> bool {
+    let HeadRef::Named(data) = ty.head_ref() else { return false; };
+    match (mutable, super::core_lang(data.item())) {
+        (false, Some(LangItem::RefSlice)) | (true, Some(LangItem::MutSlice)) => {}
+        _ => return false,
+    }
+    let mut types = ty.children();
+    let Some(element) = types.next() else { return false; };
+    types.next().is_none() && matches!(element.head(), Head::Scalar(Scalar::Int(IntTy::U8)))
+}
+
+#[never_panics]
+fn has_slices(items: ClosedItems<'_>, id: ItemId) -> bool {
+    let Some(item) = items.find(id) else { return false; };
+    let KindRef::Function(f) = item.kind() else { return false; };
+    let mut args = f.signature().parameters();
+    let Some(input) = args.next() else { return false; };
+    let Some(output) = args.next() else { return false; };
+    args.next().is_none() && byte_slice(input, false) && byte_slice(output, true)
+}
+
+/// A trial has no Budget module. Still make AnTT check the author's
+/// term against the compiler's goal, even if it gives its own type.
+#[never_panics]
+pub(crate) fn trial(krate: &str, names: &BTreeSet<String>) -> Module {
+    let mut module = Module::new();
+    for name in names {
+        if let Some(symbol) = name.strip_suffix("-loop-proof") {
+            let ty = Term::global(&path(krate), &format!("{symbol}-loop-goal"));
+            let proof = Library::Proofs.cite(krate, name);
+            module.define(name, ty, for_the_build(proof), None);
+        }
+    }
+    module
+}
+
+/// Fix all four projections at the same level as the loop goal. The
+/// general event proof and its function table still take a logic level.
+#[never_panics]
+pub(crate) fn limits(library: &ItemPath, symbol: &str) -> Module {
+    let mut module = Module::new();
+    let root = ItemPath::root("RattleStatements").child("Budget").child("Loop").child("Required");
+    let mut values = statements::Named::new();
+    for field in ["contract", "ghosts", "steps", "traffic"] {
+        let record = Term::global_at(library, &format!("{symbol}-declared"), vec![Level::number(0)]);
+        values.push(field, Term::project(record, field));
+    }
+    module.define("fixed-declared", Term::global(&root, "Limits"), for_the_build(values.into_record()), None);
+    module
+}
+
+
+#[never_panics]
+pub(crate) fn path(krate: &str) -> ItemPath {
+    ItemPath::root("Rattle").child(krate).child("crate").child("prices")
+}
+
+#[never_panics]
+pub(crate) fn required(
+    name: &str, table: Term, id: ItemId, body: Term, library: &ItemPath, source: Option<&str>,
+) -> Term {
+    let root = ItemPath::root("RattleStatements").child("Budget").child("Loop").child("Required");
+    let mut head = Term::global(&root, name).apply(table).apply(quote_id(id)).apply(body);
+    for field in ["contract", "ghosts", "steps", "traffic"] {
+        let record = match source {
+            Some(symbol) => Term::global_at(library, &format!("{symbol}-declared"), vec![Level::number(0)]),
+            None => Term::global(library, "fixed-declared"),
+        };
+        head = head.apply(Term::project(record, field));
+    }
+    head
+}
+
+#[never_panics]
+pub(crate) fn goals(
+    plan: &Plan<'_>, selected: &Selected<'_, '_>, headers: &Headers,
+    whole: &Unit, contracts: &[Contracts], type_depth: u32, names: &BTreeSet<String>,
+    items: ClosedItems<'_>, supported: bool,
+) -> Result<(BTreeSet<ItemId>, Option<Module>), Vec<Error>> {
+    let mut requested = BTreeSet::new();
+    for name in names {
+        if name.ends_with("-loop-proof") {
+            requested.insert(name.clone());
+        }
+    }
+    let mut ids = BTreeSet::new();
+    if requested.is_empty() {
+        return Ok((ids, None));
+    }
+    if !supported {
+        let loc = Location::new(0, base::Span::new(0, 0));
+        return Err(vec![Error::NoRule(loc, String::from(
+            "loop proofs require a full, unsliced theorem without assembly stubs. For a partial recheck, use --trial with --only.",
+        ))]);
+    }
+    let krate = plan.krate();
+    let mut module = Module::new();
+    let mut priced = BTreeSet::new();
+    for f in whole.functions() {
+        if let Some(summary) = headers.summaries.find(f.id()) && summary.has_cost() {
+            priced.insert(f.id());
+        }
+    }
+    let mut sources = Vec::new();
+    for dep in contracts {
+        if dep.krate() != krate {
+            sources.push(dep.declarations());
+        }
+    }
+    let table = crate::layers::price_table(plan, selected, contracts);
+    let imports = scope::imports(&[whole], &priced, &sources);
+    module.define("priced-code", scope::table_type(), imports.extend(table, type_depth), None);
+    for f in selected.mir.functions() {
+        let symbol = antt_name(f.name());
+        if !requested.remove(&format!("{symbol}-loop-proof")) {
+            continue;
+        }
+        let id = f.id();
+        let loc = location_of(headers, id);
+        let Some(summary) = headers.summaries.find(id) else {
+            return Err(vec![Error::NoRule(loc, format!("missing declaration for {symbol}-loop-proof"))]);
+        };
+        if !summary.has_cost_part("cost-steps") || !summary.has_cost_part("cost-mem_bytes")
+            || !summary.has_cost_part("cost-space") || f.item().get().generics.parameter_count != 0
+        {
+            return Err(vec![Error::NoRule(loc, format!("{symbol}-loop-proof needs a monomorphic function and separate steps, mem_bytes and space clauses"))]);
+        }
+        if !has_slices(items, id) {
+            return Err(vec![Error::NoRule(loc, format!(
+                "{symbol}-loop-proof needs exactly two parameters, &[u8] followed by &mut [u8]",
+            ))]);
+        }
+        let library = if summary.is_exported {
+            statements::Library::Contracts.path(krate)
+        } else {
+            // Budget takes a level and would pass it on. This module
+            // preserves the declaration for the verdict to apply at zero.
+            let private = statements::Library::PrivateContracts.path(krate);
+            module.pass_on(&private, &base::Name::new(&format!("{symbol}-declared")));
+            private
+        };
+        let code = Term::global(&path(krate), "priced-code");
+        let body = crate::link::stubs::cite_mir(krate, f);
+        let goal = required("Receipt", code, id, body, &library, Some(&symbol));
+        module.define(&format!("{symbol}-loop-goal"), Term::Universe(1), for_the_build(goal), Some(loc));
+        ids.insert(id);
+    }
+    for name in requested {
+        let loc = Location::new(0, base::Span::new(0, 0));
+        return Err(vec![Error::NoRule(loc, format!("no selected function for {name}"))]);
+    }
+    Ok((ids, Some(module)))
+}

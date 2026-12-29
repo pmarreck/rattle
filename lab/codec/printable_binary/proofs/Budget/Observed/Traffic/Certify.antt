@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P, outer, ts
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use work
+from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.NoAccess use glyph_call
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Chain use Plan, prepend, empty, helper, branch, quiet, Step, returns
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Protect use Away, compute, put
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Actions use Simple, direct
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Forms use flip, make, pair, pick, address, fetched
+from RattleStatements.Budget.Labels.Meaning use quietly, do_statement
+from RattleStatements.Budget.Plan use direct as mode_ok
+from RattleDenotation.Denotation use run_action, finish_with
+from RattleDenotation.Expressions use evaluate, read, cast_by, Locals
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Operators use binary_mode, cast_value
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use
+    Statement, Rvalue, not, Body, Operand, skip, seq, assign, deref, function, further, int, u8
+from RattleTrees.Tree use ◌>>=◌
+from Prim.Native.Nat use ℕ, max, ◌+◌
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use true, false
+from std.List use List, []
+from std.Option use Option, none, some, none-ne-some, some-injective
+from std.Path use subst, refl, ◌≡◌
+
+
+abbrev away : (d : ℕ) → Option (Away d)
+away d =
+    (elim (eqb 5 d) as (λ b. eqb 5 d ≡ b → Option (Away d)) [
+      | true ↦ λ _. none
+      | false ↦ λ h. (elim (eqb 6 d) as (λ b. eqb 6 d ≡ b → Option (Away d)) [
+        | true ↦ λ _. none
+        | false ↦ λ q. some (h, q)
+      ]) refl
+    ]) refl
+
+mod _ (sys : Platform) where
+  abbrev pub Certificate : Body → Type 0
+  Certificate b = (a : ℕ) × Plan sys b a
+  abbrev emit : (x : Statement) (a : ℕ) → Step sys x a →
+      late_method x ≡ none →
+      (b : Body) → Option (Certificate b) → Option (Certificate (seq x b))
+  emit x a step early b tail =
+      bind tail λ r. some (a + r.0, prepend sys x b a r.0 early step r.1)
+
+  abbrev set : (a d : ℕ) (r : Rvalue) →
+      ((s : Locals) → Simple a (evaluate (outer sys) s r)) →
+      ((s : Locals) → do_statement (outer sys) ts (assign d r) s ≡
+          quietly (run_action (evaluate (outer sys) s r) >>= finish_with (outer sys) ts s d)) →
+      late_method (assign d r) ≡ none →
+      (b : Body) → Option (Certificate b) → Option (Certificate (seq (assign d r) b))
+  set a d r ok law early b tail = bind (away d) λ h.
+      emit (assign d r) a (quiet sys (assign d r) a (compute sys a d r h ok law)) early b tail
+
+
+  abbrev use_glyph : (d id : ℕ) (args : List Operand) (b : Body) → Option (Certificate b) →
+      Option (Certificate (seq (Statement.call d (function id []) args) b))
+  use_glyph d id args b tail =
+      let stmt = λ (i : ℕ). Statement.call d (function i []) args in
+      (elim (eqb glyph_call.id id) as (λ z. eqb glyph_call.id id ≡ z →
+          Option (Certificate (seq (stmt id) b))) [
+        | false ↦ λ _. none
+        | true ↦ λ p. bind (away d) λ h.
+            emit (stmt id) 0
+              (subst (λ i. Step sys (stmt i) 0)
+                  ((eqb-eq-true_iff glyph_call.id id).0 p) (helper sys d args h))
+              refl b tail
+      ]) refl
+
+  abbrev pub build : (b : Body) → Option (Certificate b)
+  build skip = some (0, empty sys)
+  build (seq (assign d (Rvalue.unary not t x)) b) =
+      set 0 d (Rvalue.unary not t x) (λ s. flip sys s t x)
+          (λ _. refl) refl b (build b)
+  build (seq (assign d (Rvalue.construct t i xs)) b) =
+      set 0 d (Rvalue.construct t i xs) (λ s. make sys s t i xs)
+          (λ _. refl) refl b (build b)
+  build (seq (Statement.return x) b) =
+      emit (Statement.return x) 0 (returns sys x) refl b (build b)
+  build (seq (assign d (Rvalue.operand x)) b) =
+      set 0 d (Rvalue.operand x) (λ s. direct (read (outer sys) s x))
+          (λ _. refl) refl b (build b)
+  build (seq (assign d (Rvalue.extract x v i)) b) =
+      set 0 d (Rvalue.extract x v i) (λ s. pick (read (outer sys) s x) v i)
+          (λ _. refl) refl b (build b)
+  build (seq (assign d (Rvalue.cast a t x)) b) =
+      set 0 d (Rvalue.cast a t x) (λ s. direct (cast_by (outer sys) s cast_value a t x))
+          (λ _. refl) refl b (build b)
+  build (seq (assign d (Rvalue.binary op t x y)) b) = bind (mode_ok (P sys) 0 (λ _. none) (binary_mode op)) λ ok.
+      set 0 d (Rvalue.binary op t x y) (λ s. pair sys s op t x y ok)
+          (λ _. refl) refl b (build b)
+  build (seq (assign d (Rvalue.load (deref x (int u8)))) b) =
+      set 1 d (Rvalue.load (deref x (int u8))) (λ s. fetched sys s x)
+          (λ _. refl) refl b (build b)
+  build (seq (assign d (Rvalue.address_of (further (deref x (int u8)) y))) b) =
+      set 0 d (Rvalue.address_of (further (deref x (int u8)) y)) (λ s. address sys s x y)
+          (λ _. refl) refl b (build b)
+  build (seq (Statement.store (deref x (int u8)) y) b) =
+      let stmt = Statement.store (deref x (int u8)) y in
+      emit stmt 1 (quiet sys stmt 1 (put sys x y)) refl b (build b)
+  build (seq (Statement.call d (function id []) args) b) = use_glyph d id args b (build b)
+  build (seq (Statement.cond x a b) r) = bind (build a) λ i. bind (build b) λ j.
+      emit (Statement.cond x a b) (max i.0 j.0) (branch sys x a b i.0 j.0 i.1 j.1)
+          refl r (build r)
+  build _ = none
+
+  abbrev pub count : Body → Option ℕ
+  count b = bind (build b) λ p. some p.0
+
+  pub accepted : (b : Body) (p : Option (Certificate b)) (m : ℕ) →
+      bind p (λ x. some x.0) ≡ some m → Plan sys b m
+  accepted _ none m h = absurd (none-ne-some m h)
+  accepted b (some p) m h = subst (Plan sys b) (some-injective p.0 m h) p.1
+
+  pub checked : count (work sys) ≡ some 4
+  checked = refl
+
+  pub loop_work : Plan sys (work sys) 4
+  loop_work = accepted (work sys) (build (work sys)) 4 checked

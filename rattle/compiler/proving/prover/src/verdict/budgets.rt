@@ -163,10 +163,11 @@ fn link(
     expected: &[ItemId],
     parts: &[&Layer],
     sources: &[&codegen::Unit],
-) -> Result<Module, Vec<Error>> {
+) -> Result<(Module, Vec<(ItemPath, Module)>), Vec<Error>> {
     let damaged = || vec![Error::DamagedInterface(base::Name::new(krate))];
     let mut module = Module::new();
     module.take_level();
+    let mut receipts = Vec::new();
     let same = auto("Same")
         .apply(Term::global(&path(krate), "inventory"))
         .apply(inventory(rows));
@@ -188,7 +189,7 @@ fn link(
         return Err(damaged());
     }
     if rows.is_empty() {
-        return Ok(module);
+        return Ok((module, receipts));
     }
     let mut local = Vec::new();
     let mut table = Term::global(&layer.quoted, "code");
@@ -239,6 +240,27 @@ fn link(
             return Err(damaged());
         }
         let symbol = antt_name(f.name());
+        if row.receipt {
+            if !eligible || row.plain || row.steps.is_none() || row.mem_bytes.is_none() || row.space.is_none() {
+                return Err(damaged());
+            }
+            let library = if row.visible {
+                statements::Library::Contracts.path(krate)
+            } else {
+                crate::bounded::loops::path(krate)
+            };
+            let label = format!("Loop_{}_{}", symbol.replace("-", "_"), id.to_bits());
+            let fixed = program.child(krate).child(&label);
+            receipts.push((fixed.clone(), crate::bounded::loops::limits(&library, &symbol)));
+            let claim = |name: &str| {
+                crate::bounded::loops::required(name, code(layer), id, quoted(owner, index), &fixed, None)
+                    .apply(Term::global(&path(krate), &evidence(id, "receipt")))
+                    .apply(Term::global(program, "running")).apply(Term::Number(j))
+            };
+            let proof = claim("deliver").apply(Term::global(&program.child(krate), "matches"))
+                .apply(linking("refl"));
+            module.define_opaque(&format!("{symbol}-linked-loop"), for_the_build(claim("Linked")), for_the_build(proof), None);
+        }
         if row.plain {
             match (row.steps, row.mem_bytes, row.space) {
                 (Some(Some(_)), Some(Some(bytes)), Some(Some(space))) =>
@@ -274,7 +296,7 @@ fn link(
             .apply(paid);
         module.define_opaque(&evidence(id, "linked"), ty, proof, None);
     }
-    Ok(module)
+    Ok((module, receipts))
 }
 
 #[never_panics]
@@ -320,9 +342,41 @@ pub(super) fn prepare(
                 parts.push(part);
             }
         }
-        let checks = link(krate, layer, &program, j, theorem.type_depth,
+        let (checks, receipts) = link(krate, layer, &program, j, theorem.type_depth,
             theorem.link_data.budgets.as_slice(), theorem.link_data.cost_bodies.as_slice(), &parts, &sources)?;
+        modules.extend(receipts);
         modules.push((program.child(krate), checks));
     }
     Ok(modules)
+}
+
+/// Keep AnTT's comparison and give names to the receipt and the MIR it
+/// mentions. A missing body has no index. Multiple lookups can appear
+/// in the same equality, so don't single out one as the cause.
+#[never_panics]
+pub(super) fn explain_helpers(errors: &mut [Error], layers: &[Layer]) {
+    for error in errors {
+        let Error::Antt(antt::Error::Other { message }) = error else { continue; };
+        if !message.contains("RattleStatements.Budget.Loop.Platform.Links Measured.running") {
+            continue;
+        }
+        for layer in layers {
+            let mut path = String::new();
+            for part in layer.quoted.names() {
+                path.push_str(part.as_str());
+                path.push_str(".");
+            }
+            for (index, f) in layer.mir.functions().iter().enumerate() {
+                let name = f.name().as_str();
+                let receipt = evidence(f.id(), "receipt");
+                if message.contains(format!(".{receipt} ").as_str()) {
+                    message.push_str(&format!("\nThe cost proof for `{name}` requires helper IDs and bodies that do not match this link."));
+                }
+                let quoted = format!("{path}{}", function_label(index));
+                if message.contains(format!("{quoted})").as_str()) {
+                    message.push_str(&format!("\n`{quoted}` is `{name}`."));
+                }
+            }
+        }
+    }
 }

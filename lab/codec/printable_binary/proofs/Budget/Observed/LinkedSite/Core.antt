@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The verdict compares the helper with the linked body of slice::len.
+-- Its generic argument is u8 at this call.
+from RattleGenerated.Terms use cons, nil
+from RattleLanguage.Syntax use Function, TypeDefinition, named_term, generic, usize, non_null,
+  int, u32, unit, raw_pointer, seq, assign, extract, copy, return, skip, type_term
+from std.Bool use false
+from std.Option use none
+
+abbrev pub slice_len : Function
+slice_len = record {
+  generics = record {
+    parameter_count = 1;
+    terms = cons (named_term 0xb1118c56d123994e (cons 0 nil)) nil
+  };
+  parameters = cons (generic 1) nil;
+  result = usize;
+  variables = cons usize (cons non_null (cons non_null (cons usize (cons (int u32)
+    (cons unit (cons raw_pointer (cons non_null (cons non_null nil))))))));
+  body = seq (assign 1 (extract (copy 0) 0 1)) (seq (return (copy 1)) skip)
+}
+
+abbrev pub slice_type : TypeDefinition
+slice_type = record {
+  generics = record { parameter_count = 1; terms = cons (type_term non_null) nil };
+  variants = cons (cons non_null (cons usize nil)) nil;
+  repr = record { orders = nil; discriminants = nil; tag = none; align = 1; valid = none };
+  hides_niche = false
+}

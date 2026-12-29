@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Runs
+from RattleDenotation.Operations use Invocation
+from RattleMachine.Machine use running
+from RattleMachine.Thread use new_thread
+from std.List use [], ◌∷◌
+from RattleStatements.Budget.Loop.Meter.Count use Reservation, Known, amount, Supported, charge, Audited, fee, Covered, bytes
+from RattleDenotation.Operations use
+    Request, plain, remap_pages, find_thread_local, atomic, fence, wait, wake, await_reply
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.MemoryOp use load, store, free_thread_local, allocate_stack, free_stack,
+    map_pages, unmap_pages, expose, find_exposed, find_static
+from RattleLanguage.Value use Pointer
+from RattleMachine.Machine use State, StepBy, moves, performs, violates, cleans_up,
+    halts, exhausts, calls_platform, misuses_platform, spawns, spawn_fails,
+    Step, schedules, wakes_up, pauses, Steps, no_steps, first_step
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+-- The only permitted world requests and the size of each.
+pub data Width : Request → ℕ → Type 0 where
+  reading : (p : Pointer) (n align : ℕ) → Width (plain (load p n align)) n
+  writing : (p : Pointer) (n align : ℕ) (bs : Bytes) → Width (plain (store p n align bs)) n
+  freeing : (p : Pointer) (n : ℕ) → Width (plain (free_thread_local p n)) 0
+
+pub classify : (r : Request) → Known r → Width r (amount r)
+classify (plain (load p n i)) _ = reading p n i
+classify (plain (store p n i bs)) _ = writing p n i bs
+classify (plain (free_thread_local p n)) _ = freeing p n
+classify (plain (allocate_stack _ _)) h = absurd h
+classify (plain (free_stack _ _)) h = absurd h
+classify (plain (map_pages _)) h = absurd h
+classify (plain (unmap_pages _ _)) h = absurd h
+classify (plain (expose _)) h = absurd h
+classify (plain (find_exposed _)) h = absurd h
+classify (plain (find_static _)) h = absurd h
+classify (remap_pages _ _ _) h = absurd h
+classify (find_thread_local _ _ _) h = absurd h
+classify (atomic _ _ _ _) h = absurd h
+classify fence h = absurd h
+classify (wait _ _ _) h = absurd h
+classify (wake _ _) h = absurd h
+classify (await_reply _) h = absurd h
+
+mod _ (P : Program) where
+  mod _ {ts : List Thread} {w : World} {i : ℕ} where
+    abbrev pub Bill : {t : Thread} {a : State} → StepBy P ts w i t a → ℕ → Type 0
+    Bill (performs r _ _ _ _ _ _) n = Width r n
+    Bill (violates r _ _ _ _) n = Width r n
+    Bill (moves _) n = n ≡ 0
+    Bill (cleans_up _ _ _ _) n = n ≡ 0
+    Bill (halts _ _ _) n = n ≡ 0
+    Bill (exhausts t _) n = Reservation t × (n ≡ 0)
+    Bill _ _ = ⊥
+
+    pub inspect : {t : Thread} {a : State} (s : StepBy P ts w i t a) → Supported P s → Bill s (charge P s)
+    inspect (performs r _ _ _ _ _ _) h = classify r h
+    inspect (violates r _ _ _ _) h = classify r h
+    inspect (moves _) _ = refl
+    inspect (cleans_up _ _ _ _) _ = refl
+    inspect (halts _ _ _) _ = refl
+    inspect (exhausts _ _) h = (h, refl)
+    inspect (spawns _ _ _) h = absurd h
+    inspect (spawn_fails _ _ _) h = absurd h
+    inspect (calls_platform _ _ _ _ _ _ _ _) h = absurd h
+    inspect (misuses_platform _ _ _ _ _ _) h = absurd h
+
+  abbrev pub Priced : {a b : State} → Step P a b → ℕ → Type 0
+  Priced (schedules _ _ _ _ _ _ s) n = Bill s n
+  Priced (wakes_up _ _ _ _) n = n ≡ 0
+  Priced (pauses _) n = n ≡ 0
+
+  pub each : {a b : State} (s : Step P a b) → Audited P s → Priced s (fee P s)
+  each (schedules _ _ _ _ _ _ s) h = inspect s h
+  each (wakes_up _ _ _ _) _ = refl
+  each (pauses _) _ = refl
+
+  pub data Exact : {a b : State} → Steps P a b → ℕ → Type 0 where
+    nil : (a : State) → Exact (no_steps a) 0
+    cons : {a b c : State} (s : Step P a b) (rest : Steps P b c) (i j : ℕ) →
+        Priced s i → Exact rest j → Exact (first_step s rest) (i + j)
+
+  pub all : {a b : State} (s : Steps P a b) → Covered P s → Exact s (bytes P s)
+  all (no_steps a) _ = nil a
+  all (first_step s rest) h = cons s rest (fee P s) (bytes P rest) (each s h.0) (all rest h.1)
+
+  abbrev pub Every : ℕ → Invocation → Type 0
+  Every n inv = (w : World) (a : State) (s : Steps P (running [ new_thread inv ] w) a) →
+      (total : ℕ) × (Exact s total × (total ≤ n))
+
+  pub audited : (n : ℕ) (inv : Invocation) → Runs P n inv → Every n inv
+  audited n inv h w a s = (bytes P s, (all s (h w a s).0, (h w a s).1))

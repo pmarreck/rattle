@@ -5,6 +5,7 @@
 
 pub mod DataTypes
 pub mod Scores
+mod LoopPrices
 mod Closures
 pub mod Hosts
 pub mod InStages

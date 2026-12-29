@@ -24,6 +24,7 @@ pub struct Budget {
     pub mem_bytes: Option<Option<u64>>,
     pub space: Option<Option<u64>>,
     pub count: Option<Option<u64>>,
+    pub receipt: bool,
 }
 
 impl Encode for Budget {
@@ -39,6 +40,7 @@ impl Encode for Budget {
         self.mem_bytes.encode(out);
         self.space.encode(out);
         self.count.encode(out);
+        self.receipt.encode(out);
     }
 
     #[total]
@@ -51,7 +53,8 @@ impl Encode for Budget {
         let mem_bytes = Option::decode(input)?;
         let space = Option::decode(input)?;
         let count = Option::decode(input)?;
-        Ok(Budget { id, visible, binders, plain, steps, mem_bytes, space, count })
+        let receipt = bool::decode(input)?;
+        Ok(Budget { id, visible, binders, plain, steps, mem_bytes, space, count, receipt })
     }
 }
 
@@ -77,6 +80,7 @@ pub(crate) fn inventory(rows: &[Budget]) -> Term {
             .with("mem_bytes", value(row.mem_bytes))
             .with("space", value(row.space))
             .with("count", value(row.count))
+            .with("receipt", quote_bool(row.receipt))
             .into_record());
     }
     list(entries)
@@ -139,6 +143,7 @@ impl Budget {
             mem_bytes: declared(summary, Dim::MemBytes),
             space: declared(summary, Dim::Space),
             count: None,
+            receipt: false,
         }
     }
 }

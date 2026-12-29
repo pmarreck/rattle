@@ -113,7 +113,8 @@ impl Prover {
         project.add_module(program_path(), program);
         let axioms = match self.check_generated(project) {
             Ok(it) => it,
-            Err(errors) => {
+            Err(mut errors) => {
+                budgets::explain_helpers(&mut errors, &layers);
                 let crates: Vec<&Theorem> = theorems.iter().collect();
                 return Err(explain_untyped(errors, &crates, limits));
             }

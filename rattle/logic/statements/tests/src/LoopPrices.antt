@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+
+-- Every new price is an equation on an event. These equations pin down
+-- the unit of the count. They do not relate it to machine instructions.
+from RattleStatements.Budget.Labels.Meaning use runs, turns
+from RattleStatements.Budget.Prices use steps_of
+from RattleDenotation.Context use Context, type_layout
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Body, Operand, Place, Rvalue, Statement, Ty, assign, deref, repeat
+from Prim.Native.Nat use ℕ, max
+from std.List use List
+from std.Option use Option, some
+from std.Path use ◌≡◌, refl
+
+mod _ (c : Context) (ts : List Ty) (locals : Locals) where
+  abbrev price : Statement → Option ℕ
+  price statement = steps_of (runs c ts statement locals)
+
+  abbrev width : Ty → Option ℕ
+  width t = bind (type_layout c t) λ layout. some (max layout.size 1)
+
+  pub storage : (i : ℕ) (t : Ty) (b : Body) → price (Statement.with_storage i t b) ≡ some 1
+  storage i t b = refl
+
+  pub repeated : (i : ℕ) (t : Ty) (args : List Operand) →
+      price (assign i (Rvalue.intrinsic (repeat t) args)) ≡ width t
+  repeated i t args = refl
+
+  pub start : (b : Body) → price (Statement.loop b) ≡ some 0
+  start b = refl
+
+  pub read : (i : ℕ) (ptr : Operand) (t : Ty) →
+      price (assign i (Rvalue.load (deref ptr t))) ≡ width t
+  read i ptr t = refl
+
+  pub write : (ptr value : Operand) (t : Ty) →
+      price (Statement.store (deref ptr t) value) ≡ width t
+  write ptr value t = refl
+
+  pub conversion : (i : ℕ) (a b : Ty) (value : Operand) →
+      price (assign i (Rvalue.cast a b value)) ≡ some 1
+  conversion i a b value = refl
+
+  pub address : (i : ℕ) (place : Place) →
+      price (assign i (Rvalue.address_of place)) ≡ some 1
+  address i place = refl
+
+-- Even a loop with an empty body pays again on each turn.
+pub turn : (b : Body) → steps_of (turns b) ≡ some 1
+turn b = refl

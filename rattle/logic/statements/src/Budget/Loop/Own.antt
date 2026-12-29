@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleOwnership.Values use slice_length
+from RattleGenerated.Source.Types {0} use Context, Region, Ty, shared_slice, unsigned
+from RattleLanguage.Syntax use u8
+from RattleAssertions.Assertion {0} use Resources, ◌⊢◌
+from RattleAssertions.Quantifiers use given
+from RattleOwnership.Builtin {0} use HasBuiltins
+from RattleOwnership.Meaning {0} use own
+from RattleOwnership.Lifetime use Lifetime
+from RattleOwnership.Name {0} use Name
+from RattleOwnership.Setting {0} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {0} use RefSlice
+from RattleTypes.Slice {0} use HasSlices
+from RattleTypes.Slice.References {0} use ref_slice_in, ref_slice_out
+from RattleSpecs.Proofs.SepAssertion {0} use ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use for_each, give
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleOwnership.Model use Model, unlisted
+from RattleOwnership.Ends use Ends
+from RattleOwnership.References use decode_list
+from native.List use length, length-map
+
+from Prim.Native.Nat use ℕ
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+abbrev pub input : ℕ → Region → Ty
+input id region = shared_slice id region (unsigned u8)
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄
+    (c : Concrete) (κ : Lifetime) (T : Name) (m : Model) (v : Value)
+    {X : Type 0} (decode : Ends → Model → X) (π : Ends) where
+  pub owned : own (RefSlice c κ T) m v ⊢
+      given (slice_length v ≡ length (decode_list decode π m)) (own (RefSlice c κ T) m v)
+  owned =
+      ref_slice_out c κ T m v
+      ⨾ for_each λ is.
+        give is
+        ⨾ ref_slice_in c κ T m v
+        ⨾ give (sym is.0.1 ∙ sym (length-map (unlisted m) (decode π)))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄
+    (id : ℕ) (region : Region) (ctx : Context)
+    (m : Model) (v : Value) (π : Ends) where
+  abbrev pub Declared : Type 0
+  Declared = slice_length v ≡ length ((input id region).read ctx.declarations π m).now
+
+  pub at_entry : own ((input id region).name ctx) m v ⊢ given Declared (own ((input id region).name ctx) m v)
+  at_entry = owned _ (region ctx) ((unsigned u8).name ctx) m v
+      ((unsigned u8).read ctx.declarations) π

@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Turn use all_inputs
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts, decoder, P, lookup, ready, same
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use ret
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Length use failed, reserved
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, extra, enter
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Every, audited
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs, run
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use early, ended
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Invalid use begins, malformed
+from RattleStatements.Budget.Labels.Labeled use erase, erase-also, erase-then, erase-lift, also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use
+    Priced, do_body, do_function, enters, leaves, reserving_too, quietly
+from RattleStatements.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use goes_on, or_fault, check_result, aborting
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use call, for_frame, for_tables
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use type_overflow
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleOwnership.Values use slice_length
+from RattleOwnership.Model use Model
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Slice {0} use HasLength
+from RattleOwnership.References use decode_list
+from RattleTrees.Proofs.Tree use bind-pure
+from RattleTrees.Tree use root, pure, ◌>>=◌
+from Prim.Native.Nat use ℕ, ◌*◌
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ap, subst, sym, refl, fun_ext, ◌∙◌, ◌≡◌
+
+abbrev pub target : Callee
+target = record { id = 0x5882800ba59228f5; generic_args = [] }
+
+abbrev pub count : List Value → ℕ
+count [] = 0
+count (s ∷ _) = slice_length s
+
+abbrev pub cost : List Value → ℕ
+cost args = 4 * count args
+
+abbrev pub finish : Value → Priced Value
+finish x = also [ leaves decoder [] ] (quietly (pure x))
+
+mod _ (sys : Platform) where
+  abbrev fits : Priced Value → ℕ → Type 0
+  fits = Allows (P sys) none
+  pub deliver : (t : Priced Value) (m : ℕ) → fits t m → fits (t >>> finish) m
+  deliver t m h j =
+      let proof : erase (t >>> finish) ≡ erase t =
+            erase-then t finish ∙ ap (λ k. erase t >>= k)
+               (fun_ext λ x. erase-also [ leaves decoder [] ] (quietly (pure x)) ∙ erase-lift (pure x))
+            ∙ bind-pure (erase t) in
+      subst (λ u. Look (P sys) j none (root u) m) (sym proof) (h j)
+
+
+  pub checked : {A : Type 0} (o : Option A) (k : A → Priced Value) (m : ℕ) →
+      ((v : A) → fits (k v) m) → fits (quietly (or_fault o) >>> k) m
+  checked none k m _ =
+      subst (λ t. fits t m) (sym (ap (λ t. t >>> k) early ∙ ended [] k))
+        (failed (P sys) none [] m)
+  checked (some v) k m with_value =
+      subst (λ t. fits t m) (sym (ap (λ t. t >>> k) (lift-pure v) ∙ done-then [] v k))
+        (extra (P sys) none [] (k v) m (with_value v))
+
+  pub function : (args : List Value) → fits (do_function (outer sys) decoder args) (cost args)
+  function [] =
+      subst (λ t. fits t 0) (sym (malformed (outer sys) decoder [] refl))
+        (failed (P sys) none [] 0)
+  function (s ∷ rest) = cases (have_types (outer sys) (s ∷ rest) decoder.parameters)
+    where
+      run_body : Locals → Priced Value
+      run_body l = do_body (outer sys) ts decoder.body l >>> ret sys
+      cases : (b : Bool) →
+          fits (quietly (or_fault (only_if b (get_elem? (s ∷ rest)))) >>> run_body) (cost (s ∷ rest))
+      cases false = subst (λ t. fits t (cost (s ∷ rest))) (sym (ap (λ t. t >>> run_body) early ∙ ended [] run_body))
+          (failed (P sys) none [] (cost (s ∷ rest)))
+      cases true =
+          let l = get_elem? (s ∷ rest) in
+          let law = ap (λ t. t >>> run_body) (lift-pure l) ∙ done-then [] l run_body in
+          subst (λ t. fits t (cost (s ∷ rest))) (sym law)
+              (extra (P sys) none [] (run_body l) (cost (s ∷ rest))
+                (all_inputs sys l s refl))
+
+  mod _ (args : List Value) (r : Concrete) where
+    abbrev after : Context → Priced Value
+    after c = cond (goes_on c decoder args r)
+        (quietly (or_fault (check_result c decoder r)) >>> λ _. do_function c decoder args)
+        (quietly (aborting type_overflow))
+
+    pub proceeds : fits (after (outer sys)) (cost args)
+    proceeds =
+        let c = outer sys in
+        let yes = quietly (or_fault (check_result c decoder r)) >>> λ _. do_function c decoder args in
+        let no : Priced Value = quietly (aborting type_overflow) in
+        subst (λ b. fits (cond b yes no) (cost args)) (sym (begins c decoder args r (ready sys)))
+          (checked (check_result c decoder r) (λ _. do_function c decoder args) (cost args) (λ _. function args))
+
+    pub bounded : Bounded (P sys) (cost args) (call target args r)
+    bounded =
+        let m = cost args in
+        let c = outer sys in
+        let t = quietly (pure c) >>> after in
+        let law = ap (λ x. x >>> after) (lift-pure c) ∙ done-then [] c after in
+        let inside = subst (λ t. fits t m) (sym law)
+              (extra (P sys) none [] (after c) m proceeds) in
+        let tables = reserved (P sys) none for_tables [] t m inside in
+        let frame = reserved (P sys) none for_frame [] (reserving_too true for_tables t) m
+              tables in
+        let first = [ enters decoder [] ] in
+        let both = reserving_too true for_frame (reserving_too true for_tables t) in
+        let paid = extra (P sys) none first both m frame in
+        let arrived = deliver (also first both) m paid in
+        enter (P sys) m (call target args r) (subst (λ u. fits u m) (sym (ap (λ f. body_for (P sys) f (call target args r)) (lookup sys))) arrived)
+
+    pub every_call : Runs (P sys) (4 * count args) (call target args r)
+    every_call = run (P sys) (cost args) (call target args r) bounded
+
+    pub exact : Every (P sys) (4 * count args) (call target args r)
+    exact = audited (P sys) (4 * count args) (call target args r) every_call
+
+
+  mod _ (s : Value) (rest : List Value) (r : Concrete)
+      {A : Type 0} (decode : Ends → Model → A) (π : Ends) (m : Model) where
+    pub as_list : HasLength (slice_length s) m →
+        Runs (P sys) (4 * length (decode_list decode π m)) (call target (s ∷ rest) r)
+    as_list held =
+        subst (λ size. Runs (P sys) (4 * size) (call target (s ∷ rest) r))
+          (same sys decode π m s held) (every_call (s ∷ rest) r)

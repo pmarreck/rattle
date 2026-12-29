@@ -22,7 +22,7 @@ budgets up to 77 returns in each loop. Including those 154 steps
 raises the checked limit from 2,186 to 2,340 for `run` and from 2,350 to
 2,504 for its caller `main`. A limit that passed before can now be refused.
 
-Until this is done, public text says that cost limits are **checked**, and never that they are proved.
+Describe each limit separately. Say **proved** only where an AnTT proof covers the count and the declared limit. Use **checked** where the compiler still supplies a trusted count. This applies to all space limits.
 
 ## Done means
 
@@ -114,7 +114,8 @@ A theorem built with `--only` can cover just the selected bodies. For
 example, selecting `main` can omit an unused function with its own limit.
 Trial and sliced theorems do not supply these proofs. The compiler still
 selects which bodies and clauses to submit.
-The rule can give no price, for example on a loop or a memory read.
+The automatic rule can give no price, for example on a loop or a memory read.
+A [supplied proof](#what-changes-in-report-version-2) can cover some of those cases.
 A symbolic limit may still have only the ordinary check. The event
 proof leaves stack sizes, heap use, cleanup and native code outside its
 scope.
@@ -152,13 +153,35 @@ comparison with that expression to the ordinary cost checker. For
 `legacy` opts out of the limit.
 
 Read each row as a claim about **one call in the x86-64 MIR interpreter**.
-The event proof covers work before cleanup. A fault or an exhausted
-resource can still stop the call. Every declared byte and space limit
-still relies on the compiler's counting. Even `no-access` permits
-reservations. The report gives no upper bound on retired instructions,
-elapsed time, heap use or native stack use.
+A fault or an exhausted resource can still stop the call. A proved step
+limit bounds the event count at every point in the call. The separate
+`no-access` guarantee ends before cleanup and permits reservations.
+The report gives no upper bound on retired instructions, elapsed time,
+heap use or native stack use.
 
-## What the two codec reports covered on December 27
+### What changes in report version 2
+
+A loop can take a different number of steps for each input. In this
+case `events` can say `loop` in place of a single number. The
+`step_limit` and `mem_bytes_limit` columns then say `proved`.
+`load-store` counts the bytes requested by explicit loads and stores,
+even when a request faults. A request for memory and a load from that
+memory are different events. All space limits still say `checked`.
+
+For this rule, the compiler makes a goal from the function's own
+contract, MIR body and separate step, byte and space clauses. It
+currently supports a pair of byte slices as input and output. The
+author supplies a proof for the step and byte clauses as functions
+of the input length. The verdict rebuilds the table from the linked
+program and checks each additional helper body named in the proof.
+If any lookup fails, there is no report. Omitting the proof leaves
+the ordinary checks in force.
+
+## What the two codec reports cover
+
+[Reproduce both reports](../../../lab/codec/costs/README.md) or open
+the [PrintableBinary rows](../../../lab/codec/costs/pb3b.tsv) and
+[the fixture rows](../../../lab/codec/costs/zlib_bounded.tsv).
 
 We ran the linked MIR verdict with `--cost-report` on x86-64 Linux.
 For each function with a step limit, we compared the report with the
@@ -168,16 +191,29 @@ that it fits the declared limit.
 
 | Example | Proved | Compiler check only | Functions with step limits |
 |---|---:|---:|---:|
-| [PrintableBinary](../../../lab/codec/printable_binary/) | 52 | 4 | 56 |
+| [PrintableBinary](../../../lab/codec/printable_binary/) | 54 | 2 | 56 |
 | [Small test program `zlib_bounded`](../../../lab/codec/zlib/) | 4 | 9 | 13 |
 
 The [original Rattle zlib](../../../rattle/examples/zlib/) is a separate implementation. These counts say nothing about its resource use.
 
 For PrintableBinary, the proved upper bounds include 40 of 240 steps
 for `encode_byte`, 125 of 1,000 for `decode_glyph_raw` and 183 of
-1,536 for `roundtrip_byte`. The four that still rely on the compiler
-are `decode_glyph_slice`, `decode_glyph`, `encode_slice` and
-`decode_slice`.
+1,536 for `roundtrip_byte`. The two step limits that still rely on the compiler
+are `decode_glyph_slice` and `decode_glyph`.
+
+The two new [loop proofs](../../../lab/codec/printable_binary/proofs/Rows.antt)
+use the input length `n` in bytes. The encoder takes fewer than 1,000,000
+bytes and needs output room for `3 * n`. The decoder takes fewer than
+3,000,000 and needs room for `n`.
+
+| One call | Proved step limit | Proved traffic limit | Checked space limit |
+|---|---:|---:|---:|
+| `encode_slice` | 300 × n + 28 | 4 × n bytes | 512 bytes |
+| `decode_slice` | 1,110 × n + 75 | 4 × n bytes | 784 bytes |
+
+These are the only two proved traffic limits in the reports. A
+`no-access` result on another row still leaves the comparison with
+its declared byte limit to the ordinary checker.
 
 In this small test program the four proofs cover `len_base` (44 of 256), `len_extra_bits`
 (16 of 128), `dist_base` (54 of 256) and `dist_extra_bits` (5 of 128).

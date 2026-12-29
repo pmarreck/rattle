@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs, run
+from RattleStatements.Budget.Traffic use Quiet, Plain, pure
+from RattleStatements.Budget.Bundle use Proof
+from RattleDenotation.Operations use call, reserve, system_call, on_world, abort, spawn
+from RattleDenotation.Program use Program, enter, tree_for
+from RattleDenotation.Denotation use denotation
+from RattleLanguage.Value use Value, Callee
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleTrees.Tree use root
+from RattleTrees.Node use ret, fault, op, choose
+from Prim.Native.Nat use ℕ, suc, zero
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use sym, subst, ap, ◌≡◌
+
+mod _ (P : Program) where
+  law : (g : Callee) (a : List Value) (t : Concrete) (f : Function) → P.functions g.id ≡ some f →
+      root (enter P (call g a t)) ≡ root (denotation P.declarations f g.generic_args a t)
+  law g a t f h = ap (λ x. root (tree_for P x (call g a t))) h
+
+  pub quiet : (j : ℕ) (v : Plain) → Quiet P j v → Look P j none v 0
+  quiet zero _ _ = tt
+  quiet (suc _) (ret _) _ = tt
+  quiet (suc _) fault _ = tt
+  quiet (suc j) (op (inl (reserve _)) next) h = quiet j (root (next tt)) h
+  quiet (suc j) (op (inr (call g a t)) next) (f, (h, u, k)) =
+      (0, 0, none, (omega,
+        subst (λ x. Look P j none x 0) (sym (law g a t f h))
+          (quiet j (root (denotation P.declarations f g.generic_args a t)) u),
+        λ v _. quiet j (root (next v)) (k v)))
+  quiet (suc _) (op (inl (system_call _ _)) _) h = absurd h
+  quiet (suc _) (op (inl (on_world _)) _) h = absurd h
+  quiet (suc _) (op (inl (spawn _ _)) _) h = absurd h
+  quiet (suc _) (op (inl (abort _)) _) h = absurd h
+  quiet (suc _) (choose _ _) h = absurd h
+
+  abbrev pub name : ℕ → Callee
+  name id = record { id = id; generic_args = [] }
+
+  mod _ (r id : ℕ) (f : Function) (n : ℕ) (proof : Proof P r id f n)
+      (a : List Value) (t : Concrete) where
+    pub adopt : Bounded P 0 (call (name id) a t)
+    adopt j =
+        subst (λ x. Look P j none x 0) (sym (law (name id) a t f proof.0))
+          (quiet j (root (denotation P.declarations f [] a t)) (pure P r f n proof.1 a t j))
+
+    pub no_bytes : Runs P 0 (call (name id) a t)
+    no_bytes = run P 0 (call (name id) a t) adopt

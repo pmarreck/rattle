@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Storage.Domain use Width, reading, writing, freeing, opening, closing, classify
+from RattleStatements.Budget.Loop.Storage.Count use attempt, amount, Supported, charge, Audited, fee, Covered, bytes
+from RattleStatements.Budget.Loop.Meter.Count use amount as access, charge as old_charge, fee as old_fee, bytes as traffic
+from RattleDenotation.Operations use Request, plain
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use allocate_stack
+from RattleMachine.Machine use State, StepBy, moves, performs, violates, cleans_up,
+    halts, exhausts, calls_platform, misuses_platform, spawns, spawn_fails,
+    Step, schedules, wakes_up, pauses, Steps, no_steps, first_step
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.List use List
+from std.Path use refl, ◌≡◌
+
+-- Bytes requested by explicit stack allocations. Each opening counts
+-- again, even at a reused address. This is not a high-water mark.
+abbrev pub opening_size : Request → ℕ
+opening_size (plain (allocate_stack n _)) = n
+opening_size _ = 0
+
+pub split : (r : Request) (n : ℕ) → Width r n → n ≡ access r + opening_size r
+split _ _ (reading _ _ _) = omega
+split _ _ (writing _ _ _ _) = omega
+split _ _ (freeing _ _) = refl
+split _ _ (opening _ _) = omega
+split _ _ (closing _ _) = refl
+
+mod _ (P : Program) where
+  mod _ {ts : List Thread} {w : World} {i : ℕ} where
+    abbrev pub requested : {t : Thread} {a : State} → StepBy P ts w i t a → ℕ
+    requested (performs r _ _ _ _ _ _) = opening_size r
+    requested (violates r _ _ _ _) = opening_size r
+    requested (exhausts t _) = attempt t
+    requested _ = 0
+
+    pub one : {t : Thread} {a : State} (s : StepBy P ts w i t a) → Supported P s →
+        charge P s ≡ old_charge P s + requested s
+    one (performs r _ _ _ _ _ _) h = split r (amount r) (classify r h)
+    one (violates r _ _ _ _) h = split r (amount r) (classify r h)
+    one (moves _) _ = refl
+    one (cleans_up _ _ _ _) _ = refl
+    one (halts _ _ _) _ = refl
+    one (exhausts _ _) _ = omega
+    one (spawns _ _ _) h = absurd h
+    one (spawn_fails _ _ _) h = absurd h
+    one (calls_platform _ _ _ _ _ _ _ _) h = absurd h
+    one (misuses_platform _ _ _ _ _ _) h = absurd h
+
+  abbrev pub fresh : {a b : State} → Step P a b → ℕ
+  fresh (schedules _ _ _ _ _ _ s) = requested s
+  fresh _ = 0
+
+  pub each : {a b : State} (s : Step P a b) → Audited P s → fee P s ≡ old_fee P s + fresh s
+  each (schedules _ _ _ _ _ _ s) h = one s h
+  each (wakes_up _ _ _ _) _ = refl
+  each (pauses _) _ = refl
+
+  abbrev pub cumulative : {a b : State} → Steps P a b → ℕ
+  cumulative (no_steps _) = 0
+  cumulative (first_step s rest) = fresh s + cumulative rest
+
+  pub separate : {a b : State} (s : Steps P a b) → Covered P s → bytes P s ≡ traffic P s + cumulative s
+  separate (no_steps _) _ = refl
+  separate (first_step s rest) h = omega (each s h.0, separate rest h.1)

@@ -189,6 +189,7 @@ pub(crate) fn state_function<'a>(
 
     if is_main(written.item.get()) {
         entry::define_claim(written, summary, stated);
+        function.define_budget(stated)?;
         return Ok(());
     }
     if crate::is_counted(written.summaries, header) {
@@ -198,6 +199,7 @@ pub(crate) fn state_function<'a>(
         return function.check_callable();
     }
     function.define_contract(stated)?;
+    function.define_budget(stated)?;
     if written.closure.is_some() && summary.binds_account() && written_spec.is_none() {
         function.define_closure_rule(stated)?;
     }
@@ -817,6 +819,49 @@ impl<'w, 'a> Function<'w, 'a> {
             Named::new(),
             logic("FunctionContract"),
             contract.into_record(),
+        );
+        Ok(())
+    }
+
+    /// A loop proof names the contract and all three costs together.
+    /// Skip incomplete clauses, combined costs and functions with type
+    /// or contract parameters. The ordinary cost checks still apply.
+    fn define_budget(&self, stated: &mut Stated) -> Result<(), Error>
+        panics_only_if { AnttMayPanic }
+    {
+        if !self.summary.has_cost_part("cost-steps")
+            || !self.summary.has_cost_part("cost-mem_bytes")
+            || !self.summary.has_cost_part("cost-space")
+        {
+            return Ok(());
+        }
+        let written = self.written;
+        let own = |part: &str| self.library.cite(written.item, part);
+        let mut fields = Named::new()
+            .with("contract", logic("FunctionContract"))
+            .with("ghosts", Term::UniverseAboveLevel(0));
+        let mut values = Named::new()
+            .with("contract", own("contract"))
+            .with("ghosts", own("Ghosts"));
+        for (field, part) in [
+            ("steps", "cost-steps"),
+            ("traffic", "cost-mem_bytes"),
+            ("space", "cost-space"),
+        ] {
+            let (slots, args) = cost_binders(written.item, self.header, written.summaries)?;
+            if slots.len() != 0 {
+                return Ok(());
+            }
+            fields.push(field, args.into_pis(logic("ℕ")));
+            values.push(field, own(part));
+        }
+        written.define(
+            stated,
+            self.library,
+            "declared",
+            Named::new(),
+            Term::RecordType(Box::new(fields.into_fields())),
+            values.into_record(),
         );
         Ok(())
     }

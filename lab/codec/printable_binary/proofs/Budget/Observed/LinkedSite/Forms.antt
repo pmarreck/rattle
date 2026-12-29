@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Actions use Simple, direct, through
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer
+from RattleDenotation.Context use Context, gives, as_pointer, concrete, with_layout, performs
+from RattleDenotation.Expressions use Locals, evaluate, read, read_as, store_action, gives_in
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleDenotation.Operations use on_memory
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleIntegers.Integer use pos, ◌*ℤ◌
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Operators use binary_value, binary_mode
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Operand, BinaryOp, Ty, Rvalue, binary, int, u8, deref, further
+from RattleLanguage.Value use Value, aggregate, from_values, ptr, unit
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond, true, false
+from std.Option use Option, some, none
+from std.Path use subst, sym, ◌≡◌
+
+pub pick : (a : Option Value) (variant index : ℕ) →
+    Simple (bind a (elim [
+      | aggregate _ own fields ↦
+          cond (eqb own variant) (bind (get_elem? (from_values fields) index) gives) none
+      | _ ↦ none
+    ]))
+pick (some (aggregate _ own fields)) variant index =
+    let field = get_elem? (from_values fields) index in
+    elim (eqb own variant) as (λ b. Simple (cond b (bind field gives) none)) [
+      | true ↦ direct field
+      | false ↦ tt
+    ]
+pick (some _) _ _ = tt
+pick none _ _ = tt
+
+mod _ (sys : Platform) (s : Locals) where
+  abbrev c : Context
+  c = outer sys
+
+  pub pair : (op : BinaryOp) (ty : Ty) (x y : Operand) → gives_in (binary_mode op) ≡ gives →
+      Simple (evaluate c s (binary op ty x y))
+  pair op ty x y h =
+      let l = read_as c s ty x in
+      let r = read c s y in
+      let act = λ (a b : Value). bind (binary_value op a b) gives in
+      subst (λ f. Simple (bind l λ a. bind r λ b. bind (binary_value op a b) f)) (sym h)
+        (through l (λ a. bind r (act a)) λ a. through r (act a) λ b. direct (binary_value op a b))
+
+  pub address : (x y : Operand) →
+      Simple (evaluate c s (Rvalue.address_of (further (deref x (int u8)) y)))
+  address x y =
+      through (bind (read c s y) (as_word c))
+        (λ count. bind (bind (read c s x) as_pointer) λ p. gives (ptr (moved_by c p (count *ℤ pos 1))))
+        λ count. through (bind (read c s x) as_pointer)
+          (λ p. gives (ptr (moved_by c p (count *ℤ pos 1)))) λ _. tt
+
+  pub fetched : (x : Operand) → Simple (evaluate c s (Rvalue.load (deref x (int u8))))
+  fetched x =
+      through (bind (read c s x) as_pointer)
+        (λ p. bind (concrete c (int u8)) λ t. with_layout c t λ layout.
+          performs (on_memory (load p layout.size layout.align)) layout.decode)
+        λ _. tt
+
+  pub stored : (x y : Operand) (a : ℕ) → Simple (store_action c s (deref x (int u8)) y a)
+  stored x y a =
+      through (bind (read c s x) as_pointer)
+        (λ p. bind (concrete c (int u8)) λ t. with_layout c t λ layout.
+          bind (bind (read c s y) (layout.encode a)) λ bs.
+            performs (on_memory (store p layout.size layout.align bs)) λ _. some unit)
+        λ p. through (bind (read c s y) _)
+          (λ bs. performs (on_memory (store p 1 1 bs)) λ _. some unit) λ _. tt

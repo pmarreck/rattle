@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Apply use see
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use end
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Order use pull, assoc
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Outcome
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use widen
+from RattleStatements.Budget.Labels.Labeled use asks, faults, picks, also, noting, erase, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Cover use View
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use reserve, on_world, abort, system_call, spawn
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleTrees.Node use ret, op, choose, fault
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use subst, sym, ◌∙◌
+
+mod _ (sys : Platform) (n : ℕ) (l : Locals) where
+  abbrev pub See : ℕ → View Outcome → ℕ → Type 0
+  See = see sys n l
+
+  abbrev pub Paid : Priced Outcome → ℕ → Type 0
+  Paid t m = (j : ℕ) → See j (root t) m
+
+  pub raise : (j : ℕ) (v : View Outcome) (m r : ℕ) → m ≤ r → See j v m → See j v r
+  raise zero _ _ _ _ _ = tt
+  raise (suc _) (ret (_, inl _)) _ _ room (ok, drop, h) = (ok, drop, omega (h, room))
+  raise (suc j) (ret (_, inr f)) m r room h =
+      widen (P sys) (suc j) none (root (erase (end sys f))) m r room h
+  raise (suc _) (op (_, faults) _) _ _ _ _ = tt
+  raise (suc j) (op (_, picks _) k) m r room h = λ v. raise j (root (k v)) m r room (h v)
+  raise (suc j) (op (_, asks (inl (reserve _))) k) m r room h = raise j (root (k tt)) m r room h
+  raise (suc _) (op (_, asks (inl (on_world _))) _) _ _ room (a, (p, h, u)) =
+      (a, (p, omega (h, room), u))
+  raise (suc _) (op (_, asks (inr _)) _) _ _ room (a, b, q, (h, v, u)) =
+      (a, b, q, (omega (h, room), v, u))
+  raise (suc _) (op (_, asks (inl (abort _))) _) _ _ _ h = absurd h
+  raise (suc _) (op (_, asks (inl (spawn _ _))) _) _ _ _ h = absurd h
+  raise (suc _) (op (_, asks (inl (system_call _ _))) _) _ _ _ h = absurd h
+  raise (suc _) fault _ _ _ h = absurd h
+  raise (suc _) (choose _ _) _ _ _ h = absurd h
+
+  mod _ (es : List Event) (m r : ℕ) (room : m ≤ r) where
+    step : (j : ℕ) (v : View Outcome) → See j v r → See j (noting es v) r
+    step zero _ _ = tt
+    step (suc _) (ret (_, inl _)) h = h
+    step (suc _) (ret (_, inr _)) h = h
+    step (suc _) (op (_, faults) _) h = h
+    step (suc _) (op (_, picks _) _) h = h
+    step (suc _) (op (_, asks (inl (reserve _))) _) h = h
+    step (suc _) (op (_, asks (inl (on_world _))) _) h = h
+    step (suc _) (op (_, asks (inr _)) _) h = h
+    step (suc _) (op (_, asks (inl (abort _))) _) h = absurd h
+    step (suc _) (op (_, asks (inl (spawn _ _))) _) h = absurd h
+    step (suc _) (op (_, asks (inl (system_call _ _))) _) h = absurd h
+    step (suc _) fault h = absurd h
+    step (suc _) (choose _ _) h = absurd h
+
+    pub pay : (t : Priced Outcome) → Paid t m → Paid (also es t) r
+    pay t h j = subst (λ v. See j v r) (sym (root-node (noting es (root t))))
+        (step j (root t) (raise j (root t) m r room (h j)))
+
+    pub chain : {A B : Type 0} (t : Priced A) (f : A → Priced B) (g : B → Priced Outcome) →
+        Paid (t >>> λ a. f a >>> g) m → Paid ((also es t >>> f) >>> g) r
+    chain {A} t f g h =
+        let follow = λ (a : A). f a >>> g in
+        let law = assoc (also es t) f g ∙ pull es follow t in
+        subst (λ u. Paid u r) (sym law) (pay (t >>> follow) h)
+
+  pub free : (t : Priced Outcome) (m : ℕ) → Paid t m → Paid (also [] t) m
+  free t m = pay [] m m omega t

@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Prices use Rate
+from RattleStatements.Budget.Loop.Loaded use EveryLoad
+from RattleStatements.Budget.Loop.Argument use direct
+from RattleStatements.Budget.Loop.Argument use count
+from RattleDenotation.Program use Program
+from RattleDescriptions.Calls use ThisCall, as_a_value
+from RattleGenerated.Source.Types {0} use Region, outside_calls
+from RattleStatements.Budget.Loop.Own use input
+from RattleOwnership.Name {0} use args, arg_1
+from RattleDescriptions.Function {0} use FunctionContract, callee_at
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleOwnership.References use RefValue, MutValue
+from Prim.Native.Nat use ℕ, ◌≤◌
+from native.List use length
+from std.List use List, []
+from std.Option use some
+from std.Path use ◌≡◌, subst, sym, ap, ◌∙◌
+
+pub record Rates : Type 0 where
+  pub step : Rate
+  pub movement : Rate
+  pub request : Rate
+
+-- Neither ownership nor a successful entry is a premise of the bound.
+pub record Charged (p : Program) (k : ℕ) (f : Function) (rates : Rates) : Type 0 where
+  pub found : p.functions k ≡ some f
+  pub monomorphic : f.generics.parameter_count ≡ 0
+  pub paid : EveryLoad p k rates.step rates.movement rates.request
+
+pub record Named (p : Program) (k : ℕ) (fn : FunctionContract) : Type 1 where
+  pub instance : fn.Generics
+  pub id : fn.id ≡ k
+  pub selected : (g : fn.Generics) → callee_at fn p.declarations g ≡ direct k
+
+mod _ (p : Program) (fn : FunctionContract) where
+  pub record Shape : Type 1 where
+    pub by_value : (u : fn.Generics) → (fn.at_generics p.declarations u).callable.receiver ≡ as_a_value
+    pub slice_id : ℕ
+    pub region : (u : fn.Generics) → (fn.at_generics p.declarations u).callable.Ghost → Region
+    pub first : (u : fn.Generics) →
+        let c = (fn.at_generics p.declarations u).callable in
+        (g : c.Ghost) → let fields = (c.stated g).parameters in
+        fields ≡ args ((input slice_id (region u g)).name (outside_calls p.declarations)) (arg_1 fields)
+
+abbrev pub Fits : Rates → List Value → ℕ → ℕ → Type 0
+Fits rates vs s t = (rates.step vs ≤ s) × (rates.movement vs ≤ t)
+
+abbrev pub Input : Type 0
+Input = RefValue (List ℕ)
+abbrev pub Output : Type 0
+Output = MutValue (List ℕ)
+abbrev pub Clause : Type 0 → Type 0
+Clause G = G → ThisCall → Input → Output → ℕ
+
+abbrev pub on_input : {G : Type 0} → (ℕ → ℕ) → Clause G
+on_input h _ _ x _ = h (length x.now)
+
+mod _ (p : Program) (k : ℕ) (f : Function) (fn : FunctionContract) (rates : Rates) (G : Type 0) where
+  pub record Slice (steps traffic : Clause G) : Type 1 where
+    pub shape : Shape p fn
+    pub which : Named p k fn
+    pub actual : Charged p k f rates
+    pub s : ℕ → ℕ
+    pub t : ℕ → ℕ
+    pub step_clause : steps ≡ on_input s
+    pub traffic_clause : traffic ≡ on_input t
+    pub room : (vs : List Value) → Fits rates vs (s (count vs)) (t (count vs))
+
+  pub applied : (steps traffic : Clause G) (h : Slice steps traffic)
+      (g : G) (c : ThisCall) (x : Input) (y : Output) (vs : List Value) →
+      count vs ≡ length x.now → Fits rates vs (steps g c x y) (traffic g c x y)
+  applied steps traffic h g c x y vs same =
+      let use_it = λ (q : Clause G). q g c x y in
+      let a = ap h.s same ∙ sym (ap use_it h.step_clause) in
+      let b = ap h.t same ∙ sym (ap use_it h.traffic_clause) in
+      (subst (λ n. rates.step vs ≤ n) a (h.room vs).0,
+       subst (λ n. rates.movement vs ≤ n) b (h.room vs).1)
+
+  pub record Main (steps traffic : G → ThisCall → ℕ) : Type 1 where
+    pub no_parameters : f.parameters ≡ []
+    pub no_inputs : (u : fn.Generics) → (fn.at_generics p.declarations u).callable.parameters ≡ []
+    pub which : Named p k fn
+    pub actual : Charged p k f rates
+    pub s : ℕ
+    pub t : ℕ
+    pub step_clause : steps ≡ (λ _ _. s)
+    pub traffic_clause : traffic ≡ (λ _ _. t)
+    pub room : (vs : List Value) → Fits rates vs s t
+
+  pub main_fits : (steps traffic : G → ThisCall → ℕ) (h : Main steps traffic)
+      (g : G) (c : ThisCall) (vs : List Value) → Fits rates vs (steps g c) (traffic g c)
+  main_fits steps traffic h g c vs =
+      let use_it = λ (q : G → ThisCall → ℕ). q g c in
+      (subst (λ n. rates.step vs ≤ n) (sym (ap use_it h.step_clause)) (h.room vs).0,
+       subst (λ n. rates.movement vs ≤ n) (sym (ap use_it h.traffic_clause)) (h.room vs).1)

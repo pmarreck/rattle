@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P, g, f, c, ty, facts
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.All use parts
+from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Invalid use stopped, begins
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Call use Outcome, length_call
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use stop
+from RattleStatements.Budget.Labels.Labeled use erase, root-erase, strip, asks, faults
+from RattleStatements.Budget.Labels.Meaning use Priced, Event, enters
+from RattleStatements.Budget.Labels.Threads use do_enter, erased-enter
+from RattleStatements.Budget.Labels.Done use done
+from RattleDenotation.Context use usize_value, have_types
+from RattleDenotation.Operations use Room, reserve, for_frame, for_tables, call
+from RattleDenotation.Program use Program, enter
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, ptr
+from RattleOwnership.Values use slice_length, pointer_of, slice_start
+from RattleTrees.Tree use node, root
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use op, ret
+from Prim.Native.Nat use ℕ, zero, suc
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, sym, subst, refl, ◌≡◌, ◌∙◌
+
+mod _ (p : Program) where
+  pub reserved : (q : Post) (r : Room) (es : List Event) (t : Priced Value) (n : ℕ) →
+      Allows p q t n → Allows p q (node (op (es, asks (inl (reserve r))) λ _. t)) n
+  reserved _ _ _ _ _ _ zero = tt
+  reserved q r es t n h (suc j) =
+      let v = op (es, asks (inl (reserve r))) (λ _. t) in
+      subst (λ u. Look p (suc j) q u n)
+        (sym (root-erase (node v) ∙ ap (strip erase) (root-node v))) (h j)
+
+  pub failed : (q : Post) (es : List Event) (n : ℕ) → Allows p q (stop es) n
+  failed _ _ _ zero = tt
+  failed q es n (suc j) = subst (λ u. Look p (suc j) q u n)
+      (sym (root-erase (stop es) ∙ ap (strip erase)
+        (root-node (op (es, faults) λ (x : ⊥). absurd x)))) tt
+
+  pub give : (v : Value) (es : List Event) → Allows p (some v) (done es v) 0
+  give _ _ zero = tt
+  give v es (suc j) = subst (λ u. Look p (suc j) (some v) u 0)
+      (sym (root-erase (done es v) ∙ ap (strip erase) (root-node (ret (es, v))))) refl
+
+mod _ (sys : Platform) (s : Value) (r : Concrete) where
+  abbrev pub word : Value
+  word = usize_value (c sys) (slice_length s)
+
+  abbrev ok : Priced Value → Type 0
+  ok t = Allows (P sys) (some word) t 0
+
+  abbrev pointer : Value
+  pointer = ptr (pointer_of (slice_start s))
+
+  answer : (t : Priced Value) → Outcome (P sys) g f (c sys) ty pointer word r t → ok t
+  answer _ (es, (_, inl h)) = subst ok (sym h) (give (P sys) word es)
+  answer _ (es, (_, inr h)) = subst ok (sym h) (failed (P sys) (some word) es 0)
+
+  frame : (t : Priced Value) → ok t →
+      ok (node (op ([ enters f g.generic_args ], asks (inl (reserve for_frame))) λ _.
+            node (op ([], asks (inl (reserve for_tables))) λ _. t)))
+  frame t h =
+      reserved (P sys) (some word) for_frame [ enters f g.generic_args ] _ 0
+        (reserved (P sys) (some word) for_tables [] t 0 h)
+
+  pub single : ok (do_enter (P sys) (call g [ s ] r))
+  single = split (have_types (c sys) [ s ] f.parameters) refl
+    where
+      split : (b : Bool) → have_types (c sys) [ s ] f.parameters ≡ b →
+          ok (do_enter (P sys) (call g [ s ] r))
+      split false bad =
+          let h = facts sys in
+          let e = stopped (P sys) g f (c sys) [ s ] r h.found h.ctx h.ready h.tables bad in
+          subst ok (sym e) (frame (stop []) (failed (P sys) (some word) [] 0))
+      split true good =
+          let h = facts sys in
+          let e = (length_call (P sys) g f (c sys) ty pointer s r h.found h.ctx
+              (begins (c sys) f [ s ] r h.ready) h.tables h.shape h.slot h.cost
+              (parts (P sys) g f (c sys) ty h s good)).1 in
+          subst ok (sym e.1.0) (frame e.0 (answer e.0 e.1.2))
+
+  pub length : (j : ℕ) → Look (P sys) j (some word) (root (enter (P sys) (call g [ s ] r))) 0
+  length j = subst (λ t. Look (P sys) j (some word) (root t) 0)
+      (erased-enter (P sys) (call g [ s ] r)) (single j)

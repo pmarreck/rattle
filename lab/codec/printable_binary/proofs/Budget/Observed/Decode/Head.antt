@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use check, turn, test, leave, yes
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Index use Valid, checked, at_end
+from RattleStatements.Budget.Labels.Done use done, lift-pure, also-done, done-then
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use
+    Event, Priced, do_body, do_statement, runs, go_on, quietly, round
+from RattleStatements.Budget.Prices use total
+from RattleDenotation.Denotation use Flow, normally, exiting
+from RattleDenotation.Expressions use Locals, update
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use skip, exit, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use ltb
+from std.Bool use Bool, false, true, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inr
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+abbrev pub set : Locals → Bool → Locals
+set l b = update l 7 (Value.bool b)
+
+mod _ (sys : Platform) where
+  abbrev tail : Flow → Priced Flow
+  tail = go_on (do_body (outer sys) ts skip)
+
+  abbrev following : Flow → Priced Flow
+  following = go_on (do_body (outer sys) ts (test sys ⨾ skip))
+
+  abbrev pub reaches : Locals → Bool → Priced Flow
+  reaches l b = do_body (outer sys) ts (cond b (yes sys) leave) (set l b)
+
+  pub branch : (l : Locals) (b : Bool) →
+      do_statement (outer sys) ts (test sys) (set l b) ≡ also [] (reaches l b)
+  branch l b =
+      let which = λ (v : Bool). cond v (do_body (outer sys) ts (yes sys) (set l b))
+                                          (do_body (outer sys) ts leave (set l b)) in
+      ap (λ t. t >>> which) (lift-pure b) ∙ done-then [] b which ∙ pick b
+    where
+      pick : (v : Bool) →
+          also [] (cond v (do_body (outer sys) ts (yes sys) (set l b))
+                          (do_body (outer sys) ts leave (set l b)))
+          ≡ also [] (do_body (outer sys) ts (cond v (yes sys) leave) (set l b))
+      pick true = refl
+      pick false = refl
+
+  abbrev pub bill : Locals → Bool → Priced Flow → Priced Flow
+  bill l b t = also [ runs (outer sys) ts check l ]
+      (also [ runs (outer sys) ts (test sys) (set l b) ] (also [] t) >>> tail)
+
+  pub header : (n : ℕ) (l : Locals) (h : Valid sys n l) (b : Bool) →
+      ltb (h.i + 0) (n + 0) ≡ b →
+      do_body (outer sys) ts (turn sys) l ≡ bill l b (reaches l b)
+  header n l h b eq =
+      let es = [ runs (outer sys) ts check l ] in
+      let f = normally (set l b) in
+      let head = checked sys l h.i n h.index h.count (omega (h.within, h.small_n))
+               ∙ ap (λ v. pure (normally (set l v))) eq in
+      ap (λ t. also es t >>> following) (ap quietly head ∙ lift-pure f)
+      ∙ ap (λ t. t >>> following) (also-done es [] f)
+      ∙ done-then es f following
+      ∙ ap (λ t. also es (also [ runs (outer sys) ts (test sys) (set l b) ] t >>> tail))
+            (branch l b)
+
+  next_exit : (es : List Event) (l : Locals) →
+      (done es (exiting 1 l) >>> tail) ≡ done (es ++ []) (exiting 1 l)
+  next_exit es l =
+      let f = exiting 1 l in
+      done-then es f tail ∙ ap (also es) (lift-pure f) ∙ also-done es [] f
+
+  abbrev pub labels : Locals → List Event
+  labels l = [ runs (outer sys) ts check l, runs (outer sys) ts (test sys) (set l false),
+               runs (outer sys) ts (exit 1) (set l false) ]
+
+  leave_body : (l : Locals) →
+      reaches l false ≡ done [ runs (outer sys) ts (exit 1) (set l false) ] (exiting 1 (set l false))
+  leave_body l =
+      let es = [ runs (outer sys) ts (exit 1) (set l false) ] in
+      let f = exiting 1 (set l false) in
+      ap (λ t. t >>> tail) (ap (also es) (lift-pure f) ∙ also-done es [] f)
+        ∙ next_exit es (set l false)
+
+  bill_exit : (l : Locals) → bill l false (reaches l false) ≡ done (labels l) (exiting 1 (set l false))
+  bill_exit l =
+      let v = set l false in
+      let es = [ runs (outer sys) ts (exit 1) v ] in
+      let fs = [ runs (outer sys) ts (test sys) v ] in
+      let gs = [ runs (outer sys) ts check l ] in
+      let f = exiting 1 v in
+      let bill1 = ap (also []) (leave_body l) ∙ also-done [] es f in
+      let bill2 = ap (also fs) bill1 ∙ also-done fs es f in
+      ap (also gs) (ap (λ t. t >>> tail) bill2 ∙ next_exit (fs ++ es) v)
+      ∙ also-done gs (fs ++ es) f
+
+  pub leaving : (n : ℕ) (l : Locals) (h : Valid sys n l) →
+      ltb (h.i + 0) (n + 0) ≡ false →
+      (h.i ≡ n) × (total (labels l) ≡ some 3) ×
+      ((do_body (outer sys) ts (turn sys) l >>> round (turn sys)) ≡
+          done (labels l) (inr (exiting 0 (set l false))))
+  leaving n l h eq =
+      let f = exiting 1 (set l false) in
+      let x = inr (exiting 0 (set l false)) in
+      let body = header n l h false eq ∙ bill_exit l in
+      (at_end h.i n h.within eq, refl,
+          ap (λ t. t >>> round (turn sys)) body
+          ∙ done-then (labels l) f (round (turn sys))
+          ∙ ap (also (labels l)) (ap (also []) (lift-pure x) ∙ also-done [] [] x)
+          ∙ also-done (labels l) [] x)

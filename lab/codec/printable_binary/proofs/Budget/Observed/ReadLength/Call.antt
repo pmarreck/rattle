@@ -1,0 +1,192 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleOwnership.Values use slice_length, slice_value
+from RattleLanguage.Target use PointerSize, bits32, bits64
+from RattleLanguage.Syntax use IntTy, u32, u64
+from RattleLanguage.Value use eqb_IntTy
+from RattleLanguage.Options use only_if
+from Prim.Native.Nat use ℕ
+from RattleStatements.Budget.Labels.Labeled use erase
+from RattleDenotation.Program use enter as machine_enter
+from Prim.Native.Nat use ◌+◌
+from RattleLanguage.Options use bind
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Read use args, body, classify, labels, prefix, Paths
+from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use stop, early, ended, before
+from RattleStatements.Budget.Labels.Labeled use also, asks, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, do_function, enters, leaves, quietly, reserving_too
+from RattleStatements.Budget.Labels.Done use also-done, done, done-then, lift-pure
+from RattleStatements.Budget.Labels.Threads use body_for, do_enter, erased-enter
+from RattleStatements.Budget.Prices use copied, total
+from RattleDenotation.Context use Context, as_usize, usize_value
+from RattleDenotation.Denotation use aborting, check_result, context_of, goes_on, or_fault
+from RattleDenotation.Operations use call, for_frame, for_tables, reserve
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Syntax use Ty, Function, local_types, type_overflow
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use node-bind, root-node
+from RattleTrees.Tree use node, pure
+from native.List use get_elem?
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, subst, ◌∙◌, ◌≡◌
+
+mod _ (P : Program) (g : Callee) (f : Function) (c : Context) (ty : Concrete) (p v : Value) (result : Concrete) where
+  abbrev ts : List Ty
+  ts = local_types f
+  abbrev inputs : List Value
+  inputs = args c ts ty p v
+  abbrev es : List Event
+  es = labels c ts ty p v
+  abbrev first : List Event
+  first = prefix c ts ty p v
+
+  abbrev finish : Value → Priced Value
+  finish x = also [ leaves f g.generic_args ] (quietly (pure x))
+
+  abbrev pub setup : Priced Value → Priced Value
+  setup t = node (op ([ enters f g.generic_args ], asks (inl (reserve for_frame))) λ _.
+      reserving_too true for_tables t)
+
+  abbrev pub replies : Priced Value → Type 0
+  replies t = (t ≡ done (es ++ [ leaves f g.generic_args ]) v)
+      ⊎ ((t ≡ stop []) ⊎ (t ≡ stop first))
+
+  pub settle : (t : Priced Value) → Paths c ts ty p v t → replies (t >>> finish)
+  settle _ (inl good) =
+      let last = [ leaves f g.generic_args ] in
+      inl (ap (λ u. u >>> finish) good
+        ∙ done-then es v finish
+        ∙ ap (also es) (ap (also last) (lift-pure v) ∙ also-done last [] v)
+        ∙ also-done es last v)
+  settle _ (inr (inl fails)) = inr (inl (ap (λ u. u >>> finish) fails ∙ ended [] finish))
+  settle _ (inr (inr fails)) = inr (inr (ap (λ u. u >>> finish) fails ∙ ended first finish))
+
+  abbrev enter : Priced Value → Priced Value
+  enter t = also [ enters f g.generic_args ]
+      (reserving_too true for_frame (reserving_too (builds_tables f) for_tables t)) >>> finish
+
+  reserve_both : builds_tables f ≡ true → (t : Priced Value) → enter t ≡ setup (t >>> finish)
+  reserve_both tables t =
+      let later = reserving_too true for_tables t in
+      let view = op ([], asks (inl (reserve for_frame))) λ _. later in
+      let mark = [ enters f g.generic_args ] in
+      let pass = λ (it : List Event × Value). also it.0 (finish it.1) in
+      ap (λ b. also mark (reserving_too true for_frame
+        (reserving_too b for_tables t)) >>> finish) tables
+      ∙ ap (λ x. node (noting mark x) >>> finish) (root-node view)
+      ∙ node-bind (noting mark view) pass
+      ∙ ap (λ x. node (op (mark, asks (inl (reserve for_frame))) λ _. x))
+           (node-bind (op ([], asks (inl (reserve for_tables))) λ _. t) pass)
+
+  abbrev run : Unit {0} → Priced Value
+  run _ = do_function c f inputs
+
+  empty : (t : Priced Value) → Paths c ts ty p v t → also [] t ≡ t
+  empty _ (inl e) = ap (also []) e ∙ also-done [] es v ∙ sym e
+  empty _ (inr (inl e)) = ap (also []) e ∙ before [] [] ∙ sym e
+  empty _ (inr (inr e)) = ap (also []) e ∙ before [] first ∙ sym e
+
+  checked : f.body ≡ body → get_elem? ts 1 ≡ some f.result → (o : Option (Unit {0})) →
+      Paths c ts ty p v (quietly (or_fault o) >>> run)
+  checked _ _ none = inr (inl (ap (λ t. t >>> run) early ∙ ended [] run))
+  checked shape slot (some tt) = subst (Paths c ts ty p v)
+      (sym (ap (λ t. t >>> run) (lift-pure tt) ∙ done-then [] tt run
+          ∙ empty (run tt) (classify c ts ty p v f shape refl slot)))
+      (classify c ts ty p v f shape refl slot)
+
+  abbrev after : Context → Priced Value
+  after d = cond (goes_on d f inputs result)
+      (quietly (or_fault (check_result d f result)) >>> λ _. do_function d f inputs)
+      (quietly (aborting type_overflow))
+
+  abbrev inner : Priced Value
+  inner = quietly (or_fault (context_of P.declarations f g.generic_args)) >>> after
+
+  pub linked :
+      P.functions g.id ≡ some f →
+      context_of P.declarations f g.generic_args ≡ some c →
+      goes_on c f inputs result ≡ true →
+      builds_tables f ≡ true → f.body ≡ body → get_elem? ts 1 ≡ some f.result →
+      (t : Priced Value) × ((do_enter P (call g inputs result) ≡ setup t) × replies t)
+  linked found ctx ready tables shape slot =
+      let go = λ (b : Bool). cond b (quietly (or_fault (check_result c f result)) >>> run)
+            (quietly (aborting type_overflow)) in
+      let out = subst (Paths c ts ty p v) (sym (ap go ready))
+            (checked shape slot (check_result c f result)) in
+      let start = ap (λ x. quietly (or_fault x) >>> after) ctx
+            ∙ ap (λ t. t >>> after) (lift-pure c)
+            ∙ done-then [] c after ∙ empty (after c) out in
+      (inner >>> finish,
+        (ap (λ x. body_for P x (call g inputs result)) found ∙ reserve_both tables inner,
+         settle inner (subst (Paths c ts ty p v) (sym start) out)))
+
+  abbrev pub WithinTwo : List Event → Type 0
+  WithinTwo ds = (total ([ enters f g.generic_args ] ++ ds) ≡ some 0)
+      ⊎ ((total ([ enters f g.generic_args ] ++ ds) ≡ some 1)
+      ⊎ (total ([ enters f g.generic_args ] ++ ds) ≡ some 2))
+
+  abbrev pub Outcome : Priced Value → Type 0
+  Outcome t = (ds : List Event) × (WithinTwo ds × ((t ≡ done ds v) ⊎ (t ≡ stop ds)))
+
+  pub outcome : copied c (get_elem? ts 1) ≡ some 1 → (t : Priced Value) → replies t → Outcome t
+  outcome price _ (inl e) =
+      (es ++ [ leaves f g.generic_args ],
+        (inr (inr (ap (λ x. bind (bind x λ n. bind (bind x λ m. some (m + 0)) λ k. some (n + k)) λ i. some (0 + i)) price)), inl e))
+  outcome price _ (inr (inl e)) = ([], (inl refl, inr e))
+  outcome price _ (inr (inr e)) =
+      (first, (inr (inl (ap (λ x. bind (bind x λ n. some (n + 0)) λ i. some (0 + i)) price)), inr e))
+
+  pub priced :
+      P.functions g.id ≡ some f →
+      context_of P.declarations f g.generic_args ≡ some c →
+      goes_on c f inputs result ≡ true →
+      builds_tables f ≡ true → f.body ≡ body → get_elem? ts 1 ≡ some f.result →
+      copied c (get_elem? ts 1) ≡ some 1 →
+      (t : Priced Value) × ((do_enter P (call g inputs result) ≡ setup t)
+        × (machine_enter P (call g inputs result) ≡ erase (setup t)) × Outcome t)
+  priced found ctx ready tables shape slot unit =
+      let fact = linked found ctx ready tables shape slot in
+      (fact.0, (fact.1.0, sym (erased-enter P (call g inputs result)) ∙ ap erase fact.1.0,
+                outcome unit fact.0 fact.1.1))
+
+abbrev matches : PointerSize → Bool
+matches s = let word : IntTy = elim s [ bits32 ↦ u32 | bits64 ↦ u64 ] in eqb_IntTy word word
+
+same : (s : PointerSize) → matches s ≡ true
+same bits32 = refl
+same bits64 = refl
+
+pub number : (c : Context) (n : ℕ) → as_usize c (usize_value c n) ≡ some n
+number c n = ap (λ ok. only_if ok n) (same c.declarations.target.pointer_size)
+
+mod _ (P : Program) (g : Callee) (f : Function) (c : Context) (ty : Concrete)
+    (p s : Value) (result : Concrete) where
+  abbrev n : ℕ
+  n = slice_length s
+
+  abbrev word : Value
+  word = usize_value c n
+
+  abbrev used : List Ty
+  used = local_types f
+
+  pub length_call :
+      P.functions g.id ≡ some f →
+      context_of P.declarations f g.generic_args ≡ some c →
+      goes_on c f [ s ] result ≡ true →
+      builds_tables f ≡ true → f.body ≡ body → get_elem? used 1 ≡ some f.result →
+      copied c (get_elem? used 1) ≡ some 1 →
+      s ≡ slice_value ty p word →
+      (as_usize c word ≡ some n) ×
+      ((t : Priced Value) × ((do_enter P (call g [ s ] result) ≡ setup P g f c ty p word result t)
+        × (machine_enter P (call g [ s ] result) ≡ erase (setup P g f c ty p word result t))
+        × Outcome P g f c ty p word result t))
+  length_call found ctx ready tables shape slot unit parts =
+      let allowed = sym (ap (λ x. goes_on c f [ x ] result) parts) ∙ ready in
+      let h = priced P g f c ty p word result found ctx allowed tables shape slot unit in
+      (number c n, (h.0, (ap (λ x. do_enter P (call g [ x ] result)) parts ∙ h.1.0,
+          ap (λ x. machine_enter P (call g [ x ] result)) parts ∙ h.1.1, h.1.2)))

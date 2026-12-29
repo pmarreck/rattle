@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Raw use Accept, Raw, world, choices, maybe, stopped
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Loop use Outcome
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleDenotation.Context use Action, gives
+from RattleDenotation.Denotation use Flow, run_action, or_fault
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use on_world, RequestAnswer
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Options use bind
+from RattleLanguage.Value use Value
+from RattleTrees.Proofs.Tree use node-bind, pure-bind
+from RattleTrees.Node use op, choose, ret, fault, ω
+from RattleTrees.Tree use node, pure, ◌>>=◌
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond, true, false
+from std.Logic use inl, inr
+from std.Option use Option, some, none
+from std.Path use subst, sym
+
+abbrev pub Simple : Option Action → Type 0
+Simple none = Unit {0}
+Simple (some (ret _)) = Unit {0}
+Simple (some (op (inl (on_world _)) _)) = Unit {0}
+Simple _ = ⊥
+
+pub through : {A : Type 0} (x : Option A) (f : A → Option Action) →
+    ((a : A) → Simple (f a)) → Simple (bind x f)
+through none _ _ = tt
+through (some a) _ h = h a
+
+pub direct : (x : Option Value) → Simple (bind x gives)
+direct x = through x gives (λ _. tt)
+
+mod _ (sys : Platform) (n : ℕ) (l : Locals) (k : Flow → Priced Outcome) (m : ℕ) where
+  abbrev ok : Raw Flow → Type 0
+  ok = Accept sys n l k m
+
+  pub act : (x : Option Action) (f : Value → Raw Flow) →
+      Simple x → ((v : Value) → ok (f v)) → ok (run_action x >>= f)
+  act none f _ _ = subst ok (sym (node-bind fault f)) (stopped sys n l k m)
+  act (some (ret v)) f _ cont = subst ok (sym (pure-bind v f)) (cont v)
+  act (some (op (inl (on_world req)) g)) f _ cont =
+      let response = λ (v : RequestAnswer req). or_fault (g v) in
+      subst ok (sym (node-bind (op (inl (on_world req)) response) f))
+        (world sys n l k m req (λ v. response v >>= f) (λ v. maybe sys n l k m (g v) f cont))
+  act (some (op (inl _) _)) _ h _ = absurd h
+  act (some (op (inr _) _)) _ h _ = absurd h
+  act (some (choose _ _)) _ h _ = absurd h
+  act (some fault) _ h _ = absurd h
+
+  pub nans : (b : Bool) (f : ℕ → Raw Flow) → ((i : ℕ) → ok (f i)) →
+      ok (cond b (node (choose ω pure)) (pure 0) >>= f)
+  nans false f h = subst ok (sym (pure-bind 0 f)) (h 0)
+  nans true f h =
+      subst ok (sym (node-bind (choose ω pure) f))
+        (choices sys n l k m ω (λ i. pure i >>= f) λ i. subst ok (sym (pure-bind i f)) (h i))

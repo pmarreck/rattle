@@ -16,6 +16,7 @@
 //!      constant-callee equality (`callee-cost-* ≡ k`) and `actual_mir_cost ≤ declared_cost`.
 
 pub(crate) mod inventory;
+pub(crate) mod loops;
 mod prices;
 pub(crate) mod proofs;
 pub(crate) mod scope;
@@ -297,6 +298,7 @@ pub(crate) fn check_crate(
     contracts: &[Contracts],
     only_ids: Option<&BTreeSet<ItemId>>,
     export_budgets: bool,
+    receipts: &BTreeSet<ItemId>,
     type_depth: u32,
     layers: &Option<crate::layers::Layers>,
 ) -> Result<Option<(Module, Vec<CostBreakdown>, Option<(Module, Vec<inventory::Budget>)>)>, Vec<Error>>
@@ -660,8 +662,13 @@ pub(crate) fn check_crate(
         if export_budgets {
             let enabled = slot_count == 0 && mir_fn.generics.parameter_count == 0;
             let calculation = if enabled { prices::plan(&ctx) } else { None };
+            let mut declared = inventory::Budget::from_header(id, summary, total_binders);
+            declared.receipt = receipts.contains(&id);
+            if declared.receipt && !enabled {
+                return Err(vec![Error::NoRule(loc, String::from("a loop proof needs a function without extra parameters"))]);
+            }
             rows.insert(id, proofs::Row {
-                declared: inventory::Budget::from_header(id, summary, total_binders),
+                declared,
                 body: named_fn, location: loc, enabled, calculation, clauses,
             });
         }

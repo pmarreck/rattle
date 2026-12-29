@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Zero use finish
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts, P
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use turn, yes
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Head use set, bill, header, leaving, labels
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Index use Valid, remaining
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use end
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, more
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Turn, statement, Next
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use do_body, do_statement, round
+from RattleDenotation.Denotation use exiting
+from RattleDenotation.Expressions use Locals
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use loop
+from RattleTrees.Node use ret
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false
+from std.Logic use inr
+from std.Option use none
+from std.Path use subst, ap, refl, sym, ◌≡◌, ◌∙◌
+
+mod _ (sys : Platform) (n : ℕ) where
+  abbrev pub cap : Locals → ℕ
+  cap l = remaining sys n l * 4 + 0
+
+  abbrev pub see : Locals → ℕ → Next
+  see = Turn (P sys) none (end sys) (Valid sys n) (remaining sys n) 4 0
+
+  abbrev pub More : Type 0
+  More = (l : Locals) (h : Valid sys n l) → ltb (h.i + 0) (n + 0) ≡ true → (j : ℕ) →
+      see l j (root (bill sys l true (do_body (outer sys) ts (yes sys) (set l true)) >>> round (turn sys))) (cap l)
+
+  abbrev aim : Locals → ℕ → Type 0
+  aim l j = see l j (root (do_body (outer sys) ts (turn sys) l >>> round (turn sys))) (cap l)
+
+  cases : More → (l : Locals) (h : Valid sys n l) (b : Bool) →
+      ltb (h.i + 0) (n + 0) ≡ b → (j : ℕ) → aim l j
+  cases positive l h true eq j =
+      subst (λ t. see l j (root (t >>> round (turn sys))) (cap l))
+          (sym (header sys n l h true eq)) (positive l h eq j)
+  cases _ _ _ false _ zero = tt
+  cases _ l h false eq (suc j) =
+      let x = exiting 0 (set l false) in
+      let p = leaving sys n l h eq in
+      let law = ap root p.2 ∙ root-node (ret (labels sys l, inr x)) in
+      subst (λ v. see l (suc j) v (cap l)) (sym law)
+        (more (P sys) none (end sys x) 0 (cap l) omega (finish sys (set l false)) (suc j))
+
+  pub loop_rule : More → (l : Locals) → Valid sys n l →
+      Allows (P sys) none (do_statement (outer sys) ts (loop (turn sys)) l >>> end sys) (cap l)
+  loop_rule positive =
+      statement (P sys) none (end sys) (Valid sys n) (remaining sys n) 4 0 (outer sys) ts (turn sys)
+          λ l h. cases positive l h (ltb (h.i + 0) (n + 0)) refl

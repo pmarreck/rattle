@@ -14,6 +14,7 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 allDays : List DayEntry
 allDays =
     [ latestDay
+    , daySix
     , dayFive
     , dayFour
     , dayThree
@@ -32,6 +33,31 @@ findDay num =
 
 latestDay : DayEntry
 latestDay =
+    { dayNumber = 7
+    , dateLabel = "2026-12-28"
+    , headline = "Same Output, One Read Too Many"
+    , intro = "A loop can do extra work without changing a single byte of its output. How would you catch the extra work before shipping? We tried reading the same byte twice in a copy of the PrintableBinary encoder."
+    , highlights =
+        [ { commit = "slice-costs"
+          , badge = "Proofs"
+          , title = "Where Did the Four Bytes Go?"
+          , summary = "Give the encoder a space. It reads one byte and writes three to make the space visible as ␣. That uses all four bytes of traffic the function allows for this input. A second read would leave the output unchanged."
+          , proofDetail = "The extra read breaks the proof. For each input byte, the encoder and decoder each allow up to four bytes of reads and writes. AnTT now proves these limits and the step limits for both loops in Rattle’s intermediate code."
+          , controlNote = "We asked for a helper with a different body from the one in the library. The proof passed locally. Linking caught the mismatch. A separate test had lost track of three loop invariants after renaming a function. We fixed the test and reran it."
+          }
+        , { commit = "cost-report-v2"
+          , badge = "Scope"
+          , title = "What Does That Buy You?"
+          , summary = "If you hand the encoder 1,000 bytes and room for 3,000 bytes of output, one call has a budget of 300,028 abstract steps and 4,000 bytes of traffic. You can check the budget before choosing which 1,000 bytes to send."
+          , proofDetail = "In the x86-64 Linux model, AnTT proves 54 of 56 step limits for PrintableBinary. The two exceptions are decode_glyph and decode_glyph_slice. The small cost checker fixture still has 4 of 13 step limits proved. It’s separate from the original zlib."
+          , controlNote = "Traffic counts each read and write, even a failed attempt. It doesn’t tell you how much memory you need at once. We still rely on the compiler for every space count. Neither example limits main, and these steps give no bound on processor instructions or time."
+          }
+        ]
+    }
+
+
+daySix : DayEntry
+daySix =
     { dayNumber = 6
     , dateLabel = "2026-12-27"
     , headline = "How Much Work Can One Call Do?"
@@ -62,8 +88,8 @@ latestDay =
           , badge = "Proofs"
           , title = "What Fits in 1,536 Steps?"
           , summary = "For one call to roundtrip_byte, AnTT proved an upper bound of 183 against a limit of 1,536. The proof adds up charges for events such as comparing two numbers or taking a branch. It takes a separate argument to bound the instructions your processor executes."
-          , proofDetail = "We linked each example with the core library. Of the functions with step limits, the proof covered 52 of 56 in PrintableBinary and 4 of 13 in the small zlib_bounded test program. The compiler still counts loop work, bytes and space on its own. Neither example puts a limit on main."
-          , controlNote = "The compiler’s --cost-report shows the difference. Look for proved beside encode_byte and checked beside encode_slice. The rule can follow the first function. It cannot yet follow the loop in the second. A call may still fault or run out of resources."
+          , proofDetail = "In the December 27 run, AnTT proved 52 of 56 step limits in PrintableBinary and 4 of 13 in the small zlib_bounded test program. The compiler supplied the counts for loops, bytes and space. Neither example put a limit on main."
+          , controlNote = "In that report, encode_byte had a proved step limit and encode_slice had a checked one. The next day we added a proof for the loop in encode_slice. A call may still fault or run out of resources."
           }
         , { commit = "loop-step"
           , badge = "Cost limits"
@@ -378,10 +404,10 @@ proofLayers =
       , metrics =
             [ ( "Controls", "Broken copies that must be refused" )
             , ( "Diagnostics", "Per-callee breakdown + counterexample" )
-            , ( "Dogfooded", "pb3b single-byte codec (52 leaves)" )
+            , ( "PrintableBinary", "54 of 56 step limits proved" )
             ]
-      , explanation = "Bounded functions declare step limits and optionally traffic and space limits, in abstract steps and bytes of the MIR. The compiler works out symbolic MIR costs and asks AnTT to prove that they fit under the declared bounds. The counting itself is trusted for now. Proving it is a commitment in our plan."
-      , honestGap = "MIR abstract steps are distinct from retired target instructions and wall-clock time; connecting frontend #![bounded] MIR bounds directly to emitted machine-instruction certificates on the same program is an active milestone."
+      , explanation = "A function can limit steps, memory traffic and space in Rattle’s intermediate code. Read each limit separately. For PrintableBinary’s slice encoder and decoder, AnTT proves the step and traffic limits. Where the report says checked, we still trust the compiler’s count. That includes every space limit."
+      , honestGap = "These steps do not bound the instructions a processor executes. We still need a proof connecting the intermediate code to the machine code for the same program."
       }
     , { id = MirLayer
       , title = "2. MIR Semantics & Refinement (Rules + MirToMem)"

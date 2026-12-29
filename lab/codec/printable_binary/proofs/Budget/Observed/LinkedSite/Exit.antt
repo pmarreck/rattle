@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P, ts, outer, encoder
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Pieces use finish
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Helpers use empty
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Adapt use carry
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Apply use Finish
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Head use set
+from std.Bool use false
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly, go_on, do_body
+from RattleStatements.Budget.Labels.Done use done-then, lift-pure
+from RattleStatements.Budget.Caller use read
+from RattleStatements.Budget.Calls use Allows, spend, add
+from RattleStatements.Budget.Log use spend as see
+from RattleStatements.Budget.Plan use static, fee, none_due
+from RattleStatements.Budget.Rank use price
+from RattleDenotation.Denotation use Flow, after_block, exiting, normally, returning, returned_value, or_fault
+from RattleDenotation.Expressions use Locals
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use skip
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use pure, root
+from Prim.Native.Nat use ℕ, zero, suc
+from std.List use []
+from std.Option use Option, none
+from std.Path use ap, subst, refl, sym, ◌∙◌
+
+mod _ (sys : Platform) where
+  abbrev pub ret : Flow → Priced Value
+  ret f = quietly (or_fault (returned_value (outer sys) encoder.result f))
+
+  abbrev pub suffix : Flow → Priced Value
+  suffix f = go_on (do_body (outer sys) ts finish) f >>> ret
+
+  abbrev pub block_end : Flow → Priced Value
+  block_end f = quietly (pure (after_block f)) >>> suffix
+
+  abbrev pub end : Flow → Priced Value
+  end f = go_on (do_body (outer sys) ts skip) f >>> block_end
+
+  abbrev due : Priced Value → ℕ → Type 0
+  due = Allows (price (P sys) 1) (λ _. 0)
+
+  paid : (f : Flow) → due (ret f) (fee 0 none_due f)
+  paid (normally l) = read (P sys) 0 (returned_value (outer sys) encoder.result (normally l)) 0
+  paid (exiting d l) = read (P sys) 0 (returned_value (outer sys) encoder.result (exiting d l)) 0
+  paid (returning v) = read (P sys) 0 (returned_value (outer sys) encoder.result (returning v)) 0
+
+  last : (l : Locals) → due (suffix (normally l)) 2
+  last l = spend (price (P sys) 1) (fee 0 none_due) (λ _. 0) ret 2
+          (do_body (outer sys) ts finish l)
+          (static (P sys) 0 (empty sys) (outer sys) ts finish 2 refl l) paid
+
+  step : (f : Flow) (k : Flow → Priced Value) → due (k f) 2 → due (quietly (pure f) >>> k) 2
+  step f k h =
+      let law = ap (λ t. t >>> k) (lift-pure f) ∙ done-then [] f k in
+      subst (λ t. due t 2) (sym law)
+        (add (price (P sys) 1) (λ _. 0) [] (k f) 0 2 (0, (refl, omega)) h)
+
+  pub exits : (l : Locals) → due (end (exiting 0 l)) 2
+  exits l = step (exiting 0 l) block_end (step (normally l) suffix (last l))
+
+  pub finished : (n : ℕ) → Finish sys none end n
+  finished n l _ _ zero = tt
+  finished n x _ _ (suc j) =
+      let l = set x false in
+      let v = root (end (exiting 0 l)) in
+      carry (P sys) j v 2 (see (P sys) j 1 v 2 (exits l (suc j)))

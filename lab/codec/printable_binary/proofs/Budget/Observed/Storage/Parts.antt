@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Loop.Storage.Count use Known, amount
+from RattleStatements.Budget.Loop.Storage.Domain use classify
+from RattleStatements.Budget.Loop.Storage.Split use split, opening_size
+from RattleStatements.Budget.Loop.Meter.Count use amount as access
+from RattleDenotation.Operations use Request
+from Prim.Native.Nat use ◌+◌
+from std.Path use ◌≡◌
+
+pub parts : (r : Request) → Known r → amount r ≡ 0 → (access r ≡ 0) × (opening_size r ≡ 0)
+parts r h eq =
+  let bill = split r (amount r) (classify r h) in
+  (omega (bill, eq), omega (bill, eq))

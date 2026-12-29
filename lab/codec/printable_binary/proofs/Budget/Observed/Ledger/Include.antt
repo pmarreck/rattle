@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use Weight, combined, movement, openings, price, transfer, split_limit
+mod Include (metric : Weight) where
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Width, reading, writing, freeing, classify
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look as Before
+from RattleStatements.Budget.Loop.Meter.Count use amount as access
+from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded as Old
+from RattleStatements.Budget.Loop.Storage.Count use Known
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Stack metric use Look, Post
+from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Run metric use Bounded
+from RattleStatements.Budget.Traffic use Plain
+from RattleDenotation.Operations use Invocation, Request, reserve, on_world, system_call, spawn, abort
+from RattleDenotation.Program use Program, enter
+from RattleTrees.Tree use root
+from RattleTrees.Node use ret, fault, op, choose
+from Prim.Native.Nat use ℕ, zero, suc
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+same_for : (m : Weight) (r : Request) (n : ℕ) → Width r n → Known r × (price m r ≡ transfer m n)
+same_for combined _ _ (reading _ _ _) = (tt, refl)
+same_for combined _ _ (writing _ _ _ _) = (tt, refl)
+same_for combined _ _ (freeing _ _) = (tt, refl)
+same_for movement _ _ (reading _ _ _) = (tt, refl)
+same_for movement _ _ (writing _ _ _ _) = (tt, refl)
+same_for movement _ _ (freeing _ _) = (tt, refl)
+same_for openings _ _ (reading _ _ _) = (tt, refl)
+same_for openings _ _ (writing _ _ _ _) = (tt, refl)
+same_for openings _ _ (freeing _ _) = (tt, refl)
+
+pub same : (r : Request) (n : ℕ) → Width r n → Known r × (price metric r ≡ transfer metric n)
+same = same_for metric
+
+mod _ (P : Program) where
+  pub include : (j : ℕ) (q : Post) (v : Plain) (n : ℕ) → Before P j q v n → Look P j q v (transfer metric n)
+  include zero _ _ _ _ = tt
+  include (suc _) _ (ret _) _ h = h
+  include (suc _) _ fault _ _ = tt
+  include (suc j) q (choose _ k) n h = λ i. include j q (root (k i)) n (h i)
+  include (suc j) q (op (inl (reserve _)) k) n h = include j q (root (k tt)) n h
+  include (suc j) q (op (inl (on_world r)) k) n (a, (p, h, u)) =
+      let pair = same r (access r) (classify r p) in
+      (transfer metric a, (pair.0, omega (pair.1, split_limit metric (access r) a n h), λ i. include j q (root (k i)) a (u i)))
+  include (suc j) q (op (inr inv) k) n (a, b, post, (h, r, u)) =
+      (transfer metric a, transfer metric b, post, (split_limit metric a b n h, include j post (root (enter P inv)) a r,
+        λ v ok. include j q (root (k v)) b (u v ok)))
+  include (suc _) _ (op (inl (system_call _ _)) _) _ h = absurd h
+  include (suc _) _ (op (inl (spawn _ _)) _) _ h = absurd h
+  include (suc _) _ (op (inl (abort _)) _) _ h = absurd h
+
+  pub adopt : (n : ℕ) (inv : Invocation) → Old P n inv → Bounded P (transfer metric n) inv
+  adopt n inv h j = include j none (root (enter P inv)) n (h j)

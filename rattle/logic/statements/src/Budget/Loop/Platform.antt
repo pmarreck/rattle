@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Static, Function
+from RattleGuarantees.Crates use with_id
+from RattleStatements.Budget.Auto use Scope, local, Matches, agrees
+from RattleStatements.Budget.Evidence use Includes
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌, map
+from std.Option use Option, none, some, none-ne-some
+from std.Path use ◌≡◌, sym, fun_ext, ap, ◌∙◌, refl
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, true, false
+
+pub record Platform : Type 0 where
+  pub whole : Program
+  pub depth : ℕ
+  pub extra : List Static
+
+abbrev pub Helpers : Type 0
+Helpers = List (ℕ × Function)
+
+abbrev pub Links : Program → Helpers → Type 0
+Links p needs = map (λ pair. p.functions pair.0) needs ≡ map (λ pair. some pair.1) needs
+
+abbrev first : List (Option Function) → Option Function
+first [] = none
+first (x ∷ _) = x
+abbrev rest : List (Option Function) → List (Option Function)
+rest [] = []
+rest (_ ∷ xs) = xs
+
+mod _ (p : Program) where
+  step : (i : ℕ) (f : Function) (xs : Helpers) → p.functions i ≡ some f →
+      Includes xs p.functions → (k : ℕ) (v : Function) →
+      (b : Bool) → eqb i k ≡ b →
+      (elim b [ true ↦ some f | false ↦ with_id xs k ]) ≡ some v → p.functions k ≡ some v
+  step i f _ found _ k _ true same at = ap p.functions (sym ((eqb-eq-true_iff i k).0 same)) ∙ found ∙ at
+  step _ _ _ _ later k v false _ at = later k v at
+
+  hits : (xs : Helpers) → Links p xs → Includes xs p.functions
+  hits [] _ _ v found = absurd (none-ne-some v found)
+  hits ((i, f) ∷ xs) fits k v at =
+      step i f xs (ap first fits) (hits xs (ap rest fits)) k v (eqb i k) refl at
+
+abbrev choose : Option Function → Option Function → Option Function
+choose none other = other
+choose (some f) _ = some f
+
+mod _ (fs : ℕ → Option Function) (xs : Helpers) where
+  abbrev ahead : ℕ → Option Function
+  ahead i = choose (with_id xs i) (fs i)
+
+  mod _ (h : Includes xs fs) where
+    kept : (i : ℕ) (x : Option Function) → with_id xs i ≡ x →
+        choose x (fs i) ≡ fs i
+    kept i none _ = refl
+    kept i (some f) found = sym (h i f found)
+
+    retained : ahead ≡ fs
+    retained = fun_ext λ i. kept i (with_id xs i) refl
+
+mod _ (c : Scope) (needs : Helpers) (p : Program) (j : ℕ) where
+  abbrev pub overlay : Program
+  overlay = record p {
+    functions = ahead (ahead p.functions needs) c.code.functions;
+    declarations = local c p j
+  }
+
+  pub unchanged : Matches c p j → Links p needs → overlay ≡ p
+  unchanged h fits =
+      let eq = ap (λ fs. ahead fs c.code.functions) (retained p.functions needs (hits p needs fits))
+               ∙ retained p.functions c.code.functions h.functions in
+      ap (λ fs. record overlay { functions = fs }) eq
+      ∙ ap (λ ds. record p { declarations = ds }) (agrees c p j h)

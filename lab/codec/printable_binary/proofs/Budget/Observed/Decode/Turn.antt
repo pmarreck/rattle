@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Wrap use body
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Apply use extra
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use early
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Raw use pass
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Chain use Escapes
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts, decoder, P
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Apply use More
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use end, ret
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Head use set, bill
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use bump, check, test, turn, yes, work, separates, close
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Index use Valid, advance, remaining, rank, less, word
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Chain use Tail, append
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Certify use loop_work
+from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Spend use Paid, See, pay, free, chain
+from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Order use pull
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Loop use Outcome
+from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, runs, turns, do_body, quietly, go_on, round
+from RattleStatements.Budget.Labels.Done use done, lift-pure, done-then, also-done
+from RattleDenotation.Denotation use Flow, run_statement, normally, returning
+from RattleDenotation.Expressions use Locals, update
+from RattleStatements.Budget.Loop.Platform use Platform
+from RattleLanguage.Syntax use Body, seq, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleOwnership.Values use slice_length
+from RattleTrees.Node use ret as returned
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root, pure
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌
+from native.Bool use ltb
+from std.Bool use true
+from std.Option use some, none
+from std.Logic use inl, inr
+from std.List use List, [], ◌∷◌
+from std.Path use subst, ap, sym, refl, ◌≡◌, ◌∙◌
+
+abbrev last : Body
+last = bump ⨾ skip
+
+join : (b : Body) → append b last ≡ close b
+join skip = refl
+join (seq s tail) = ap (seq s) (join tail)
+
+mod _ (sys : Platform) where
+  abbrev follow : Flow → Priced Flow
+  follow = go_on (do_body (outer sys) ts skip)
+
+  abbrev again : Flow → Priced Outcome
+  again f = follow f >>> round (turn sys)
+  pub quick : (n : ℕ) (l : Locals) (v : Value) (m : ℕ) →
+      Paid sys n l (quietly (pure (inr (returning v)))) m
+  quick n l v m zero = tt
+  quick n l v m (suc j) =
+      let f = returning v in
+      let x : Outcome = inr f in
+      let law = ap root (lift-pure x) ∙ root-node (returned ([], x)) in
+      subst (λ t. See sys n l (suc j) t m) (sym law)
+        (extra (P sys) none [] j (end sys f) 0 0 m omega (0, (refl, omega)) (early sys v (suc j)))
+
+  pub escape : (n : ℕ) (l : Locals) → Escapes sys n l again
+  escape n l v m =
+      let f = returning v in
+      let x : Outcome = inr f in
+      pass sys n l (round (turn sys)) m f
+        (free sys n l (quietly (pure x)) m (quick n l v m))
+
+
+  abbrev back : Locals → List Event
+  back s = [ runs (outer sys) ts bump s, turns (turn sys) ]
+
+  pub bumped : (s next : Locals) →
+      run_statement (outer sys) ts bump s ≡ pure (normally next) →
+      (do_body (outer sys) ts last s >>> again) ≡ done (back s) (inl next)
+  bumped s next h =
+      let es = [ runs (outer sys) ts bump s ] in
+      let f = normally next in
+      let v : Outcome = inl next in
+      let fs = [ turns (turn sys) ] in
+      let a = ap (λ t. also es t >>> follow) (ap quietly h ∙ lift-pure f)
+            ∙ ap (λ t. t >>> follow) (also-done es [] f)
+            ∙ done-then es f follow
+            ∙ ap (also es) (lift-pure f) ∙ also-done es [] f in
+      let b = ap (λ t. t >>> round (turn sys)) (lift-pure f)
+            ∙ done-then [] f (round (turn sys))
+            ∙ ap (also []) (ap (also fs) (lift-pure v) ∙ also-done fs [] v)
+            ∙ also-done [] fs v in
+      ap (λ t. t >>> again) a ∙ done-then es f again ∙ ap (also es) b ∙ also-done es fs v
+
+  mod _ (n : ℕ) (l : Locals) (h : Valid sys n l) (go : ltb (h.i + 0) (n + 0) ≡ true) where
+    abbrev budget : ℕ
+    budget = 2 + ((remaining sys n l - 1) * 224 + 51)
+
+    pub paid_last : Tail sys last n l again budget
+    paid_last _ _ zero = tt
+    paid_last s same (suc j) =
+        let next = update s 6 (word sys (h.i + 1)) in
+        let proof = advance sys n l h go s same.0 same.1 in
+        let law = ap root (bumped s next proof.0) ∙ root-node (returned (back s, inl next)) in
+        subst (λ v. See sys n l (suc j) v budget) (sym law)
+          (proof.1, omega proof.2, (2, ((2, (refl, omega)), omega)))
+
+    pub paid_work : Paid sys n l (do_body (outer sys) ts (yes sys) (set l true) >>> again) (220 + budget)
+    paid_work =
+        let ok = loop_work sys last n l again budget paid_last (escape n l) (set l true) (refl, refl) in
+        subst (λ b. Paid sys n l (do_body (outer sys) ts b (set l true) >>> again) (220 + budget))
+          (join (work sys) ∙ sym (separates sys)) ok
+
+    pub paid_all :
+        Paid sys n l (bill sys l true (do_body (outer sys) ts (yes sys) (set l true)) >>> round (turn sys))
+          (remaining sys n l * 224 + 51)
+    paid_all =
+        let x = do_body (outer sys) ts (yes sys) (set l true) in
+        let before = [ runs (outer sys) ts check l ] in
+        let after = [ runs (outer sys) ts (test sys) (set l true) ] in
+        let rest = (also after (also [] x) >>> follow) in
+        let cost = 220 + budget in
+        let bare = subst (λ t. Paid sys n l t cost) (sym (pull [] again x))
+            (free sys n l (x >>> again) cost paid_work) in
+        let paid = chain sys n l after 1 cost (1 + cost) omega (1, (refl, omega))
+            (also [] x) follow (round (turn sys)) bare in
+        let m = remaining sys n l * 224 + 51 in
+        let total = pay sys n l before 1 (1 + cost) m
+              (omega (rank sys n l h, less h.i n go)) (1, (refl, omega)) (rest >>> round (turn sys)) paid in
+        subst (λ t. Paid sys n l t m) (sym (pull before (round (turn sys)) rest)) total
+
+  pub positive : (n : ℕ) → More sys none (end sys) n
+  positive n l h go = paid_all n l h go
+
+  pub all_inputs : (l : Locals) (s : Value) → l 0 ≡ some s →
+      Allows (P sys) none (do_body (outer sys) ts decoder.body l >>> ret sys) (224 * slice_length s + 73)
+  all_inputs l s h = body sys l s h (positive (slice_length s))
