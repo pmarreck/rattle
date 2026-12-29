@@ -1,5 +1,46 @@
 # Can the browser run the same Linux executable?
 
+## Why live Rattle proofs in the browser are deferred
+
+On December 28, 2026 we put the full edit, prove, compile and run
+workflow on hold, including the Blink experiment. The main obstacle
+is how much a visitor would have to download before checking even a
+small program that uses the core library.
+
+We measured the two core files from a local build of tree
+`d62203e4`. We compressed each separately with Zstandard 1.5.7
+at level 3.
+
+| File | Original bytes | Compressed bytes |
+| --- | ---: | ---: |
+| `core.contracts` | 518,032,919 | 62,752,471 |
+| `core.theorem` | 881,078,669 | 109,708,884 |
+| Both | 1,399,111,588 | 172,461,355 |
+
+The theorem step for a five-line example needed the contracts, and the
+verdict step needed the theorem. A smaller download may be possible.
+We have yet to measure stronger compression or extract just the parts
+of the library a small program needs.
+
+A private port of the compiler's AnTT interface to `wasm32-wasip1`
+passed 173 of 176 tests in Wasmtime. Two tests needed threads and one
+tried to run `mkfifo`. These tests exercised the interface in isolation.
+We did not connect the compiler to it or run the tests in a browser.
+
+The port continued without a file lock when WASI reported that locking
+was unsupported. Two instances sharing a directory would lose that
+protection. We also raised the term store's initial sizing limit from
+128 MiB to 1 GiB and the address space estimate used to size the
+kernel's literal table from 256 MiB to 512 MiB. Two large tests then
+passed. Peak memory after those changes is unknown.
+
+The existing AnTT playground stays available. Exploring examples that
+already have proofs need not require the core download. That idea is
+still open for a decision. The [Wasm backend](wasm.md) is a separate
+project.
+
+## What to try if the browser experiment resumes
+
 Start with current upstream Blink. Pin its Git revision and source hash
 in the flake for the experiment. We have tried native Blink on Linux.
 The browser comparison is still open. No emulator is selected.
