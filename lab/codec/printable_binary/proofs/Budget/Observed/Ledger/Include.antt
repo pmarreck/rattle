@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use Weight, combined, movement, openings, price, transfer, split_limit
 mod Include (metric : Weight) where
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Width, reading, writing, freeing, classify

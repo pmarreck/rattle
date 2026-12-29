@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- First statement in the trial compiler's encode_slice.
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Caller use call_rule
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows, bounded

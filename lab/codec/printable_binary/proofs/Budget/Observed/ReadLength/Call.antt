@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleOwnership.Values use slice_length, slice_value
 from RattleLanguage.Target use PointerSize, bits32, bits64
 from RattleLanguage.Syntax use IntTy, u32, u64

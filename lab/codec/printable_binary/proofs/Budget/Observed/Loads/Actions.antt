@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Raw use Accept, Raw, world, choices, maybe, stopped
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Outcome
 from RattleStatements.Budget.Labels.Meaning use Priced

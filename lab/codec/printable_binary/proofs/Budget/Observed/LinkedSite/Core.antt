@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- The verdict compares the helper with the linked body of slice::len.
 -- Its generic argument is u8 at this call.
 from RattleGenerated.Terms use cons, nil

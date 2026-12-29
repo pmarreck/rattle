@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Loop.Meter.Count use Known, amount
 from RattleStatements.Budget.Traffic use Plain
 from RattleDenotation.Program use Program, enter

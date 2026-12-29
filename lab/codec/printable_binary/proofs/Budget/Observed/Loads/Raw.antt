@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Loop.Meter.Count use Known, amount
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Spend use Paid, See, free

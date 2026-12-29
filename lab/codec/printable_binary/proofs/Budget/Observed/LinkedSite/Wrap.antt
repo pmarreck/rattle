@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer, ts, P, rest, encoder, nineteen
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Apply use extra, More, loop_rule
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Exit use ret, suffix, block_end, end, finished

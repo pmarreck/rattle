@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Actions use Simple, direct, through
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer
 from RattleDenotation.Context use Context, gives, as_pointer, concrete, with_layout, performs

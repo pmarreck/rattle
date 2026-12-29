@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows as Full
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P, ts, outer, decoder
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Pieces use finish

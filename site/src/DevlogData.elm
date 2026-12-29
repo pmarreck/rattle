@@ -52,6 +52,13 @@ latestDay =
           , proofDetail = "In the x86-64 Linux model, AnTT proves 54 of 56 step limits for PrintableBinary. The two exceptions are decode_glyph and decode_glyph_slice. The small cost checker fixture still has 4 of 13 step limits proved. It’s separate from the original zlib."
           , controlNote = "Traffic counts each read and write, even a failed attempt. It doesn’t tell you how much memory you need at once. We still rely on the compiler for every space count. Neither example limits main, and these steps give no bound on processor instructions or time."
           }
+        , { commit = "f1ec82c8b"
+          , badge = "Correction · December 29"
+          , title = "Which license covers the new PrintableBinary proofs?"
+          , summary = "We put the wrong license in 122 proof files on December 28. Their headers now say MIT, matching lab/codec/LICENSE. One file, Shape.antt, adapts an argument from Rattle’s core library and keeps its Apache 2.0 notice."
+          , proofDetail = "We compared all 123 new proof files with the December 28 release. Only the 122 license lines changed."
+          , controlNote = "We reran ./test and compared both cost reports byte for byte with the published copies."
+          }
         ]
     }
 

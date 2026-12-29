@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Loop.Storage.Count use Known, amount
 from RattleStatements.Budget.Loop.Storage.Domain use classify
 from RattleStatements.Budget.Loop.Storage.Split use split, opening_size

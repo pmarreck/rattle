@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Pure use adopt, no_bytes
 from RattleLanguage.Value use Callee

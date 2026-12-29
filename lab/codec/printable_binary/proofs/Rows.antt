@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 -- Both goals come from the compiler. The verdict still has to compare
 -- the helpers with the linked program before it accepts the proof.
 from RattleGenerated.Prelude use ThisTarget

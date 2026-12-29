@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use stop, early, before, ended
 from std.Logic use ◌⊎◌, inl, inr
 from Prim.Native.Nat use ◌+◌

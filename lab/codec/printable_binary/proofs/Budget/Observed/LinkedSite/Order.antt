@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Labels.Labeled use also, faults, noting, ◌>>>◌
 from RattleStatements.Budget.Labels.Meaning use Event, Priced
 from RattleStatements.Budget.Cover use View

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Empty use empty
 from RattleStatements.Budget.Labels.Done use lift-pure, done-then
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows

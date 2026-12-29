@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Traffic.Zero use quick as ends_now
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use more
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use end

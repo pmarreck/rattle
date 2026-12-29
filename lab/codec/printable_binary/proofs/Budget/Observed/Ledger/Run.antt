@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use Weight
 mod Run (metric : Weight) where
 from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Stack metric use Look, Stock, advance, pop

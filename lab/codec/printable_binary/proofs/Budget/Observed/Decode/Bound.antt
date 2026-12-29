@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.src use decode_slice as mir_decode_slice
 pub from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P, byte, ty, g, f, c, facts, result, same
 from RattleDenotation.Context use Context

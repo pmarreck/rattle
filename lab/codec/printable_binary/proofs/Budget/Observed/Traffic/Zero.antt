@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use ret as finish_value, suffix, block_end
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, decoder
 from RattleStatements.Budget.Labels.Labeled use ◌>>>◌

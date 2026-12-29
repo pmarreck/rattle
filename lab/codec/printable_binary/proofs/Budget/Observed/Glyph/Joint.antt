@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.Generated use cost_of_decode_glyph_raw
 from Rattle.pb3b.crate.proofs.Budget.Observed.Glyph.NoAccess use glyph_call, any
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P

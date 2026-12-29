@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post
 from RattleStatements.Budget.Loop.WithResult.Run use Bounded, Runs, run
 from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Call use WithinTwo, Outcome, length_call

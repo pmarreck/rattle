@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from native.Nat use mul-le-mul_right
 from RattleStatements.Budget.Loop.WithResult.Stack use Post, Look, meets
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows

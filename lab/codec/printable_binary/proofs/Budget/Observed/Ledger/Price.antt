@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Loop.Storage.Count use Known, amount, attempt, charge as charged, fee as full_fee, bytes as full
 from Rattle.pb3b.crate.proofs.Budget.Observed.Storage.Parts use parts
 from RattleStatements.Budget.Loop.Meter.Count use amount as access, charge as moved, fee as read_fee, bytes as traffic

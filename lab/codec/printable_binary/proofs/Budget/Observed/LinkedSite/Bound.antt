@@ -1,5 +1,5 @@
 from Rattle.pb3b.crate.prices use priced-code
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 use Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Core
 from Rattle.pb3b.crate.src use encode_slice as mir_encode_slice
 from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.All use Length, all_inputs

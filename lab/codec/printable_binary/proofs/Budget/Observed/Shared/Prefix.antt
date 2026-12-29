@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Labels.Meaning use Event, Priced
 from std.Logic use inl, inr
 from RattleStatements.Budget.Loop.WithResult.Stack use Look, Post, Future

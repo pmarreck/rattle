@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Post
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded
 from RattleStatements.Budget.Labels.Labeled use erase, also, erase-also

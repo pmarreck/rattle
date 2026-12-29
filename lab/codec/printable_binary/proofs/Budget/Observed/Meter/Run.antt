@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Stock, advance, pop
 from RattleStatements.Budget.Loop.Meter.Count use Reservation, amount, charge, fee, bytes, Supported, Audited, Covered
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Clean use clean

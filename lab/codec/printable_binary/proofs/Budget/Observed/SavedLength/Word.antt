@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Prim.Native.Nat use ℕ, ◌<◌
 from RattleDenotation.Context use Context, has_type, usize_value, as_usize
 from RattleIntegers.Integer use pos

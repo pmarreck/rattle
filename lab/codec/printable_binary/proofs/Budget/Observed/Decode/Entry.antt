@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Leave use deliver
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Turn use all_inputs
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use outer, ts, decoder, P, lookup, ready, same

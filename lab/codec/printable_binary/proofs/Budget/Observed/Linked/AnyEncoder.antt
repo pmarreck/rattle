@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Auto use Matches
 from RattleStatements.Budget.Loop.Platform use Helpers, Links, unchanged, overlay
 from RattleStatements.Budget.Loop.Demand use Rates, Charged, Shape, Named, on_input

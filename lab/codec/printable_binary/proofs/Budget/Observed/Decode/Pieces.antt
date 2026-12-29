@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use rest, read, decoder
 from RattleLanguage.Syntax use
   Statement, Rvalue, generic, bool, Body, block, loop, seq, assign, skip, copy, constant, operand, binary, lt,

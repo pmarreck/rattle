@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Labels.Labeled use also, faults, lift, noting, plain, root-lift, ◌>>>◌
 from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly
 from RattleTrees.Node use fault, op

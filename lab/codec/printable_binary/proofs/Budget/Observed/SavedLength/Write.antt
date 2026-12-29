@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Caller use request, resume, resumed, mark, first
 from Rattle.pb3b.crate.proofs.Budget.Observed.WithResult.Length use Allows, failed
 from RattleStatements.Budget.Loop.WithResult.Run use Bounded

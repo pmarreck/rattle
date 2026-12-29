@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, Fits, extra
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Length use length, failed

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.src use enc_hi_0 as mir_enc_hi_0
 from Rattle.pb3b.crate.src use enc_hi_1 as mir_enc_hi_1
 from Rattle.pb3b.crate.src use enc_hi_10 as mir_enc_hi_10

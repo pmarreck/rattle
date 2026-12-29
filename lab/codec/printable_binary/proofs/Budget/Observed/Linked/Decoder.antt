@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from RattleStatements.Budget.Loop.Prices use One, AtCall, fixed, Rate
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P, same
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Entry use declared, every_call

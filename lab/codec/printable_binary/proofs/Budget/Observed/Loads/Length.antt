@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Post
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P, g, f, c, ty, facts

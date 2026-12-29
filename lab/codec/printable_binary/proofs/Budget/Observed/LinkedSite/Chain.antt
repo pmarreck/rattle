@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: AGPL-3.0-only
+-- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Order use pull, assoc
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer, ts
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Adapt use ticket, byte_call
