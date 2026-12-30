@@ -81,17 +81,17 @@ its resource bounds belong to N04 and N05, outside the amd64 gate.
 
 B17 records whether the MIR count is proved. B18 through B21 cover the
 additional native and whole-program obligations. Report these separately.
-The proposed order finishes both before starting either codec as a product.
-The owner has yet to confirm whether work on the codecs can begin after B17.
+Finish both and qualify the release at B22. The owner's next priority
+is [binary64 reciprocal square root](rsqrt.md), ahead of the two codecs.
 A defect in a machine model used by a proof blocks that proof immediately,
 even if the general model review comes later. An original zlib or
 PrintableBinary test can refine the rule without requiring the full codec
 release as a prerequisite.
 
-## Suggested goal when work resumes
+## Current order
 
 Complete the open `#bounded-release` items in PLAN order through B22. Use the
 production criteria above. Use real programs to expose and verify missing
-rules. Preserve the original guarantees, and stop at the release decision
-before taking up the next group. Do not treat an experiment, a passing
-subset or a checked estimate as completion.
+rules. Preserve the original guarantees. Start R01 only once B22 ships.
+An experiment, a passing subset or a checked estimate leaves the corresponding
+proof obligation open.
