@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Copyright 2026 Peter Marreck / Mecha LLC
+# SPDX-License-Identifier: AGPL-3.0-only
+# Fixtures exercise the rules from Anthropic's compiler/lemmas_test.sh.
+# Bazel sees the declared groups. Check the working tree too, including new files.
+set -euo pipefail
+export LC_ALL=C
+rules=$PWD/rattle/tools/lemmas
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+# @big_o {"function":"imports.list","id":"checkout_imports","n":"bytes of Git paths","work":"path bytes","model":"O(n)"}
+list() (
+  cd "$1" || exit 1
+  # A directory link would hide its children from Git. Reject it and broken links.
+  git ls-files -z --cached --others --exclude-standard -- compiler tools |
+    find -L -files0-from - -maxdepth 0 -printf '%y%p\0' |
+    gawk -v RS='\0' '
+      !/^f/ || /\n/ {print "Expected a regular file: " substr($0,2) >"/dev/stderr"; exit 1}
+      {p=substr($0,2)}
+      p ~ /(\.(rt|antt)|\/BUILD\.bazel)$/ || p ~ /^compiler\/antt\/(accepted\/)?(lemmas|specs)\// {print p}
+    ' || { echo "Cannot list lemma inputs. Check for missing files or invalid links." >&2; exit 1; }
+)
+
+# @big_o {"function":"imports.pack","id":"checkout_pack","n":"total bytes in sources and paths","work":"bytes read","model":"O(n)"}
+pack() (
+  local src=$1 dir=$2
+  mkdir -p "$dir/tools/lemmas"
+  ln -s "$rules/lemmas_scan.awk" "$dir/tools/lemmas/"
+  list "$src" >"$dir/tools/lemmas/lemmas.names"
+  cd "$src"
+  gawk -f "$rules/lemmas_pack.awk" "$dir/tools/lemmas/lemmas.names" >"$dir/tools/lemmas/lemmas.sources"
+)
+
+# @big_o {"function":"imports.scan","id":"checkout_scan","n":"input bytes","work":"stream bytes read","model":"O(n)"}
+scan() (
+  cd "$1" || exit 1
+  export TEST_TMPDIR=$PWD/result
+  mkdir "$TEST_TMPDIR" || exit 1
+  bash "$rules/lemmas_test.sh"
+)
+
+pack "$PWD/rattle" "$work/current"
+scan "$work/current"
+echo "Checked lemma imports in $(wc -l <"$work/current/tools/lemmas/lemmas.names") checkout files"
+
+# Only the disposable fixture has its own Git index.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+cd "$work"
+git init -q base
+mkdir -p base/{compiler/{antt/{specs,accepted/specs},foo/{src,lemmas/Tree,specs,examples}},tools/foo}
+cp "$rules/../../compiler/antt/specs/Panics.antt" base/compiler/antt/specs/
+echo '    name = "foo",' >base/compiler/foo/BUILD.bazel
+echo 'pub mod Tree' >base/compiler/foo/specs/Lemmas.antt
+echo 'from Rattle.foo.specs.Lemmas.Safe use F' >base/compiler/foo/src/lib.rt
+echo 'from Lemmas.Hidden use F' >base/compiler/foo/examples/skip.rt
+touch base/compiler/antt/accepted/specs/Lib.antt base/compiler/foo/lemmas/Tree/Leaf.antt
+touch base/compiler/foo/lemmas/Direct.antt
+git -C base add -f compiler
+pack base "$work/good"
+scan good
+
+cp -r base deleted
+mv deleted/compiler/foo/src/lib.rt held
+if list deleted >paths 2>log; then echo 'Missed a deleted file' >&2; exit 1; fi
+grep -F 'compiler/foo/src/lib.rt' log >/dev/null
+grep -F 'Cannot list lemma inputs' log >/dev/null
+
+# @big_o {"function":"imports.refuse","id":"checkout_refusal","n":"fixed-depth fixture bytes","work":"input bytes read","model":"O(n)"}
+refuse() {
+  local id=$1 file=$2 text=$3 message=$4
+  cp -r base "$id"
+  mkdir -p "$id/$(dirname "$file")"
+  if [[ $id == link ]]; then
+    printf '%s' "$text" >"$id/content"
+    ln -s "$work/$id/content" "$id/$file"
+  else
+    printf '%s' "$text" >>"$id/$file"
+  fi
+  pack "$id" "$work/$id-input"
+  if scan "$id-input" >log 2>&1; then echo "$id should fail" >&2; exit 1; fi
+  grep -F -- "$message" log >/dev/null || { echo "$id failed for another reason" >&2; cat log >&2; exit 1; }
+}
+
+rt=compiler/foo/src/lib.rt
+refuse lemma compiler/antt/lemmas/Lib.antt '' 'could pass on'
+refuse accepted compiler/antt/accepted/lemmas/Lib.antt '' 'could pass on'
+refuse accept compiler/antt/specs/Bad.antt 'x accept' 'could pass on'
+refuse module compiler/antt/accepted/specs/Lib.antt 'pub mod M' 'could pass on'
+refuse marker compiler/antt/specs/Panics.antt 'extra' 'true and opaque'
+refuse opaque compiler/foo/examples/check.rt 'new as AnttMayPanic' 'true and opaque'
+refuse alias tools/foo/m.antt 'AnttMayPanic, something as other' 'true and opaque'
+refuse short "$rt" 'from Lemmas.X use X' 'whole path'
+refuse braces compiler/foo/specs/Other.antt 'specs.{Lemmas}' 'whole path'
+refuse rename "$rt" 'use Lemmas as X' 'whole path'
+# The input ends here, even when the next file begins with a word character.
+grep -Fxq 'use Lemmas as X' log
+refuse parent compiler/foo/specs/Lemmas.antt 'something' 'Move the children'
+refuse indirect "$rt" 'from Rattle.foo.specs.Lemmas.Tree use Leaf' 'Import a child'
+refuse direct "$rt" 'from Rattle.foo.specs.Lemmas.Direct use X' 'with what they import'
+refuse child "$rt" 'from Rattle.foo.specs.Lemmas.Direct.Hidden use X' 'with what they import'
+refuse link tools/foo/lib.rt 'from Rattle.foo.specs.Lemmas.Direct use X' 'with what they import'
+mkdir -p base/compiler/foo/lemmas/Up/lemmas
+touch base/compiler/foo/lemmas/Up/lemmas/B.antt
+refuse nested "$rt" 'from Rattle.foo.specs.Lemmas.Up use F' 'Import a child'
+mkdir base/compiler/foo/lemmas/Up/src
+touch base/compiler/foo/lemmas/Up/src/lib.rt
+echo '    name = "inner",' >base/compiler/foo/lemmas/Up/BUILD.bazel
+refuse outer "$rt" 'from Rattle.foo.specs.Lemmas.Up use F' 'Import a child'
+refuse inner "$rt" 'from Rattle.inner.specs.Lemmas.B use F' 'with what they import'
+
+ln -s "$work/base/compiler/foo" base/tools/link
+if list base >paths 2>log; then echo 'Missed a directory link' >&2; exit 1; fi
+grep -F 'Expected a regular file: tools/link' log >/dev/null
+
+for issue in outside repeated nul; do
+  case $issue in
+    outside) printf 'bazel-out/generated.rt\n' >paths; reason='unexpected path' ;;
+    repeated) printf '%s\n' "$rt" "$rt" >paths; reason='duplicate path' ;;
+    nul) printf '\0' >base/compiler/foo/src/nul.rt; echo compiler/foo/src/nul.rt >paths; reason='NUL in' ;;
+  esac
+  if (cd base && gawk -f "$rules/lemmas_pack.awk" ../paths) >output 2>log; then
+    echo "Packed $issue input" >&2
+    exit 1
+  fi
+  grep -F "$reason" log >/dev/null
+done
+
+for issue in truncated duplicate omitted missing extra wrong-length; do
+  mkdir -p "$issue/tools/lemmas"
+  cp -L good/tools/lemmas/* "$issue/tools/lemmas/"
+  names=$issue/tools/lemmas/lemmas.names
+  data=$issue/tools/lemmas/lemmas.sources
+  case $issue in
+    truncated) truncate -s -1 "$data" ;;
+    duplicate) cat good/tools/lemmas/lemmas.names >>"$names"; cat good/tools/lemmas/lemmas.sources >>"$data" ;;
+    omitted) sed -i '1d' "$names" ;;
+    missing) sed -i '/accepted\/specs/d' "$names"; (cd base; gawk -f "$rules/lemmas_pack.awk" "../$names") >"$data" ;;
+    extra) printf '\0' >>"$data" ;;
+    wrong-length) gawk 'BEGIN {RS=ORS="\0"} NR==2 {$0+=2} {print}' good/tools/lemmas/lemmas.sources >"$data" ;;
+  esac
+  if scan "$issue" >log 2>&1; then echo "Missed $issue input" >&2; exit 1; fi
+  grep -Fxq 'Invalid lemma inputs' log
+done
+echo "Lemma import controls passed"

@@ -31,6 +31,7 @@ lab/determinism/rules/check	by lab/check
 lab/determinism/runs/check	by lab/check
 lab/determinism/storage/check	by lab/check
 lab/hardening/check	by nix/hardening.nix
+lab/lemmas/check	by nix/units.nix
 lab/listed	by test
 lab/machine	by flake.nix
 lab/metal/amd64/check	by lab/simd/amd64/instructions

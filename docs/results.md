@@ -218,7 +218,7 @@ Both tests in `//tests/ffi/large_values` and the single
 
 Of the remaining 4,465 tests, 4,452 passed on the first run.
 Twelve hit an illegal instruction on the host without AVX-512.
-[The check of imports in specifications](../rattle/compiler/lemmas_test.sh)
+[The check of imports in specifications](https://github.com/pmarreck/rattle/blob/f1ec82c8b2d8b38f593867d5ccd31a31b44bfeb1/rattle/compiler/lemmas_test.sh)
 hit its 600-second timeout. It passed in 3 seconds in isolation with
 the files largely in memory. We observed almost no disk reads during
 those 3 seconds. A separate trace counted 52,047 successful opens,
@@ -230,9 +230,7 @@ disk samples from the timeout itself.
 
 Before repeating the entire group, we read all 17,799 inputs under
 `compiler/` and `tools/` to compare their contents with the candidate
-tree and warm the filesystem cache. This leaves a [known reliability
-issue](../PLAN.md) open under B03a. The test must also work with cold
-files under load.
+tree and warm the filesystem cache.
 
 The repeat executed all 4,465 tests, reusing 39,089 build actions and
 no test results. The process count matches two sandbox runs per test.
@@ -249,6 +247,27 @@ scripts and two expected output files. After building the same targets,
 run `sha256sum -c ../docs/avx512.sha256` from `rattle/` to compare them.
 We tested the files from the first run on that processor, then checked
 that the repeat produced byte-for-byte identical test files.
+
+**December 30 update.** A separate build action now packs the sources
+into one stream. The timed test reads that stream. Packing still takes
+time outside the test's 600-second limit.
+
+On the revised code, `./test` passed. It checked imports in 20,757
+checkout files and ran refusal controls.
+
+The test must also work with cold files under load. In our planned
+[storage trial](lemma-imports.md), a direct scan read a fresh copy
+from storage and passed in 1.96 seconds. The load was 20.63. We
+required a load above 25. An earlier scan at a load of 170.29 took
+3.08 seconds. Linux charged both scans about 48 MB of input. We
+set the criteria for cold reads and load after the earlier run.
+
+We then ran `//compiler:lemmas_test` three times in the Linux sandbox.
+All three passed with cached test results disabled. These runs show
+repeatability. Copying the stream could already have warmed the original.
+
+[B03a](../PLAN.md) remains open. The full compiler and proof-checker
+suites on the revised code are still pending.
 
 ### A development check with the wrong proof
 
