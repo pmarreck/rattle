@@ -7,8 +7,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
 from RattleGenerated.Prelude use Bool, List, [], bit_and, bit_xor, cond, eqb, leb, ◌&&◌, ◌∷◌
 
 -- RFC 1950 Section 2.2: valid deflate zlib header with no preset dictionary (FDICT = 0).
-abbrev pub is_zlib_header : ℕ → ℕ → Bool
-is_zlib_header cmf flg =
+abbrev pub header_without_dictionary : ℕ → ℕ → Bool
+header_without_dictionary cmf flg =
   eqb (cmf % 16) 8
     && leb (cmf / 16) 7
     && eqb ((flg / 32) % 2) 0

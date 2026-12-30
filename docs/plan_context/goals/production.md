@@ -30,7 +30,7 @@ a copy or a proof for one input cannot finish the rule or the codec.
 ## Evidence for every checkbox
 
 Work on [upstream zlib](../../../rattle/examples/zlib/) for the codec.
-The small lab program exercises the cost checker. Before writing Rattle,
+Keep its correctness proofs and add the limits there. [The small lab program](../../../lab/codec/codec_cost_tests/) exercises the cost checker. Before writing Rattle,
 read the [Rattle](../../../skills/rattle/SKILL.md) and
 [AnTT](../../../skills/antt/SKILL.md) guides. Read the latter before
 writing AnTT proofs independently.

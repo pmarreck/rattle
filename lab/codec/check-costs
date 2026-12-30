@@ -59,6 +59,6 @@ report() {
   echo "Matched every row for $name"
 }
 pb3b() { report pb3b printable_binary; }
-zlib_bounded() { report zlib_bounded zlib; }
-run_cost_pair pb3b zlib_bounded
+codec_cost_tests() { report codec_cost_tests codec_cost_tests; }
+run_cost_pair pb3b codec_cost_tests
 bash "$here/printable_binary/check.sh" --cost-controls

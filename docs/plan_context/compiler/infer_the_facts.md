@@ -24,7 +24,7 @@ One thing is never guessed: the promise itself (`requires`, `ensures`, `cost`). 
 
 ## First experiment
 
-Take the loops of `pb3b`, zlib and the test programs. Count how many of their hand-written measures and invariants steps 1 and 2 would find. That says what it is worth before any of it goes into the compiler.
+Take the loops of `pb3b`, the upstream zlib code in `rattle/examples/zlib` and the test programs. Count how many of their hand-written measures and invariants steps 1 and 2 would find. That says what it is worth before any of it goes into the compiler.
 
 ## First count, by reading only (2026-12-24, opus-rattle)
 

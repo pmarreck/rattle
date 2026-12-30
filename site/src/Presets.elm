@@ -16,8 +16,8 @@ allPresets : List Preset
 allPresets =
     [ backupPreset Original
     , backupPreset Fixed
-    , zlibBoundedPassPreset
-    , zlibSpaceFailPreset
+    , constantSpacePreset
+    , growingSpacePreset
     , costPassPreset
     , costFailPreset
     , boolInvolPreset
@@ -27,7 +27,7 @@ allPresets =
 
 defaultPreset : Preset
 defaultPreset =
-    zlibBoundedPassPreset
+    constantSpacePreset
 
 
 findPreset : PresetId -> Preset
@@ -42,11 +42,11 @@ findPreset target =
         CostFailPreset ->
             costFailPreset
 
-        ZlibBoundedPassPreset ->
-            zlibBoundedPassPreset
+        ConstantSpacePreset ->
+            constantSpacePreset
 
-        ZlibSpaceFailPreset ->
-            zlibSpaceFailPreset
+        GrowingSpacePreset ->
+            growingSpacePreset
 
         BoolInvolPreset ->
             boolInvolPreset
@@ -131,10 +131,10 @@ middle_byte = same
     }
 
 
-zlibBoundedPassPreset : Preset
-zlibBoundedPassPreset =
-    { id = ZlibBoundedPassPreset
-    , slug = "zlib-bounded-pass"
+constantSpacePreset : Preset
+constantSpacePreset =
+    { id = ConstantSpacePreset
+    , slug = "constant-space"
     , label = "Constant space, toy model (PASS)"
     , expectsPass = True
     , summary = "A toy model, and not zlib's code: two hand-written recurrences, one that always equals 2 and one that counts 1 per byte. AnTT proves those two facts for every n."
@@ -206,10 +206,10 @@ adler32_fits_const_space = refl
     }
 
 
-zlibSpaceFailPreset : Preset
-zlibSpaceFailPreset =
-    { id = ZlibSpaceFailPreset
-    , slug = "zlib-space-fail"
+growingSpacePreset : Preset
+growingSpacePreset =
+    { id = GrowingSpacePreset
+    , slug = "growing-space"
     , label = "Growing space, toy model (FAIL)"
     , expectsPass = False
     , summary = "The same toy model with recursion in place of the loop. Its space grows with n, so the claim that it stays at 2 is false, and AnTT refuses it."

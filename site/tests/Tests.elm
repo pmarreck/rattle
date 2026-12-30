@@ -62,11 +62,32 @@ suite =
                 \_ ->
                     parseSearch "?tab=playground&preset=nonexistent"
                         |> Expect.equal { tab = PlaygroundTab, preset = Nothing }
-            , test "round-trips zlib-space-fail preset through parseSearch" <|
+            , test "constant space uses its own URL and accepts the old link" <|
                 \_ ->
-                    routeSearch PlaygroundTab (Just ZlibSpaceFailPreset)
-                        |> parseSearch
-                        |> Expect.equal { tab = PlaygroundTab, preset = Just ZlibSpaceFailPreset }
+                    let
+                        link : String
+                        link =
+                            "?tab=playground&preset=constant-space"
+
+                        target : { tab : Tab, preset : Maybe PresetId }
+                        target =
+                            { tab = PlaygroundTab, preset = Just ConstantSpacePreset }
+                    in
+                    ( routeSearch PlaygroundTab target.preset, parseSearch link, parseSearch "?tab=playground&preset=zlib-bounded-pass" )
+                        |> Expect.equal ( link, target, target )
+            , test "growing space uses its own URL and accepts the old link" <|
+                \_ ->
+                    let
+                        link : String
+                        link =
+                            "?tab=playground&preset=growing-space"
+
+                        target : { tab : Tab, preset : Maybe PresetId }
+                        target =
+                            { tab = PlaygroundTab, preset = Just GrowingSpacePreset }
+                    in
+                    ( routeSearch PlaygroundTab target.preset, parseSearch link, parseSearch "?tab=playground&preset=zlib-space-fail" )
+                        |> Expect.equal ( link, target, target )
             , test "round-trips routeSearch through parseSearch" <|
                 \_ ->
                     routeSearch PlaygroundTab (Just BoundsElimPreset)
@@ -223,12 +244,12 @@ suite =
                         , \s -> String.contains "pub fits_budget :" s |> Expect.equal True
                         ]
                         src
-            , test "zlib-bounded-pass proves O(1) space and exact traffic by induction" <|
+            , test "constant-space proves O(1) space and exact traffic by induction" <|
                 \_ ->
                     let
                         src : String
                         src =
-                            (Presets.findPreset ZlibBoundedPassPreset).source
+                            (Presets.findPreset ConstantSpacePreset).source
                     in
                     Expect.all
                         [ \s -> String.contains "pub adler32_loop_const_space :" s |> Expect.equal True
@@ -236,12 +257,12 @@ suite =
                         , \s -> String.contains "pub adler32_fits_const_space :" s |> Expect.equal True
                         ]
                         src
-            , test "zlib-space-fail checks O(1)->O(n) stack-space violation" <|
+            , test "growing-space checks O(1)->O(n) stack-space violation" <|
                 \_ ->
                     let
                         src : String
                         src =
-                            (Presets.findPreset ZlibSpaceFailPreset).source
+                            (Presets.findPreset GrowingSpacePreset).source
                     in
                     String.contains "pub adler_rec_violates_const_space :" src
                         |> Expect.equal True

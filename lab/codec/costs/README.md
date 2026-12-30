@@ -23,7 +23,7 @@ Rattle's intermediate code (MIR).
 
 ## Read one row
 
-Open [PrintableBinary](pb3b.tsv) or the [small test program](zlib_bounded.tsv)
+Open [PrintableBinary](pb3b.tsv) or the [small test program](codec_cost_tests.tsv)
 as text. Read each limit for **one call** in the x86-64 Linux MIR interpreter.
 Here `n` is the number of input bytes.
 
@@ -31,7 +31,7 @@ Here `n` is the number of input bytes.
 |---|---:|---:|---|
 | `pb3b::encode_slice` | 300 × n + 28 | 4 × n bytes | Both limits hold |
 | `pb3b::decode_slice` | 1,110 × n + 75 | 4 × n bytes | Both limits hold |
-| `zlib_bounded::len_base` | 256 | 0 bytes | At most 44 steps. The traffic comparison still uses the compiler's count. |
+| `codec_cost_tests::len_base` | 256 | 0 bytes | At most 44 steps. The traffic comparison still uses the compiler's count. |
 
 The encoder takes fewer than 1,000,000 input bytes and needs room for
 `3 * n` output bytes. The decoder takes fewer than 3,000,000 input bytes
@@ -74,3 +74,4 @@ The reports mark sliced `core` rows `not-examined`. The [coverage
 table](../../../docs/plan_context/cost/proving_the_count.md#what-the-two-codec-reports-cover)
 lists the omissions. The small test program is separate from
 [the original Rattle zlib](../../../rattle/examples/zlib/).
+The [December 28 reports](https://github.com/pmarreck/rattle/tree/f1ec82c8b2d8b38f593867d5ccd31a31b44bfeb1/lab/codec/costs) use the earlier crate and function names.

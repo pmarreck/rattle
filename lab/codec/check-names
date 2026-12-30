@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Copyright 2026 Peter Marreck / Mecha LLC
+# SPDX-License-Identifier: MIT
+# Keep the cost checker examples distinct from the library in rattle/examples/zlib.
+set -euo pipefail
+export LC_ALL=C
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+# Preserve the original identifiers in the dated audit, and only there.
+audit=docs/plan_context/audit/round2.md
+codec=zlib
+old=("${codec}_bounded" "lab/codec/$codec" "is_${codec}_header"
+     "${codec}_compress_stored" "${codec}_decompress_stored" "${codec}_decompress_fixed")
+patterns=()
+for word in "${old[@]}"; do patterns+=(-e "$word"); done
+
+# Read Git's packed objects first, then check unstaged edits and new files.
+# @big_o {"function":"codec.names","id":"fixture_names","n":"indexed and local bytes and paths","work":"bytes scanned","model":"O(n)"}
+check_names() (
+  cd "$1" || exit 2
+  git ls-files --cached --others --exclude-standard >"$work/paths" || exit 2
+  [[ -s $work/paths ]] || exit 2
+  grep -F "${patterns[@]}" "$work/paths" >"$work/hits" || [[ $? == 1 ]] || exit 2
+  git grep --cached --threads=4 -a -l -F "${patterns[@]}" -- >>"$work/hits" || [[ $? == 1 ]] || exit 2
+  git ls-files -moz --exclude-standard >"$work/edits" || exit 2
+  while IFS= read -r -d '' file; do
+    [[ -f $file ]] || continue
+    grep -a -l -F "${patterns[@]}" -- "$file" >>"$work/hits" || [[ $? == 1 ]] || exit 2
+  done <"$work/edits"
+  grep -Fxv "$audit" "$work/hits" >"$work/current" || [[ $? == 1 ]] || exit 2
+  if [[ -s $work/current ]]; then
+    echo 'Old cost fixture name. Use lab/codec/codec_cost_tests for tests and rattle/examples/zlib for the codec.' >&2
+    cat "$work/current" >&2
+    exit 1
+  fi
+)
+
+check_names .
+# Exercise the same Git queries on a tiny index, without touching this checkout.
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+  testdir=$work/sample
+  git init -q --template= "$testdir"
+  mkdir -p "$testdir/$(dirname "$audit")"
+  printf '%s\n' "${old[@]}" >"$testdir/$audit"
+  for i in "${!old[@]}"; do echo codec_cost_tests >"$testdir/guide$i"; done
+  git -C "$testdir" add -- "$audit" "guide*"
+  check_names "$testdir"
+
+  expect_hits() {
+    local rc=0 file
+    check_names "$testdir" 2>"$work/error" || rc=$?
+    [[ $rc == 1 ]] || { echo "Expected refusal for $*" >&2; exit 1; }
+    for file in "$@"; do grep -Fxq -- "$file" "$work/error" || exit 1; done
+    if grep -Fxq -- "$audit" "$work/error"; then exit 1; fi
+  }
+  guides=()
+  for i in "${!old[@]}"; do
+    echo "${old[i]}" >"$testdir/guide$i"
+    guides+=("guide$i")
+  done
+  echo "${old[0]}" >>"$testdir/$audit"
+  cp "$testdir/$audit" "$testdir/$audit.copy"
+  expect_hits "${guides[@]}" "$audit.copy"
+  git -C "$testdir" add -- "${guides[@]}" "$audit.copy"
+  expect_hits "${guides[@]}" "$audit.copy"
+
+  for file in "${guides[@]}" "$audit.copy"; do echo codec_cost_tests >"$testdir/$file"; done
+  git -C "$testdir" add -- "${guides[@]}" "$audit.copy"
+  check_names "$testdir"
+  file="${old[1]}/check.sh"
+  mkdir -p "$testdir/${old[1]}"
+  touch "$testdir/$file"
+  git -C "$testdir" add -- "$file"
+  expect_hits "$file"
+)
+echo 'Cost fixture names and refusal controls passed'

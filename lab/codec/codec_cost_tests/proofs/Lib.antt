@@ -6,9 +6,9 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.zlib_bounded.crate.needs use
+from Rattle.codec_cost_tests.crate.needs use
     adler32-loop-i-preserved-goal, crc32-loop-bit-preserved-goal, crc32-loop-i-preserved-goal
-from Rattle.zlib_bounded.specs use
+from Rattle.codec_cost_tests.specs use
     adler32, adler32_fold, adler32_step, crc32, crc32_bit, crc32_bits, crc32_fold, crc32_step
 from RattleGenerated.Prelude use
     List, Some, [], drop, inl, inr, length, refl, ◌∷◌, ◌≡◌

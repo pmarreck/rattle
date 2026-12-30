@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible verification & MFIC negative-control replay for `lab/codec/zlib/`
-# (parts of RFC 1950, 1951 and 1952: 13 total library functions with cost limits, and an unbounded self-test).
+# Cost checker examples. Work on the full codec in rattle/examples/zlib/
+# Replay all 13 library proofs, the separate native self-test and seven refusals.
 set -euo pipefail
 set +f
 
@@ -22,50 +22,50 @@ cp -r "$here/src" "$here/specs" "$here/proofs" "$work/"
 tracking=(--untracked --threads 8)
 if [[ ${1:-} == --cost-report ]]; then tracking=(--threads 2); fi
 prove() {
-  echo "=== 1. Checking zlib_bounded contracts ==="
+  echo "=== 1. Checking codec_cost_tests contracts ==="
   "$RATTLE" contracts "${LOGIC_ARGS[@]}" "${tracking[@]}" \
-    --crate-name zlib_bounded --library-crates core \
+    --crate-name codec_cost_tests --library-crates core \
     --interface "$CORE_DIR/core.rti" \
     --contracts "$CORE_DIR/core.contracts" \
     --antt "Lib.antt=$work/specs/Lib.antt" \
-    --output "$work/zlib_bounded.contracts" \
+    --output "$work/codec_cost_tests.contracts" \
     "$work/src/main.rt"
 
-  echo "=== 2. Proving zlib_bounded theorems (all 13 library fns #![total] + #![bounded]) ==="
+  echo "=== 2. Proving codec_cost_tests theorems (all 13 library fns #![total] + #![bounded]) ==="
   "$RATTLE" theorem "${LOGIC_ARGS[@]}" "${tracking[@]}" \
-    --crate-name zlib_bounded --library-crates core \
+    --crate-name codec_cost_tests --library-crates core \
     --interface "$CORE_DIR/core.rti" \
     --contracts "$CORE_DIR/core.contracts" \
-    --contracts "$work/zlib_bounded.contracts" \
+    --contracts "$work/codec_cost_tests.contracts" \
     --antt "Invariants.antt=$work/proofs/Invariants.antt" \
     --antt "Lib.antt=$work/proofs/Lib.antt" \
-    --output "$work/zlib_bounded.theorem" \
+    --output "$work/codec_cost_tests.theorem" \
     "$work/src/main.rt"
 }
 if [[ ${1:-} == --cost-report ]]; then
   prove >&2
-  "$RATTLE" typing "${LOGIC_ARGS[@]}" --threads 2 --crate-name zlib_bounded \
-    --contracts "$CORE_DIR/core.contracts" --output "$work/zlib_bounded.typing" "$work/zlib_bounded.theorem"
-  "$RATTLE" verdict "${LOGIC_ARGS[@]}" --threads 2 --crate-name zlib_bounded --mir --cost-report \
-    --output "$work/zlib_bounded.verdict" "$CORE_DIR/core.theorem" "$work/zlib_bounded.theorem"
+  "$RATTLE" typing "${LOGIC_ARGS[@]}" --threads 2 --crate-name codec_cost_tests \
+    --contracts "$CORE_DIR/core.contracts" --output "$work/codec_cost_tests.typing" "$work/codec_cost_tests.theorem"
+  "$RATTLE" verdict "${LOGIC_ARGS[@]}" --threads 2 --crate-name codec_cost_tests --mir --cost-report \
+    --output "$work/codec_cost_tests.verdict" "$CORE_DIR/core.theorem" "$work/codec_cost_tests.theorem"
   exit 0
 fi
 prove
 
-echo "=== 3. Building & executing zlib_bounded native self-check binary ==="
+echo "=== 3. Building & executing codec_cost_tests native self-check binary ==="
 "$RATTLE" build --unproved --threads 8 \
-  --crate-name zlib_bounded --library-crates core \
-  --output "$work/zlib_bounded" \
+  --crate-name codec_cost_tests --library-crates core \
+  --output "$work/codec_cost_tests" \
   "core=$CORE_DIR/core.rti" \
-  "zlib_bounded=$work/src/main.rt,core"
-"$work/zlib_bounded"
-echo "zlib_bounded runtime self-check exited 0 (Wikipedia Adler-32, 123456789 CRC-32, stored-block roundtrip, real libz.so Fixed-Huffman + LZ77 + RLE decompression & zip-bomb/corruption rejection)"
+  "codec_cost_tests=$work/src/main.rt,core"
+"$work/codec_cost_tests"
+echo "codec_cost_tests runtime self-check exited 0 (Wikipedia Adler-32, 123456789 CRC-32, stored-block roundtrip, real libz.so Fixed-Huffman + LZ77 + RLE decompression & zip-bomb/corruption rejection)"
 
 # Match the failed goal and mutation, or the exact resource and declared limit.
 nc1_reason=('asks for `known.s1.result ≡' '% 65520')
 nc2_reason=('asks for `known.if-c-eq1.c ≡ crc32_bit' '3988292385')
-nc4_reason=('cost bound violated for `zlib_bounded::adler32` (`cost steps`)' 'declared `cost steps`: 256')
-nc7_reason=('cost bound violated for `zlib_bounded::zlib_decompress_fixed` (`cost space`)' 'declared `cost space`: 128')
+nc4_reason=('cost bound violated for `codec_cost_tests::adler32` (`cost steps`)' 'declared `cost steps`: 256')
+nc7_reason=('cost bound violated for `codec_cost_tests::read_fixed_block` (`cost space`)' 'declared `cost space`: 128')
 
 matches_refusal() {
   local log=$1 rc=$2 text
@@ -89,7 +89,7 @@ run_nc() {
   shift 4
   local rc=0
   "$RATTLE" contracts "${LOGIC_ARGS[@]}" --untracked --threads 8 \
-    --crate-name zlib_bounded --library-crates core \
+    --crate-name codec_cost_tests --library-crates core \
     --interface "$CORE_DIR/core.rti" \
     --contracts "$CORE_DIR/core.contracts" \
     --antt "Lib.antt=$work/specs/Lib.antt" \
@@ -101,7 +101,7 @@ run_nc() {
     exit 1
   fi
   "$RATTLE" theorem "${LOGIC_ARGS[@]}" --untracked --threads 8 --trial --only "$only" \
-    --crate-name zlib_bounded --library-crates core \
+    --crate-name codec_cost_tests --library-crates core \
     --interface "$CORE_DIR/core.rti" \
     --contracts "$CORE_DIR/core.contracts" \
     --contracts "$work/$label.contracts" \
@@ -162,17 +162,17 @@ run_nc nc4_const_steps_lie "$work/nc4.rt" "$work/proofs/Invariants.antt" adler32
 # NC5: Lie with `cost mem_bytes { 0 }` on `adler32`
 sed 's/cost mem_bytes { length bytes.now }/cost mem_bytes { 0 }/' \
   "$work/src/main.rt" >"$work/nc5.rt"
-run_nc nc5_zero_mem_bytes_lie "$work/nc5.rt" "$work/proofs/Invariants.antt" adler32 'cost bound violated for `zlib_bounded::adler32` (`cost mem_bytes`)'
+run_nc nc5_zero_mem_bytes_lie "$work/nc5.rt" "$work/proofs/Invariants.antt" adler32 'cost bound violated for `codec_cost_tests::adler32` (`cost mem_bytes`)'
 
-# NC6: Lie with constant `cost steps { 1000 }` on O(max_out) `zlib_decompress_fixed` (zip-bomb ceiling!)
+# NC6: Lie with constant `cost steps { 1000 }` on O(max_out) `read_fixed_block` (zip-bomb ceiling!)
 sed 's/cost steps { 18000 \* max_out + 4096 }/cost steps { 1000 }/' \
   "$work/src/main.rt" >"$work/nc6.rt"
-run_nc nc6_fixed_const_steps_lie "$work/nc6.rt" "$work/proofs/Invariants.antt" zlib_decompress_fixed 'at `max_out` = `1`'
+run_nc nc6_fixed_const_steps_lie "$work/nc6.rt" "$work/proofs/Invariants.antt" read_fixed_block 'at `max_out` = `1`'
 
-# NC7: Lie with undersized `cost space { 128 }` on `zlib_decompress_fixed`
+# NC7: Lie with undersized `cost space { 128 }` on `read_fixed_block`
 sed 's/cost space { 1216 }/cost space { 128 }/' \
   "$work/src/main.rt" >"$work/nc7.rt"
-run_nc nc7_fixed_space_lie "$work/nc7.rt" "$work/proofs/Invariants.antt" zlib_decompress_fixed "${nc7_reason[@]}"
+run_nc nc7_fixed_space_lie "$work/nc7.rt" "$work/proofs/Invariants.antt" read_fixed_block "${nc7_reason[@]}"
 
 reject_other nc2_crc32_poly "${nc1_reason[@]}"
 reject_other nc1_adler_modulus "${nc2_reason[@]}"

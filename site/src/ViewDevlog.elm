@@ -51,7 +51,7 @@ viewDevlog model =
                 ]
             ]
         , aside [ Attr.class "devlog-aside" ]
-            [ viewZlibLiveDemoCard model.benchState
+            [ viewSpaceModelDemoCard model.benchState
             , viewCostMonoidBuilder model.costDemo
             , viewWhyNixCard
             ]
@@ -160,8 +160,8 @@ viewHighlight item =
         ]
 
 
-viewZlibLiveDemoCard : BenchState -> Html Msg
-viewZlibLiveDemoCard benchState =
+viewSpaceModelDemoCard : BenchState -> Html Msg
+viewSpaceModelDemoCard benchState =
     section [ Attr.class "card interactive-card" ]
         [ span [ Attr.class "badge" ] [ text "Live Browser Demo · Real WASM" ]
         , h3 [ Attr.class "card-title" ] [ text "A Toy Space Model & Two Wasm Loops" ]
@@ -174,13 +174,13 @@ viewZlibLiveDemoCard benchState =
             [ button
                 [ Attr.type_ "button"
                 , Attr.class "danger-btn"
-                , Events.onClick (LaunchPresetInWasm ZlibSpaceFailPreset)
+                , Events.onClick (LaunchPresetInWasm GrowingSpacePreset)
                 ]
                 [ text "Break the O(1) Space Model in antt.wasm ->" ]
             , button
                 [ Attr.type_ "button"
                 , Attr.class "secondary-btn"
-                , Events.onClick (LaunchPresetInWasm ZlibBoundedPassPreset)
+                , Events.onClick (LaunchPresetInWasm ConstantSpacePreset)
                 ]
                 [ text "Prove constant space and linear traffic in the model ->" ]
             , button

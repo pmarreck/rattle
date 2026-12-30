@@ -47,8 +47,8 @@ type BackupMode
 type PresetId
     = CostPassPreset
     | CostFailPreset
-    | ZlibBoundedPassPreset
-    | ZlibSpaceFailPreset
+    | ConstantSpacePreset
+    | GrowingSpacePreset
     | BoolInvolPreset
     | BoundsElimPreset
     | BackupPreset BackupMode
@@ -340,11 +340,11 @@ presetIdToSlug presetId =
         CostFailPreset ->
             "cost-fail"
 
-        ZlibBoundedPassPreset ->
-            "zlib-bounded-pass"
+        ConstantSpacePreset ->
+            "constant-space"
 
-        ZlibSpaceFailPreset ->
-            "zlib-space-fail"
+        GrowingSpacePreset ->
+            "growing-space"
 
         BoolInvolPreset ->
             "bool-invol"
@@ -368,11 +368,18 @@ slugToPresetId slug =
         "cost-fail" ->
             Just CostFailPreset
 
+        -- Keep previously shared playground links working.
         "zlib-bounded-pass" ->
-            Just ZlibBoundedPassPreset
+            Just ConstantSpacePreset
 
         "zlib-space-fail" ->
-            Just ZlibSpaceFailPreset
+            Just GrowingSpacePreset
+
+        "constant-space" ->
+            Just ConstantSpacePreset
+
+        "growing-space" ->
+            Just GrowingSpacePreset
 
         "bool-invol" ->
             Just BoolInvolPreset

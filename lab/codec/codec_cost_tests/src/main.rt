@@ -1,6 +1,7 @@
 // Copyright 2026 Peter Marreck / Mecha LLC
 // SPDX-License-Identifier: MIT
 
+// Cost checker tests. Add resource limits to the original codec in rattle/examples/zlib/.
 // Parts of RFC 1950, 1951 and 1952. All 13 library functions have termination proofs and cost
 // limits. The self-test `main` opts out. The linked MIR verdict proves the step limits of four
 // table helpers. All other limits rely on the compiler to count. The checksums and header check
@@ -10,11 +11,11 @@
 #![total]
 #![bounded]
 
-pub fn is_zlib_header(cmf: u8, flg: u8) -> bool
+pub fn header_without_dictionary(cmf: u8, flg: u8) -> bool
     cost steps { 64 }
     cost mem_bytes { 0 }
     cost space { 128 }
-    ensures { result ≡ specs.is_zlib_header cmf flg }
+    ensures { result ≡ specs.header_without_dictionary cmf flg }
 {
     let cm = cmf % 16;
     let cinfo = cmf / 16;
@@ -76,7 +77,7 @@ pub fn crc32(bytes: &[u8]) -> u32
 // writes 2B header (`0x78 0x01`) + 1B BFINAL=1/BTYPE=00 (`0x01`) + 2B LEN + 2B NLEN
 // + raw payload + 4B big-endian Adler-32 = `len + 11` bytes in one pass, with limits of
 // `2 * len + 11` bytes on memory traffic and 512 on space. No contract says which bytes it writes.
-pub fn zlib_compress_stored(data: &[u8], out: &mut [u8]) -> usize
+pub fn write_stored_block(data: &[u8], out: &mut [u8]) -> usize
     requires len_u16 { length data.now ≤ 65535 }
     requires buf_fits { length data.now + 11 ≤ length out.old }
     cost steps { 128 * (length data.now) + 256 }
@@ -116,7 +117,7 @@ pub fn zlib_compress_stored(data: &[u8], out: &mut [u8]) -> usize
 // Decoder for a zlib stream of one final stored block (byte 2 is exactly 0x01, no preset dictionary).
 // It returns `len + 1` if header, LEN, NLEN and Adler-32 are right and `out` has room, and 0 otherwise.
 // That is tested. The contract gives only limits on the length.
-pub fn zlib_decompress_stored(stream: &[u8], out: &mut [u8]) -> usize
+pub fn read_stored_block(stream: &[u8], out: &mut [u8]) -> usize
     requires stream_ok { length stream.now < 100000 }
     cost steps { 128 * (length stream.now) + 256 }
     cost mem_bytes { 2 * (length stream.now) + 16 }
@@ -128,7 +129,7 @@ pub fn zlib_decompress_stored(stream: &[u8], out: &mut [u8]) -> usize
     if m < 11 {
         return 0;
     }
-    if !is_zlib_header(stream[0], stream[1]) {
+    if !header_without_dictionary(stream[0], stream[1]) {
         return 0;
     }
     if stream[2] != 0x01 {
@@ -329,7 +330,7 @@ pub fn dist_extra_bits(dcode: u32) -> u32
 // Its checked limits grow with `max_out`, and not with what the stream claims. The contract gives only
 // limits on the length of the output. It returns `decoded_len + 1` if header, end of block and Adler-32
 // are right and the output fits in `max_out`, and 0 otherwise, also for any other kind of block. Tested, not proved.
-pub fn zlib_decompress_fixed(stream: &[u8], out: &mut [u8], max_out: usize) -> usize
+pub fn read_fixed_block(stream: &[u8], out: &mut [u8], max_out: usize) -> usize
     requires stream_ok { length stream.now < 100000 }
     requires cap_ok { max_out ≤ length out.old × max_out < 100000 }
     cost steps { 18000 * max_out + 4096 }
@@ -342,7 +343,7 @@ pub fn zlib_decompress_fixed(stream: &[u8], out: &mut [u8], max_out: usize) -> u
     if m < 7 {
         return 0;
     }
-    if !is_zlib_header(stream[0], stream[1]) {
+    if !header_without_dictionary(stream[0], stream[1]) {
         return 0;
     }
     let data_bits: usize = (m - 4) * 8;
@@ -505,12 +506,12 @@ fn main() -> u8
 
     // Full RFC 1950/1951 stored-block compress -> decompress round-trip on "Wikipedia"
     let mut zbuf: [u8; 20] = [0; 20];
-    let zlen = zlib_compress_stored(&wiki, &mut zbuf);
+    let zlen = write_stored_block(&wiki, &mut zbuf);
     if zlen != 20 {
         return 3;
     }
     let mut dec: [u8; 9] = [0; 9];
-    let dret = zlib_decompress_stored(&zbuf, &mut dec);
+    let dret = read_stored_block(&zbuf, &mut dec);
     if dret != 10 {
         return 4;
     }
@@ -524,14 +525,14 @@ fn main() -> u8
 
     // Corrupted Adler-32 trailer MUST be rejected (returns 0)
     zbuf[19] = zbuf[19] ^ 1;
-    if zlib_decompress_stored(&zbuf, &mut dec) != 0 {
+    if read_stored_block(&zbuf, &mut dec) != 0 {
         return 6;
     }
 
     // Restore trailer, corrupt NLEN -> MUST be rejected (returns 0)
     zbuf[19] = zbuf[19] ^ 1;
     zbuf[5] = zbuf[5] ^ 1;
-    if zlib_decompress_stored(&zbuf, &mut dec) != 0 {
+    if read_stored_block(&zbuf, &mut dec) != 0 {
         return 7;
     }
 
@@ -541,7 +542,7 @@ fn main() -> u8
         0x03, 0x98,
     ];
     let mut out_wiki: [u8; 9] = [0; 9];
-    if zlib_decompress_fixed(&z_wiki, &mut out_wiki, 9) != 10 {
+    if read_fixed_block(&z_wiki, &mut out_wiki, 9) != 10 {
         return 8;
     }
     let mut w: usize = 0;
@@ -563,7 +564,7 @@ fn main() -> u8
         0x52, 0x61, 0x74, 0x74, 0x6C, 0x65, 0x21, 0x20, 0x52, 0x61, 0x74, 0x74, 0x6C, 0x65, 0x21,
     ];
     let mut out_rattle: [u8; 32] = [0; 32];
-    if zlib_decompress_fixed(&z_rattle, &mut out_rattle, 32) != 31 {
+    if read_fixed_block(&z_rattle, &mut out_rattle, 32) != 31 {
         return 10;
     }
     let mut r: usize = 0;
@@ -576,7 +577,7 @@ fn main() -> u8
 
     // Corrupted Adler-32 on Fixed-Huffman stream -> MUST be rejected (returns 0)
     z_rattle[22] = z_rattle[22] ^ 1;
-    if zlib_decompress_fixed(&z_rattle, &mut out_rattle, 32) != 0 {
+    if read_fixed_block(&z_rattle, &mut out_rattle, 32) != 0 {
         return 12;
     }
 
@@ -584,7 +585,7 @@ fn main() -> u8
     // "AAAAAAAAAAAAAAAAAAAA" (20B -> 11B)
     let z_rle: [u8; 11] = [0x78, 0x9C, 0x73, 0x74, 0xC4, 0x04, 0x00, 0x35, 0x66, 0x05, 0x15];
     let mut out_rle: [u8; 20] = [0; 20];
-    if zlib_decompress_fixed(&z_rle, &mut out_rle, 20) != 21 {
+    if read_fixed_block(&z_rle, &mut out_rle, 20) != 21 {
         return 13;
     }
     let mut a: usize = 0;
@@ -597,7 +598,7 @@ fn main() -> u8
 
     // Zip-bomb / output-overflow control: 20B RLE stream into 10B output cap -> MUST reject (0)!
     let mut out_small: [u8; 10] = [0; 10];
-    if zlib_decompress_fixed(&z_rle, &mut out_small, 10) != 0 {
+    if read_fixed_block(&z_rle, &mut out_small, 10) != 0 {
         return 15;
     }
 

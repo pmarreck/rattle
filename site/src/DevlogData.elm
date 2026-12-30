@@ -14,6 +14,7 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 allDays : List DayEntry
 allDays =
     [ latestDay
+    , daySeven
     , daySix
     , dayFive
     , dayFour
@@ -33,6 +34,31 @@ findDay num =
 
 latestDay : DayEntry
 latestDay =
+    { dayNumber = 8
+    , dateLabel = "2026-12-30"
+    , headline = "Which Proofs Can You Skip?"
+    , intro = "A function’s contract should tell you what the function promises. If it imports a helper buried in the proof, you have to chase down that helper to see what you’re getting. One test looks for these imports."
+    , highlights =
+        [ { commit = "lemma-imports"
+          , badge = "Compiler tests"
+          , title = "Why did the import test time out?"
+          , summary = "We don’t know what the disk was doing when the test hit its ten-minute limit. A separate run opened files and directories 52,047 times. We changed the test to read one packed copy of the sources."
+          , proofDetail = "We scanned a fresh copy that nobody had read yet. The scan passed in 1.96 seconds. Linux charged it about 48 MB of input. The machine was less busy than we wanted for this test. We still need to check it during the full suite."
+          , controlNote = "The project test checked 20,757 files and rejected broken inputs. The separate Bazel test passed three times with cached results disabled. The full compiler and proof-checker suites are still pending."
+          }
+        , { commit = "fixture-name"
+          , badge = "Cost checker tests"
+          , title = "Where is the real zlib?"
+          , summary = "The full implementation is in rattle/examples/zlib. We renamed our small set of cost tests to codec_cost_tests so you can tell them apart. This change adds no resource limits to the full library."
+          , proofDetail = "We compared the linked reports before and after the rename. All 14 rows for the example kept the same costs. The PrintableBinary report matched byte for byte."
+          , controlNote = "One test looked for the number 128 in an error. Five other lines mentioned it too. We tightened four checks and tried each on a different error to make sure it failed."
+          }
+        ]
+    }
+
+
+daySeven : DayEntry
+daySeven =
     { dayNumber = 7
     , dateLabel = "2026-12-28"
     , headline = "Same Output, One Read Too Many"
@@ -87,7 +113,7 @@ daySix =
         , { commit = "table-costs"
           , badge = "Correction"
           , title = "Which Four Table Lookups Have Step Proofs?"
-          , summary = "Our small test program, zlib_bounded, has four step proofs for length and distance lookups. Its README missed them. The original Rattle zlib is a separate program with its own proof of what it decodes."
+          , summary = "Our small test program, now called codec_cost_tests, has four step proofs for length and distance lookups. Its README missed them. The original Rattle zlib is a separate program with its own proof of what it decodes."
           , proofDetail = "For example, the helper len_base promises at most 256 abstract steps. AnTT checked a proof of an upper bound of 44 for one call. The compressor and decompressors still rely on the compiler’s count."
           , controlNote = "Look for len_base and adler32 in the same report. The first has a proof for its step limit. The second had only the compiler’s check in this run."
           }
@@ -95,7 +121,7 @@ daySix =
           , badge = "Proofs"
           , title = "What Fits in 1,536 Steps?"
           , summary = "For one call to roundtrip_byte, AnTT proved an upper bound of 183 against a limit of 1,536. The proof adds up charges for events such as comparing two numbers or taking a branch. It takes a separate argument to bound the instructions your processor executes."
-          , proofDetail = "In the December 27 run, AnTT proved 52 of 56 step limits in PrintableBinary and 4 of 13 in the small zlib_bounded test program. The compiler supplied the counts for loops, bytes and space. Neither example put a limit on main."
+          , proofDetail = "In the December 27 run, AnTT proved 52 of 56 step limits in PrintableBinary and 4 of 13 in the cost checker tests. The compiler supplied the counts for loops, bytes and space. Neither example put a limit on main."
           , controlNote = "In that report, encode_byte had a proved step limit and encode_slice had a checked one. The next day we added a proof for the loop in encode_slice. A call may still fault or run out of resources."
           }
         , { commit = "loop-step"
@@ -226,8 +252,8 @@ dayThree : DayEntry
 dayThree =
     { dayNumber = 3
     , dateLabel = "2026-12-24"
-    , headline = "Day 3 — Corrections, 6-Profile Binary Checks, Silicon Oracle & Bounded zlib"
-    , intro = "We audited this page and corrected it: several claims said more than our checks show. We also took a step toward four guarantees on a single source (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries that are decoded inside AnTT and executed there on fixed inputs. We compared the instruction models with real processors, and repaired them. We also have zlib with checked cost limits and pb3b stream induction."
+    , headline = "Corrections, hardware tests and cost limits for a sample program"
+    , intro = "We audited this page and corrected it: several claims said more than our checks show. We also took a step toward four guarantees on a single source (lab/validator/conjunction/): one #![total] + #![bounded] Rattle source compiles to x86-64 AVX2, ARM64 NEON, and Apple M4 Max FEAT_SME2 binaries that are decoded inside AnTT and executed there on fixed inputs. We compared the instruction models with real processors, and repaired them. We checked cost limits on a small sample program and worked on the proof for PrintableBinary streams."
     , highlights =
         [ { commit = "core_prices"
           , badge = "Audit & Correction"
@@ -239,7 +265,7 @@ dayThree =
         , { commit = "one_test"
           , badge = "Testing"
           , title = "Six of Our Checks Weren't Part of the Main Test. Now They Are"
-          , summary = "This project has one command, ./test, that should run everything before we publish. It didn't. Six checks had to be started by hand. Two of them were the proofs of our PrintableBinary and zlib libraries. If a change had broken one of those proofs, ./test would still have passed. On x86-64 Linux with AVX2, ./test now runs all six."
+          , summary = "This project has one command, ./test, that should run everything before we publish. It didn't. Six checks had to be started by hand. Two of them were the proofs of PrintableBinary and the cost checker examples. If a change had broken one of those proofs, ./test would still have passed. On x86-64 Linux with AVX2, ./test now runs all six."
           , proofDetail = "This is testing, and it proves nothing new. More is still missing from ./test, such as the Bazel tests of the Rattle compiler and its libraries, which mostly come from the original project, and the proof checker's own tests. On ARM64 machines, ./test runs only a smaller set of checks."
           , controlNote = "A list now says which script runs each check. ./test stops at once if a file in our lab folder is named like a check and isn't on the list, or if the script that should run it doesn't mention it. We removed a line from the list, named the wrong script and commented out a check, and it noticed each time. It only reads names. It can't see whether a check really runs, and one with an unusual name could still slip past. A reviewing AI model found that the first version passed when it couldn't list the files at all."
           }
@@ -307,11 +333,11 @@ dayThree =
           , controlNote = "32 mutations of binaries, limits and one MIR byte were refused at named theorems (including x64_vpxor_to_nop, x64_vzeroupper_to_nop, sme2_smstart_to_nop, sme2_smstop_to_nop, sme2_whilelo_to_nop, sme2_short_svl_uses_neon, neon_alu_to_nop, bitflip_text, byteflip_mir, x18, exec_gnu_stack, and N-1 limits for the one scalar program). The instruction limits of the SIMD programs were tested only well below the true value + bit-for-bit verify-bytes.sh on all 5 binaries."
           }
         , { commit = "3e9f35374"
-          , badge = "Bounded zlib + LZ77"
-          , title = "Parts of zlib: Two Checksums, Stored Blocks and One Fixed-Huffman Block"
-          , summary = "Upstream rattle/examples/zlib/README.md notes that while #![total] proves termination, 'the only way for them to fail is to run out of heap or stack memory.' lab/codec/zlib/ adds checked limits to 13 functions: is_zlib_header, RFC 1950 adler32, RFC 1952 crc32, stored-block compress/decompress, and decompression of one RFC 1951 fixed-Huffman block with LZ77 (zlib_decompress_fixed)."
+          , badge = "Cost checker tests"
+          , title = "What does the cost checker test?"
+          , summary = "We checked limits on 13 functions in a small test program, now called codec_cost_tests. It covers two checksums, a header check, stored blocks and a single block with fixed Huffman codes. The full zlib implementation lives in rattle/examples/zlib."
           , proofDetail = "Under their preconditions, the checksum functions and the header check (without a preset dictionary) agree with the definitions in specs/Lib.antt. The library functions have termination proofs and checked abstract limits. For the compressor and the decompressors, the contracts give lengths only, and none says which bytes come out. The decompressor for fixed Huffman codes takes one final block, with a stream length and max_out below 100000. It is tested on real libz.so-compressed streams (Wikipedia, Hello Rattle LZ77 30B->23B, and 20x A RLE 20B->11B) plus 20B->10B zip-bomb overflow rejection."
-          , controlNote = "7/7 MFIC negative controls in lab/codec/zlib/check.sh: Adler-32 modulus 65521->65520, CRC-32 poly, O(1)->O(n) recursion space refusal (rem=1), constant steps lies on adler32 and zlib_decompress_fixed (max_out=1), zero mem_bytes lie, and undersized frame space lie."
+          , controlNote = "The checker refused all seven changes in the test script. We changed the Adler-32 modulus and the CRC-32 polynomial, added recursion and set four limits too low. You can run these tests with bash lab/codec/codec_cost_tests/check.sh."
           }
         , { commit = "3d5baa772"
           , badge = "Stream Induction + Bounded"
