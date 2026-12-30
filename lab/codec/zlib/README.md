@@ -25,7 +25,7 @@ Tested natively against real `libz.so`-compressed streams (`"Wikipedia"` 9B->17B
 
 ## Negative Controls (`check.sh`)
 
-Each control requires the check to fail with a given string in its log. The string does not always pin the reason given here.
+Each control requires the theorem command to exit with status 1 and print all the expected diagnostic fragments. Four checks also run against a different failure log and must reject it.
 
 1. `nc1_adler_modulus`: corrupting RFC 1950 modulus `65521 -> 65520` fails `adler32-loop-i-preserved`.
 2. `nc2_crc32_poly`: corrupting RFC 1952 polynomial `0xEDB88320 -> 0xEDB88321` fails `crc32-loop-bit-preserved`.
@@ -33,7 +33,7 @@ Each control requires the check to fail with a given string in its log. The stri
 4. `nc4_const_steps_lie`: lying with constant `cost steps { 256 }` on `O(n)` `adler32` fails with AnTT slice-length counterexample.
 5. `nc5_zero_mem_bytes_lie`: lying with `cost mem_bytes { 0 }` on `adler32` fails with `cost bound violated for zlib_bounded::adler32 (cost mem_bytes)`.
 6. `nc6_fixed_const_steps_lie`: lying with constant `cost steps { 1000 }` on `zlib_decompress_fixed` fails with AnTT counterexample `at max_out = 1`.
-7. `nc7_fixed_space_lie`: lying with undersized `cost space { 128 }` on `zlib_decompress_fixed` fails with AnTT frame-space counterexample.
+7. The compiler refuses the `128`-byte space limit in `nc7_fixed_space_lie`. It counts 1,212 bytes.
 
 ## Replay Command
 
