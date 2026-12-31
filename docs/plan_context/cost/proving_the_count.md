@@ -37,6 +37,34 @@ Describe each limit separately. Say **proved** only where an AnTT proof covers t
 
 Follow the `#bounded-release` items in [PLAN](../../../PLAN.md). The six criteria above cover the MIR count. A production release also needs [memory accounting](memory_limits.md) and [evidence for native limits](../goals/production.md#what-can-depend-on-bounded). A bound on abstract steps alone says nothing about how many processor instructions execute.
 
+For the decompressor, follow the [order of the proof obligations](decompress_requests.md#which-proof-to-attempt-next).
+
+### Checking a change of unit
+
+An eight-byte copy can use one load and one store. A sixteen-byte copy
+can use two of each. For B17g, compare the current step count with a
+proposal that charges one step per eight bytes or fraction thereof.
+Keep a minimum of one step for a copy. Preserve the exemption for call
+arguments and results that fit in one word. Report memory traffic in
+bytes alongside the steps. Changing the unit cannot make the same
+program run faster.
+
+Use one definition for the suggested price and its proof. Before changing
+any published count, show both counts on the same inputs. Have the author
+and reviewer count `Code::find` and `is_lone` independently by hand.
+Recheck all 56 positive fixed PrintableBinary limits. Use the tight
+bound for each test, since a published limit can leave room to spare.
+Require all 54 step limits and both traffic limits to pass. Reduce each
+step limit by one step and each traffic limit by one byte. Require
+refusal in every case. Keep the zero-traffic and symbolic checks too.
+
+For B18, derive the instruction bound from the actual lowering. A tail
+of one through seven bytes can take three loads and three stores, as
+when seven bytes split into four, two and one. Include the worst cases
+for 128-bit binary and wide operations and the number of arms at each
+switch. An atomic retry needs its own bound even if the abstract charge
+for the operation is fixed.
+
 ## What the first experiment covers
 
 We tried the [proof](../../../lab/cost/README.md) on 52 real functions.

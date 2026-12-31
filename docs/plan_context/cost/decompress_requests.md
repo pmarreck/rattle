@@ -21,6 +21,30 @@ its own in that family. A dash means neither was found. A body can need
 several rules. The last column asks for a no-spawn check in every body and
 a proof from the program entry. Zero sites alone cannot supply that proof.
 
+## Which proof to attempt next
+
+Keep the letters tied to the function list. Work in dependency order.
+
+1. Price ordinary calls on the linked bodies. Cover casts, wide arithmetic
+   and every arm of a switch. Then use the actual type arguments and
+   witnesses at entry (B17b). Check that each price can be used with that
+   function's contract. Keep separate counts of bodies and instantiations.
+2. Fix the unit of work before pricing loops. Prove stack scopes (B17a)
+   alongside the loop rules in B13 and B14. A loop can return early while
+   storage is still live. Check the peak before releasing it on that path.
+3. Follow the allocator and the input and output paths through page
+   operations (B17d) and platform replies (B17e). Prove the absence of
+   thread creation from the entry point through cleanup (B17f).
+4. Finish B17c on each linked program. An allocator built on `bump` may
+   avoid the default heap's atomic loops. It still needs a rule for any
+   thread-local lookup it reaches. Check that separately. Keep the atomic
+   and retry proofs for the original program.
+
+When the [allocator variant](allocator.md) links, rebuild the function
+list for it. Compare both lists and use the variant's remaining calls to
+choose the next rule. Merely subtracting the default heap's functions
+would miss the replacement allocator and its cleanup.
+
 ## Reading the cases
 
 - **A.** The 98 storage scopes on the main route and one in
