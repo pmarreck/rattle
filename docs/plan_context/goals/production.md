@@ -15,6 +15,21 @@ rules. Keep them out of progress counts, public claims and milestones.
 Before adding a rule, name the function in the real program that needs it.
 If there is no such function, the rule waits.
 
+**Build general solutions.** Use zlib to find gaps. Every `#![bounded]`
+rule, generator and check must work across Rattle programs. Use the same
+loop rule with each author's `left` expression. Derive calls, types,
+lifetimes and method bindings from the program and its contracts. Never
+select proof rules by application name, function ID or table position.
+If a program falls outside what the checker can prove, explain the refusal.
+
+Label code specific to one program or function as an experiment. Record
+its removal in PLAN and exclude it from feature progress. Before calling
+a solution general, run it unchanged on a second program with no
+application crates in common. For the linked proof generator, use
+[PrintableBinary](../../../lab/codec/printable_binary/). It shares
+`core` with zlib and has its own bounded entry point. Check the generated
+proofs and the refusals on both programs.
+
 **"zlib is proved" may be written only when the bound holds from the entry
 of the whole `decompress` program, with every request it makes.** Proved
 inner functions are reported by crate. For the reference, use "N of 536
