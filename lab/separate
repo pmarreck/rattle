@@ -19,7 +19,6 @@ export TMPDIR=$work
 checks=(
   lab/codec/check-costs
   lab/codec/printable_binary/check.sh
-  lab/codec/codec_cost_tests/check.sh
   lab/cost/experiment/check
   lab/validator/verify-bytes.sh
   lab/validator/conjunction/replay.sh

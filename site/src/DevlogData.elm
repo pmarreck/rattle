@@ -39,7 +39,14 @@ latestDay =
     , headline = "Which Proofs Can You Skip?"
     , intro = "A function’s contract should tell you what the function promises. If it imports a helper buried in the proof, you have to chase down that helper to see what you’re getting. One test looks for these imports."
     , highlights =
-        [ { commit = "lemma-imports"
+        [ { commit = "original-zlib"
+          , badge = "Resource limits"
+          , title = "Does the zlib decompressor have a resource limit?"
+          , summary = "No. The original zlib in rattle/examples/zlib already has proofs about which bytes it decodes. We still have to add limits on the work and memory it uses."
+          , proofDetail = "We kept measuring a smaller program and letting its results guide the work. We removed it. We’ll track the functions the original decompressor calls."
+          , controlNote = "Removing the example also removed seven tests that expected the compiler to refuse a change. We listed the missing cases in the cost proof plan."
+          }
+        , { commit = "lemma-imports"
           , badge = "Compiler tests"
           , title = "Why did the import test time out?"
           , summary = "We don’t know what the disk was doing when the test hit its ten-minute limit. A separate run opened files and directories 52,047 times. We changed the test to read one packed copy of the sources."
@@ -75,8 +82,8 @@ daySeven =
           , badge = "Scope"
           , title = "What Does That Buy You?"
           , summary = "If you hand the encoder 1,000 bytes and room for 3,000 bytes of output, one call has a budget of 300,028 abstract steps and 4,000 bytes of traffic. You can check the budget before choosing which 1,000 bytes to send."
-          , proofDetail = "In the x86-64 Linux model, AnTT proves 54 of 56 step limits for PrintableBinary. The two exceptions are decode_glyph and decode_glyph_slice. The small cost checker fixture still has 4 of 13 step limits proved. It’s separate from the original zlib."
-          , controlNote = "Traffic counts each read and write, even a failed attempt. It doesn’t tell you how much memory you need at once. We still rely on the compiler for every space count. Neither example limits main, and these steps give no bound on processor instructions or time."
+          , proofDetail = "In the x86-64 Linux model, AnTT proves 54 of 56 step limits for PrintableBinary. The two exceptions are decode_glyph and decode_glyph_slice. At the time, the separate example had proofs for 4 of its 13 step limits."
+          , controlNote = "Traffic counts each read and write, even a failed attempt. It doesn’t tell you how much memory you need at once. We still rely on the compiler for every space count. Neither example limited main, and these steps give no bound on processor instructions or time."
           }
         , { commit = "f1ec82c8b"
           , badge = "Correction · December 29"
@@ -113,7 +120,7 @@ daySix =
         , { commit = "table-costs"
           , badge = "Correction"
           , title = "Which Four Table Lookups Have Step Proofs?"
-          , summary = "Our small test program, now called codec_cost_tests, has four step proofs for length and distance lookups. Its README missed them. The original Rattle zlib is a separate program with its own proof of what it decodes."
+          , summary = "Our small test program, then called codec_cost_tests, has four step proofs for length and distance lookups. Its README missed them. The original Rattle zlib is a separate program with its own proof of what it decodes."
           , proofDetail = "For example, the helper len_base promises at most 256 abstract steps. AnTT checked a proof of an upper bound of 44 for one call. The compressor and decompressors still rely on the compiler’s count."
           , controlNote = "Look for len_base and adler32 in the same report. The first has a proof for its step limit. The second had only the compiler’s check in this run."
           }
@@ -335,9 +342,9 @@ dayThree =
         , { commit = "3e9f35374"
           , badge = "Cost checker tests"
           , title = "What does the cost checker test?"
-          , summary = "We checked limits on 13 functions in a small test program, now called codec_cost_tests. It covers two checksums, a header check, stored blocks and a single block with fixed Huffman codes. The full zlib implementation lives in rattle/examples/zlib."
+          , summary = "We checked limits on 13 functions in a small test program, then called codec_cost_tests. It covers two checksums, a header check, stored blocks and a single block with fixed Huffman codes. The full zlib implementation lives in rattle/examples/zlib."
           , proofDetail = "Under their preconditions, the checksum functions and the header check (without a preset dictionary) agree with the definitions in specs/Lib.antt. The library functions have termination proofs and checked abstract limits. For the compressor and the decompressors, the contracts give lengths only, and none says which bytes come out. The decompressor for fixed Huffman codes takes one final block, with a stream length and max_out below 100000. It is tested on real libz.so-compressed streams (Wikipedia, Hello Rattle LZ77 30B->23B, and 20x A RLE 20B->11B) plus 20B->10B zip-bomb overflow rejection."
-          , controlNote = "The checker refused all seven changes in the test script. We changed the Adler-32 modulus and the CRC-32 polynomial, added recursion and set four limits too low. You can run these tests with bash lab/codec/codec_cost_tests/check.sh."
+          , controlNote = "The checker refused all seven changes in the test script. We changed the Adler-32 modulus and the CRC-32 polynomial, added recursion and set four limits too low. The last version of that script is in commit 2c171a518750."
           }
         , { commit = "3d5baa772"
           , badge = "Stream Induction + Bounded"

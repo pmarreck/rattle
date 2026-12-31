@@ -1,6 +1,6 @@
 # Adversarial audit of 2515be00c
 
-> **December 30 clarification.** The zlib findings below concern the small [cost checker fixture](../../../lab/codec/codec_cost_tests/). The audit uses its original names. The [upstream zlib implementation](../../../rattle/examples/zlib/) is a separate program.
+> **December 30 clarification.** The zlib findings below concern a retired cost checker example (see commit 2c171a518750). The audit uses its original names. The [upstream zlib implementation](../../../rattle/examples/zlib/) is a separate program.
 
 These are dated reports from 2026-12-24, kept as they were written, with later notes marked. The results were not all run again by a second reviewer.
 

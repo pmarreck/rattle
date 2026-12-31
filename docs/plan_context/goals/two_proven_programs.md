@@ -50,7 +50,7 @@ What stays outside: a killed process, broken hardware, a faulty kernel, and mist
 
 ## Decisions
 
-- **Start with [the original zlib](../../../rattle/examples/zlib/)** and preserve its proofs. Add gzip, resource limits, handling for failed allocations and ARM64 support. [The cost checker examples](../../../lab/codec/codec_cost_tests/) are separate.
+- **Start with [the original zlib](../../../rattle/examples/zlib/)** and preserve its proofs. Add gzip, resource limits, handling for failed allocations and ARM64 support.
 - **ARM64 comes in two steps**, and the page never blurs them. First the programs run there and pass their tests. Then the translation is proved. The second step is the largest piece of work here.
 - **No speed claim without its measurement**: the files, the machine, the versions, and repeated CPU times. Instruction counts alone don't show that a program is faster.
 

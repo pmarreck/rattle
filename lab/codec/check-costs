@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run after Bazel has checked the logic. A new directory as the only
-# argument keeps both reports, the compiler inputs and the proof files.
+# argument keeps the report, the compiler inputs and the proof files.
 set -euo pipefail
 set +f
 export LC_ALL=C
@@ -51,14 +51,8 @@ TIMEFORMAT="core theorem took %R seconds"
 time "$RATTLE" theorem "${flags[@]}" --sliced "${omit[@]}" --contracts "$out.contracts" \
   --output "$out.theorem" "${proofs[@]}" "$src"
 
-report() {
-  local name=$1 folder=$2
-  bash "$here/$folder/check.sh" --cost-report "$work/$name" >"$work/$name.tmp"
-  diff -u "$here/costs/$name.tsv" "$work/$name.tmp"
-  mv "$work/$name.tmp" "$work/$name.tsv"
-  echo "Matched every row for $name"
-}
-pb3b() { report pb3b printable_binary; }
-codec_cost_tests() { report codec_cost_tests codec_cost_tests; }
-run_cost_pair pb3b codec_cost_tests
+bash "$here/printable_binary/check.sh" --cost-report "$work/pb3b" >"$work/pb3b.tmp"
+diff -u "$here/costs/pb3b.tsv" "$work/pb3b.tmp"
+mv "$work/pb3b.tmp" "$work/pb3b.tsv"
+echo "Matched every row for pb3b"
 bash "$here/printable_binary/check.sh" --cost-controls

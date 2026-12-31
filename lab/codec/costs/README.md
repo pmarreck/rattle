@@ -23,7 +23,7 @@ Rattle's intermediate code (MIR).
 
 ## Read one row
 
-Open [PrintableBinary](pb3b.tsv) or the [small test program](codec_cost_tests.tsv)
+Open [PrintableBinary](pb3b.tsv)
 as text. Read each limit for **one call** in the x86-64 Linux MIR interpreter.
 Here `n` is the number of input bytes.
 
@@ -31,7 +31,6 @@ Here `n` is the number of input bytes.
 |---|---:|---:|---|
 | `pb3b::encode_slice` | 300 × n + 28 | 4 × n bytes | Both limits hold |
 | `pb3b::decode_slice` | 1,110 × n + 75 | 4 × n bytes | Both limits hold |
-| `codec_cost_tests::len_base` | 256 | 0 bytes | At most 44 steps. The traffic comparison still uses the compiler's count. |
 
 The encoder takes fewer than 1,000,000 input bytes and needs room for
 `3 * n` output bytes. The decoder takes fewer than 3,000,000 input bytes
@@ -44,15 +43,15 @@ bytes requested by explicit loads and stores, including failed requests.
 It tells you nothing about how much memory you need at once.
 
 `checked` means the count still depends on the compiler. This includes
-every space limit. Neither program puts a cost limit on `main`. These
-reports give no bound on processor instructions, elapsed time, heap
+every space limit. PrintableBinary puts no cost limit on `main`. This
+report gives no bound on processor instructions, elapsed time, heap
 use or native stack use. The compiler selects the functions and prints
 the rows. A copy of a report alone cannot verify either step.
 
-## Reproduce the reports
+## Reproduce the report
 
 Run `./test` from the repository root on x86-64 Linux. It runs
-[check-costs](../check-costs) and compares each report byte for byte
+[check-costs](../check-costs) and compares the report byte for byte
 with the file here. To keep the intermediate files, use a checkout
 with the [compiler built from source](../../../rattle/README.md#building-from-source),
 Bazel, LuaJIT and GNU command-line tools. Choose a new output directory.
@@ -70,8 +69,7 @@ one, adds a requirement for a different helper body and links a caller
 with a library that keeps both slice functions private. The extra requirement passes the
 local proof but fails at the link. The private functions must pass both.
 
-The reports mark sliced `core` rows `not-examined`. The [coverage
-table](../../../docs/plan_context/cost/proving_the_count.md#what-the-two-codec-reports-cover)
-lists the omissions. The small test program is separate from
-[the original Rattle zlib](../../../rattle/examples/zlib/).
-The [December 28 reports](https://github.com/pmarreck/rattle/tree/f1ec82c8b2d8b38f593867d5ccd31a31b44bfeb1/lab/codec/costs) use the earlier crate and function names.
+The report marks sliced `core` rows `not-examined`. The [coverage
+table](../../../docs/plan_context/cost/proving_the_count.md#what-the-printablebinary-report-covers)
+lists the omissions. The [original Rattle zlib](../../../rattle/examples/zlib/)
+has no cost clauses yet.

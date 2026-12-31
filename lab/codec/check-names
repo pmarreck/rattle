@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright 2026 Peter Marreck / Mecha LLC
 # SPDX-License-Identifier: MIT
-# Keep the cost checker examples distinct from the library in rattle/examples/zlib.
+# Reject references to retired test files outside the historical audit.
 set -euo pipefail
 export LC_ALL=C
 cd "$(dirname "$0")/../.."
@@ -12,6 +12,8 @@ audit=docs/plan_context/audit/round2.md
 codec=zlib
 old=("${codec}_bounded" "lab/codec/$codec" "is_${codec}_header"
      "${codec}_compress_stored" "${codec}_decompress_stored" "${codec}_decompress_fixed")
+retired=codec_cost
+old+=("lab/codec/${retired}_tests" "${retired}_tests.tsv")
 patterns=()
 for word in "${old[@]}"; do patterns+=(-e "$word"); done
 
@@ -30,7 +32,7 @@ check_names() (
   done <"$work/edits"
   grep -Fxv "$audit" "$work/hits" >"$work/current" || [[ $? == 1 ]] || exit 2
   if [[ -s $work/current ]]; then
-    echo 'Old cost fixture name. Use lab/codec/codec_cost_tests for tests and rattle/examples/zlib for the codec.' >&2
+    echo 'Old cost fixture name. Use rattle/examples/zlib for the codec.' >&2
     cat "$work/current" >&2
     exit 1
   fi
@@ -44,7 +46,7 @@ check_names .
   git init -q --template= "$testdir"
   mkdir -p "$testdir/$(dirname "$audit")"
   printf '%s\n' "${old[@]}" >"$testdir/$audit"
-  for i in "${!old[@]}"; do echo codec_cost_tests >"$testdir/guide$i"; done
+  for i in "${!old[@]}"; do echo rattle/examples/zlib >"$testdir/guide$i"; done
   git -C "$testdir" add -- "$audit" "guide*"
   check_names "$testdir"
 
@@ -66,7 +68,7 @@ check_names .
   git -C "$testdir" add -- "${guides[@]}" "$audit.copy"
   expect_hits "${guides[@]}" "$audit.copy"
 
-  for file in "${guides[@]}" "$audit.copy"; do echo codec_cost_tests >"$testdir/$file"; done
+  for file in "${guides[@]}" "$audit.copy"; do echo rattle/examples/zlib >"$testdir/$file"; done
   git -C "$testdir" add -- "${guides[@]}" "$audit.copy"
   check_names "$testdir"
   file="${old[1]}/check.sh"

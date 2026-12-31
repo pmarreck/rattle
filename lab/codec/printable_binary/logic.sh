@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared arguments for the two codecs and the cost experiment.
+# Shared arguments for PrintableBinary and the cost experiment.
 RATTLE="${RATTLE:-$(command -v rattle || echo "$root/rattle/build/rattle")}"
 RF="${RATTLE_LOGIC_RUNFILES:-$root/rattle/bazel-bin/tests/prover/bounded_test.sh.runfiles/_main}"
 CHECKED_LOGIC="${RATTLE_CHECKED_LOGIC:-$root/rattle/bazel-bin/bazel/checked_linux_logic}"

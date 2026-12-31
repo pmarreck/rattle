@@ -9,7 +9,7 @@ Owner decision, 2026-12-24: the counting itself has to be proved.
 - Loops that never end were accepted, five ways in one round. Now a function with a `cost` clause that loops or calls itself has to be `#[total]`, so a mistake in the loop rules can't admit one that is endless on an input that meets its `requires`.
 - The compiler had a fixed charge for each of the small functions of `core` that it knows. For 187 of them the charge was lower than what the compiler itself computes from the body: all 187 in abstract space, and 26 of them also in steps. For `checked_index_mut` the compiler charged 12 steps and counted 100 in the body, and that count still used some of the low charges. The charge is 102 now.
 
-The second mistake let two published limits pass that the corrected compiler refuses, both in `lab/validator/conjunction_77`. `run` promised at most 256 bytes of abstract space, and the compiler now counts 288. `main` promised 512, and it counts 541. The limits of the 64-byte example, the fixture now called `codec_cost_tests` and the PrintableBinary library still pass with the corrected charges.
+The second mistake let two published limits pass that the corrected compiler refuses, both in `lab/validator/conjunction_77`. `run` promised at most 256 bytes of abstract space, and the compiler now counts 288. `main` promised 512, and it counts 541. The limits of the 64-byte example, the PrintableBinary library and the now retired example passed with the corrected charges.
 
 The compiler now compares each charge with the body when it checks `core`, and refuses `core` if one is too low. That is still the compiler's own counting. A mistake in its rules would be in both numbers, and the comparison wouldn't show it.
 
@@ -177,11 +177,10 @@ program and checks each additional helper body named in the proof.
 If any lookup fails, there is no report. Omitting the proof leaves
 the ordinary checks in force.
 
-## What the two codec reports cover
+## What the PrintableBinary report covers
 
-[Reproduce both reports](../../../lab/codec/costs/README.md) or open
-the [PrintableBinary rows](../../../lab/codec/costs/pb3b.tsv) and
-[the fixture rows](../../../lab/codec/costs/codec_cost_tests.tsv).
+[Reproduce the report](../../../lab/codec/costs/README.md) or open
+the [PrintableBinary rows](../../../lab/codec/costs/pb3b.tsv).
 
 We ran the linked MIR verdict with `--cost-report` on x86-64 Linux.
 For each function with a step limit, we compared the report with the
@@ -192,9 +191,8 @@ that it fits the declared limit.
 | Example | Proved | Compiler check only | Functions with step limits |
 |---|---:|---:|---:|
 | [PrintableBinary](../../../lab/codec/printable_binary/) | 54 | 2 | 56 |
-| [Small test program `codec_cost_tests`](../../../lab/codec/codec_cost_tests/) | 4 | 9 | 13 |
 
-The [original Rattle zlib](../../../rattle/examples/zlib/) is a separate implementation. These counts say nothing about its resource use.
+The [original Rattle zlib](../../../rattle/examples/zlib/) has no cost clauses yet.
 
 For PrintableBinary, the proved upper bounds include 40 of 240 steps
 for `encode_byte`, 125 of 1,000 for `decode_glyph_raw` and 183 of
@@ -211,18 +209,28 @@ bytes and needs output room for `3 * n`. The decoder takes fewer than
 | `encode_slice` | 300 × n + 28 | 4 × n bytes | 512 bytes |
 | `decode_slice` | 1,110 × n + 75 | 4 × n bytes | 784 bytes |
 
-These are the only two proved traffic limits in the reports. A
+These are the only two proved traffic limits in the report. A
 `no-access` result on another row still leaves the comparison with
 its declared byte limit to the ordinary checker.
 
-In this small test program the four proofs cover `len_base` (44 of 256), `len_extra_bits`
-(16 of 128), `dist_base` (54 of 256) and `dist_extra_bits` (5 of 128).
-The compressor and decompressors still rely on the compiler's count.
+PrintableBinary’s `main` and six generated functions have no limit.
+The report excludes nine sliced core rows from the counts. The core build
+left four modules unproved, `any-outline-unproved`, `mem-unproved`,
+`object-unproved` and `slice-disjoint-unproved`.
 
-Neither `main` has a limit. Six generated PrintableBinary functions
-also have none. The reports exclude nine sliced core rows from these
-counts for PrintableBinary and one for `codec_cost_tests`. The core build left four
-modules unproved, `any-outline-unproved`, `mem-unproved`,
-`object-unproved` and `slice-disjoint-unproved`. These results cover
-the two examples under `lab/codec`. They give no CPU or memory limit
-for an executable.
+## Tests to replace
+
+We removed a separate example because we kept confusing its results
+with progress on the original zlib. Its seven refusal tests covered these
+specific changes. The cases below remain gaps until we exercise them in
+the [compiler tests](../../../rattle/tests/prover/bounded.sh) or the original zlib.
+
+- Change the Adler modulus or CRC polynomial while keeping the original specification.
+- Replace a loop with recursion and keep a constant space allowance.
+- Give a checksum loop a constant step allowance or zero traffic.
+- Give a decoder a constant step allowance independent of its output limit,
+  or allow too little space for its local tables.
+
+The example also checked that four wrong error messages failed the
+test, ran native examples, and compared a linked report with saved rows.
+PrintableBinary still exercises native tests and report comparison.

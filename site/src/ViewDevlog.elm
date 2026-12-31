@@ -152,7 +152,7 @@ viewHighlight item =
                     [ Attr.href "https://github.com/pmarreck/rattle/tree/main/lab/codec/costs"
                     , Attr.class "inline-link"
                     ]
-                    [ text "See the edit, both reports and how to rerun the proofs" ]
+                    [ text "See the edit, the report and how to rerun the proofs" ]
                 ]
 
           else
