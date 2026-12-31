@@ -4,12 +4,24 @@ Someone who did not work on the change should be able to use it safely and
 verify its promises from a clean checkout. This applies to every open item
 in [PLAN](../../../PLAN.md), including one promoted from an idea.
 
-Count progress only on the program the goal names. For zlib that means
-[the original implementation](../../../rattle/examples/zlib/). The same rule
-applies to PrintableBinary and `cr_rsqrt`. Small programs can test compiler
+Count progress only on the program the goal names. Keep the
+[unmodified zlib build](../../../rattle/examples/zlib/) as the reference.
+Describe the proposed opt-in variant as **the original zlib code with our
+own allocator**. Disclose any changes to the CLI contract and fallible
+allocation paths. Link the [allocator decision](../cost/allocator.md)
+and report the exact build used. The same rule applies to PrintableBinary
+and `cr_rsqrt`. Small programs can test compiler
 rules. Keep them out of progress counts, public claims and milestones.
 Before adding a rule, name the function in the real program that needs it.
 If there is no such function, the rule waits.
+
+**"zlib is proved" may be written only when the bound holds from the entry
+of the whole `decompress` program, with every request it makes.** Proved
+inner functions are reported by crate. For the reference, use "N of 536
+functions" and the [function list](../cost/decompress_requests.md).
+For each variant, recompute the denominator from its own linked bodies,
+including cleanup, before reporting any count. Keep allocator and library
+rows separate from zlib rows.
 
 ## How to choose the next task
 
