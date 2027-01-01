@@ -12,6 +12,7 @@ pub mod Compose
 pub mod Place
 pub mod Address
 pub mod Read
+pub mod Joint
 pub mod Path
 pub mod Turns
 pub mod Allowance

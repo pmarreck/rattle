@@ -78,7 +78,7 @@ mod _ (P : Program) where
   fee zero _ _ _ = ⊥
   fee (suc _) _ _ none = ⊥
   fee (suc r) (call g args res) n (some b) = (f : Function) ×
-      ((P.functions g.id ≡ some f) × (g.generic_args ≡ []) ×
+      ((P.functions g.id ≡ some f) ×
         Due (fee r) (for_frame ∷ rooms (builds_tables f)) (do_enter P (call g args res)) n b)
 
   abbrev Sound : Rate → Type 0
@@ -98,7 +98,7 @@ mod _ (P : Program) where
 
   sound : (r : ℕ) → Sound (fee r)
   sound zero _ _ _ h = absurd h
-  sound (suc r) (call g args res) n b (f, (_, _, proof)) =
+  sound (suc r) (call g args res) n b (f, (_, proof)) =
       start (fee r) (sound r) (for_frame ∷ rooms (builds_tables f))
         (do_enter P (call g args res)) n b proof
 

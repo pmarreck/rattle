@@ -29,36 +29,9 @@ from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
 from RattleStatements.Budget.Frame use rooms, starts
 from RattleDenotation.Program use Program
 
-mod _ (P : Program) (rank : ℕ) (f : Function) (prices : Prices P rank) where
-  abbrev Covers : Priced Value → ℕ → Type 0
-  Covers = Allows (price P (suc rank)) (λ _. 0)
-
+mod _ (f : Function) where
   abbrev pub end : Value → Priced Value
   end v = also [ leaves f [] ] (quietly (pure v))
-
-  closed : (v : Value) → Covers (end v) 0
-  closed v = add (price P (suc rank)) (λ _. 0) [ leaves f [] ] (quietly (pure v)) 0 0
-      (0, (refl, omega)) (exact (price P (suc rank)) (λ _. 0) v)
-
-  tables : (b : Bool) (t : Priced Value) (n : ℕ) → Covers t n
-      → Due (price P (suc rank)) (rooms b) (reserving_too b for_tables t >>> end) n
-  tables false t n h = spend (price P (suc rank)) (λ _. 0) (λ _. 0) end n t h closed
-  tables true t n h =
-      ([], t >>> end,
-        (node-bind (op ([], asks (inl (reserve for_tables))) λ _. t)
-            (λ it. also it.0 (end it.1)), refl, spend (price P (suc rank)) (λ _. 0) (λ _. 0) end n t h closed))
-
-  frame : (t : Priced Value) (n : ℕ) → Covers t n
-      → Due (price P (suc rank)) (for_frame ∷ rooms (builds_tables f))
-          (also [ enters f [] ] (reserving_too true for_frame
-            (reserving_too (builds_tables f) for_tables t)) >>> end) n
-  frame t n h =
-      let later = reserving_too (builds_tables f) for_tables t in
-      let view = op ([], asks (inl (reserve for_frame))) λ _. later in
-      let charged = noting [ enters f [] ] view in
-      ([ enters f [] ], later >>> end,
-        (ap (λ v. node (noting [ enters f [] ] v) >>> end) (root-node view)
-          ∙ node-bind charged (λ it. also it.0 (end it.1)), refl, tables (builds_tables f) t n h))
 
   pub begins : (c : Context) (args : List Value) (res : Concrete)
       → can_start c f ≡ true → goes_on c f args res ≡ true
@@ -73,16 +46,45 @@ mod _ (P : Program) (rank : ℕ) (f : Function) (prices : Prices P rank) where
         (quietly (or_fault (check_result c f res)) >>> λ _. do_function c f args)
         (quietly (aborting type_overflow))
 
+mod _ (P : Program) (rank : ℕ) (f : Function) (prices : Prices P rank) where
+  abbrev Covers : Priced Value → ℕ → Type 0
+  Covers = Allows (price P (suc rank)) (λ _. 0)
+
+  closed : (v : Value) → Covers ((end f) v) 0
+  closed v = add (price P (suc rank)) (λ _. 0) [ leaves f [] ] (quietly (pure v)) 0 0
+      (0, (refl, omega)) (exact (price P (suc rank)) (λ _. 0) v)
+
+  tables : (b : Bool) (t : Priced Value) (n : ℕ) → Covers t n
+      → Due (price P (suc rank)) (rooms b) (reserving_too b for_tables t >>> (end f)) n
+  tables false t n h = spend (price P (suc rank)) (λ _. 0) (λ _. 0) (end f) n t h closed
+  tables true t n h =
+      ([], t >>> (end f),
+        (node-bind (op ([], asks (inl (reserve for_tables))) λ _. t)
+            (λ it. also it.0 ((end f) it.1)), refl, spend (price P (suc rank)) (λ _. 0) (λ _. 0) (end f) n t h closed))
+
+  frame : (t : Priced Value) (n : ℕ) → Covers t n
+      → Due (price P (suc rank)) (for_frame ∷ rooms (builds_tables f))
+          (also [ enters f [] ] (reserving_too true for_frame
+            (reserving_too (builds_tables f) for_tables t)) >>> (end f)) n
+  frame t n h =
+      let later = reserving_too (builds_tables f) for_tables t in
+      let view = op ([], asks (inl (reserve for_frame))) λ _. later in
+      let charged = noting [ enters f [] ] view in
+      ([ enters f [] ], later >>> (end f),
+        (ap (λ v. node (noting [ enters f [] ] v) >>> (end f)) (root-node view)
+          ∙ node-bind charged (λ it. also it.0 ((end f) it.1)), refl, tables (builds_tables f) t n h))
+
+
   enters_body : (c : Context) (args : List Value) (res : Concrete) (n : ℕ)
       → can_start c f ≡ true → bound P rank prices c (local_types f) f.body ≡ some n
-      → Covers (checked args res c) n
+      → Covers (checked f args res c) n
   enters_body c args res n ready h =
       let ok = check_result c f res in
       let q = quietly (or_fault ok) in
       let k : Unit {0} → Priced Value = λ _. do_function c f args in
       let p = spend (price P (suc rank)) (λ _. n) (λ _. 0) k n q (read P rank ok n) λ _. bounded P rank f c prices n h args in
       subst (λ b. Covers (cond b (q >>> k) (quietly (aborting type_overflow))) n)
-        (sym (begins c args res ready)) p
+        (sym (begins f c args res ready)) p
 
   obtained : (c : Context) (k : Context → Priced Value) (n : ℕ) → Covers (k c) n
       → Covers (quietly (or_fault (some c)) >>> k) n
@@ -95,7 +97,7 @@ mod _ (P : Program) (rank : ℕ) (f : Function) (prices : Prices P rank) where
       → context_of P.declarations f [] ≡ some c → can_start c f ≡ true
       → bound P rank prices c (local_types f) f.body ≡ some n → All (price P (suc rank)) P.declarations f n
   calls c n is ready h args res =
-      let k = checked args res in
+      let k = checked f args res in
       let inner = quietly (or_fault (context_of P.declarations f [])) >>> k in
       let proof = obtained c k n (enters_body c args res n ready h) in
       let start = subst (λ q. Covers (quietly (or_fault q) >>> k) n) (sym is) proof in

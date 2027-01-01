@@ -71,7 +71,7 @@ mod _ (P : Program) where
 
   pub enter_cost : (r : ℕ) → PricedCalls (fee P r)
   enter_cost zero _ _ _ h _ = absurd h
-  enter_cost (suc r) (call name args res) n b (f, (_, _, proof)) j =
+  enter_cost (suc r) (call name args res) n b (f, (_, proof)) j =
       let inv = call name args res in
       let rs = for_frame ∷ rooms (builds_tables f) in
       subst (λ t. Look P j (root t) (2 + 4 * n)) (erased-enter P inv)

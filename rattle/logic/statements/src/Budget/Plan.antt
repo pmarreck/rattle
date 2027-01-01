@@ -41,8 +41,11 @@ faulted k = root_injective (
 one : (e : Event) (n : ℕ) → steps_of e ≡ some n → Fits [ e ] n
 one e n h = (n, (ap (λ p. bind p λ i. some (i + 0)) h ∙ ap some omega, omega))
 
--- j is the price of the fall-through path. On a labeled exit the
--- depth selects the price after the destination block instead.
+abbrev pub known : {A : Type 0} → (x : Option A) → Option ((a : A) × (x ≡ some a))
+known none = none
+known (some a) = some (a, refl)
+
+-- On a labeled exit the depth selects the price after the destination block.
 abbrev pub Jumps : Type 0
 Jumps = ℕ → ℕ
 
@@ -241,10 +244,6 @@ mod _ (P : Program) (rank : ℕ) (costs : Prices P rank) where
     abbrev pub Certificate : Body → ℕ → Jumps → Type 0
     Certificate b u out = (n : ℕ) × Safe b u out n
 
-    abbrev known : (x : Option ℕ) → Option ((n : ℕ) × (x ≡ some n))
-    known none = none
-    known (some n) = some (n, refl)
-
     -- Charge the assignment before trying to save the value, including
     -- a conversion that faults. A bit cast can cost more than one.
     abbrev converting : (dst : ℕ) (v : Rvalue) (value : Locals → Option Value)
@@ -262,7 +261,7 @@ mod _ (P : Program) (rank : ℕ) (costs : Prices P rank) where
             (subst (λ a. Allows (price P (suc rank)) (fee t.0 out) a t.0)
               (sym (eq ls)) (saved t.0 out ls dst (value ls))) t.1)
 
-    abbrev positive : (x : Option ℕ) → Option ((n : ℕ) × ((x ≡ some n) × (1 ≤ n)))
+    abbrev pub positive : (x : Option ℕ) → Option ((n : ℕ) × ((x ≡ some n) × (1 ≤ n)))
     positive none = none
     positive (some zero) = none
     positive (some (suc n)) = some (suc n, (refl, omega))

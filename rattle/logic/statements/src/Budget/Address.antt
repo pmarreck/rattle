@@ -27,7 +27,7 @@ mod _ (p : Rate) (n b : ℕ) (out sizes : Jumps) where
   abbrev pub After : Tree (Op ⊕ Call) Flow → Type 0
   After t = Allows p (fee n out) (fee b sizes) (quietly t) n b
 
-  wrote : (locals : Option Locals) → After (or_fault (RattleLanguage.Options.bind locals λ l. some (normally l)))
+  pub wrote : (locals : Option Locals) → After (or_fault (RattleLanguage.Options.bind locals λ l. some (normally l)))
   wrote none zero = tt
   wrote none (suc j) = subst (λ v. Check p (suc j) (fee n out) (fee b sizes) v n (some b))
       (sym (root-lift (node fault) ∙ ap (plain lift) (root-node fault))) (0, (refl, omega))

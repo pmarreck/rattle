@@ -12,16 +12,17 @@ from RattleStatements.Budget.Prefix use Fits, AllCuts
 from RattleLanguage.Syntax use user_abort, AbortKind
 from std.Bool use false
 from RattleStatements.Budget.Plan use Prices
+from RattleStatements.Budget.Joint use quiet, Book, item as put, Available
 from RattleDenotation.Context use Context
 from RattleStatements.Budget.Bundle use call as compute_call, item
-from RattleStatements.Budget.Path use Safe, certified
+from RattleStatements.Budget.Path use Safe, certified, silent, count as count_body
 from RattleDenotation.Operations use call, Invocation
 from RattleDenotation.Program use Program
 from RattleGuarantees.Crates use CrateCode, link
-from RattleLanguage.Syntax use Body, Ty, Function, Statement, function, constant, int, u8, u64, non_null, assign, operand, return, copy, skip,
+from RattleLanguage.Syntax use Body, Ty, Function, Statement, function, generic, known, method, indirect, constant, exit, block, bool, switch, arm, otherwise, int, u8, u64, non_null, assign, operand, return, copy, skip,
     load, deref, ◌⨾◌
 from RattleLanguage.Target use x86_64
-from RattleLanguage.Types use Concrete
+from RattleLanguage.Types use Concrete, scalar
 from RattleLanguage.Value use Value
 from RattleMachine.Machine use State, Steps, running, is_asleep, aborted, stopped
 from RattleMachine.Thread use Thread, new_thread
@@ -88,8 +89,8 @@ book = item program 1 7 2 recorded
     (compute_call program 0 7 recorded 2 (λ _. none) program.declarations refl refl refl refl)
     (λ _. none)
 
-pub both : Safe outer ts program 1 book twice 6 2
-both = certified outer ts program 1 book twice 6 2 refl
+pub both : Safe outer ts program 1 (quiet program 1 book) twice 6 2
+both = certified outer ts program 1 (quiet program 1 book) twice 6 2 refl
 
 -- The same linked invocation supplies all four conclusions. This
 -- quantifies over every finite prefix, not just a successful read.
@@ -99,8 +100,8 @@ mod _ (args : List Value) (res : Concrete) where
 
   paid_read : fee program 2 inv 2 (some 1)
   paid_read =
-      linked program 0 reader (λ _. none) 2 1 9 outer refl refl refl
-        (certified outer [ non_null, int u8 ] program 0 (λ _. none) reader.body 2 1 refl)
+      linked program 0 reader (λ _ _. none) 2 1 [] 9 outer refl refl refl
+        (certified outer [ non_null, int u8 ] program 0 (λ _ _. none) reader.body 2 1 refl)
         args res
 
   pub limits : (w : World) (a : State) (s : Steps program (running [ new_thread inv ] w) a) →
@@ -133,3 +134,91 @@ user _ = ⊥
 pub no_abort : Stopped (aborted user_abort) → ⊥
 no_abort (inl e) = subst user e tt
 no_abort (inr e) = subst user e tt
+
+-- Branches consume different resources. The left reads eight bytes.
+-- The right reads two, but its helper makes it more expensive in steps.
+abbrev reading : Available program 1 9 [] 2 1
+reading = linked program 0 reader (λ _ _. none) 2 1 [] 9 outer refl refl refl
+    (certified outer [ non_null, int u8 ] program 0 (λ _ _. none) reader.body 2 1 refl)
+
+abbrev mixed : Book program 1
+mixed = put program 1 9 [] 2 1 reading (quiet program 1 book)
+
+abbrev locals : List Ty
+locals = [ non_null, int u8, int u64, bool ]
+
+abbrev branches : Body
+branches = Statement.cond (copy 3)
+    (assign 2 (load (deref (copy 0) (int u64))) ⨾ skip)
+    (Statement.call 1 (function 9 []) [ copy 0 ] ⨾
+     Statement.call 1 (function 9 []) [ copy 0 ] ⨾
+     Statement.call 2 (function 7 []) [ constant (int u64) 3 ] ⨾ skip) ⨾
+    return (copy 2) ⨾ skip
+
+pub fork : Safe outer locals program 1 mixed branches 11 8
+fork = certified outer locals program 1 mixed branches 11 8 refl
+
+abbrev jumps : Body
+jumps = block (switch (copy 1)
+    (arm [ 0 ] (Statement.call 1 (function 9 []) [ copy 0 ] ⨾ exit 0 ⨾ skip)
+      (otherwise (return (copy 1) ⨾ skip))) ⨾ skip) ⨾
+    assign 1 (load (deref (copy 0) (int u8))) ⨾
+    return (copy 1) ⨾ skip
+
+pub jumped : Safe outer locals program 1 mixed jumps 7 2
+jumped = certified outer locals program 1 mixed jumps 7 2 refl
+
+-- At depth one the load inside the outer block must be skipped.
+abbrev nested : ℕ → Body
+nested level = block (block (exit level ⨾ skip) ⨾
+    assign 1 (load (deref (copy 0) (int u8))) ⨾ skip) ⨾
+    assign 1 (load (deref (copy 0) (int u8))) ⨾ return (copy 1) ⨾ skip
+
+pub inner : Safe outer locals program 1 mixed (nested 0) 4 2
+inner = certified outer locals program 1 mixed (nested 0) 4 2 refl
+
+pub beyond : Safe outer locals program 1 mixed (nested 1) 3 1
+beyond = certified outer locals program 1 mixed (nested 1) 3 1 refl
+
+abbrev identity : Function
+identity = record recorded {
+  generics = record { parameter_count = 1; terms = [] };
+  parameters = [ generic 0 ]; result = generic 0; variables = [ generic 0 ];
+}
+
+abbrev poly : Program
+poly = link x86_64 (record { max_type_depth = 128 }) (λ _. none)
+    [ record code { functions = [ (10, identity) ] } ]
+
+abbrev byte : Concrete
+byte = scalar (int u8)
+
+abbrev inside : Context
+inside = record { declarations = poly.declarations; environment = [ some byte ] }
+
+abbrev paid : Available poly 1 10 [ byte ] 2 0
+paid = linked poly 0 identity (λ _ _. none) 2 0 [ byte ] 10 inside refl refl refl
+    (silent inside [ generic 0, generic 0 ] poly 0 (λ _ _. none) (λ _. none) identity.body 2 refl)
+
+abbrev imports : Book poly 1
+imports = put poly 1 10 [ byte ] 2 0 paid (λ _ _. none)
+
+abbrev caller : Context
+caller = record inside { environment = [ some byte, some (scalar (int u64)) ] }
+
+abbrev site : ℕ → Body
+site index = Statement.call 1 (function 10 [ known index ]) [ copy 0 ] ⨾ return (copy 1) ⨾ skip
+
+pub specialized : Safe caller [ int u8, int u8 ] poly 1 imports (site 0) 4 0
+specialized = certified caller [ int u8, int u8 ] poly 1 imports (site 0) 4 0 refl
+
+pub other : count_body caller [ int u8, int u8 ] poly 1 imports (site 1) ≡ none
+other = refl
+
+pub dynamic : count_body caller [ int u8, int u8 ] poly 1 imports
+    (Statement.call 1 (indirect (copy 0)) [] ⨾ skip) ≡ none
+dynamic = refl
+
+pub trait : count_body caller [ int u8, int u8 ] poly 1 imports
+    (Statement.call 1 (method (known 0) 10 0 []) [] ⨾ skip) ≡ none
+trait = refl

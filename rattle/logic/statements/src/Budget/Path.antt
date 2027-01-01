@@ -3,39 +3,38 @@
 -- arithmetic, casts, calls or their faults. Removing its trailing skip
 -- does not remove an event.
 from Prim.Native.Nat use ℕ, zero, suc, max, ◌≤◌, ◌+◌
-from RattleDenotation.Context use Context, concrete
-from RattleDenotation.Denotation use Flow, normally, returning, exiting
-from RattleDenotation.Expressions use Locals
+from RattleDenotation.Context use Context, concrete, as_bool, as_bits
+from RattleDenotation.Denotation use Flow, normally, returning, exiting, or_fault, after_block
+from RattleDenotation.Expressions use Locals, read
 from RattleDenotation.Operations use for_tables
 from RattleDenotation.Program use Program
 from RattleDenotation.Tables use late_method
 from RattleLanguage.Layout use layout_of
-from RattleLanguage.Options use is_some, bind
-from RattleLanguage.Syntax use Ty, Statement, Body, Rvalue, skip, assign, address_of, deref, ◌⨾◌
+from RattleLanguage.Options use is_some, bind, find
+from RattleLanguage.Syntax use Ty, Statement, Body, Rvalue, function, Arms, arm, otherwise, Operand, switch, block, exit, return, skip, assign, address_of, deref, ◌⨾◌
 from RattleStatements.Budget.Account use Check
 from RattleStatements.Budget.Address use address
 from RattleStatements.Budget.Both use fee as rate
-from RattleStatements.Budget.Compose use Allows, spend
+from RattleStatements.Budget.Compose use Allows, spend, add, read_first, exact
 from RattleStatements.Budget.Labels.Done use done, also-done, lift-pure
 from RattleStatements.Budget.Labels.Labeled use also
-from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly, do_statement, do_body, go_on, runs, reserving_too
-from RattleStatements.Budget.Plan use fee, none_due, Prices, certify, Safe as Quiet
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly, do_statement, do_body, do_arms, go_on, runs, reserving_too
+from RattleStatements.Budget.Plan use fee, none_due, Jumps, push, known, positive, certify, Safe as Quiet, Prices, bound, static
 from RattleStatements.Budget.Read use reading
 from RattleStatements.Budget.Reuse use lift, reuse
-from RattleTrees.Proofs.Tree use bind-pure, root-node
+from RattleTrees.Proofs.Tree use bind-pure
 from RattleTrees.Tree use pure, root, ◌>>=◌
-from RattleTrees.Node use ret
+from RattleStatements.Budget.Joint use Book, request, room, closed
+from RattleStatements.Budget.Prices use overhead
+from native.Bool use eqb, leb, leb-eq-true_iff
+from std.Bool use Bool, true, false, cond
 from std.List use List, ◌∷◌, [], ◌++◌
 from std.Option use Option, none, some, none-ne-some, some-injective
-from std.Path use ap, sym, refl, subst, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
 right : (es : List Event) → es ++ [] ≡ es
 right [] = refl
 right (e ∷ es) = ap (λ xs. e ∷ xs) (right es)
-
-abbrev known : {A : Type 0} → (x : Option A) → Option ((a : A) × (x ≡ some a))
-known none = none
-known (some a) = some (a, refl)
 
 mod _ (c : Context) (ts : List Ty) where
   abbrev first : Statement → Locals → Priced Flow
@@ -54,67 +53,212 @@ mod _ (c : Context) (ts : List Ty) where
   single : (s : Statement) (ls : Locals) → do_body c ts (s ⨾ skip) ls ≡ first s ls
   single s ls = (λ i. first s ls >>= λ it. same it.0 it.1 i) ∙ bind-pure (first s ls)
 
-  mod _ (P : Program) (r : ℕ) (book : Prices P r) where
+  mod _ (P : Program) (r : ℕ) (book : Book P r) where
     abbrev active : RattleStatements.Budget.Account.Rate
     active = rate P (suc r)
 
+    abbrev pub Good : Body → ℕ → ℕ → Jumps → Jumps → ℕ → ℕ → Type 0
+    Good body u v out sizes n b = (ls : Locals) →
+        Allows active (fee u out) (fee v sizes) (do_body c ts body ls) n b
+
+    abbrev Piece : Statement → ℕ → ℕ → Jumps → Jumps → ℕ → ℕ → Type 0
+    Piece s n b out sizes m v = (ls : Locals) →
+        Allows active (fee n out) (fee b sizes) (first s ls) m v
+
+    mod _ (out sizes : Jumps) where
+      mod _ (n b : ℕ) where
+        -- An atomic assignment cannot take a labeled exit. A return
+        -- cannot fall through either. Give those paths a continuation
+        -- more expensive than the entire statement. The second check
+        -- establishes their impossibility, without trusting the syntax.
+        covers : (m : ℕ) (stop : Bool) (a : Flow) →
+            fee (cond stop (suc m) n) (λ _. suc m) a ≤ m →
+            (fee n out a ≤ fee (cond stop (suc m) n) (λ _. suc m) a) ×
+            (fee b sizes a ≤ cond stop 0 b)
+        covers _ false (normally _) _ = (omega, omega)
+        covers _ true (normally _) h = absurd (omega h)
+        covers _ _ (returning _) _ = (omega, omega)
+        covers _ _ (exiting _ _) h = absurd (omega h)
+
+        pub one : (s : Statement) (stop : Bool) (m i : ℕ) → i ≤ m →
+            Quiet P r (λ _. none) c ts (s ⨾ skip) (cond stop (suc m) n) (λ _. suc m) i →
+            Piece s n b out sizes i (cond stop 0 b)
+        one s stop m i enough proof ls j =
+            subst (λ t. Check active j (fee n out) (fee b sizes) (root t) i (some (cond stop 0 b)))
+              (single s ls)
+              (lift P (suc r) (reuse P (suc r)) j
+                (fee (cond stop (suc m) n) (λ _. suc m)) (fee n out) (fee b sizes)
+                (cond stop 0 b) (root (do_body c ts (s ⨾ skip) ls)) i
+                (λ a h. covers m stop a (omega (h, enough))) (proof ls j))
+
+        abbrev fits : (i m : ℕ) → (ok : Bool) → leb i m ≡ ok → Option (i ≤ m)
+        fits _ _ false _ = none
+        fits i m true h = some ((leb-eq-true_iff i m).0 h)
+
+        abbrev atomic : (s : Statement) (stop : Bool) → Option ((i v : ℕ) × Piece s n b out sizes i v)
+        atomic s stop =
+            bind (certify P r (λ _. none) c ts (s ⨾ skip) n none_due) λ a.
+            bind (certify P r (λ _. none) c ts (s ⨾ skip) (cond stop (suc a.0) n) (λ _. suc a.0)) λ h.
+            bind (fits h.0 a.0 (leb h.0 a.0) refl) λ enough.
+            some (h.0, cond stop 0 b, one s stop a.0 h.0 enough h.1)
+
+        abbrev propose : (s : Statement) → Option ((m v : ℕ) × Piece s n b out sizes m v)
+        propose (assign dst (address_of p)) =
+            some (1 + n, b, λ ls. address active n b out sizes c ts ls dst p)
+        propose (assign dst (Rvalue.load (deref src ty))) =
+            bind (known (concrete c ty)) λ k.
+            bind (known (layout_of c.declarations k.0)) λ l.
+            some (max l.0.size 1 + n, l.0.size + b, λ ls.
+              reading c ty k.0 l.0 k.1 l.1 active n b out sizes ts ls dst src)
+        propose (Statement.call dst (function id gs) args) =
+            bind (positive P r (λ _. none) c ts (overhead c ts dst args)) λ d.
+            bind (known (closed c gs)) λ params.
+            bind (book id params.0) λ paid.
+            some (d.0 + (paid.0 + n), paid.1 + b, λ ls.
+              let e = runs c ts (Statement.call dst (function id gs) args) ls in
+              let cost = ap (λ a. bind a λ i. some (i + 0)) d.1.0 ∙ ap some omega in
+              request P r n b out sizes e d.0 cost d.1.1 paid.0 paid.1 c ts ls dst id gs params.0 args params.1 paid.2)
+        propose (exit depth) =
+            some (1 + out depth, sizes depth, λ ls.
+              add active (fee n out) (fee b sizes) [ runs c ts (exit depth) ls ]
+                (do_statement c ts (exit depth) ls) 1 (out depth) (sizes depth)
+                (1 + out depth) (sizes depth) omega omega (1, (refl, omega))
+                (exact active (fee n out) (fee b sizes) (exiting depth ls)))
+        propose (return x) = atomic (return x) true
+        propose s = atomic s false
+
+        later : (tail : Body) (m v : ℕ) → Good tail n b out sizes m v → (a : Flow) →
+            Allows active (fee n out) (fee b sizes) (go_on (do_body c ts tail) a)
+              (fee m out a) (fee v sizes a)
+        later _ _ _ h (normally ls) = h ls
+        later _ _ _ _ (returning v) = exact active (fee n out) (fee b sizes) (returning v)
+        later _ _ _ _ (exiting d ls) = exact active (fee n out) (fee b sizes) (exiting d ls)
+
+        pub prepend : (s : Statement) (tail : Body) (m v i k : ℕ) →
+            Good tail n b out sizes m v → Piece s m v out sizes i k → Good (s ⨾ tail) n b out sizes i k
+        prepend s tail m v i k h piece ls =
+            spend active (fee m out) (fee v sizes) (fee n out) (fee b sizes)
+              (go_on (do_body c ts tail)) i k (first s ls) (piece ls) (later tail m v h)
+
+        -- These maxima are independent. The slowest branch need not
+        -- read the most bytes, so the resulting pair need not be tight.
+        pub larger : (x y : Priced Flow) (i k j l : ℕ) →
+            Allows active (fee n out) (fee b sizes) x i k →
+            Allows active (fee n out) (fee b sizes) y j l → (a : Bool) →
+            Allows active (fee n out) (fee b sizes) (cond a x y) (max i j) (max k l)
+        larger x _ i k j l h _ true =
+            room active (fee n out) (fee b sizes) x i k (max i j) (max k l) omega omega h
+        larger _ y i k j l _ h false =
+            room active (fee n out) (fee b sizes) y j l (max i j) (max k l) omega omega h
+
+        pub decision : (test : Operand) (l t : Body) (i k j v : ℕ) →
+            Good l n b out sizes i k → Good t n b out sizes j v →
+            Piece (Statement.cond test l t) n b out sizes (1 + max i j) (max k v)
+        decision test l t i k j v h other ls =
+            let a = bind (read c ls test) as_bool in
+            let next : Bool → Priced Flow = λ z. cond z (do_body c ts l ls) (do_body c ts t ls) in
+            let x = max i j in
+            let y = max k v in
+            let s = Statement.cond test l t in
+            add active (fee n out) (fee b sizes) [ runs c ts s ls ] (do_statement c ts s ls)
+              1 x y (1 + x) y omega omega (1, (refl, omega))
+              (spend active (λ _. x) (λ _. y) (fee n out) (fee b sizes) next x y
+                (quietly (or_fault a)) (read_first active a x y)
+                (larger (do_body c ts l ls) (do_body c ts t ls) i k j v (h ls) (other ls)))
+
+        abbrev AllArms : Arms → ℕ → ℕ → Type 0
+        AllArms arms i k = (bits : ℕ) (ls : Locals) →
+            Allows active (fee n out) (fee b sizes) (do_arms c ts arms bits ls) i k
+
+        pub dispatch : (test : Operand) (arms : Arms) (i k : ℕ) → AllArms arms i k →
+            Piece (switch test arms) n b out sizes (1 + i) k
+        dispatch test arms i k h ls =
+            let a = bind (read c ls test) as_bits in
+            let s = switch test arms in
+            add active (fee n out) (fee b sizes) [ runs c ts s ls ] (do_statement c ts s ls)
+              1 i k (1 + i) k omega omega (1, (refl, omega))
+              (spend active (λ _. i) (λ _. k) (fee n out) (fee b sizes)
+                (λ bits. do_arms c ts arms bits ls) i k (quietly (or_fault a))
+                (read_first active a i k) (λ bits. h bits ls))
+
+        leave : (a : Flow) → Allows active (fee n out) (fee b sizes)
+            (quietly (or_fault (some (after_block a))))
+            (fee n (push n out) a) (fee b (push b sizes) a)
+        leave (normally ls) = exact active (fee n out) (fee b sizes) (normally ls)
+        leave (returning v) = exact active (fee n out) (fee b sizes) (returning v)
+        leave (exiting zero ls) = exact active (fee n out) (fee b sizes) (normally ls)
+        leave (exiting (suc d) ls) = exact active (fee n out) (fee b sizes) (exiting d ls)
+
+        pub in_block : (body : Body) (i k : ℕ) → Good body n b (push n out) (push b sizes) i k →
+            Piece (block body) n b out sizes i k
+        in_block body i k h ls =
+            let s = block body in
+            add active (fee n out) (fee b sizes) [ runs c ts s ls ] (do_statement c ts s ls)
+              0 i k i k omega omega (0, (refl, omega))
+              (spend active (fee n (push n out)) (fee b (push b sizes)) (fee n out) (fee b sizes)
+                (λ flow. quietly (or_fault (some (after_block flow)))) i k (do_body c ts body ls) (h ls) leave)
+
+    abbrev mutual
+      pub plan : (body : Body) (n b : ℕ) (out sizes : Jumps) →
+          Option ((i k : ℕ) × Good body n b out sizes i k)
+      plan skip n b out sizes =
+          some (n, b, λ ls. exact active (fee n out) (fee b sizes) (normally ls))
+      plan (s ⨾ tail) n b out sizes =
+          bind (plan tail n b out sizes) λ t.
+          bind (statement s t.0 t.1 out sizes) λ a.
+          some (a.0, a.1, prepend out sizes n b s tail t.0 t.1 a.0 a.1 t.2 a.2)
+
+      pub statement : (s : Statement) (n b : ℕ) (out sizes : Jumps) →
+          Option ((i k : ℕ) × Piece s n b out sizes i k)
+      statement (Statement.cond test l t) n b out sizes =
+          bind (plan l n b out sizes) λ a.
+          bind (plan t n b out sizes) λ z.
+          some (1 + max a.0 z.0, max a.1 z.1,
+            decision out sizes n b test l t a.0 a.1 z.0 z.1 a.2 z.2)
+      statement (switch test arms) n b out sizes =
+          bind (all arms n b out sizes) λ a.
+          some (1 + a.0, a.1, dispatch out sizes n b test arms a.0 a.1 a.2)
+      statement (block body) n b out sizes =
+          bind (plan body n b (push n out) (push b sizes)) λ a.
+          some (a.0, a.1, in_block out sizes n b body a.0 a.1 a.2)
+      statement s n b out sizes = propose out sizes n b s
+
+      pub all : (arms : Arms) (n b : ℕ) (out sizes : Jumps) →
+          Option ((i k : ℕ) × AllArms out sizes n b arms i k)
+      all (otherwise body) n b out sizes =
+          bind (plan body n b out sizes) λ a. some (a.0, a.1, λ _. a.2)
+      all (arm keys body rest) n b out sizes =
+          bind (plan body n b out sizes) λ a.
+          bind (all rest n b out sizes) λ z.
+          some (max a.0 z.0, max a.1 z.1, λ bits ls.
+            larger out sizes n b (do_body c ts body ls) (do_arms c ts rest bits ls) a.0 a.1 z.0 z.1
+              (a.2 ls) (z.2 bits ls) (is_some (find (eqb bits) keys)))
+
     abbrev pub Safe : Body → ℕ → ℕ → Type 0
-    Safe body n b = (ls : Locals) →
-        Allows active (λ _. 0) (λ _. 0) (do_body c ts body ls) n b
+    Safe body n b = (ls : Locals) → Allows active (λ _. 0) (λ _. 0) (do_body c ts body ls) n b
 
-    abbrev Piece : Statement → ℕ → ℕ → ℕ → ℕ → Type 0
-    Piece s n b m v = (ls : Locals) →
-        Allows active (fee n none_due) (fee b none_due) (first s ls) m v
+    end_fee : (a : Flow) → fee 0 none_due a ≡ 0
+    end_fee (normally _) = refl
+    end_fee (returning _) = refl
+    end_fee (exiting _ _) = refl
 
-    below : (b : ℕ) (a : Flow) → fee b none_due a ≤ b
-    below _ (normally _) = omega
-    below _ (returning _) = omega
-    below _ (exiting _ _) = omega
+    pub finish : (body : Body) (n b : ℕ) →
+        Good body 0 0 none_due none_due n b → Safe body n b
+    finish body n b h ls =
+        subst (λ f. Allows active f f (do_body c ts body ls) n b) (λ i a. end_fee a i) (h ls)
 
-    pub one : (s : Statement) (n b m : ℕ) →
-        Quiet P r book c ts (s ⨾ skip) n none_due m → Piece s n b m b
-    one s n b m proof ls j =
-        subst (λ t. Check active j (fee n none_due) (fee b none_due) (root t) m (some b))
-          (single s ls)
-          (lift P (suc r) (reuse P (suc r)) j (fee n none_due) (fee b none_due) b (below b)
-            (root (do_body c ts (s ⨾ skip) ls)) m (proof ls j))
-
-    pub empty : (a : Flow) → Allows active (λ _. 0) (λ _. 0) (quietly (pure a)) 0 0
-    empty _ zero = tt
-    empty a (suc j) =
-        subst (λ v. Check active (suc j) (λ _. 0) (λ _. 0) v 0 (some 0))
-          (sym (ap root (lift-pure a) ∙ root-node (ret ([], a)))) (0, (refl, omega, omega))
-
-    later : (tail : Body) (n b : ℕ) → Safe tail n b → (a : Flow) →
-        Allows active (λ _. 0) (λ _. 0) (go_on (do_body c ts tail) a) (fee n none_due a) (fee b none_due a)
-    later _ _ _ h (normally ls) = h ls
-    later _ _ _ _ (returning v) = empty (returning v)
-    later _ _ _ _ (exiting d ls) = empty (exiting d ls)
-
-    pub prepend : (s : Statement) (tail : Body) (n b m v : ℕ) →
-        Safe tail n b → Piece s n b m v → Safe (s ⨾ tail) m v
-    prepend s tail n b m v h piece ls =
-        spend active (fee n none_due) (fee b none_due) (λ _. 0) (λ _. 0)
-          (go_on (do_body c ts tail)) m v (first s ls) (piece ls) (later tail n b h)
-
-    abbrev propose : (s : Statement) (n b : ℕ) → Option ((m v : ℕ) × Piece s n b m v)
-    propose (assign dst (address_of p)) n b =
-        some (1 + n, b, λ ls. address active n b none_due none_due c ts ls dst p)
-    propose (assign dst (Rvalue.load (deref src ty))) n b =
-        bind (known (concrete c ty)) λ k.
-        bind (known (layout_of c.declarations k.0)) λ l.
-        some (max l.0.size 1 + n, l.0.size + b, λ ls.
-          reading c ty k.0 l.0 k.1 l.1 active n b none_due none_due ts ls dst src)
-    propose s n b = bind (certify P r book c ts (s ⨾ skip) n none_due) λ h.
-        some (h.0, b, one s n b h.0 h.1)
+    -- The old quiet rule also works in an instantiated context. Its
+    -- no-access evidence pays for a zero-byte call at these types.
+    pub silent : (prices : Prices P r) (body : Body) (n : ℕ) →
+        bound P r prices c ts body ≡ some n → Safe body n 0
+    silent prices body n eq ls j =
+        lift P (suc r) (reuse P (suc r)) j (fee 0 none_due) (λ _. 0) (λ _. 0) 0
+          (root (do_body c ts body ls)) n (λ _ _. (omega, omega))
+          (static P r prices c ts body n eq ls j)
 
     abbrev pub certify_path : (body : Body) → Option ((n b : ℕ) × Safe body n b)
-    certify_path skip = some (0, 0, λ ls. empty (normally ls))
-    certify_path (s ⨾ tail) =
-        bind (certify_path tail) λ t.
-        bind (propose s t.0 t.1) λ a.
-        some (a.0, a.1, prepend s tail t.0 t.1 a.0 a.1 t.2 a.2)
-
+    certify_path body = bind (plan body 0 0 none_due none_due) λ h.
+        some (h.0, h.1, finish body h.0 h.1 h.2)
     abbrev pub count : Body → Option (ℕ × ℕ)
     count body = bind (certify_path body) λ h. some (h.0, h.1)
 

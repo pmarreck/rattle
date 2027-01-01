@@ -1,0 +1,140 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The book holds proofs about calls in P. A quiet helper contributes
+-- its old step price and zero bytes. A joint helper contributes both.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use Flow, or_fault, finish_with, write
+from RattleDenotation.Expressions use Locals, read, read_known
+from RattleDenotation.Operations use Invocation, Op, Call, call, on_world, reserve, abort, system_call, spawn
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Syntax use Ty, Operand, Statement, function, GenericArg
+from RattleLanguage.Types use Concrete, compare_concrete, compare_numbers
+from RattleLanguage.Value use Callee, Value
+from RattleStatements.Budget.Account use Rate, Check
+from RattleStatements.Budget.Address use wrote
+from RattleStatements.Budget.Both use fee as rate
+from RattleStatements.Budget.Compose use Allows, add, fail
+from RattleStatements.Budget.Cover use View, raise
+from RattleStatements.Budget.Labels.Labeled use asks, faults, picks, plain, lift, root-lift, also, noting
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly, do_statement
+from RattleStatements.Budget.Plan use Jumps, fee, Prices
+from RattleStatements.Budget.Prices use total
+from RattleStatements.Budget.Reuse use reuse
+from RattleTrees.Node use op, ret, choose, fault, graft, ◌⊕◌
+from RattleTrees.Tree use root, node, Tree, trigger, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, root-bind, root-node, root_injective, trigger-bind
+from native.List use get_elem?
+from std.Logic use inr, inl
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub invoke : ℕ → List Concrete → List Value → Concrete → Invocation
+invoke id params args res = call (record { id = id; generic_args = params }) args res
+
+abbrev pub closed : Context → List GenericArg → Option (List Concrete)
+closed c gs = traverse (read_known c (λ _. none)) gs
+
+abbrev compare_args : Discrete (List Concrete)
+compare_args = hlevel compare_concrete
+
+mod _ (P : Program) (r : ℕ) where
+  abbrev pub Available : ℕ → List Concrete → ℕ → ℕ → Type 0
+  Available id params n b = (args : List Value) (res : Concrete) →
+      rate P (suc r) (invoke id params args res) n (some b)
+
+  abbrev pub Charge : ℕ → List Concrete → Type 0
+  Charge id params = (n b : ℕ) × Available id params n b
+  abbrev pub Book : Type 0
+  Book = (id : ℕ) (params : List Concrete) → Option (Charge id params)
+
+  abbrev pub item : (id : ℕ) (params : List Concrete) (n b : ℕ) → Available id params n b → Book → Book
+  item id params n b h rest i ps =
+      elim (compare_numbers id i) [
+        | no _ ↦ rest i ps
+        | yes hit ↦ elim (compare_args params ps) [
+            | no _ ↦ rest i ps
+            | yes same ↦ some (subst (Charge i) same (subst (λ a. Charge a params) hit (n, b, h)))
+          ]
+      ]
+
+  abbrev pub quiet : Prices P r → Book
+  quiet prices id [] = bind (prices id) λ paid.
+      some (paid.0, 0, λ args res. reuse P (suc r) (invoke id [] args res) paid.0 (refl, paid.1))
+  quiet _ _ (_ ∷ _) = none
+
+mod _ (p : Rate) {A : Type 0} (f g : A → ℕ) where
+  widen : (j : ℕ) (v : View A) (n b m u : ℕ) → n ≤ m → b ≤ u →
+      Check p j f g v n (some b) → Check p j f g v m (some u)
+  widen zero _ _ _ _ _ _ _ _ = tt
+  widen (suc _) (ret _) _ _ _ _ s w (i, (h, a, b)) = (i, (h, omega (s, a), omega (w, b)))
+  widen (suc _) (op (es, faults) _) n _ m _ s _ h = raise es n m s h
+  widen (suc _) (op (es, asks (inl (abort _))) _) n _ m _ s _ h = (h.0, raise es n m s h.1)
+  widen (suc _) (op (_, asks (inr _)) _) _ _ _ _ s w (i, d, l, a, b, (eq, h, ok, next)) =
+      (i, d, l, a, b, (eq, omega (s, w, h), ok, next))
+  widen (suc _) (op (_, asks (inl (on_world _))) _) _ _ _ _ s w (i, l, a, (ok, eq, h, next)) =
+      (i, l, a, (ok, eq, omega (s, w, h), next))
+  widen (suc _) (op (_, asks (inl (reserve _))) _) _ _ _ _ _ _ h = absurd h
+  widen (suc _) (op (_, asks (inl (spawn _ _))) _) _ _ _ _ _ _ h = absurd h
+  widen (suc _) (op (_, asks (inl (system_call _ _))) _) _ _ _ _ _ _ h = absurd h
+  widen (suc _) (op (_, picks _) _) _ _ _ _ _ _ h = absurd h
+  widen (suc _) fault _ _ _ _ _ _ h = absurd h
+  widen (suc _) (choose _ _) _ _ _ _ _ _ h = absurd h
+
+  pub room : (t : Priced A) (n b m u : ℕ) → n ≤ m → b ≤ u →
+      Allows p f g t n b → Allows p f g t m u
+  room t n b m u s w h j = widen j (root t) n b m u s w (h j)
+
+mod _ (P : Program) (r : ℕ) (n b : ℕ) (out sizes : Jumps)
+    (e : Event) (d : ℕ) (price : total [ e ] ≡ some d) (pos : 1 ≤ d) (m v : ℕ) where
+  abbrev active : Rate
+  active = rate P (suc r)
+
+  abbrev charged : Tree (Op ⊕ Call) Flow → Type 0
+  charged t = Allows active (fee n out) (fee b sizes) (also [ e ] (quietly t)) (d + (m + n)) (v + b)
+
+  through : {A : Type 0} (x : Option A) (k : A → Tree (Op ⊕ Call) Flow) →
+      ((a : A) → charged (k a)) → charged (or_fault x >>= k)
+  through none k _ =
+      let law : (node fault >>= k) ≡ node fault = root_injective (
+            root-bind (node fault) k
+            ∙ ap (graft (λ a. root (k a)) (λ t. t >>= k)) (root-node fault)
+            ∙ sym (root-node fault)) in
+      subst charged (sym law)
+        (add active (fee n out) (fee b sizes) [ e ] (quietly (or_fault none))
+          d 0 0 (d + (m + n)) (v + b) omega omega (d, (price, omega))
+          (fail active (fee n out) (fee b sizes) 0 0))
+  through (some a) k h = subst charged (sym (pure-bind a k)) (h a)
+
+  send : (inv : Invocation) (k : Value → Tree (Op ⊕ Call) Flow) → active inv m (some v) →
+      ((x : Value) → Allows active (fee n out) (fee b sizes) (quietly (k x)) n b) →
+      charged (trigger (inr inv) >>= k)
+  send _ _ _ _ zero = tt
+  send inv k pay next (suc j) =
+      let t : Tree (Op ⊕ Call) Flow = node (op (inr inv) k) in
+      let law = ap (λ x. root (quietly x)) (trigger-bind (inr inv) k)
+                ∙ root-lift t ∙ ap (plain lift) (root-node (op (inr inv) k)) in
+      subst (λ x. Check active (suc j) (fee n out) (fee b sizes) x (d + (m + n)) (some (v + b)))
+        (sym (root-node (noting [ e ] (root (quietly (trigger (inr inv) >>= k)))) ∙ ap (noting [ e ]) law))
+        (d, m, n, v, b, (price, (omega, omega pos, omega), pay, λ x. next x j))
+
+  pub request : (c : Context) (ts : List Ty) (ls : Locals) (dst id : ℕ) (gs : List GenericArg) (params : List Concrete) (args : List Operand) →
+      closed c gs ≡ some params → Available P r id params m v →
+      Allows active (fee n out) (fee b sizes)
+        (also [ e ] (do_statement c ts (Statement.call dst (function id gs) args) ls)) (d + (m + n)) (v + b)
+  request c ts ls dst id gs params args eq pay =
+      let name : Callee = record { id = id; generic_args = params } in
+      let result = bind (get_elem? ts dst) (concrete c) in
+      let next = finish_with c ts ls dst in
+      let invoke_it : Callee → List Value → Concrete → Tree (Op ⊕ Call) Flow =
+          λ f a res. trigger (inr (call f a res)) >>= next in
+      let values = traverse (read c ls) args in
+      let run : Callee → Tree (Op ⊕ Call) Flow =
+          λ f. or_fault values >>= λ a. or_fault result >>= invoke_it f a in
+      let resolve : List Concrete → Option Callee = λ ps. some (record { id = id; generic_args = ps }) in
+      subst charged (sym (ap (λ o. or_fault (bind o resolve) >>= run) eq ∙ pure-bind name run))
+        (through values (λ a. or_fault result >>= invoke_it name a) λ a.
+          through result (invoke_it name a) λ res.
+            send (invoke id params a res) next (pay a res)
+              λ x. wrote active n b out sizes (write c ts ls dst x))

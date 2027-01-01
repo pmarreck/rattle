@@ -238,12 +238,41 @@ refuse Recorded 's/Finishes program 12/Finishes program 11/' Recorded finite
 refuse Complete 's/^Stopped _ = ⊥/Stopped _ = Unit {0}/' Recorded no_call
 refuse Complete 's/^  Finishes _ _ = ⊥/  Finishes _ _ = Unit {0}/' Recorded missing
 refuse Complete 's/^  Finishes _ _ = ⊥/  Finishes _ _ = Unit {0}/' Recorded extra
+
+# The branch with the highest step count reads fewer bytes.
+refuse Recorded '/^pub fork /,+1s/branches 11 8/branches 10 8/' Recorded fork
+refuse Recorded '/^pub fork /,+1s/branches 11 8/branches 11 7/' Recorded fork
+refuse Recorded '/^pub jumped /,+1s/jumps 7 2/jumps 6 2/' Recorded jumped
+refuse Recorded '/^pub jumped /,+1s/jumps 7 2/jumps 7 1/' Recorded jumped
+refuse Recorded 's/put program 1 9 \[\] 2 1 reading/put program 1 9 \[\] 2 0 reading/' Recorded mixed
+refuse Recorded 's/mixed = put program 1 9 \[\] 2 1 reading (quiet program 1 book)/mixed = quiet program 1 book/' Recorded fork
+refuse Path 's/max a.1 z.1/a.1/' Path statement
+refuse Path 's/max a.0 z.0/z.0/' Path statement
+refuse Path '/^          some (max /s/max a.1 z.1/z.1/' Path all
+refuse Path 's/(push b sizes)) λ a/(push 0 sizes)) λ a/' Path statement
+refuse Path 's/1 + out depth, sizes depth/1 + out depth, 0/' Path propose
+refuse Path 's/paid.1 + b, λ ls/b, λ ls/' Path propose
+refuse Path 's/paid.1 + b, λ ls/paid.1, λ ls/' Path propose
+refuse Path 's/paid.0 + n/0 + n/' Path propose
+refuse Joint 's/(invoke id params args res) n (some b)/(invoke id params args res) n (some 0)/' Joint request
+refuse Recorded '/^pub inner /,+1s/(nested 0) 4 2/(nested 0) 4 1/' Recorded inner
+refuse Recorded '/^pub beyond /,+1s/(nested 1) 3 1/(nested 1) 2 1/' Recorded beyond
+refuse Recorded '/^pub beyond /,+1s/(nested 1) 3 1/(nested 1) 3 0/' Recorded beyond
+refuse Recorded '/^pub specialized /,+1s/(site 0)/(site 1)/' Recorded specialized
+refuse Recorded '/^pub specialized /,+1s/(site 0) 4 0/(site 0) 3 0/' Recorded specialized
+refuse Recorded '/^pub other /s/site 1/site 0/' Recorded other
+refuse Recorded '/^pub dynamic /,+1s/≡ none/≡ some (1, 0)/' Recorded dynamic
+refuse Recorded '/^pub trait /,+1s/≡ none/≡ some (1, 0)/' Recorded trait
+refuse Recorded '/^paid = linked/s/\[ byte \] 10/[] 10/' Recorded paid
+refuse Recorded '/^paid = linked/s/] 10 inside/] 11 inside/' Recorded paid
+refuse Recorded '/^  \+\(.*silent inside.*\)/s/identity.body 2 refl/identity.body 1 refl/' Recorded paid
+refuse Recorded 's/mixed = put program 1 9 \[\] 2 1 reading (quiet program 1 book)/mixed = quiet program 1 (item program 1 9 2 reader reading book)/' Recorded mixed
 refuse Bit '/^  pub bill /s/(14, 1)/(13, 1)/' Bit bill
 refuse Bit '/^  pub bill /s/(14, 1)/(14, 0)/' Bit bill
 refuse Path 's/(max l.0.size 1 + n, l.0.size + b,/(max l.0.size 1 + n, b,/' Path propose
 refuse Path 's/(max l.0.size 1 + n, l.0.size + b,/(max l.0.size 1 + n, l.0.size,/' Path propose
 refuse Path 's/some (1 + n, b, λ ls. address/some (n, b, λ ls. address/' Path propose
-refuse Path 's/Quiet P r book c ts (s ⨾ skip)/Quiet P r book c ts skip/' Path one
+refuse Path 's/Quiet P r (λ _. none) c ts (s ⨾ skip)/Quiet P r (λ _. none) c ts skip/' Path one
 refuse Reuse 's/(i, m, l, 0, b,/(i, m, l, 0, 0,/' Reuse lift
 
 # The constructors that the compiler applies.
