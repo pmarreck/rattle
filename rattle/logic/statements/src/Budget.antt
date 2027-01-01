@@ -4,6 +4,11 @@ pub mod Prefix
 pub mod Cover
 pub mod Types
 pub mod Frame
+pub mod Account
+pub mod Charges
+pub mod Both
+pub mod Reuse
+pub mod Compose
 pub mod Calls
 pub mod Rank
 pub mod Plan

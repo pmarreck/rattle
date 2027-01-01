@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Import an existing call price into the joint account. The other way
+-- around would treat requests of width zero as if they never happened.
+from Prim.Native.Nat use ℕ, suc, zero
+from RattleDenotation.Operations use Invocation, Room, call, for_frame
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleStatements.Budget.Account use Check
+from RattleStatements.Budget.Both use fee, Due
+from RattleStatements.Budget.Calls use See
+from RattleStatements.Budget.Cover use View
+from RattleStatements.Budget.Frame use rooms
+from RattleStatements.Budget.Labels.Labeled use asks, faults, picks
+from RattleStatements.Budget.Labels.Meaning use do_call, Priced
+from RattleStatements.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Rank use price, Due as Quiet
+from RattleLanguage.Value use Value
+from RattleTrees.Node use choose, fault, op, ret
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌
+
+mod _ (P : Program) where
+  abbrev Import : ℕ → Type 0
+  Import r = (inv : Invocation) (n : ℕ) → price P r inv n → fee P r inv n (some 0)
+
+  mod _ (r : ℕ) (child : Import r) where
+    pub lift : {A : Type 0} (j : ℕ) (f : A → ℕ) (v : View A) (n : ℕ) →
+        See (price P r) j f v n → Check (fee P r) j f (λ _. 0) v n (some 0)
+    lift zero _ _ _ _ = tt
+    lift (suc _) _ (ret _) _ (i, (h, enough)) = (i, (h, enough, omega))
+    lift (suc _) _ (op (_, faults) _) _ h = h
+    lift (suc j) f (op (_, asks (inr inv)) k) _ (i, m, l, (h, enough, pay, next)) =
+        (i, m, l, 0, 0, (h, (enough.0, enough.1, omega), child inv m pay,
+            λ a. lift j f (root (k a)) l (next a)))
+    lift (suc _) _ (op (_, asks (inl _)) _) _ h = absurd h
+    lift (suc _) _ (op (_, picks _) _) _ h = absurd h
+    lift (suc _) _ fault _ h = absurd h
+    lift (suc _) _ (choose _ _) _ h = absurd h
+
+    enter : (rs : List Room) (t : Priced Value) (n : ℕ) →
+        Quiet (price P r) rs t n → Due P (fee P r) rs t n 0
+    enter [] t n proof = λ j. lift j (λ _. 0) (root t) n (proof j)
+    enter (_ ∷ rs) _ n (es, t, (is, free, rest)) =
+        (es, t, (is, free, enter rs t n rest))
+
+  pub reuse : (r : ℕ) → Import r
+  reuse zero _ _ h = absurd h
+  reuse (suc r) (call name args res) n (generic, (f, (is, p))) =
+      let law = ap (λ a. body_for P a (call name args res)) is
+            ∙ ap (λ ts. do_call P.declarations f ts args res) generic in
+      let rs = for_frame ∷ rooms (builds_tables f) in
+      (f, (is, generic, subst (λ t. Due P (fee P r) rs t n 0) (sym law)
+        (enter r (reuse r) rs (do_call P.declarations f [] args res) n (p args res).1)))

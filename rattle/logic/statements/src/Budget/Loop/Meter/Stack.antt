@@ -3,6 +3,7 @@ from RattleStatements.Budget.Loop.Meter.Count use Known, amount
 from RattleStatements.Budget.Traffic use Plain
 from RattleDenotation.Program use Program, enter
 from RattleDenotation.Operations use RequestAnswer, on_world, reserve, system_call, abort, spawn
+from RattleLanguage.Syntax use type_overflow
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Thread, Caller, ThreadStep, at_node, chooses, reserves, calls, returns
 from RattleTrees.Node use Choice, ret, op, choose, fault
@@ -25,6 +26,7 @@ mod _ (P : Program) where
   Look zero _ _ _ = Unit {0}
   Look (suc _) post (ret v) _ = meets post v
   Look (suc _) _ fault _ = Unit {0}
+  Look (suc _) _ (op (inl (abort why)) _) _ = why ≡ type_overflow
   Look (suc j) post (choose arity k) n = (i : Choice arity) → Look j post (root (k i)) n
   Look (suc j) post (op (inl (reserve _)) k) n = Look j post (root (k tt)) n
   Look (suc j) post (op (inl (on_world req)) k) n =
@@ -47,7 +49,7 @@ mod _ (P : Program) where
       (a, b, p, (h, shorter j p (root (enter P inv)) a r, λ x e. shorter j q (root (k x)) b (u x e)))
   shorter (suc _) _ (op (inl (system_call _ _)) _) _ h = absurd h
   shorter (suc _) _ (op (inl (spawn _ _)) _) _ h = absurd h
-  shorter (suc _) _ (op (inl (abort _)) _) _ h = absurd h
+  shorter (suc _) _ (op (inl (abort _)) _) _ h = h
 
   abbrev pub Saved : ℕ → Post → List Caller → ℕ → Type 0
   Saved _ _ [] _ = Unit {0}

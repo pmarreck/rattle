@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Both budgets refer to the same invocation and the same continuation.
+-- none excludes all requests. A zero-width load still needs some 0.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from RattleDenotation.Operations use Invocation, Request, RequestAnswer, plain, on_world, abort
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Syntax use type_overflow
+from RattleLanguage.Value use Value
+from RattleStatements.Budget.Cover use View
+from RattleStatements.Budget.Labels.Labeled use asks, faults
+from RattleStatements.Budget.Labels.Meaning use Event
+from RattleStatements.Budget.Loop.Meter.Count use amount
+from RattleStatements.Budget.Prefix use Fits
+from RattleStatements.Budget.Prices use total
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use root
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Rate : Type 1
+Rate = Invocation → ℕ → Option ℕ → Type 0
+
+-- Only the machine cleanup rule can release thread-local storage. It is
+-- in Meter.Count.Known but never a source of credit inside a body.
+abbrev pub Access : Request → Type 0
+Access (plain (load _ _ _)) = Unit {0}
+Access (plain (store _ _ _ _)) = Unit {0}
+Access _ = ⊥
+
+-- One step must remain for the request even if the event price is
+-- accidentally lowered. Both a reply and a fault incur its full width.
+abbrev pub RequestCost : (req : Request) → List Event → ℕ → ℕ →
+    (RequestAnswer req → ℕ → ℕ → Type 0) → Type 0
+RequestCost req es n b next =
+    (i l v : ℕ) × (Access req × (total es ≡ some i)
+      × ((i + l ≤ n) × (1 + l ≤ n) × (amount req + v ≤ b))
+      × ((a : RequestAnswer req) → next a l v))
+
+mod _ (P : Rate) where
+  abbrev pub Check : {A : Type 0} → ℕ → (A → ℕ) → (A → ℕ) → View A → ℕ → Option ℕ → Type 0
+  Check zero _ _ _ _ _ = Unit {0}
+  Check (suc _) f _ (ret (es, a)) n none = (i : ℕ) × ((total es ≡ some i) × (i + f a ≤ n))
+  Check (suc _) f g (ret (es, a)) n (some b) =
+      (i : ℕ) × ((total es ≡ some i) × (i + f a ≤ n) × (g a ≤ b))
+  Check (suc _) _ _ (op (es, faults) _) n _ = Fits es n
+  Check (suc j) f g (op (es, asks (inr inv)) k) n none =
+      (i : ℕ) × (m : ℕ) × (l : ℕ) ×
+        ((total es ≡ some i) × ((i + m + l ≤ n) × (1 + m + l ≤ n)) × P inv m none
+            × ((a : Value) → Check j f g (root (k a)) l none))
+  Check (suc j) f g (op (es, asks (inr inv)) k) n (some b) =
+      (i m l u v : ℕ) ×
+        ((total es ≡ some i) × ((i + m + l ≤ n) × (1 + m + l ≤ n) × (u + v ≤ b))
+          × P inv m (some u) × ((a : Value) → Check j f g (root (k a)) l (some v)))
+  Check (suc _) _ _ (op (_, asks (inl _)) _) _ none = ⊥
+  -- A failed layout stops the machine. Pay for every label up to that point.
+  Check (suc _) _ _ (op (es, asks (inl (abort why))) _) n (some _) =
+      (why ≡ type_overflow) × Fits es n
+  Check (suc j) f g (op (es, asks (inl (on_world req))) k) n (some b) =
+      RequestCost req es n b λ a l v. Check j f g (root (k a)) l (some v)
+  Check (suc _) _ _ _ _ _ = ⊥

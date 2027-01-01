@@ -6,6 +6,7 @@ from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use price
 from RattleStatements.Budget.Traffic use Plain
 from RattleDenotation.Program use Program, enter
 from RattleDenotation.Operations use RequestAnswer, on_world, reserve, system_call, abort, spawn
+from RattleLanguage.Syntax use type_overflow
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Thread, Caller, ThreadStep, at_node, chooses, reserves, calls, returns
 from RattleTrees.Node use Choice, ret, op, choose, fault
@@ -36,6 +37,7 @@ mod _ (P : Program) where
       (a b : ℕ) × (q : Post) × ((a + b ≤ n)
           × Look j q (root (enter P inv)) a
           × ((v : Value) → meets q v → Look j post (root (k v)) b))
+  Look (suc _) _ (op (inl (abort why)) _) _ = why ≡ type_overflow
   Look _ _ _ _ = ⊥
 
   pub shorter : (j : ℕ) (q : Post) (v : Plain) (n : ℕ) → Look (suc j) q v n → Look j q v n
@@ -50,7 +52,7 @@ mod _ (P : Program) where
       (a, b, p, (h, shorter j p (root (enter P inv)) a r, λ x e. shorter j q (root (k x)) b (u x e)))
   shorter (suc _) _ (op (inl (system_call _ _)) _) _ h = absurd h
   shorter (suc _) _ (op (inl (spawn _ _)) _) _ h = absurd h
-  shorter (suc _) _ (op (inl (abort _)) _) _ h = absurd h
+  shorter (suc _) _ (op (inl (abort _)) _) _ h = h
 
   abbrev pub Saved : ℕ → Post → List Caller → ℕ → Type 0
   Saved _ _ [] _ = Unit {0}

@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Sequence two computations. The first reserves a step and byte budget
+-- for the second, depending on the value it returns.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from RattleDenotation.Operations use on_world, abort, reserve, spawn, system_call
+from RattleStatements.Budget.Account use Rate, Check
+from RattleStatements.Budget.Cover use View, append, together, raise
+from RattleStatements.Budget.Labels.Labeled use also, faults, asks, picks, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Prefix use Fits
+from RattleTrees.Node use choose, fault, graft, op, ret
+from RattleTrees.Proofs.Tree use root-bind, root-node
+from RattleTrees.Tree use root
+from std.List use List, ◌++◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use subst, sym
+
+mod _ (P : Rate) where
+  abbrev pub Allows : {A : Type 0} → (A → ℕ) → (A → ℕ) → Priced A → ℕ → ℕ → Type 0
+  Allows f g t n b = (j : ℕ) → Check P j f g (root t) n (some b)
+
+  mod _ {A : Type 0} (f g : A → ℕ) where
+    extend : (j : ℕ) (es : List Event) (t : View A) (m n b u v : ℕ)
+        → m + n ≤ u → b ≤ v → Fits es m → Check P j f g t n (some b)
+        → Check P j f g (noting es t) u (some v)
+    extend zero _ _ _ _ _ _ _ _ _ _ _ = tt
+    extend (suc _) es (ret (fs, a)) m n b u v s w p (i, (h, step, size)) =
+        (p.0 + i, (append es fs p.0 i p.1.0 h, omega (p.1.1, step, s), omega (size, w)))
+    extend (suc _) es (op (fs, faults) _) m n _ u _ s _ p q =
+        raise (es ++ fs) (m + n) u s (together es fs m n p q)
+    extend (suc _) es (op (fs, asks (inr _)) _) m n b u v s w p (i, d, l, a, c, (h, r, pay, q)) =
+        (p.0 + i, d, l, a, c, (append es fs p.0 i p.1.0 h, omega (s, w, p.1.1, r), pay, q))
+    extend (suc _) es (op (fs, asks (inl (on_world _))) _) m n b u v s w p (i, l, c, (ok, h, r, q)) =
+        (p.0 + i, l, c, (ok, append es fs p.0 i p.1.0 h, omega (s, w, p.1.1, r), q))
+    extend (suc _) es (op (fs, asks (inl (abort _))) _) m n _ u _ s _ p (is, q) =
+        (is, raise (es ++ fs) (m + n) u s (together es fs m n p q))
+    extend (suc _) _ (op (_, asks (inl (reserve _))) _) _ _ _ _ _ _ _ _ q = absurd q
+    extend (suc _) _ (op (_, asks (inl (spawn _ _))) _) _ _ _ _ _ _ _ _ q = absurd q
+    extend (suc _) _ (op (_, asks (inl (system_call _ _))) _) _ _ _ _ _ _ _ _ q = absurd q
+    extend (suc _) _ (op (_, picks _) _) _ _ _ _ _ _ _ _ q = absurd q
+    extend (suc _) _ fault _ _ _ _ _ _ _ _ q = absurd q
+    extend (suc _) _ (choose _ _) _ _ _ _ _ _ _ _ q = absurd q
+
+    pub add : (es : List Event) (t : Priced A) (m n b u v : ℕ)
+        → m + n ≤ u → b ≤ v → Fits es m → Allows f g t n b → Allows f g (also es t) u v
+    add es t m n b u v s w p q j =
+        subst (λ x. Check P j f g x u (some v)) (sym (root-node (noting es (root t))))
+          (extend j es (root t) m n b u v s w p (q j))
+
+  mod _ {A B : Type 0} (f g : A → ℕ) (h i : B → ℕ) (k : A → Priced B) where
+    pushed : (j : ℕ) (v : View A) (n b : ℕ) → Check P j f g v n (some b)
+        → ((a : A) → Allows h i (k a) (f a) (g a))
+        → Check P j h i (graft (λ it. root (also it.0 (k it.1))) (λ t. t >>> k) v) n (some b)
+    pushed zero _ _ _ _ _ = tt
+    pushed (suc j) (ret (es, a)) n b (m, (paid, step, size)) q =
+        add h i es (k a) m (f a) (g a) n b step size (m, (paid, omega)) (q a) (suc j)
+    pushed (suc _) (op (_, faults) _) _ _ p _ = p
+    pushed (suc _) (op (_, asks (inl (abort _))) _) _ _ p _ = p
+    pushed (suc j) (op (_, asks (inr _)) t) _ _ (d, m, l, u, v, (r, s, pay, next)) q =
+        (d, m, l, u, v, (r, s, pay, λ a. subst (λ y. Check P j h i y l (some v))
+            (sym (root-bind (t a) λ it. also it.0 (k it.1))) (pushed j (root (t a)) l v (next a) q)))
+    pushed (suc j) (op (_, asks (inl (on_world _))) t) _ _ (d, l, v, (ok, r, s, next)) q =
+        (d, l, v, (ok, r, s, λ a. subst (λ y. Check P j h i y l (some v))
+            (sym (root-bind (t a) λ it. also it.0 (k it.1))) (pushed j (root (t a)) l v (next a) q)))
+    pushed (suc _) (op (_, asks (inl (reserve _))) _) _ _ p _ = absurd p
+    pushed (suc _) (op (_, asks (inl (spawn _ _))) _) _ _ p _ = absurd p
+    pushed (suc _) (op (_, asks (inl (system_call _ _))) _) _ _ p _ = absurd p
+    pushed (suc _) (op (_, picks _) _) _ _ p _ = absurd p
+    pushed (suc _) fault _ _ p _ = absurd p
+    pushed (suc _) (choose _ _) _ _ p _ = absurd p
+
+    pub spend : (n b : ℕ) (t : Priced A) → Allows f g t n b
+        → ((a : A) → Allows h i (k a) (f a) (g a)) → Allows h i (t >>> k) n b
+    spend n b t p q j = subst (λ v. Check P j h i v n (some b))
+        (sym (root-bind t λ it. also it.0 (k it.1))) (pushed j (root t) n b (p j) q)

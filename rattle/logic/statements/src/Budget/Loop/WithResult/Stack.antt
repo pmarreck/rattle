@@ -8,6 +8,7 @@ from RattleStatements.Budget.Prefix use Fits
 from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
 from RattleDenotation.Program use Program
 from RattleDenotation.Operations use RequestAnswer, on_world, reserve, abort, system_call, spawn
+from RattleLanguage.Syntax use type_overflow
 from RattleLanguage.Value use Value
 from RattleTrees.Node use Choice, ret, op, choose, fault
 from RattleTrees.Tree use root
@@ -36,6 +37,7 @@ mod _ (P : Program) where
   abbrev pub Future : Check → Check
   Future _ post (ret (_, v)) _ = meets post v
   Future _ _ (op (_, faults) _) _ = Unit {0}
+  Future _ _ (op (_, asks (inl (abort why))) _) _ = why ≡ type_overflow
   Future see post (op (_, picks arity) k) n = (i : Choice arity) → see post (root (k i)) n
   Future see post (op (_, asks (inl (reserve _))) k) n = see post (root (k tt)) n
   Future see post (op (_, asks (inl (on_world req))) k) n =
@@ -63,7 +65,7 @@ mod _ (P : Program) where
       (a, b, p, (h, f p (root (do_enter P inv)) a r, λ x e. f q (root (k x)) b (u x e)))
   map _ _ _ _ (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
   map _ _ _ _ (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
-  map _ _ _ _ (op (_, asks (inl (abort _))) _) _ h = absurd h
+  map _ _ _ _ (op (_, asks (inl (abort _))) _) _ h = h
   map _ _ f q (op (_, picks _) k) n h = λ x. f q (root (k x)) n (h x)
   map _ _ _ _ fault _ h = absurd h
   map _ _ _ _ (choose _ _) _ h = absurd h

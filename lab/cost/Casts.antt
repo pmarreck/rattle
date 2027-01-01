@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use evaluate
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link
+from RattleIeee.Float use binary32
+from RattleLanguage.Syntax use Ty, Rvalue, int, u8, u32, u128, float, assign, constant,
+    cast, truncating_cast, saturating_cast, bit_cast, rounding_cast, strict, any_nan,
+    return, skip, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from RattleStatements.Budget.Plan use bound
+from std.List use [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+abbrev program : Program
+program = link x86_64 (record { max_type_depth = 1 }) (λ _. none) []
+
+abbrev c : Context
+c = record { declarations = program.declarations; environment = [] }
+
+-- The constant return costs one step independently of the destination.
+abbrev price : Ty → Rvalue → Option ℕ
+price dst value = bound program 0 (λ _. none) c [ dst ]
+    (assign 0 value ⨾ return (constant (int u8) 0) ⨾ skip)
+
+pub widening : price (int u32) (cast (int u8) (int u32) (constant (int u8) 1)) ≡ some 2
+widening = refl
+
+pub truncate : price (int u8) (truncating_cast (int u32) (int u8) (constant (int u32) 300)) ≡ some 2
+truncate = refl
+
+pub saturate : price (int u8) (saturating_cast (int u32) (int u8) (constant (int u32) 300)) ≡ some 2
+saturate = refl
+
+pub bits : price (float binary32) (bit_cast (int u32) (float binary32) (constant (int u32) 1)) ≡ some 2
+bits = refl
+
+pub rounding : price (float binary32)
+    (rounding_cast strict (int u32) (float binary32) (constant (int u32) 300)) ≡ some 2
+rounding = refl
+
+pub nondeterministic : price (float binary32)
+    (rounding_cast any_nan (int u32) (float binary32) (constant (int u32) 300)) ≡ none
+nondeterministic = refl
+
+abbrev too_large : Rvalue
+too_large = cast (int u32) (int u8) (constant (int u32) 300)
+
+pub fails : evaluate c (λ _. none) too_large ≡ none
+fails = refl
+
+pub charged : price (int u8) too_large ≡ some 2
+charged = refl
+
+-- Only binary32 and binary64 have bit casts. Exercise a 16-byte
+-- destination on a faulting MIR expression, too.
+abbrev wide : Rvalue
+wide = bit_cast (int u128) (int u128) (constant (int u128) 1)
+
+pub unsupported : evaluate c (λ _. none) wide ≡ none
+unsupported = refl
+
+pub wide_charge : price (int u128) wide ≡ some 17
+wide_charge = refl

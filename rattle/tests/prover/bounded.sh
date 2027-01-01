@@ -235,6 +235,53 @@ app::main 2 2 proved
 app::one 2 2 proved
 low::extern-f - - no-limit
 END
+
+# The compiler and AnTT must agree on each conversion, including whether
+# it has a price at all. Lowering emits rounding_cast only in strict mode.
+# lab/cost/Casts.antt exercises the any_nan refusal directly.
+(
+  work="$work/conversions"
+  mkdir -p "$work"
+  cat > "$work/casts.rt" <<'END'
+#[lang = "prelude"] pub mod prelude {}
+#[lang = "drop"] pub trait Drop { fn drop(&mut self); }
+#[intrinsic = "truncating_cast"]
+fn truncating_cast<From, To>(value: From) -> To;
+#[intrinsic = "saturating_cast"]
+fn saturating_cast<From, To>(value: From) -> To;
+#[intrinsic = "rounding_cast"]
+fn rounding_cast<From, To>(value: From) -> To;
+#[intrinsic = "bit_cast"]
+fn bit_cast<From, To>(value: From) -> To;
+
+fn widen(x: u8) -> u32 cost steps { 2 } { x as u32 }
+fn truncate(x: u32) -> u8 cost steps { 2 } { truncating_cast(x) }
+fn saturate(x: f32) -> i32 cost steps { 2 } { saturating_cast(x) }
+fn round(x: u32) -> f32 cost steps { 2 } { rounding_cast(x) }
+fn bits(x: u32) -> f32 cost steps { 2 } { bit_cast(x) }
+fn main() -> u8 cost steps { 2 } { 0 }
+END
+  cat > "$work/proof.antt" <<'END'
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.core.crate.needs use widen-cast-result-goal
+pub widen-cast-result {𝓁} : widen-cast-result-goal {𝓁}
+widen-cast-result known = grind_qf
+END
+  step contracts core "${proof_args[@]}" "$work/casts.rt"
+  step theorem core "${proof_args[@]}" --contracts "$work/core.contracts" \
+    --antt "Lib.antt=$work/proof.antt" "$work/casts.rt"
+  step verdict core "${proof_args[@]}" --cost-report --mir "$work/core.theorem" > "$work/report"
+  awk -F '\t' '$1 ~ /^[0-9]+$/ { print $2, $3, $6, $7 }' "$work/report" | LC_ALL=C sort > "$work/sorted"
+  diff -u - "$work/sorted" <<'END'
+core::bits 2 2 proved
+core::main 2 2 proved
+core::round 2 2 proved
+core::saturate 2 2 proved
+core::truncate 2 2 proved
+core::widen 2 2 proved
+END
+)
 tracking=(--untracked)
 echo "PASS bounded report: complete layers, stale source, untracked inputs and sliced theorem"
 

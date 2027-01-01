@@ -29,7 +29,7 @@ mod _ (P : Program) where
       (a, b, q, (omega (room, h), r, u))
   widen (suc _) _ (op (inl (system_call _ _)) _) _ _ _ h = absurd h
   widen (suc _) _ (op (inl (spawn _ _)) _) _ _ _ h = absurd h
-  widen (suc _) _ (op (inl (abort _)) _) _ _ _ h = absurd h
+  widen (suc _) _ (op (inl (abort _)) _) _ _ _ h = h
 
   abbrev pub Fits : ℕ → Post → Priced Value → ℕ → Type 0
   Fits j q t n = Look P j q (root (erase t)) n

@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Account use Check
 from RattleStatements.Budget.Labels.Labeled use also, faults, asks, picks, noting, plain, root-lift, lift, ◌>>>◌
 from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly
 from RattleStatements.Budget.Cover use View, append, raise, together
@@ -20,19 +21,16 @@ from std.Logic use inl, inr
 abbrev pub Rate : Type 1
 Rate = Invocation → ℕ → Type 0
 
+abbrev pub quiet_rate : Rate → RattleStatements.Budget.Account.Rate
+quiet_rate p inv n none = p inv n
+quiet_rate _ _ _ (some _) = ⊥
+
 -- At a call, set aside the callee's proven budget and enough to run
 -- the continuation on any reply. Depth limits the observation, not
 -- the number of events inside any of its nodes.
 mod _ (P : Rate) where
   abbrev pub See : {A : Type 0} → ℕ → (A → ℕ) → View A → ℕ → Type 0
-  See zero _ _ _ = Unit {0}
-  See (suc _) f (ret (es, a)) n = (i : ℕ) × ((total es ≡ some i) × (i + f a ≤ n))
-  See (suc _) _ (op (es, faults) _) n = Fits es n
-  See (suc j) f (op (es, asks (inr inv)) k) n =
-      (i : ℕ) × (m : ℕ) × (l : ℕ) ×
-        ((total es ≡ some i) × ((i + m + l ≤ n) × (1 + m + l ≤ n)) × P inv m
-            × ((a : Value) → See j f (root (k a)) l))
-  See (suc _) _ _ _ = ⊥
+  See j f v n = Check (quiet_rate P) j f (λ _. 0) v n none
 
   abbrev pub Allows : {A : Type 0} → (A → ℕ) → Priced A → ℕ → Type 0
   Allows f t n = (j : ℕ) → See j f (root t) n

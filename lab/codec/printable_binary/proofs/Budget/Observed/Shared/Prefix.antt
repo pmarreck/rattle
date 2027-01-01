@@ -24,7 +24,7 @@ mod _ (p : Program) (post : Post) (es : List Event) (j : ℕ) where
   later (op (_, picks _) _) _ h = h
   later (op (_, asks (inl (reserve _))) _) _ h = h
   later (op (_, asks (inl (on_world _))) _) _ h = h
-  later (op (_, asks (inl (abort _))) _) _ h = absurd h
+  later (op (_, asks (inl (abort _))) _) _ h = h
   later (op (_, asks (inl (system_call _ _))) _) _ h = absurd h
   later (op (_, asks (inl (spawn _ _))) _) _ h = absurd h
   later (op (_, asks (inr _)) _) _ h = h

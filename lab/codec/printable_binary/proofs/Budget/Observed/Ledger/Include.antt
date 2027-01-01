@@ -47,7 +47,7 @@ mod _ (P : Program) where
         λ v ok. include j q (root (k v)) b (u v ok)))
   include (suc _) _ (op (inl (system_call _ _)) _) _ h = absurd h
   include (suc _) _ (op (inl (spawn _ _)) _) _ h = absurd h
-  include (suc _) _ (op (inl (abort _)) _) _ h = absurd h
+  include (suc _) _ (op (inl (abort _)) _) _ h = h
 
   pub adopt : (n : ℕ) (inv : Invocation) → Old P n inv → Bounded P (transfer metric n) inv
   adopt n inv h j = include j none (root (enter P inv)) n (h j)

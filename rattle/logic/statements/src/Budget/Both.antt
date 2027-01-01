@@ -1,0 +1,111 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Recover the two observations on a single computation. Step prices
+-- use the labeled tree. The byte count runs on the original machine.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from RattleDenotation.Operations use Invocation, Request, call, Room, for_frame, plain, on_world, reserve, abort, spawn, system_call
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Value use Value
+from RattleLanguage.Syntax use Function
+from RattleDenotation.Tables use builds_tables
+from RattleStatements.Budget.Frame use rooms
+from RattleStatements.Budget.Prices use total
+from RattleStatements.Budget.Loop.Meter.Run use Runs as Traffic, run as count
+from RattleStatements.Budget.Loop.WithResult.Run use Runs as Steps, run as price
+from RattleTrees.Proofs.Tree use root-node
+from std.List use List, [], ◌∷◌
+from RattleStatements.Budget.Account use Check, Rate, Access
+from RattleStatements.Budget.Labels.Labeled use asks, picks, faults, erase, strip, root-erase
+from RattleStatements.Budget.Labels.Meaning use Priced, Event
+from RattleStatements.Budget.Labels.Threads use LoggedNode, do_enter, erased-enter
+from RattleStatements.Budget.Loop.Meter.Count use Known
+from RattleStatements.Budget.Loop.Meter.Stack use Look as Bytes
+from RattleStatements.Budget.Loop.WithResult.Stack use Look as Events
+from RattleTrees.Node use op, ret, fault, choose
+from RattleTrees.Tree use root, node
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+known : (r : Request) → Access r → Known r
+known (plain (load _ _ _)) _ = tt
+known (plain (store _ _ _ _)) _ = tt
+known _ p = absurd p
+
+mod _ (P : Program) where
+  abbrev pub At : ℕ → LoggedNode → ℕ → ℕ → Type 0
+  At j v n b = Events P j none v n × Bytes P j none (strip erase v) b
+
+  mod _ (rate : Rate) (child : (inv : Invocation) (n b : ℕ) → rate inv n (some b) →
+      (j : ℕ) → At j (root (do_enter P inv)) n b) where
+    pub inspect : (j : ℕ) (v : LoggedNode) (n b : ℕ) →
+        Check rate j (λ _. 0) (λ _. 0) v n (some b) → At j v n b
+    inspect zero _ _ _ _ = (tt, tt)
+    inspect (suc _) (ret _) _ _ (i, (h, enough, _)) =
+        ((i, 0, (enough, (i, (h, omega)), tt)), tt)
+    inspect (suc _) (op (_, faults) _) n _ h =
+        ((n, 0, (omega, h, tt)), tt)
+    inspect (suc j) (op (_, asks (inr inv)) k) n b (i, m, l, u, v, (h, enough, pay, next)) =
+        let rest = λ (a : Value). inspect j (root (k a)) l v (next a) in
+        let due = child inv m u pay j in
+        ((i, m + l, (omega enough, (i, (h, omega)),
+            (m, l, none, (omega, due.0, λ a _. (rest a).0)))),
+         (u, v, none, (enough.2,
+            subst (λ x. Bytes P j none x u)
+              (sym (root-erase (do_enter P inv)) ∙ ap root (erased-enter P inv)) due.1,
+            λ a _. subst (λ x. Bytes P j none x v) (sym (root-erase (k a))) (rest a).1)))
+    inspect (suc j) (op (_, asks (inl (on_world req))) k) n b (i, l, v, (ok, h, enough, next)) =
+        ((i, l, (enough.0, (i, (h, omega)), λ a. (inspect j (root (k a)) l v (next a)).0)),
+         (v, (known req ok, enough.2, λ a.
+            subst (λ x. Bytes P j none x v) (sym (root-erase (k a)))
+              (inspect j (root (k a)) l v (next a)).1)))
+    inspect (suc _) (op (_, asks (inl (reserve _))) _) _ _ h = absurd h
+    inspect (suc _) (op (_, asks (inl (abort _))) _) n _ (kind, fit) = ((n, 0, (omega, fit, kind)), kind)
+    inspect (suc _) (op (_, asks (inl (spawn _ _))) _) _ _ h = absurd h
+    inspect (suc _) (op (_, asks (inl (system_call _ _))) _) _ _ h = absurd h
+    inspect (suc _) (op (_, picks _) _) _ _ h = absurd h
+    inspect (suc _) fault _ _ h = absurd h
+    inspect (suc _) (choose _ _) _ _ h = absurd h
+
+  -- Only the entry reservations precede the checked body.
+  abbrev pub Due : Rate → List Room → Priced Value → ℕ → ℕ → Type 0
+  Due rate [] t n b = (j : ℕ) → Check rate j (λ _. 0) (λ _. 0) (root t) n (some b)
+  Due rate (r ∷ rs) t n b = (es : List Event) × (next : Priced Value) ×
+      ((t ≡ node (op (es, asks (inl (reserve r))) λ _. next))
+        × (total es ≡ some 0) × Due rate rs next n b)
+
+  abbrev pub fee : ℕ → Rate
+  fee zero _ _ _ = ⊥
+  fee (suc _) _ _ none = ⊥
+  fee (suc r) (call g args res) n (some b) = (f : Function) ×
+      ((P.functions g.id ≡ some f) × (g.generic_args ≡ []) ×
+        Due (fee r) (for_frame ∷ rooms (builds_tables f)) (do_enter P (call g args res)) n b)
+
+  abbrev Sound : Rate → Type 0
+  Sound rate = (inv : Invocation) (n b : ℕ) → rate inv n (some b) →
+      (j : ℕ) → At j (root (do_enter P inv)) n b
+
+  start : (rate : Rate) → Sound rate → (rs : List Room) (t : Priced Value) (n b : ℕ) →
+      Due rate rs t n b → (j : ℕ) → At j (root t) n b
+  start rate h [] t n b proof j = inspect rate h j (root t) n b (proof j)
+  start _ _ (_ ∷ _) _ _ _ _ zero = (tt, tt)
+  start rate h (r ∷ rs) t n b (es, next, (is, free, body)) (suc j) =
+      let eq = ap root is ∙ root-node (op (es, asks (inl (reserve r))) λ _. next) in
+      let rest = start rate h rs next n b body j in
+      subst (λ v. At (suc j) v n b) (sym eq)
+        ((0, n, (omega, (0, (free, omega)), rest.0)),
+         subst (λ x. Bytes P j none x b) (sym (root-erase next)) rest.1)
+
+  sound : (r : ℕ) → Sound (fee r)
+  sound zero _ _ _ h = absurd h
+  sound (suc r) (call g args res) n b (f, (_, _, proof)) =
+      start (fee r) (sound r) (for_frame ∷ rooms (builds_tables f))
+        (do_enter P (call g args res)) n b proof
+
+  pub runs : (r : ℕ) (inv : Invocation) (n b : ℕ) → fee r inv n (some b) →
+      Steps P n inv × Traffic P b inv
+  runs r inv n b proof =
+      let both = sound r inv n b proof in
+      (price P n inv none (λ j. (both j).0),
+       count P b inv λ j. subst (λ x. Bytes P j none x b)
+         (sym (root-erase (do_enter P inv)) ∙ ap root (erased-enter P inv)) (both j).1)

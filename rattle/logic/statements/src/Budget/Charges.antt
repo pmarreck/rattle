@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Local consequences for callers and requests. They do not depend on
+-- finding a proof for the rest of a program.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
+from RattleDenotation.Operations use Invocation, Request, RequestAnswer, plain, on_world, abort
+from RattleLanguage.Syntax use AbortKind, type_overflow
+from RattleStatements.Budget.Labels.Meaning use Event
+from RattleStatements.Budget.Prefix use Fits
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Value use Pointer, Value, uninit
+from RattleStatements.Budget.Account use Check, Rate
+from RattleStatements.Budget.Labels.Labeled use asks, faults
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use node
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev request : (r : Request) → (RequestAnswer r → Priced Value) → LoggedNode
+request r k = op ([], asks (inl (on_world r))) k
+
+-- The two budgets can be exhausted independently. Two requests cannot
+-- be paid with a single step, even if their labels are empty.
+mod _ (p : Rate) (x : Pointer) (n : ℕ) (k : RequestAnswer (plain (load x n 1)) → Priced Value) where
+  abbrev once : LoggedNode
+  once = request (plain (load x n 1)) k
+
+  abbrev twice : LoggedNode
+  twice = request (plain (load x n 1)) (λ _. node once)
+
+  pub quiet : (m : ℕ) → Check p 1 (λ _. 0) (λ _. 0) once m none → ⊥
+  quiet _ h = h
+
+  pub two : (m b : ℕ) → Check p 2 (λ _. 0) (λ _. 0) twice m (some b) →
+      (2 ≤ m) × (n + n ≤ b)
+  two m b (_, l, v, (_, _, h, next)) =
+      let second = subst (λ a. Check p 1 (λ _. 0) (λ _. 0) a l (some v))
+            (root-node once) (next (λ _. uninit)) in
+      omega (h, second.3.2)
+
+-- A caller excluding requests must not accept a callee licensed to
+-- perform them, even if that callee's byte allowance is zero.
+abbrev permits : Rate
+permits _ _ none = ⊥
+permits _ _ (some _) = Unit {0}
+
+pub cannot_borrow : (inv : Invocation) (next : Value → Priced Value) (n : ℕ) →
+    Check permits 1 (λ _. 0) (λ _. 0) (op ([], asks (inr inv)) next) n none → ⊥
+cannot_borrow _ _ _ (_, _, _, (_, _, h, _)) = h
+
+-- An abort has no answer. Stopping cannot erase a label, and the only
+-- abort included here is failure to construct a type layout.
+mod _ (p : Rate) (es : List Event) (n b : ℕ) where
+  abbrev stop : AbortKind → LoggedNode
+  stop why = op (es, asks (inl (abort why))) absurd
+
+  pub paid : Check p 1 (λ _. 0) (λ _. 0) (stop type_overflow) n (some b) → Fits es n
+  paid h = h.1
+
+  pub done : Fits es n → Check p 1 (λ _. 0) (λ _. 0) (stop type_overflow) n (some b)
+  done h = (refl, h)
+
+  pub excluded : Check p 1 (λ _. 0) (λ _. 0) (stop type_overflow) n none → ⊥
+  excluded h = h
+
+  pub only_layout : (why : AbortKind) →
+      Check p 1 (λ _. 0) (λ _. 0) (stop why) n (some b) → why ≡ type_overflow
+  only_layout _ h = h.0
+
+-- A zero-width request is permitted by the joint account even though
+-- its byte budget is zero. It refutes a converse of the quiet embedding.
+mod _ (p : Rate) (x : Pointer) where
+  abbrev halt : LoggedNode
+  halt = op ([], faults) absurd
+
+  abbrev empty_read : LoggedNode
+  empty_read = request (plain (load x 0 1)) (λ _. node halt)
+
+  stopped : (j : ℕ) → Check p j (λ _. 0) (λ _. 0) halt 0 (some 0)
+  stopped zero = tt
+  stopped (suc _) = (0, (refl, omega))
+
+  pub allowed : (j : ℕ) → Check p j (λ _. 0) (λ _. 0) empty_read 1 (some 0)
+  allowed zero = tt
+  allowed (suc j) =
+      (0, 0, 0, (tt, refl, (omega, omega, omega), λ _.
+        subst (λ v. Check p j (λ _. 0) (λ _. 0) v 0 (some 0))
+          (sym (root-node halt)) (stopped j)))
+
+  pub distinct : ((j : ℕ) → Check p j (λ _. 0) (λ _. 0) empty_read 1 none) → ⊥
+  distinct h = h 1

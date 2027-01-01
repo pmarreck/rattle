@@ -41,6 +41,9 @@ pub(super) struct Price {
 #[never_panics]
 fn direct(value: &Rvalue<'_>) -> bool {
     match value {
+        Rvalue::RoundingCast(mode, ..) => *mode != Mode::AnyNan,
+        Rvalue::Cast(..) | Rvalue::TruncatingCast(..) | Rvalue::SaturatingCast(..)
+        | Rvalue::BitCast(..) => true,
         Rvalue::Unary(UnaryOp::Abs(m) | UnaryOp::Sqrt(m) | UnaryOp::ToWhole(m, _), ..)
         | Rvalue::Binary(
             BinaryOp::Add(m) | BinaryOp::Sub(m) | BinaryOp::Mul(m) | BinaryOp::Div(m)

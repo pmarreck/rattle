@@ -24,9 +24,10 @@ while IFS= read -r -d "" file; do
 done < <(find -L "$given/src" -type f -name "*.antt" -print0)
 # Add the linked example to the test copy alone. Replace the symlink
 # before editing the list of modules.
-{ cat "$given/src/Budget.antt"; printf '\npub mod Recorded\n'; } >edited
+{ cat "$given/src/Budget.antt"; printf '\npub mod Recorded\npub mod Casts\n'; } >edited
 mv -f edited src/Budget.antt
 ln -s "$root/lab/cost/Recorded.antt" src/Budget/Recorded.antt
+ln -s "$root/lab/cost/Casts.antt" src/Budget/Casts.antt
 status=0
 antt check -j 2 src >log 2>&1 || status=$?
 tail -2 log
@@ -36,16 +37,20 @@ if [[ $status != 0 ]] || ! grep -q ' 0 not, in ' log ||
   exit 1
 fi
 
-refused=0
-# A rejection has to reach the intended obligation.
+cases=()
 refuse() {
+  [[ $# == 4 ]] || exit 1
+  cases+=("$@")
+}
+# A rejection has to reach the intended obligation.
+check_one() {
   local file="src/Budget/$1.antt" edit=$2 target="src/Budget/$3.antt" lemma=$4 status=0
   local original
   original=$(readlink "$file")
   sed "$edit" "$original" >edited
   if cmp -s "$original" edited; then echo "No change in $file" >&2; exit 1; fi
   mv -f edited "$file"
-  antt check -j 2 "$target" >log 2>&1 || status=$?
+  antt check -j 1 "$target" >log 2>&1 || status=$?
   if [[ $status != 1 ]] || ! grep -E "^$target:[0-9]+:[0-9]+: (TypeMismatch|TacticRefused):" log |
       grep -F "in \`$lemma\`" >/dev/null; then
     echo "Expected refusal in $3.$lemma (exit $status)" >&2
@@ -53,7 +58,6 @@ refuse() {
     exit 1
   fi
   ln -sf "$original" "$file"
-  refused=$((refused + 1))
   echo "AnTT refused $edit in $3.$lemma"
 }
 
@@ -95,7 +99,27 @@ refuse Log 's/((i + m ≤ n) × Fits (label_of v)/((i ≤ n) × Fits (label_of v
 refuse Move 's/After (goes_beside _ _ _) = ⊥/After (goes_beside _ _ _) = Unit {0}/' Run out
 
 # The four units for a call cover entry, up to two reservations and a return.
-refuse Calls 's/(1 + m + l ≤ n)/(m + l ≤ n)/' Fuel spend
+refuse Account 's/(1 + m + l ≤ n)/(m + l ≤ n)/' Fuel spend
+# Both budgets are split at calls. The callee and continuation each
+# need their own share. Width zero still does not mean quiet.
+refuse Account 's/(u + v ≤ b)/(v ≤ b)/' Both inspect
+refuse Account 's/(u + v ≤ b)/(u ≤ b)/' Both inspect
+refuse Account '/u + v ≤ b/s/i + m + l/i + l/' Both inspect
+refuse Account '/u + v ≤ b/s/i + m + l/i + m/' Both inspect
+refuse Account 's/P inv m none/P inv m (some 0)/' Charges cannot_borrow
+refuse Account '/asks (inl _)) _) _ none/s/= ⊥/= Unit {0}/' Charges quiet
+refuse Account 's/(amount req + v ≤ b)/(v ≤ b)/' Both inspect
+refuse Account 's/(amount req + v ≤ b)/(amount req ≤ b)/' Both inspect
+refuse Account 's/(i + l ≤ n)/(l ≤ n)/' Both inspect
+refuse Account 's/(1 + l ≤ n)/(l ≤ n)/' Charges two
+refuse Account 's/Access _ = ⊥/Access _ = Unit {0}/' Both known
+refuse Account 's/(why ≡ type_overflow) × Fits es n/(why ≡ type_overflow) × Fits [] n/;s/use List$/use List, []/' Charges paid
+refuse Account 's/(why ≡ type_overflow) × Fits es n/Unit {0} × Fits es n/' Charges only_layout
+refuse Account 's/(g a ≤ b)/(0 ≤ b)/' Compose pushed
+refuse Compose 's/(f a) (g a))/(f a) (b))/' Compose pushed
+refuse Charges '/^  pub distinct /s/empty_read 1 none/empty_read 1 (some 0)/' Charges distinct
+refuse Reuse 's/child inv m pay/child inv 0 pay/' Reuse lift
+refuse Reuse 's/price P r inv n → fee P r inv n (some 0)/fee P r inv n (some 0) → price P r inv n/' Reuse lift
 refuse Calls 's/invoked : 1 ≤ d/invoked : 0 ≤ d/' Calls invoked
 refuse Fuel 's/(2 + 4 \* n)/(1 + 4 * n)/g' Fuel enter
 refuse Fuel 's/1 + pending rs +/pending rs +/' Fuel advance
@@ -150,6 +174,22 @@ refuse Split '/^    pub worked /,+1s/P.functions id/P.functions 0/' Split worked
 refuse Split '/^    pub quiet /,+1s/P.functions id/P.functions 0/' Split quiet
 refuse Split '/^    pub ended /,+1s/P.functions id/P.functions 0/' Split ended
 
+# Change the rules themselves. Each lie must reach the proof of its
+# corresponding statement, even if the compiler would propose it too.
+refuse Prices '/Rvalue\.cast /s/= some 1/= some 0/' Plan certify
+refuse Prices '/Rvalue\.truncating_cast /s/= some 1/= some 0/' Plan certify
+refuse Prices '/Rvalue\.saturating_cast /s/= some 1/= some 0/' Plan certify
+refuse Prices '/Rvalue\.bit_cast /s/= copied .*/= some 1/' Plan certify
+refuse Prices '/Rvalue\.rounding_cast /s/= some 1/= some 0/' Plan certify
+refuse Plan 's/bind (direct mode) λ plain/bind (direct strict) λ plain/' Plan certify
+
+# An ordinary cast still costs one when it faults. The wide cast costs 16.
+refuse Casts '/^pub widening /s/some 2/some 1/' Casts widening
+refuse Casts '/^pub charged /s/some 2/some 1/' Casts charged
+refuse Casts '/^pub wide_charge /s/some 17/some 16/' Casts wide_charge
+refuse Casts '/^pub wide_charge /s/some 17/some 2/' Casts wide_charge
+refuse Casts '/^pub nondeterministic /,+1s/≡ none/≡ some 2/' Casts nondeterministic
+
 # The constructors that the compiler applies.
 refuse Auto 's/with_id c.code.types i) (P.declarations.types i)/with_id c.code.types 0) (P.declarations.types i)/' Auto agrees
 refuse Auto 's/Proof P (suc (rank d r)) id f n/Proof P (rank d r) id f n/' Auto add
@@ -166,4 +206,31 @@ refuse Recorded 's/id = 7;/id = 8;/' Recorded recorded_traffic
 refuse Recorded '/^pub recorded_traffic/,$ { s/id = 7;/id = 9;/; s/7 recorded/9 reader/g; }' Recorded recorded_traffic
 refuse Auto 's/pub finite : Finite P n id/pub finite : Finite P n 0/' Auto deliver
 
+# Each worker has its own edited sources, logs and writable cache. Seed
+# both from the successful check. Wait for both before removing either.
+worker() {
+  local offset=$1 dir="$work/worker-$1" i count=0
+  mkdir "$dir"
+  cp -a "$work"/{logic,antt,third_party,cache} "$dir/"
+  export ANTT_CACHE_DIR="$dir/cache"
+  cd "$dir/logic/statements"
+  for (( i = offset; i < ${#cases[@]}; i += 8 )); do
+    check_one "${cases[@]:i:4}"
+    count=$((count + 1))
+  done
+  echo "$count" > "$dir/count"
+}
+
+worker 0 &
+first=$!
+worker 4 &
+second=$!
+status=0
+wait "$first" || status=1
+wait "$second" || status=1
+if (( status != 0 )); then exit 1; fi
+read -r a < "$work/worker-0/count"
+read -r b < "$work/worker-4/count"
+refused=$((a + b))
+(( refused * 4 == ${#cases[@]} ))
 echo "lab/cost/check passed with $refused expected refusals"

@@ -42,7 +42,7 @@ mod _ (p : Program) (k : Value → Priced Value) (free : (v : Value) → Allows 
   step _ ih (op (_, asks (inr _)) f) _ (a, b, (h, paid, (i, m, q, (r, callee, next)))) =
       (a, b, (h, paid, (i, m, q, (r, callee, λ v ok. ih (f v) m (next v ok)))))
   step _ _ (op (_, asks (inl (spawn _ _))) _) _ (_, _, (_, _, h)) = absurd h
-  step _ _ (op (_, asks (inl (abort _))) _) _ (_, _, (_, _, h)) = absurd h
+  step _ _ (op (_, asks (inl (abort _))) _) _ h = h
   step _ _ (op (_, asks (inl (system_call _ _))) _) _ (_, _, (_, _, h)) = absurd h
   step _ _ (choose _ _) _ (_, _, (_, _, h)) = absurd h
   step _ _ fault _ (_, _, (_, _, h)) = absurd h
