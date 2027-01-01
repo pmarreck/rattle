@@ -3,18 +3,20 @@
 -- for the second, depending on the value it returns.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌≤◌
 from RattleDenotation.Operations use on_world, abort, reserve, spawn, system_call
+from RattleStatements.Budget.Labels.Done use lift-pure
+from RattleDenotation.Denotation use or_fault
 from RattleStatements.Budget.Account use Rate, Check
 from RattleStatements.Budget.Cover use View, append, together, raise
-from RattleStatements.Budget.Labels.Labeled use also, faults, asks, picks, noting, ◌>>>◌
-from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Labeled use also, plain, lift, root-lift, faults, asks, picks, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly
 from RattleStatements.Budget.Prefix use Fits
 from RattleTrees.Node use choose, fault, graft, op, ret
 from RattleTrees.Proofs.Tree use root-bind, root-node
-from RattleTrees.Tree use root
-from std.List use List, ◌++◌
+from RattleTrees.Tree use root, node
+from std.List use List, [], ◌++◌
 from std.Logic use inl, inr
-from std.Option use some
-from std.Path use subst, sym
+from std.Option use some, none, Option
+from std.Path use subst, sym, ap, refl, ◌∙◌
 
 mod _ (P : Rate) where
   abbrev pub Allows : {A : Type 0} → (A → ℕ) → (A → ℕ) → Priced A → ℕ → ℕ → Type 0
@@ -74,3 +76,20 @@ mod _ (P : Rate) where
         → ((a : A) → Allows h i (k a) (f a) (g a)) → Allows h i (t >>> k) n b
     spend n b t p q j = subst (λ v. Check P j h i v n (some b))
         (sym (root-bind t λ it. also it.0 (k it.1))) (pushed j (root t) n b (p j) q)
+
+mod _ (p : Rate) {A : Type 0} (f g : A → ℕ) where
+  pub exact : (a : A) → Allows p f g (quietly (or_fault (some a))) (f a) (g a)
+  exact _ zero = tt
+  exact a (suc j) = subst (λ v. Check p (suc j) f g v (f a) (some (g a)))
+      (sym (ap root (lift-pure a) ∙ root-node (ret ([], a)))) (0, (refl, omega, omega))
+
+  pub fail : (n b : ℕ) → Allows p f g (quietly (or_fault none)) n b
+  fail _ _ zero = tt
+  fail n b (suc j) = subst (λ v. Check p (suc j) f g v n (some b))
+      (sym (root-lift (node fault) ∙ ap (plain lift) (root-node fault))) (0, (refl, omega))
+
+mod _ (p : Rate) where
+  pub read_first : {A : Type 0} (a : Option A) (n b : ℕ) →
+      Allows p (λ (_ : A). n) (λ _. b) (quietly (or_fault a)) n b
+  read_first none n b = fail p (λ _. n) (λ _. b) n b
+  read_first (some x) n b = exact p (λ _. n) (λ _. b) x

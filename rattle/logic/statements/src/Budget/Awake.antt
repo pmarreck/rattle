@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- In a one-thread invocation a load or store can change the memory
+-- and history, but cannot put the executing thread to sleep.
+from RattleDenotation.Operations use Request, RequestAnswer, plain, on_world
+from RattleLanguage.MemoryOp use MemoryOp, MemoryAnswer, load, store
+from RattleMachine.History use History, record_access
+from RattleMachine.Machine use is_asleep, StepBy, State, performs, violates
+from RattleMachine.Proofs.Progress use Goes, plain_load, plain_store
+from RattleMachine.Thread use Computation, Caller, at_node
+from RattleMachine.World use World, RequestChoice, perform, perform_plain, plain_access, refusals
+from RattleDenotation.Program use Program
+from RattleMemory.Memory use MemoryChoice, perform_memory
+from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
+from RattleStatements.Budget.Account use Access
+from RattleTrees.Node use op
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some, none
+from std.Path use ◌≡◌, refl, subst
+
+abbrev Stayed : {A : Type 0} → Result (A × World) → Type 0
+Stayed (done pair) = is_asleep pair.1 0 ≡ false
+Stayed _ = Unit {0}
+
+after : {A B : Type 0} (x : Result A) (k : A → Result (B × World)) →
+    ((a : A) → Stayed (k a)) → Stayed (x >>= k)
+after (done a) _ h = h a
+after impossible _ _ = tt
+after undefined _ _ = tt
+
+mod _ (P : Program) (w : World) where
+  abbrev target : RattleLanguage.Target.Target
+  target = P.declarations.target
+
+  plain_stays : (o : MemoryOp) (choice : MemoryChoice o) →
+      is_asleep w 0 ≡ false → Stayed (perform_plain target 0 o choice w)
+  plain_stays o choice awake =
+      let update = λ (v : MemoryAnswer o). elim (plain_access o v) as (λ _. Result History) [
+            some new ↦ record_access 0 new w.history | none ↦ done w.history ] in
+      let finish : MemoryAnswer o → RattleMemory.Memory.Memory → History → Result (MemoryAnswer o × World) = λ (v : MemoryAnswer o) (mem : RattleMemory.Memory.Memory) (h : History).
+            done
+              (v, record w { memory = mem; history = h; trace = refusals o v w.trace }) in
+      after (perform_memory target o choice w.memory)
+        (λ a. update a.0 >>= finish a.0 a.1) λ a.
+          after (update a.0) (finish a.0 a.1) λ _. awake
+
+  kept : (r : Request) (choice : RequestChoice r) → Access r →
+      is_asleep w 0 ≡ false → Stayed (perform target 0 r choice w)
+  kept (plain (load x n a)) choice _ = plain_stays (load x n a) choice
+  kept (plain (store x n a bytes)) choice _ = plain_stays (store x n a bytes) choice
+  kept _ _ h = absurd h
+
+  pub awake : (r : Request) (choice : RequestChoice r) (answer : RequestAnswer r) (u : World) →
+      Access r → is_asleep w 0 ≡ false → perform target 0 r choice w ≡ done (answer, u) →
+      is_asleep u 0 ≡ false
+  awake r choice _ _ ok h eq = subst Stayed eq (kept r choice ok h)
+
+  mod _ (r : Request) (k : RequestAnswer r → Computation) (ks : List Caller) where
+    abbrev Next : Type 0
+    Next = (s : State) × StepBy P [ at_node (op (inl (on_world r)) k) ks ] w 0
+        (at_node (op (inl (on_world r)) k) ks) s
+
+    possible : (choice : RequestChoice r) (result : Result (RequestAnswer r × World)) →
+        perform target 0 r choice w ≡ result → Goes result → Next
+    possible choice (done (a, u)) h _ = (_, performs r k ks choice a u h)
+    possible choice undefined h _ = (_, violates r k ks choice h)
+    possible _ impossible _ h = absurd h.is_possible
+
+  pub answer : (r : Request) (k : RequestAnswer r → Computation) (ks : List Caller) →
+      Access r → Next r k ks
+  answer (plain (load x n a)) k ks _ =
+      possible (plain (load x n a)) k ks tt (perform_plain target 0 (load x n a) tt w)
+        refl (plain_load target 0 w x n a)
+  answer (plain (store x n a bytes)) k ks _ =
+      possible (plain (store x n a bytes)) k ks tt (perform_plain target 0 (store x n a bytes) tt w)
+        refl (plain_store target 0 w x n a bytes)
+  answer _ _ _ bad = absurd bad

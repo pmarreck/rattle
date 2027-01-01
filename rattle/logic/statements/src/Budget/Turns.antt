@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A call pays for both pushing and popping the caller. Reservations
+-- come from the callee's own allowance. A world request pays whether
+-- it succeeds or faults. A top-level return has no caller to pop.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌, ◌-◌
+from RattleDenotation.Operations use Request, RequestAnswer, on_world, reserve, abort, system_call, spawn
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Syntax use type_overflow
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Thread, ThreadStep, at_node, Caller, chooses, reserves, calls, returns
+from RattleStatements.Budget.Account use Access
+from RattleStatements.Budget.Traffic use Plain
+from RattleTrees.Node use Choice, ret, op, choose, fault
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ◌≡◌
+
+mod _ (P : Program) where
+  abbrev pub Look : ℕ → Plain → ℕ → Type 0
+  Look zero _ _ = Unit {0}
+  Look (suc _) (ret _) _ = Unit {0}
+  Look (suc _) fault _ = Unit {0}
+  Look (suc _) (op (inl (abort why)) _) _ = why ≡ type_overflow
+  Look (suc j) (choose ar k) n = (m : ℕ) × ((1 + m ≤ n) × ((a : Choice ar) → Look j (root (k a)) m))
+  Look (suc j) (op (inl (reserve _)) k) n = (m : ℕ) × ((1 + m ≤ n) × Look j (root (k tt)) m)
+  Look (suc j) (op (inl (on_world req)) k) n = (m : ℕ) ×
+      (Access req × (1 + m ≤ n) × ((a : RequestAnswer req) → Look j (root (k a)) m))
+  Look (suc j) (op (inr inv) k) n = (m l : ℕ) ×
+      ((2 + m + l ≤ n) × Look j (root (enter P inv)) m × ((v : Value) → Look j (root (k v)) l))
+  Look _ _ _ = ⊥
+
+  shorter : (j : ℕ) (v : Plain) (n : ℕ) → Look (suc j) v n → Look j v n
+  shorter zero _ _ _ = tt
+  shorter (suc _) (ret _) _ h = h
+  shorter (suc _) fault _ h = h
+  shorter (suc _) (op (inl (abort _)) _) _ h = h
+  shorter (suc j) (choose _ k) _ (m, (h, next)) = (m, (h, λ a. shorter j (root (k a)) m (next a)))
+  shorter (suc j) (op (inl (reserve _)) k) _ (m, (h, next)) = (m, (h, shorter j (root (k tt)) m next))
+  shorter (suc j) (op (inl (on_world _)) k) _ (m, (ok, h, next)) =
+      (m, (ok, h, λ a. shorter j (root (k a)) m (next a)))
+  shorter (suc j) (op (inr inv) k) _ (m, l, (h, child, next)) =
+      (m, l, (h, shorter j (root (enter P inv)) m child, λ a. shorter j (root (k a)) l (next a)))
+  shorter (suc _) (op (inl (system_call _ _)) _) _ h = absurd h
+  shorter (suc _) (op (inl (spawn _ _)) _) _ h = absurd h
+
+  abbrev Saved : ℕ → List Caller → ℕ → Type 0
+  Saved _ [] _ = Unit {0}
+  Saved j (k ∷ ks) n = (l b : ℕ) ×
+      ((1 + l + b ≤ n) × ((a : Value) → Look j (root (k a)) l) × Saved j ks b)
+
+  pop : (j : ℕ) (ks : List Caller) (n : ℕ) → Saved (suc j) ks n → Saved j ks n
+  pop _ [] _ _ = tt
+  pop j (k ∷ ks) _ (l, b, (h, next, rest)) =
+      (l, b, (h, λ a. shorter j (root (k a)) l (next a), pop j ks b rest))
+
+  abbrev pub Stock : ℕ → Thread → ℕ → Type 0
+  Stock j (at_node v ks) n = (a b : ℕ) × ((a + b ≤ n) × Look j v a × Saved j ks b)
+
+  abbrev pub Ready : Thread → ℕ → Type 0
+  Ready t n = (j : ℕ) → Stock j t n
+
+  advance : {t u : Thread} → ThreadStep P t u → (j n : ℕ) →
+      Stock (suc j) t n → (1 ≤ n) × Stock j u (n - 1)
+  advance (chooses _ _ ks x) j _ (_, b, (h, (m, (s, next)), rest)) =
+      (omega (h, s), (m, b, (omega (h, s), next x, pop j ks b rest)))
+  advance (reserves _ _ ks) j _ (_, b, (h, (m, (s, next)), rest)) =
+      (omega (h, s), (m, b, (omega (h, s), next, pop j ks b rest)))
+  advance (calls _ _ ks) j _ (_, b, (h, (m, l, (s, child, next)), rest)) =
+      (omega (h, s), (m, 1 + l + b, (omega (h, s), child, (l, b, (omega, next, pop j ks b rest)))))
+  advance (returns v k ks) j _ (_, _, (h, _, (l, b, (s, next, rest)))) =
+      (omega (h, s), (l, b, (omega (h, s), shorter j (root (k v)) l (next v), pop j ks b rest)))
+
+  pub internal : {t u : Thread} → ThreadStep P t u → (n : ℕ) →
+      Ready t n → (1 ≤ n) × Ready u (n - 1)
+  internal s n h = ((advance s 0 n (h 1)).0, λ j. (advance s j n (h (suc j))).1)
+
+  pub request : (req : Request) (k : RequestAnswer req → RattleMachine.Thread.Computation)
+      (ks : List Caller) (n : ℕ) → Ready (at_node (op (inl (on_world req)) k) ks) n →
+      Access req × (1 ≤ n) × ((a : RequestAnswer req) → Ready (at_node (root (k a)) ks) (n - 1))
+  request req k ks n h =
+      let first = h 1 in
+      (first.2.1.1.0, omega (first.2.0, first.2.1.1.1), λ a j.
+        let top = h (suc j) in
+        (top.2.1.0, top.1, (omega (top.2.0, top.2.1.1.1), top.2.1.1.2 a, pop j ks top.1 top.2.2)))

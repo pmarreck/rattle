@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A certificate for a body has to pay for an actual linked call, even
+-- with the wrong arguments or result type. No requires clause is used.
+from Prim.Native.Nat use ℕ, suc
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use Flow, can_start, check_result, context_of, or_fault, returned_value, aborting
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use call, for_frame, for_tables, reserve
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use Function, local_types, type_overflow
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleStatements.Budget.Both use Due, fee
+from RattleStatements.Budget.Compose use Allows, spend, add, exact, read_first
+from RattleStatements.Budget.Enter use begins, checked, end
+from RattleStatements.Budget.Frame use rooms
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleStatements.Budget.Labels.Labeled use asks, also, noting, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly, do_body, do_function, enters, leaves, reserving_too
+from RattleStatements.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Plan use Prices
+from RattleStatements.Budget.Path use Safe
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use node-bind, root-node
+from RattleTrees.Tree use node, pure
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+
+mod _ (P : Program) (r : ℕ) (f : Function) (book : Prices P r) (n b : ℕ) where
+  abbrev active : RattleStatements.Budget.Account.Rate
+  active = fee P (suc r)
+  abbrev Covers : Priced Value → Type 0
+  Covers t = Allows active (λ _. 0) (λ _. 0) t n b
+
+  mod _ (c : Context) (safe : Safe c (local_types f) P r book f.body n b) where
+    body : (args : List Value) → Covers (do_function c f args)
+    body args =
+        let ts = local_types f in
+        let accepted = only_if (have_types c args f.parameters) (get_elem? args) in
+        let finish = λ (flow : Flow). quietly (or_fault (returned_value c f.result flow)) in
+        let start = λ (ls : Locals). do_body c ts f.body ls >>> finish in
+        spend active (λ _. n) (λ _. b) (λ _. 0) (λ _. 0) start n b
+          (quietly (or_fault accepted)) (read_first active accepted n b) λ ls.
+            spend active (λ _. 0) (λ _. 0) (λ _. 0) (λ _. 0) finish n b
+              (do_body c ts f.body ls) (safe ls)
+              λ flow. read_first active (returned_value c f.result flow) 0 0
+
+    checked_body : (args : List Value) (res : Concrete) → can_start c f ≡ true →
+        Covers (checked P r f book args res c)
+    checked_body args res ready =
+        let ok = check_result c f res in
+        let q = quietly (or_fault ok) in
+        let k : Unit {0} → Priced Value = λ _. do_function c f args in
+        subst (λ x. Covers (cond x (q >>> k) (quietly (aborting type_overflow))))
+          (sym (begins P r f book c args res ready))
+          (spend active (λ _. n) (λ _. b) (λ _. 0) (λ _. 0) k n b q
+            (read_first active ok n b) (λ _. body args))
+
+  abbrev close : Value → Priced Value
+  close = end P r f book
+
+  closed : (v : Value) → Allows active (λ _. 0) (λ _. 0) (close v) 0 0
+  closed v = add active (λ _. 0) (λ _. 0) [ leaves f [] ] (quietly (pure v))
+      0 0 0 0 0 omega omega (0, (refl, omega)) (exact active (λ _. 0) (λ _. 0) v)
+
+  tables : (a : Bool) (t : Priced Value) → Covers t →
+      Due P active (rooms a) (reserving_too a for_tables t >>> close) n b
+  tables false t h =
+      spend active (λ _. 0) (λ _. 0) (λ _. 0) (λ _. 0) close n b t h closed
+  tables true t h =
+      ([], t >>> close, (node-bind (op ([], asks (inl (reserve for_tables))) λ _. t)
+          (λ it. also it.0 (close it.1)), refl,
+        spend active (λ _. 0) (λ _. 0) (λ _. 0) (λ _. 0) close n b t h closed))
+
+  frame : (t : Priced Value) → Covers t →
+      Due P active (for_frame ∷ rooms (builds_tables f))
+        (also [ enters f [] ] (reserving_too true for_frame
+          (reserving_too (builds_tables f) for_tables t)) >>> close) n b
+  frame t h =
+      let later = reserving_too (builds_tables f) for_tables t in
+      let view = op ([], asks (inl (reserve for_frame))) λ _. later in
+      let charged = noting [ enters f [] ] view in
+      ([ enters f [] ], later >>> close,
+        (ap (λ v. node (noting [ enters f [] ] v) >>> close) (root-node view)
+          ∙ node-bind charged (λ it. also it.0 (close it.1)), refl, tables (builds_tables f) t h))
+
+  pub linked : (id : ℕ) (c : Context) → P.functions id ≡ some f →
+      context_of P.declarations f [] ≡ some c → can_start c f ≡ true →
+      Safe c (local_types f) P r book f.body n b → (args : List Value) (res : Concrete) →
+      fee P (suc (suc r)) (call (record { id = id; generic_args = [] }) args res) n (some b)
+  linked id c found eq ready proof args res =
+      let k = checked P r f book args res in
+      let check = checked_body c proof args res ready in
+      let inner = quietly (or_fault (context_of P.declarations f [])) >>> k in
+      let bound = subst Covers (sym (ap (λ t. t >>> k) (lift-pure c) ∙ done-then [] c k))
+            (add active (λ _. 0) (λ _. 0) [] (k c) 0 n b n b omega omega (0, (refl, omega)) check) in
+      let h = subst (λ opt. Covers (quietly (or_fault opt) >>> k)) (sym eq) bound in
+      let inv = call (record { id = id; generic_args = [] }) args res in
+      let law = ap (λ a. body_for P a inv) found in
+      (f, (found, refl, subst (λ t. Due P active (for_frame ∷ rooms (builds_tables f)) t n b)
+        (sym law) (frame inner h)))

@@ -127,6 +127,25 @@ refuse Fuel 's/1 + pending rs +/pending rs +/' Fuel advance
 refuse Fuel 's/1 + 4 \* l + t ≤ b/4 * l + t ≤ b/' Fuel advance
 refuse Clock 's/count steps ≤ 4 \* (1 + n)/count steps ≤ 4 * n/' Clock run
 refuse Clock 's/weight (pauses _) = 0/weight (pauses _) = 1/' Clock keep
+
+# The joint clock counts every request including a fault, both sides of
+# a call, and the reservations made on entry. Drop any one in isolation.
+refuse Duration '/^  work (performs /s/1 + rest/rest/' Pins answered_once
+refuse Duration '/^  work (violates /s/= 1/= 0/' Pins failed_once
+refuse Duration '/^  work (moves /s/= 1 + rest/= 2 + rest/' Duration scheduled
+refuse Duration '/^  work (cleans_up /s/_ = 0/rest = rest/' Duration scheduled
+refuse Duration 's/count ss ≤ 4 \* (1 + n)/count ss ≤ 4 * n/' Duration real
+refuse Turns 's/2 + m + l ≤ n/1 + m + l ≤ n/' Turns advance
+refuse Turns 's/1 + l + b ≤ n/l + b ≤ n/' Turns advance
+refuse Turns '/Access req ×/s/1 + m ≤ n/m ≤ n/' Turns request
+refuse Account 's/(1 + l ≤ n)/(l ≤ n)/' Allowance inspect
+refuse Account 's/(1 + m + l ≤ n) × (u + v/(m + l ≤ n) × (u + v/' Allowance inspect
+refuse Allowance 's/pending (for_frame ∷ rooms b) ≤ 2/pending (for_frame ∷ rooms b) ≤ 1/' Allowance two
+refuse Allowance 's/(2 + 4 \* a, 4 \* l,/(1 + 4 * a, 4 * l,/' Allowance inspect
+refuse Complete 's/Finishes (4 \* (1 + n))/Finishes (4 * n)/' Complete real
+refuse Complete '/^  Finishes zero /s/= End t/= ⊥/' Complete must
+refuse Complete 's/awake P w r c v u q.0 up eq/up/' Complete after
+refuse Complete '/^  pub continues /,+2s/StepBy P \[ t \] w 0 t a → Finishes n a/StepBy P [ t ] w 0 t a → Finishes 0 a/' Complete continues
 refuse Meter 's/amount (moves _) = 1/amount (moves _) = 2/' Meter safe
 refuse Meter '/amount (moves _) = 1/a\  amount (cleans_up _ _ _ _) = 1' Meter safe
 
@@ -207,6 +226,18 @@ refuse Read 's/layout_of c.declarations own ≡ some l/layout_of c.declarations 
 refuse Recorded '/^pub both /,$ s/twice 6 2/twice 5 2/g' Recorded both
 refuse Recorded '/^pub both /,$ s/twice 6 2/twice 6 1/g' Recorded both
 refuse Recorded '/^twice =/s/function 7/function 8/' Recorded both
+
+# All four conclusions have to apply to the actual function with a load.
+refuse Recorded '/^  inv =/s/id = 9/id = 7/' Recorded paid_read
+refuse Recorded '/^  paid_read :/s/(some 1)/(some 0)/' Recorded paid_read
+refuse Recorded '/^  paid_read :/s/inv 2/inv 1/' Recorded paid_read
+refuse Recorded 's/bytes program s ≤ 1/bytes program s ≤ 0/' Recorded limits
+refuse Recorded 's/count program s ≤ 12/count program s ≤ 11/' Recorded limits
+refuse Recorded 's/Fits es 2/Fits es 1/' Recorded limits
+refuse Recorded 's/Finishes program 12/Finishes program 11/' Recorded finite
+refuse Complete 's/^Stopped _ = ⊥/Stopped _ = Unit {0}/' Recorded no_call
+refuse Complete 's/^  Finishes _ _ = ⊥/  Finishes _ _ = Unit {0}/' Recorded missing
+refuse Complete 's/^  Finishes _ _ = ⊥/  Finishes _ _ = Unit {0}/' Recorded extra
 refuse Bit '/^  pub bill /s/(14, 1)/(13, 1)/' Bit bill
 refuse Bit '/^  pub bill /s/(14, 1)/(14, 0)/' Bit bill
 refuse Path 's/(max l.0.size 1 + n, l.0.size + b,/(max l.0.size 1 + n, b,/' Path propose

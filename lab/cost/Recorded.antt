@@ -1,11 +1,21 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- A two-step identity like recorded in rattle/tests/prover/bounded.sh,
 -- here at a local test ID. Go through the linked proof constructor.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from RattleStatements.Budget.Invocation use linked
+from RattleStatements.Budget.Both use fee, runs
+from RattleStatements.Budget.Duration use count, real as duration
+from RattleStatements.Budget.Complete use Stopped, Finishes, real as complete
+from RattleStatements.Budget.Labels.Meaning use Event
+from RattleStatements.Budget.Labels.Runs use logs_of, carries_all, starts, bare-starts
+from RattleStatements.Budget.Prefix use Fits, AllCuts
+from RattleLanguage.Syntax use user_abort, AbortKind
+from std.Bool use false
 from RattleStatements.Budget.Plan use Prices
 from RattleDenotation.Context use Context
 from RattleStatements.Budget.Bundle use call as compute_call, item
 from RattleStatements.Budget.Path use Safe, certified
-from RattleDenotation.Operations use call
+from RattleDenotation.Operations use call, Invocation
 from RattleDenotation.Program use Program
 from RattleGuarantees.Crates use CrateCode, link
 from RattleLanguage.Syntax use Body, Ty, Function, Statement, function, constant, int, u8, u64, non_null, assign, operand, return, copy, skip,
@@ -13,14 +23,15 @@ from RattleLanguage.Syntax use Body, Ty, Function, Statement, function, constant
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Value
-from RattleMachine.Machine use State, Steps, running
-from RattleMachine.Thread use new_thread
+from RattleMachine.Machine use State, Steps, running, is_asleep, aborted, stopped
+from RattleMachine.Thread use Thread, new_thread
 from RattleMachine.World use World
 from RattleStatements.Budget.Auto use Scope, scope, match_code, empty, pay, accept, deliver
 from RattleStatements.Budget.Loop.Meter.Count use Covered, bytes
 from std.List use List, [], ◌∷◌
-from std.Option use none
-from std.Path use refl, ◌≡◌
+from std.Option use some, none
+from std.Logic use inl, inr
+from std.Path use subst, refl, ◌≡◌
 
 abbrev recorded : Function
 recorded = record {
@@ -79,3 +90,46 @@ book = item program 1 7 2 recorded
 
 pub both : Safe outer ts program 1 book twice 6 2
 both = certified outer ts program 1 book twice 6 2 refl
+
+-- The same linked invocation supplies all four conclusions. This
+-- quantifies over every finite prefix, not just a successful read.
+mod _ (args : List Value) (res : Concrete) where
+  abbrev inv : Invocation
+  inv = call (record { id = 9; generic_args = [] }) args res
+
+  paid_read : fee program 2 inv 2 (some 1)
+  paid_read =
+      linked program 0 reader (λ _. none) 2 1 9 outer refl refl refl
+        (certified outer [ non_null, int u8 ] program 0 (λ _. none) reader.body 2 1 refl)
+        args res
+
+  pub limits : (w : World) (a : State) (s : Steps program (running [ new_thread inv ] w) a) →
+      ((es : List Event) × ((logs_of (carries_all program (starts inv w) (bare-starts inv w) s).0 ≡ [ es ])
+           × Fits es 2 × AllCuts es 2))
+      × (Covered program s × (bytes program s ≤ 1)) × (count program s ≤ 12)
+  limits w a s =
+      let h = runs program 2 inv 2 1 paid_read in
+      (h.0 w a s, h.1 w a s, duration program 2 inv 2 1 paid_read w a s)
+
+  pub finite : (w : World) → is_asleep w 0 ≡ false →
+      Finishes program 12 (running [ new_thread inv ] w)
+  finite = complete program 2 inv 2 1 paid_read
+
+pub no_call : Stopped stopped → ⊥
+no_call h = h
+
+pub missing : (n : ℕ) (w : World) → Finishes program n (running [] w) → ⊥
+missing zero _ h = h
+missing (suc _) _ h = h
+
+pub extra : (n : ℕ) (w : World) (t u : Thread) → Finishes program n (running [ t, u ] w) → ⊥
+extra zero _ _ _ h = h
+extra (suc _) _ _ _ h = h
+
+abbrev user : AbortKind → Type 0
+user user_abort = Unit {0}
+user _ = ⊥
+
+pub no_abort : Stopped (aborted user_abort) → ⊥
+no_abort (inl e) = subst user e tt
+no_abort (inr e) = subst user e tt

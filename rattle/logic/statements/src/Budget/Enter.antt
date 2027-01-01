@@ -60,7 +60,7 @@ mod _ (P : Program) (rank : ℕ) (f : Function) (prices : Prices P rank) where
         (ap (λ v. node (noting [ enters f [] ] v) >>> end) (root-node view)
           ∙ node-bind charged (λ it. also it.0 (end it.1)), refl, tables (builds_tables f) t n h))
 
-  begins : (c : Context) (args : List Value) (res : Concrete)
+  pub begins : (c : Context) (args : List Value) (res : Concrete)
       → can_start c f ≡ true → goes_on c f args res ≡ true
   begins c args res h =
       let typed = holds_of (concrete c f.result) (λ own. same_type own res)

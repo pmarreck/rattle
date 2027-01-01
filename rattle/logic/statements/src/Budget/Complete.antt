@@ -1,0 +1,122 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Progress of one awake thread up to its top-level return, fault or
+-- abort. This theorem makes no fairness claim about a scheduler.
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌≤◌, ◌+◌, ◌*◌
+from RattleDenotation.Operations use Invocation, for_frame, for_tables, for_scope, plain, find_thread_local, reserve, abort, spawn, system_call, on_world
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use runs_out, State, running, halted, Outcome, ending, is_asleep, returned, aborted, faulted,
+    StepBy, moves, performs, violates, halts, exhausts, cleans_up, calls_platform, misuses_platform, spawns, spawn_fails
+from RattleLanguage.Value use Value
+from RattleLanguage.Syntax use AbortKind, stack_overflow, table_overflow, type_overflow
+from RattleLanguage.MemoryOp use allocate_stack
+from RattleMachine.Thread use Thread, at_node, new_thread, chooses, calls, reserves, returns
+from RattleMachine.World use World
+from RattleStatements.Budget.Allowance use begin
+from RattleStatements.Budget.Awake use answer, awake
+from RattleStatements.Budget.Both use fee
+from RattleStatements.Budget.Turns use Ready, internal, request
+from RattleTrees.Tree use root
+from RattleTrees.Node use ret, fault, choose, ω, fin, op
+from std.Bool use false
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, none, none-ne-some, some-injective
+from std.Path use ap, refl, sym, subst, ◌≡◌, ◌∙◌
+
+abbrev pub End : Thread → Type 0
+End t = ((v : Value) × (ending 0 t ≡ some (returned v))) ⊎
+    ((ending 0 t ≡ some faulted) ⊎ (ending 0 t ≡ some (aborted type_overflow)))
+
+-- A scheduled operation can also fault or exhaust a reservation.
+abbrev pub Stopped : Outcome → Type 0
+Stopped faulted = Unit {0}
+Stopped (aborted kind) = (kind ≡ stack_overflow) ⊎ (kind ≡ table_overflow)
+Stopped _ = ⊥
+
+mod _ (P : Program) where
+  abbrev Next : World → Thread → Type 0
+  Next w t = (a : State) × StepBy P [ t ] w 0 t a
+
+  progress : (n : ℕ) (w : World) (t : Thread) → Ready P t n →
+      End t ⊎ ((1 ≤ n) × (ending 0 t ≡ none) × Next w t)
+  progress _ _ (at_node (ret v) []) _ = inl (inl (v, refl))
+  progress _ _ (at_node fault _) _ = inl (inr (inl refl))
+  progress _ _ (at_node (op (inl (abort why)) _) _) h = inl (inr (inr (ap (λ k. some (aborted k)) (h 1).2.1)))
+  progress n _ (at_node (ret v) (k ∷ ks)) h =
+      let s = returns v k ks in inr ((internal P s n h).0, refl, (_, moves s))
+  progress n _ (at_node (op (inr inv) k) ks) h =
+      let s = calls inv k ks in inr ((internal P s n h).0, refl, (_, moves s))
+  progress n _ (at_node (op (inl (reserve r)) k) ks) h =
+      let s = reserves r k ks in inr ((internal P s n h).0, refl, (_, moves s))
+  progress n _ (at_node (choose ω k) ks) h =
+      let s = chooses ω k ks 0 in inr ((internal P s n h).0, refl, (_, moves s))
+  progress n _ (at_node (choose (fin m) k) ks) h =
+      let s = chooses (fin m) k ks (0, omega) in inr ((internal P s n h).0, refl, (_, moves s))
+  progress n w (at_node (op (inl (on_world r)) k) ks) h =
+      let q = request P r k ks n h in inr (q.1, refl, answer P w r k ks q.0)
+  progress _ _ (at_node (op (inl (system_call _ _)) _) _) h = absurd (h 1).2.1
+  progress _ _ (at_node (op (inl (spawn _ _)) _) _) h = absurd (h 1).2.1
+
+  abbrev pub Finishes : ℕ → State → Type 0
+  Finishes _ (halted o _) = Stopped o
+  Finishes zero (running (t ∷ []) _) = End t
+  Finishes (suc n) (running (t ∷ []) w) = End t ⊎
+      ((is_asleep w 0 ≡ false) × Next w t × ((a : State) → StepBy P [ t ] w 0 t a → Finishes n a))
+  Finishes _ _ = ⊥
+
+  mod _ (n : ℕ) (w : World) (up : is_asleep w 0 ≡ false)
+      (ih : (u : World) → is_asleep u 0 ≡ false → (t : Thread) → Ready P t n → Finishes n (running [ t ] u)) where
+    paid : {t : Thread} → Ready P t (suc n - 1) → Ready P t n
+    paid {t} = subst (Ready P t) omega
+
+    exhausted : (why : AbortKind) (t : Thread) → runs_out t ≡ some why →
+        Ready P t (suc n) → Stopped (aborted why)
+    exhausted why (at_node (op (inl (reserve for_frame)) _) _) e _ =
+        inl (sym (some-injective stack_overflow why e))
+    exhausted why (at_node (op (inl (reserve (for_scope _))) _) _) e _ =
+        inl (sym (some-injective stack_overflow why e))
+    exhausted why (at_node (op (inl (reserve for_tables)) _) _) e _ =
+        inr (sym (some-injective table_overflow why e))
+    exhausted _ (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) _ h =
+        absurd (h 1).2.1.1.0
+    exhausted _ (at_node (op (inl (on_world (find_thread_local _ _ _))) _) _) _ h =
+        absurd (h 1).2.1.1.0
+    exhausted why _ e _ = absurd (none-ne-some why e)
+
+
+    after : {t x : Thread} {a : State} → StepBy P [ x ] w 0 t a → Ready P t (suc n) →
+        ending 0 t ≡ none → Finishes n a
+    after (moves {after = u} s) h _ = ih w up u (paid {t = u} (internal P s (suc n) h).1)
+    after (performs r k ks c v u eq) h _ =
+        let q = request P r k ks (suc n) h in
+        ih u (awake P w r c v u q.0 up eq) (at_node (root (k v)) ks) (paid {t = at_node (root (k v)) ks} (q.2 v))
+    after (violates _ _ _ _ _) _ _ = tt
+    after (halts _ o e) _ live = absurd (none-ne-some o (sym live ∙ e))
+    after (exhausts {kind = why} t e) h _ = exhausted why t e h
+    after (cleans_up v _ _ _) _ eq = absurd (none-ne-some (returned v) (sym eq))
+    after (calls_platform _ _ _ _ _ _ _ _) h _ = absurd (h 1).2.1
+    after (misuses_platform _ _ _ _ _ _) h _ = absurd (h 1).2.1
+    after (spawns _ _ _) h _ = absurd (h 1).2.1
+    after (spawn_fails _ _ _) h _ = absurd (h 1).2.1
+
+  pub must : (n : ℕ) (w : World) → is_asleep w 0 ≡ false → (t : Thread) → Ready P t n →
+      Finishes n (running [ t ] w)
+  must zero w _ t h = elim (progress 0 w t h) [
+      inl end ↦ end | inr next ↦ absurd (omega next.0) ]
+  must (suc n) w up t h = elim (progress (suc n) w t h) [
+      inl end ↦ inl end
+      | inr next ↦ inr (up, next.2, λ a s. after n w up (must n) s h next.1) ]
+
+  pub real : (r : ℕ) (inv : Invocation) (n b : ℕ) → fee P r inv n (some b) →
+      (w : World) → is_asleep w 0 ≡ false → Finishes (4 * (1 + n)) (running [ new_thread inv ] w)
+  real r inv n b h w up = must (4 * (1 + n)) w up (new_thread inv) (begin P r inv n b h)
+
+  -- In particular, no nonterminal prefix can be stuck, and every
+  -- scheduled step leaves a strictly smaller bound.
+  pub continues : (n : ℕ) (w : World) (t : Thread) → ending 0 t ≡ none →
+      Finishes (suc n) (running [ t ] w) →
+      (is_asleep w 0 ≡ false) × Next w t × ((a : State) → StepBy P [ t ] w 0 t a → Finishes n a)
+  continues _ _ _ live (inl (inl (v, eq))) = absurd (none-ne-some (returned v) (sym live ∙ eq))
+  continues _ _ _ live (inl (inr (inl eq))) = absurd (none-ne-some faulted (sym live ∙ eq))
+  continues _ _ _ live (inl (inr (inr eq))) = absurd (none-ne-some (aborted type_overflow) (sym live ∙ eq))
+  continues _ _ _ _ (inr next) = next

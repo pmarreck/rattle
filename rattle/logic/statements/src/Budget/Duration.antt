@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Count actual thread moves, including requests that fault. The first
+-- cleanup follows the top-level return. The traffic bound covers cleanup
+-- too, whereas the move bound here ends at that return.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌≤◌, ◌-◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleMachine.Thread use Thread, new_thread
+from RattleMachine.Machine use State, running, halted, StepBy, moves, performs, violates, halts,
+    exhausts, calls_platform, misuses_platform, cleans_up, spawns, spawn_fails, Step, schedules,
+    wakes_up, pauses, Steps, no_steps, first_step
+from RattleMachine.World use World
+from RattleStatements.Budget.Allowance use begin
+from RattleStatements.Budget.Both use fee
+from RattleStatements.Budget.Turns use Ready, internal, request
+from std.List use List, [], ◌∷◌
+from std.Option use some, none-ne-some, some-injective
+from std.Path use subst
+
+mod _ (P : Program) where
+  abbrev pub work : {ts : List Thread} {w : World} {i : ℕ} {t : Thread} {a : State} →
+      StepBy P ts w i t a → ℕ → ℕ
+  work (moves _) rest = 1 + rest
+  work (performs _ _ _ _ _ _ _) rest = 1 + rest
+  work (violates _ _ _ _ _) _ = 1
+  work (cleans_up _ _ _ _) _ = 0
+  work (halts _ _ _) _ = 0
+  work (exhausts _ _) _ = 0
+  work _ rest = 1 + rest
+
+  abbrev pub tick : {a b : State} → Step P a b → ℕ → ℕ
+  tick (schedules _ _ _ _ _ _ s) rest = work s rest
+  tick (wakes_up _ _ _ _) rest = rest
+  tick (pauses _) rest = rest
+
+  abbrev pub count : {a b : State} → Steps P a b → ℕ
+  count (no_steps _) = 0
+  count (first_step s rest) = tick s (count rest)
+
+  abbrev alone : List Thread → ℕ → Type 0
+  alone (t ∷ []) n = Ready P t n
+  alone _ _ = ⊥
+
+  abbrev Stable : State → ℕ → Type 0
+  Stable (running ts _) n = alone ts n
+  Stable (halted _ _) _ = Unit {0}
+
+
+  mod _ (n left : ℕ) where
+    abbrev Later : State → Type 0
+    Later a = (m : ℕ) → Stable a m → left ≤ m
+
+    scheduled : {t x : Thread} {w : World} {a : State} (s : StepBy P [ x ] w 0 t a) →
+        Ready P t n → Later a → work s left ≤ n
+    scheduled (moves s) h rest =
+        let q = internal P s n h in omega (q.0, rest (n - 1) q.1)
+    scheduled (performs req k ks _ v _ _) h rest =
+        let q = request P req k ks n h in omega (q.1, rest (n - 1) (q.2 v))
+    scheduled (violates req k ks _ _) h _ = (request P req k ks n h).1
+    scheduled (cleans_up _ _ _ _) _ _ = omega
+    scheduled (halts _ _ _) _ _ = omega
+    scheduled (exhausts _ _) _ _ = omega
+    scheduled (calls_platform _ _ _ _ _ _ _ _) h _ = absurd (h 1).2.1
+    scheduled (misuses_platform _ _ _ _ _ _) h _ = absurd (h 1).2.1
+    scheduled (spawns _ _ _) h _ = absurd (h 1).2.1
+    scheduled (spawn_fails _ _ _) h _ = absurd (h 1).2.1
+
+    keep : {a b : State} (s : Step P a b) → Stable a n → Later b → tick s left ≤ n
+    keep (schedules [] _ _ _ _ _ _) h _ = absurd h
+    keep (schedules (_ ∷ _ ∷ _) _ _ _ _ _ _) h _ = absurd h
+    keep (schedules (_ ∷ []) _ (suc _) t is _ _) _ _ = absurd (none-ne-some t is)
+    keep (schedules (x ∷ []) _ zero t is _ s) h rest =
+        scheduled s (subst (λ v. Ready P v n) (some-injective x t is) h) rest
+    keep (wakes_up _ _ _ _) h rest = rest n h
+    keep (pauses _) h rest = rest n h
+
+  limit : {a b : State} (ss : Steps P a b) (n : ℕ) → Stable a n → count ss ≤ n
+  limit (no_steps _) _ _ = omega
+  limit (first_step s rest) n h = keep n (count rest) s h (limit rest)
+
+  pub real : (r : ℕ) (inv : Invocation) (n b : ℕ) → fee P r inv n (some b) →
+      (w : World) (a : State) (ss : Steps P (running [ new_thread inv ] w) a) →
+      count ss ≤ 4 * (1 + n)
+  real r inv n b h w a ss = limit ss (4 * (1 + n)) (begin P r inv n b h)

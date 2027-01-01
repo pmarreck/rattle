@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Four moves per charged call cover entry, two reservations and return.
+-- Each direct load or store needs one move even at width zero.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌≤◌
+from RattleDenotation.Operations use Invocation, Room, on_world, reserve, abort, spawn, system_call, call, for_frame
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use new_thread
+from RattleStatements.Budget.Account use Rate, Check
+from RattleStatements.Budget.Both use fee, Due
+from RattleStatements.Budget.Frame use rooms
+from RattleStatements.Budget.Labels.Labeled use asks, picks, faults, strip, erase, root-erase
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode, do_enter, erased-enter
+from RattleStatements.Budget.Turns use Look, Ready
+from RattleTrees.Node use op, ret, fault, choose
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root, pure
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pending : List Room → ℕ
+pending [] = 0
+pending (_ ∷ rs) = suc (pending rs)
+
+two : (b : Bool) → pending (for_frame ∷ rooms b) ≤ 2
+two true = omega
+two false = omega
+
+mod _ (P : Program) where
+  abbrev PricedCalls : Rate → Type 0
+  PricedCalls p = (inv : Invocation) (n b : ℕ) → p inv n (some b) →
+      (j : ℕ) → Look P j (root (enter P inv)) (2 + 4 * n)
+
+  mod _ (p : Rate) (child : PricedCalls p) where
+    inspect : (j : ℕ) (v : LoggedNode) (n b m : ℕ) → 4 * n ≤ m →
+        Check p j (λ _. 0) (λ _. 0) v n (some b) → Look P j (strip erase v) m
+    inspect zero _ _ _ _ _ _ = tt
+    inspect (suc _) (ret _) _ _ _ _ _ = tt
+    inspect (suc _) (op (_, faults) _) _ _ _ _ _ = tt
+    inspect (suc _) (op (_, asks (inl (abort _))) _) _ _ _ _ h = h.0
+    inspect (suc j) (op (_, asks (inr inv)) k) _ _ _ s (_, a, l, u, v, (_, room, pay, next)) =
+        (2 + 4 * a, 4 * l, (omega (s, room.1), child inv a u pay j, λ x.
+          subst (λ t. Look P j t (4 * l)) (sym (root-erase (k x)))
+            (inspect j (root (k x)) l v (4 * l) omega (next x))))
+    inspect (suc j) (op (_, asks (inl (on_world req))) k) _ _ _ s (_, l, v, (ok, _, room, next)) =
+        (4 * l, (ok, omega (s, room.1), λ x.
+          subst (λ t. Look P j t (4 * l)) (sym (root-erase (k x)))
+            (inspect j (root (k x)) l v (4 * l) omega (next x))))
+    inspect (suc _) (op (_, asks (inl (reserve _))) _) _ _ _ _ h = absurd h
+    inspect (suc _) (op (_, asks (inl (spawn _ _))) _) _ _ _ _ h = absurd h
+    inspect (suc _) (op (_, asks (inl (system_call _ _))) _) _ _ _ _ h = absurd h
+    inspect (suc _) (op (_, picks _) _) _ _ _ _ h = absurd h
+    inspect (suc _) fault _ _ _ _ h = absurd h
+    inspect (suc _) (choose _ _) _ _ _ _ h = absurd h
+
+    start : (rs : List Room) (t : Priced Value) (n b m : ℕ) → pending rs + 4 * n ≤ m →
+        Due P p rs t n b → (j : ℕ) → Look P j (root (erase t)) m
+    start [] t n b m room h j =
+        subst (λ x. Look P j x m) (sym (root-erase t)) (inspect j (root t) n b m (omega room) (h j))
+    start (_ ∷ _) _ _ _ _ _ _ zero = tt
+    start (r ∷ rs) t n b m room (es, next, (eq, _, rest)) (suc j) =
+        let law = ap root eq ∙ root-node (op (es, asks (inl (reserve r))) λ _. next) in
+        let left = pending rs + 4 * n in
+        subst (λ x. Look P (suc j) x m) (sym (root-erase t ∙ ap (strip erase) law))
+          (left, (omega room, start rs next n b left omega rest j))
+
+  pub enter_cost : (r : ℕ) → PricedCalls (fee P r)
+  enter_cost zero _ _ _ h _ = absurd h
+  enter_cost (suc r) (call name args res) n b (f, (_, _, proof)) j =
+      let inv = call name args res in
+      let rs = for_frame ∷ rooms (builds_tables f) in
+      subst (λ t. Look P j (root t) (2 + 4 * n)) (erased-enter P inv)
+        (start (fee P r) (enter_cost r) rs (do_enter P inv) n b (2 + 4 * n)
+          (omega (two (builds_tables f))) proof j)
+
+  blank : (v : Value) (j : ℕ) → Look P j (root (pure v)) 0
+  blank _ zero = tt
+  blank v (suc j) = subst (λ x. Look P (suc j) x 0) (sym (root-node (ret v))) tt
+
+  pub begin : (r : ℕ) (inv : Invocation) (n b : ℕ) → fee P r inv n (some b) →
+      Ready P (new_thread inv) (4 * (1 + n))
+  begin _ _ _ _ _ zero = (0, 0, (omega, tt, tt))
+  begin r inv n b h (suc j) =
+      (4 * (1 + n), 0, (omega, (2 + 4 * n, 0, (omega, enter_cost r inv n b h j, λ v. blank v j)), tt))

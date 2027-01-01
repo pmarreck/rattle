@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
+from RattleStatements.Budget.Duration use work
 -- These fail when a definition behind a public sentence gets weaker.
 from RattleStatements.Budget.Labels.Labeled use also
 from RattleStatements.Budget.Labels.Meaning use Event, runs, turns, round, quietly
@@ -49,6 +50,16 @@ mod _ (P : Program) (ts : List Thread) (w : World) (me : ℕ) (r : Request)
   pub undefined_too : (h : perform P.declarations.target me r x w ≡ undefined) →
       Until P {threads = ts} {w = w} {me = me} (violates r next ks x h) (Unit {0}) → ⊥
   undefined_too _ h = h
+
+  -- The joint rule allows both outcomes, counting the attempt itself.
+  pub answered_once : (v : RequestAnswer r) (after : World)
+      (h : perform P.declarations.target me r x w ≡ done (v, after)) (n : ℕ) →
+      work P {ts = ts} {w = w} {i = me} (performs r next ks x v after h) n ≡ 1 + n
+  answered_once _ _ _ _ = refl
+
+  pub failed_once : (h : perform P.declarations.target me r x w ≡ undefined) (n : ℕ) →
+      work P {ts = ts} {w = w} {i = me} (violates r next ks x h) n ≡ 1
+  failed_once _ _ = refl
 
 -- A prefix of priced events cannot hide an unpriced one.
 missing : (x : Option ℕ) → bind x (λ n. bind none λ m. some (n + m)) ≡ none

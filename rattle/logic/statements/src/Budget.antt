@@ -13,6 +13,12 @@ pub mod Place
 pub mod Address
 pub mod Read
 pub mod Path
+pub mod Turns
+pub mod Allowance
+pub mod Awake
+pub mod Complete
+pub mod Duration
+pub mod Invocation
 pub mod Calls
 pub mod Rank
 pub mod Plan
