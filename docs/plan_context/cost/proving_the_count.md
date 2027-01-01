@@ -142,11 +142,12 @@ A theorem built with `--only` can cover just the selected bodies. For
 example, selecting `main` can omit an unused function with its own limit.
 Trial and sliced theorems do not supply these proofs. The compiler still
 selects which bodies and clauses to submit.
-The automatic rule can give no price, for example on a loop or a memory read.
+The automatic rule can give no price, for example on a loop or a store.
 A [supplied proof](#what-changes-in-report-version-2) can cover some of those cases.
 A symbolic limit may still have only the ordinary check. The event
-proof leaves stack sizes, heap use, cleanup and native code outside its
-scope.
+proof alone leaves stack sizes, heap use, cleanup and native code outside
+its scope. The [joint proof](#what-changes-in-report-version-3) also
+accounts for traffic through cleanup.
 
 ## Reading a cost report
 
@@ -205,27 +206,60 @@ program and checks each additional helper body named in the proof.
 If any lookup fails, there is no report. Omitting the proof leaves
 the ordinary checks in force.
 
+### What changes in report version 3
+
+Read the last column, `traffic`, alongside `mem_bytes_limit`.
+The first gives the automatic byte count through cleanup. The second
+says whether AnTT proved that count fits the declaration. A dash means
+there is no single automatic count. A loop can still have a proved
+formula in terms of its input length.
+
+The [joint rule](../../../rattle/logic/statements/src/Budget/Verdict.antt)
+checks steps and traffic together, including calls. AnTT checks the
+linked function bodies and their types. For example, a helper that reads
+eight bytes can consume all eight bytes of the caller's allowance.
+Charging the call without the helper's read would let another read slip
+through. A `joint` count of zero still permits a zero-byte access.
+`no-access` rules out explicit reads and writes before cleanup and
+allows reservations.
+
+For the joint rule, a step bound of `n` gives a bound of `4 × (1 + n)`
+on counted interpreter moves. For a single awake thread the
+[progress proof](../../../rattle/logic/statements/src/Budget/Complete.antt)
+allows a return, a fault, an abort at the type depth limit or a failed
+stack or table reservation. It gives no guarantee of a successful
+return or of how often a scheduler runs the thread.
+
 ## What the PrintableBinary report covers
 
 [Reproduce the report](../../../lab/codec/costs/README.md) or open
 the [PrintableBinary rows](../../../lab/codec/costs/pb3b.tsv).
 
-We ran the linked MIR verdict with `--cost-report` on x86-64 Linux.
-For each function with a step limit, we compared the report with the
-AnTT terms for that link. The first column of numbers counts functions
-where the proof bounds the cost of the events in one call and shows
-that it fits the declared limit.
+For the 56 PrintableBinary functions with limits, AnTT proved all 56
+step limits and all 56 traffic limits in the x86-64 Linux MIR link.
+The compiler checked all 56 space limits. The link uses a sliced
+`core` with four unproved modules, `any-outline-unproved`,
+`mem-unproved`, `object-unproved` and `slice-disjoint-unproved`.
+No call from those 56 functions reaches a body in the four modules.
+This check covers call targets only. It leaves assumptions about types
+and specifications in place.
 
-| Example | Proved | Compiler check only | Functions with step limits |
+The limits themselves stayed the same across both reports.
+
+| Evidence for one call | Functions | Proved steps | Proved traffic |
 |---|---:|---:|---:|
-| [PrintableBinary](../../../lab/codec/printable_binary/) | 54 | 2 | 56 |
+| No explicit access before cleanup | 52 | 52 | 52 |
+| Joint count of steps and bytes | 2 | 2 | 2 |
+| Loop proof supplied by the crate | 2 | 2 | 2 |
 
 The [original Rattle zlib](../../../rattle/examples/zlib/) has no cost clauses yet.
 
 For PrintableBinary, the proved upper bounds include 40 of 240 steps
 for `encode_byte`, 125 of 1,000 for `decode_glyph_raw` and 183 of
-1,536 for `roundtrip_byte`. The two step limits that still rely on the compiler
-are `decode_glyph_slice` and `decode_glyph`.
+1,536 for `roundtrip_byte`. The 52 functions in that group have zero
+traffic through cleanup. The joint rule gives `decode_glyph_slice`
+176 steps against a limit of 1,280 and `decode_glyph` 280 against 1,384.
+Both use their full three-byte traffic allowance in the upper bound.
 
 The two new [loop proofs](../../../lab/codec/printable_binary/proofs/Rows.antt)
 use the input length `n` in bytes. The encoder takes fewer than 1,000,000
@@ -237,14 +271,12 @@ bytes and needs output room for `3 * n`. The decoder takes fewer than
 | `encode_slice` | 300 × n + 28 | 4 × n bytes | 512 bytes |
 | `decode_slice` | 1,110 × n + 75 | 4 × n bytes | 784 bytes |
 
-These are the only two proved traffic limits in the report. A
-`no-access` result on another row still leaves the comparison with
-its declared byte limit to the ordinary checker.
-
-PrintableBinary’s `main` and six generated functions have no limit.
-The report excludes nine sliced core rows from the counts. The core build
-left four modules unproved, `any-outline-unproved`, `mem-unproved`,
-`object-unproved` and `slice-disjoint-unproved`.
+PrintableBinary’s `main` and six generated `Clone` methods have no limit.
+The report lists nine sliced core functions without examining their own
+limits. Only `slice::len` is reachable from the 56. The bounds for
+`encode_slice`, `decode_slice`, `decode_glyph_slice` and `decode_glyph`
+include its cost of two steps and zero bytes. The last calls it through
+`decode_glyph_slice`.
 
 ## Tests to replace
 

@@ -31,6 +31,8 @@ Here `n` is the number of input bytes.
 |---|---:|---:|---|
 | `pb3b::encode_slice` | 300 × n + 28 | 4 × n bytes | Both limits hold |
 | `pb3b::decode_slice` | 1,110 × n + 75 | 4 × n bytes | Both limits hold |
+| `pb3b::decode_glyph_slice` | 1,280 | 3 bytes | At most 176 steps and 3 bytes |
+| `pb3b::decode_glyph` | 1,384 | 3 bytes | At most 280 steps and 3 bytes |
 
 The encoder takes fewer than 1,000,000 input bytes and needs room for
 `3 * n` output bytes. The decoder takes fewer than 3,000,000 input bytes
@@ -41,6 +43,20 @@ For the two loops, `events` says `loop` and both `step_limit` and
 cover every prefix of a call, even if it later faults. Traffic counts
 bytes requested by explicit loads and stores, including failed requests.
 It tells you nothing about how much memory you need at once.
+
+The two glyph rows say `joint`. The same proof covers the steps and
+bytes, including calls to helpers. Report version 3 adds `traffic`,
+the automatic byte count through cleanup. The 52 `no-access` rows
+have zero traffic. A loop has a dash in that column because its bound
+depends on the input length. Read `mem_bytes_limit` to find out whether
+AnTT proved the bound.
+
+All 56 functions with limits have proofs for steps and traffic. This
+link uses a sliced `core`. Four modules remain unproved,
+`any-outline-unproved`, `mem-unproved`, `object-unproved` and
+`slice-disjoint-unproved`. No call from those 56 reaches a function
+body in the four modules. The call graph alone cannot rule out reliance
+on their types or specifications.
 
 `checked` means the count still depends on the compiler. This includes
 every space limit. PrintableBinary puts no cost limit on `main`. This
@@ -69,7 +85,8 @@ one, adds a requirement for a different helper body and links a caller
 with a library that keeps both slice functions private. The extra requirement passes the
 local proof but fails at the link. The private functions must pass both.
 
-The report marks sliced `core` rows `not-examined`. The [coverage
-table](../../../docs/plan_context/cost/proving_the_count.md#what-the-printablebinary-report-covers)
-lists the omissions. The [original Rattle zlib](../../../rattle/examples/zlib/)
+The report marks the nine sliced `core` rows `not-examined` because it
+doesn't check their own limits. The [four callers of slice length](../../../docs/plan_context/cost/proving_the_count.md#what-the-printablebinary-report-covers)
+include its two steps and zero bytes in their bounds.
+The [original Rattle zlib](../../../rattle/examples/zlib/)
 has no cost clauses yet.

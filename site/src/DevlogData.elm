@@ -14,6 +14,7 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 allDays : List DayEntry
 allDays =
     [ latestDay
+    , dayEight
     , daySeven
     , daySix
     , dayFive
@@ -34,6 +35,38 @@ findDay num =
 
 latestDay : DayEntry
 latestDay =
+    { dayNumber = 9
+    , dateLabel = "2027-01-01"
+    , headline = "Can the encoder afford one more read?"
+    , intro = "Give PrintableBinary one space. The encoder reads one byte and writes three bytes for the visible space ␣. That uses all four bytes its contract allows. Reading the input again would leave the output unchanged and break the promise."
+    , highlights =
+        [ { commit = "linked-costs"
+          , badge = "Resource limits"
+          , title = "The proof catches the extra read"
+          , summary = "AnTT checked the step and traffic limits of all 56 PrintableBinary functions that declare them. The link uses a sliced core with four unproved modules. No call from those functions reaches a body in those modules. That leaves open whether the proofs rely on their types or specifications."
+          , proofDetail = "52 functions have zero traffic through cleanup. Two glyph functions read at most three bytes each. Two loops have limits that depend on the input length. An extra read on every turn takes the encoder from four bytes to five per input byte."
+          , controlNote = "Both the compiler and the proof reject that change. The compiler checks the space limits. They remain unproved. The command-line entry point has no limit."
+          }
+        , { commit = "proof-scope"
+          , badge = "What the numbers mean"
+          , title = "A step measures work in the interpreter"
+          , summary = "The count covers one call, including the helpers it calls. It gives no time limit or upper bound on processor instructions. A call can still fault or run out of stack."
+          , proofDetail = "In a separate build without proofs, the previous and current compilers produced identical PrintableBinary executables, byte for byte."
+          , controlNote = "The proof covers the linked intermediate code. It leaves the native executable unverified. The original zlib decompressor still has no proof of its full resource use."
+          }
+        , { commit = "test-coverage"
+          , badge = "Reproduction"
+          , title = "What does ./test cover?"
+          , summary = "On x86-64 Linux, ./test checks the linked report against the saved rows and verifies that the extra read fails."
+          , proofDetail = "It also checks Elm formatting, runs the site tests and runs elm-review. The full compiler and library Bazel tests and the proof checker’s Rust workspace run separately."
+          , controlNote = "Tests that need other hardware and fresh processor measurements also run separately. Replaying saved measurements checks the records we already have."
+          }
+        ]
+    }
+
+
+dayEight : DayEntry
+dayEight =
     { dayNumber = 8
     , dateLabel = "2026-12-30"
     , headline = "Which Proofs Can You Skip?"

@@ -176,3 +176,35 @@ for zlib and the library at this snapshot match revision `ec9698ad6a74`.
 The inventory is a static reading of MIR. The release still needs an
 independently reproducible link between the program, its requests and the
 proofs for every prefix.
+
+## B17b evidence from December 31, 2026
+
+The private generator reproduced the linked cost proofs for 184 instances
+of 156 functions out of 536. The reviewer confirmed the result. This
+includes 21 of the 71 zlib functions. The decompressor as a whole still
+needs a bound.
+
+The next 46 candidates have 49 concrete instances. Of these, 36 have
+empty or ordinary constraints, two require the caller’s borrow, three
+need Copy and eight need other trait witnesses. Another 72 callers
+reach 29 unsupported callees. Of those callers, 50 reach a callee that
+makes calls and 24 reach a bulk operation. The groups overlap.
+
+The reviewer replayed a proof of using an exported callee at the next
+lower rank. AnTT rejected the original rank and a proof supplied at the
+caller’s rank. We still need a metered call rule, evidence of export for
+each callee and a family of bounds available at the required ranks.
+
+A separate link checked `zeroed` and two instances of `drops_nothing`
+with a shared entry proof. Both bodies have one assignment and a return
+at uniform prices. The reviewer reproduced the result. The median extra
+cost to verify `zeroed` was 3,316,977,095 instructions against 86,599,859
+before. All three rounds exceeded the twofold limit. The whole verdict
+grew by 1.33%. We stopped this approach. A later test with the full
+tables found that the first entry accounted for most of the extra work.
+It could not isolate the cost of the ordinary theorem.
+
+On the original route, try the public functions `clone` and
+`slots::values` at `u8` in one link with all 156. Stop at 150 handwritten
+lines or if either function needs a special case. Then specify how to
+compose bounds that depend on arguments, leaving the step unit open.
