@@ -17,7 +17,7 @@
 
 pub(crate) mod inventory;
 pub(crate) mod loops;
-mod prices;
+pub(crate) mod prices;
 pub(crate) mod proofs;
 pub(crate) mod scope;
 
@@ -3712,7 +3712,7 @@ fn emit_const_lemma(
 }
 
 #[never_panics]
-fn copy_steps(bytes: u64) -> u64 {
+pub(crate) fn copy_steps(bytes: u64) -> u64 {
     if bytes > 8 { bytes } else { 1 }
 }
 

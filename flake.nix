@@ -52,6 +52,8 @@
             ./lab/backend/x86_64/main.rt
             ./lab/simd/arm ./lab/arm64
           ]))
+          # The linked cost check sources the same fixtures as the prover tests.
+          ./rattle/tests/prover/bounded-layouts.sh
           # Inputs for the isolated zlib proof experiments in lab/cost.
           ./rattle/examples/zlib/common/src/code.rt
           ./rattle/examples/zlib/common/proofs/Code.antt

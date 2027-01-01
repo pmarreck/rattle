@@ -56,3 +56,5 @@ diff -u "$here/costs/pb3b.tsv" "$work/pb3b.tmp"
 mv "$work/pb3b.tmp" "$work/pb3b.tsv"
 echo "Matched every row for pb3b"
 bash "$here/printable_binary/check.sh" --cost-controls
+# shellcheck source=lab/codec/check-layouts.sh
+source "$root/lab/codec/check-layouts.sh"

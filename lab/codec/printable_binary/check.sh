@@ -99,14 +99,18 @@ refused() {
 
 check_slice_report() {
   awk -F '\t' '
-    NR == 1 && $0 != "# rattle-cost-v2 x86_64-linux" { exit 1 }
+    NR == 1 && $0 != "# rattle-cost-v3 x86_64-linux" { exit 1 }
     $1 ~ /^[0-9]+$/ { rows++ }
     $2 == "pb3b::encode_slice" || $2 == "pb3b::decode_slice" {
-      if (seen[$2]++ || NF != 11 || $6 != "loop" || $7 != "proved" ||
+      if (seen[$2]++ || NF != 12 || $6 != "loop" || $7 != "proved" ||
           $8 != "load-store" || $9 != "proved" || $10 != "checked") exit 1
     }
-    END { if (length(seen) != 2 || $0 != "# end " rows) exit 1 }
-  ' "$1" || fail "$1" "missing evidence for either slice function"
+    $2 == "pb3b::decode_glyph_slice" || $2 == "pb3b::decode_glyph" {
+      if (seen[$2]++ || NF != 12 || $6 != ($2 == "pb3b::decode_glyph_slice" ? 176 : 280) ||
+          $7 != "proved" || $8 != "joint" || $9 != "proved" || $10 != "checked" || $12 != 3) exit 1
+    }
+    END { if (length(seen) != 4 || $0 != "# end " rows) exit 1 }
+  ' "$1" || fail "$1" "missing evidence for a slice or glyph function"
 }
 the_crate() {
   local d=$work/crate

@@ -3,6 +3,8 @@
 //! Render only after the verdict's project passes. The outer traversal is
 //! over the linked functions, so a missing declaration stays visible.
 
+use super::joint::Bill;
+use base::ItemId;
 use super::layer::Layer;
 use crate::Theorem;
 use crate::bounded::inventory::Budget;
@@ -24,25 +26,26 @@ fn checked(part: Option<Option<u64>>) -> &'static str {
 }
 
 #[never_panics]
-fn describe(row: Budget) -> String {
+fn compared(part: Option<Option<u64>>) -> &'static str {
+    if let Some(Some(_)) = part { "proved" } else { checked(part) }
+}
+
+#[never_panics]
+fn describe(row: Budget, bill: Option<&Bill>) -> String {
     if row.receipt {
         return format!("{}\t{}\t{}\tloop\tproved\tload-store\tproved\t{}",
             limit(row.steps), limit(row.mem_bytes), limit(row.space), checked(row.space));
     }
-    let count = match row.count {
-        None => String::from("extra-parameters"),
-        Some(None) => String::from("no-price"),
-        Some(Some(n)) => format!("{n}"),
-    };
-    // Only these rows have a Linked result in the verdict. A symbolic
-    // clause can have an event count without a proof that it fits.
-    let (steps, access) = match (row.steps, row.count) {
-        (None, _) => ("no-limit", "-"),
-        (Some(Some(_)), Some(Some(_))) => ("proved", "no-access"),
-        _ => ("checked", "-"),
-    };
-    format!("{}\t{}\t{}\t{count}\t{steps}\t{access}\t{}\t{}",
-        limit(row.steps), limit(row.mem_bytes), limit(row.space), checked(row.mem_bytes), checked(row.space))
+    if let Some(price) = bill {
+        let access = if matches!(row.count, Some(Some(_))) { "no-access" } else { "joint" };
+        return format!("{}\t{}\t{}\t{}\t{}\t{access}\t{}\t{}",
+            limit(row.steps), limit(row.mem_bytes), limit(row.space), price.steps,
+            compared(row.steps), compared(row.mem_bytes), checked(row.space));
+    }
+    let count = if row.count.is_none() { "extra-parameters" } else { "no-price" };
+    format!("{}\t{}\t{}\t{count}\t{}\t-\t{}\t{}",
+        limit(row.steps), limit(row.mem_bytes), limit(row.space),
+        checked(row.steps), checked(row.mem_bytes), checked(row.space))
 }
 
 #[never_panics]
@@ -50,11 +53,12 @@ pub(super) fn render(
     stacked: &[&Theorem],
     layers: &[Layer],
     limits: CompilationConfig,
+    counts: &BTreeMap<ItemId, (Bill, u32)>,
 ) -> Option<String> {
     if stacked.len() != layers.len() {
         return None;
     }
-    let mut out = String::from("# rattle-cost-v2 x86_64-linux\n");
+    let mut out = String::from("# rattle-cost-v3 x86_64-linux\n");
     out.push_str(&format!("# max_type_depth {}\n", limits.max_type_depth()));
     out.push_str("# AnTT checks the proof terms. The code printing this report is unproved.\n");
     out.push_str("# One MIR call at a time. No bound on CPU instructions, time, heap or native stack.\n");
@@ -65,7 +69,8 @@ pub(super) fn render(
     out.push_str("# events: no-price = the rule declined. extra-parameters = the rule was not tried.\n");
     out.push_str("# access: no-access = no explicit load or store before cleanup. Reservations are allowed.\n");
     out.push_str("# Cleanup frees thread-local storage after a thread returns. Destructor calls count as ordinary MIR calls.\n");
-    out.push_str("# The no-access proof does not compare traffic with the byte limit.\n");
+    out.push_str("# access: joint = the automatic proof bounds steps and bytes together. Zero bytes need not mean no access.\n");
+    out.push_str("# traffic: the automatic byte count through cleanup. Only mem_bytes_limit says whether the limit was proved.\n");
     out.push_str("# access: load-store = mem_bytes counts bytes requested by explicit loads and stores, even on a fault.\n");
     out.push_str("# no-limit = no such clause. A dash means no value.\n");
     out.push_str("# not-examined = sliced crate. Its functions may have limits this report does not know.\n");
@@ -78,7 +83,8 @@ pub(super) fn render(
             out.push_str(&format!("# sliced {name}\n"));
         }
     }
-    out.push_str("id\tfunction\tsteps\tmem_bytes\tspace\tevents\tstep_limit\taccess\tmem_bytes_limit\tspace_limit\ttarget\n");
+    out.push_str("id\tfunction\tsteps\tmem_bytes\tspace\tevents\tstep_limit\taccess\tmem_bytes_limit\tspace_limit\ttarget\ttraffic\n");
+    let mut found = 0usize;
     let mut seen = BTreeSet::new();
     let mut rows = BTreeMap::new();
     for theorem in stacked {
@@ -96,17 +102,31 @@ pub(super) fn render(
                 return None;
             }
             out.push_str(&format!("{}\t{name}\t", id.to_bits()));
+            let bill = counts.get(&id).map(|p| &p.0);
             if theorem.is_sliced {
                 out.push_str("-\t-\t-\tnot-examined\tnot-examined\t-\tnot-examined\tnot-examined");
             } else if let Some(row) = rows.remove(&id) {
-                out.push_str(&describe(row));
+                if matches!(row.count, Some(Some(_))) && bill.is_none() {
+                    return None;
+                }
+                if let Some(price) = bill {
+                    if row.receipt { return None; }
+                    if let Some(Some(n)) = row.count && (n != price.steps || price.bytes != 0) {
+                        return None;
+                    }
+                    found = found.checked_add(1)?;
+                }
+                out.push_str(&describe(row, bill));
             } else {
                 out.push_str("-\t-\t-\t-\tno-limit\t-\tno-limit\tno-limit");
             }
-            out.push_str("\tx86_64-linux\n");
+            match bill {
+                Some(n) => out.push_str(&format!("\tx86_64-linux\t{}\n", n.bytes)),
+                None => out.push_str("\tx86_64-linux\t-\n"),
+            }
         }
     }
-    if !rows.is_empty() {
+    if !rows.is_empty() || found != counts.len() {
         return None;
     }
     out.push_str(&format!("# end {}\n", seen.len()));

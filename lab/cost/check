@@ -255,6 +255,23 @@ refuse Path 's/paid.1 + b, λ ls/b, λ ls/' Path propose
 refuse Path 's/paid.1 + b, λ ls/paid.1, λ ls/' Path propose
 refuse Path 's/paid.0 + n/0 + n/' Path propose
 refuse Joint 's/(invoke id params args res) n (some b)/(invoke id params args res) n (some 0)/' Joint request
+# Compare the verdict with the actual body, specialization and both limits.
+refuse Recorded '/^app =/,+1s/(10, identity), //' Recorded helper
+refuse Recorded '/^app =/,+1s/(10, identity)/(10, record identity { body = reader.body })/' Recorded helper
+refuse Recorded '/^pub helper :/s/\[ byte \]/[ scalar (int u64) ]/' Recorded helper
+refuse Recorded '/^helper = leaf/s/known 0/known 1/' Recorded helper
+refuse Recorded '/^    let entries = include /s/= include .* (blank app 1)/= blank app 1/' Recorded applied
+refuse Recorded '/^    price app /s/11 actual/10 actual/' Recorded applied
+refuse Recorded '/^pub allowed :/,+1s/11 4 0 4 0/11 4 0 3 0/' Recorded allowed
+refuse Recorded '/^pub accepted_read :/,+3s/9 2 1 2 1/9 2 1 2 0/' Recorded accepted_read
+refuse Recorded '/^pub accepted_read :/,+3s/9 2 1 2 1/9 2 1 1 1/' Recorded accepted_read
+refuse Recorded '/^pub from_quiet :/s/7 \[\] 2 0/7 [] 1 0/' Recorded from_quiet
+refuse Verdict 's/step_limit : n ≤ steps/step_limit : n ≤ 0/' Verdict accept
+refuse Verdict 's/byte_limit : b ≤ bytes/byte_limit : b ≤ 0/' Verdict accept
+refuse Verdict 's/traffic : (args : List Value) (res : Concrete) → Traffic P b/traffic : (args : List Value) (res : Concrete) → Traffic P 0/' Verdict deliver
+refuse Verdict 's/events : (args : List Value) (res : Concrete) → Events P n/events : (args : List Value) (res : Concrete) → Events P 0/' Verdict deliver
+refuse Verdict 's/Finishes P (4 \* (1 + n))/Finishes P 0/' Verdict deliver
+refuse Verdict 's/work P ss ≤ 4 \* (1 + n)/work P ss ≤ 0/' Verdict deliver
 refuse Recorded '/^pub inner /,+1s/(nested 0) 4 2/(nested 0) 4 1/' Recorded inner
 refuse Recorded '/^pub beyond /,+1s/(nested 1) 3 1/(nested 1) 2 1/' Recorded beyond
 refuse Recorded '/^pub beyond /,+1s/(nested 1) 3 1/(nested 1) 3 0/' Recorded beyond

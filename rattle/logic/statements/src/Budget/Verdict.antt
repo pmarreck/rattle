@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Specialize a direct call only after the linked declarations, depth,
+-- type arguments and body are known. No proposed price is a premise.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌*◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use can_start, context_of
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, GenericArg, local_types
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Steps, running, is_asleep
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleStatements.Budget.Auto use rank, Matches, Paid, Scope
+from RattleStatements.Budget.Both use runs
+from RattleStatements.Budget.Complete use Finishes, real as complete
+from RattleStatements.Budget.Duration use count as work, real as duration
+from RattleStatements.Budget.Invocation use linked
+from RattleStatements.Budget.Joint use Available, Book, closed, item, invoke
+from RattleStatements.Budget.Loop.Meter.Run use Runs as Traffic
+from RattleStatements.Budget.Loop.WithResult.Run use Runs as Events
+from RattleStatements.Budget.Path use count, certified, silent
+from RattleStatements.Budget.Plan use bound
+from RattleStatements.Budget.Reuse use reuse
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from std.Path use refl, subst, ◌≡◌
+
+mod _ (P : Program) where
+  -- The caller can use a proof at any greater rank. This is necessary
+  -- when two child calls have different heights in the call graph.
+  abbrev pub Ticket : ℕ → ℕ → List Concrete → ℕ → ℕ → Type 0
+  Ticket d id ts n b = (r : ℕ) → Available P (rank d r) id ts n b
+
+  abbrev pub Entries : ℕ → Type 0
+  Entries d = (r : ℕ) → Book P (rank d r)
+  abbrev pub empty : (d : ℕ) → Entries d
+  empty _ _ _ _ = none
+
+  abbrev pub add : (d i gap id : ℕ) (ts : List Concrete) (n b : ℕ) →
+      ((r : ℕ) → rank i (rank gap r) ≡ rank d r) →
+      Ticket i id ts n b → Entries d → Entries d
+  add d i gap id ts n b same proof rest r =
+      item P (rank d r) id ts n b
+        (subst (λ k. Available P k id ts n b) (same r) (proof (rank gap r))) (rest r)
+
+  pub quiet : (c : Scope) (j : ℕ) → Matches c P j →
+      (id : ℕ) (f : Function) (n d : ℕ) → Paid c id f n d → Ticket (suc d) id [] n 0
+  quiet c j matches id f n d paid r args res =
+      reuse P (suc (suc (rank d r))) (invoke id [] args res) n
+        (refl, (f, paid P j matches r))
+
+  -- Both fallback values need independent equalities below. Failure to
+  -- instantiate cannot be confused with a function taking no arguments.
+  abbrev pub context : Function → List Concrete → Context
+  context f ts = elim (context_of P.declarations f ts) [
+    | some c ↦ c
+    | none ↦ record { declarations = P.declarations; environment = [] }
+  ]
+
+  abbrev pub types : Function → List GenericArg → List Concrete
+  types caller gs = elim (closed (context caller []) gs) [
+    | some ts ↦ ts
+    | none ↦ []
+  ]
+
+  pub leaf : (caller : Function) (gs : List GenericArg) (id : ℕ) (f : Function) (n : ℕ) →
+      let ts = types caller gs in
+      let c = context f ts in
+      closed (context caller []) gs ≡ some ts → P.functions id ≡ some f →
+      context_of P.declarations f ts ≡ some c → can_start c f ≡ true →
+      ((r : ℕ) → bound P r (λ _. none) c (local_types f) f.body ≡ some n) →
+      Ticket 1 id ts n 0
+  leaf caller gs id f n _ found made ready ok r =
+      let ts = types caller gs in
+      let c = context f ts in
+      linked P r f (λ _ _. none) n 0 ts id c found made ready
+        (silent c (local_types f) P r (λ _ _. none) (λ _. none) f.body n (ok r))
+
+  pub pay : (d id : ℕ) (f : Function) (n b : ℕ) (book : Entries d) →
+      let c = context f [] in
+      P.functions id ≡ some f → context_of P.declarations f [] ≡ some c → can_start c f ≡ true →
+      ((r : ℕ) → count c (local_types f) P (rank d r) (book r) f.body ≡ some (n, b)) →
+      Ticket (suc d) id [] n b
+  pay d id f n b book found made ready ok r =
+      let c = context f [] in
+      linked P (rank d r) f (book r) n b [] id c found made ready
+        (certified c (local_types f) P (rank d r) (book r) f.body n b (ok r))
+
+  mod _ (id n b : ℕ) where
+    pub record Linked : Type 0 where
+      pub events : (args : List Value) (res : Concrete) → Events P n (invoke id [] args res)
+      pub traffic : (args : List Value) (res : Concrete) → Traffic P b (invoke id [] args res)
+      pub moves : (args : List Value) (res : Concrete) (w : World) (a : State)
+          (ss : Steps P (running [ new_thread (invoke id [] args res) ] w) a) → work P ss ≤ 4 * (1 + n)
+      pub finite : (args : List Value) (res : Concrete) (w : World) → is_asleep w 0 ≡ false →
+          Finishes P (4 * (1 + n)) (running [ new_thread (invoke id [] args res) ] w)
+
+    pub deliver : (d : ℕ) → Ticket d id [] n b → Linked
+    deliver d proof =
+        let r = suc (rank d 0) in
+        record {
+          events = λ a t. (runs P r (invoke id [] a t) n b (proof 0 a t)).0;
+          traffic = λ a t. (runs P r (invoke id [] a t) n b (proof 0 a t)).1;
+          moves = λ a t. duration P r (invoke id [] a t) n b (proof 0 a t);
+          finite = λ a t. complete P r (invoke id [] a t) n b (proof 0 a t)
+        }
+
+    -- If a clause has no literal, the generator uses the count itself
+    -- here and reports no comparison with that clause.
+    pub record Receipt (steps bytes : ℕ) : Type 0 where
+      pub measured : Linked
+      pub step_limit : n ≤ steps
+      pub byte_limit : b ≤ bytes
+
+    pub accept : (steps bytes d : ℕ) → Ticket d id [] n b →
+        leb n steps ≡ true → leb b bytes ≡ true → Receipt steps bytes
+    accept steps bytes d proof small fits = record {
+        measured = deliver d proof;
+        step_limit = (leb-eq-true_iff n steps).0 small;
+        byte_limit = (leb-eq-true_iff b bytes).0 fits
+      }

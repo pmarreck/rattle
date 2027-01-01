@@ -66,8 +66,10 @@ event bound for one call in the x86-64 MIR interpreter fits within 32.
 The call may still fault or run out of resources. The number says
 nothing about how many instructions the processor executes.
 
-The first line identifies the format as `rattle-cost-v2`. Read the status
-of each limit separately. A number under `events` is the event rule's
+The first line identifies the format as `rattle-cost-v3`. Read the status
+of each limit separately. The proof belongs to this linked program.
+Building a library alone gives no proof of the count for a particular link.
+A number under `events` is the event rule’s
 count. The comparison with the declared step limit is proved only when
 `step_limit` says `proved`. For example, a function that returns its
 argument may take two events and declare `x + 2`. The compiler checks
@@ -78,8 +80,16 @@ bound can depend on the input length. The verdict checks the proof
 against the linked body and the functions it uses. `load-store` counts
 the bytes requested by explicit loads and stores, including attempts
 that fault. With `no-access`, the proof excludes explicit loads and
-stores before cleanup but permits reservations. It leaves the comparison
-with the byte limit to the ordinary checker.
+stores before cleanup but permits reservations.
+
+With `joint`, the compiler proposes counts for steps and bytes together.
+AnTT checks them against the linked bodies and types, including calls
+to helpers. A zero byte count still permits a zero-byte access.
+The last column, `traffic`, gives the automatic byte count through
+cleanup for both `joint` and `no-access`. A dash means there is no
+single automatic count. Only `mem_bytes_limit` tells you whether the
+comparison with the declared byte limit is proved.
+
 After a thread returns, the interpreter frees its thread-local storage.
 This is cleanup. Destructor calls are ordinary MIR calls and count
 toward the cost of the call.

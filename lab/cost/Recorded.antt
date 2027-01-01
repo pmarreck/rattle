@@ -2,6 +2,7 @@
 -- A two-step identity like recorded in rattle/tests/prover/bounded.sh,
 -- here at a local test ID. Go through the linked proof constructor.
 from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from RattleStatements.Budget.Verdict use Ticket, leaf, pay as price, Receipt, accept as confirm, empty as blank, add as include, quiet as convert
 from RattleStatements.Budget.Invocation use linked
 from RattleStatements.Budget.Both use fee, runs
 from RattleStatements.Budget.Duration use count, real as duration
@@ -19,7 +20,7 @@ from RattleStatements.Budget.Path use Safe, certified, silent, count as count_bo
 from RattleDenotation.Operations use call, Invocation
 from RattleDenotation.Program use Program
 from RattleGuarantees.Crates use CrateCode, link
-from RattleLanguage.Syntax use Body, Ty, Function, Statement, function, generic, known, method, indirect, constant, exit, block, bool, switch, arm, otherwise, int, u8, u64, non_null, assign, operand, return, copy, skip,
+from RattleLanguage.Syntax use Body, Ty, Function, Statement, type_term, function, generic, known, method, indirect, constant, exit, block, bool, switch, arm, otherwise, int, u8, u64, non_null, assign, operand, return, copy, skip,
     load, deref, ◌⨾◌
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, scalar
@@ -222,3 +223,37 @@ dynamic = refl
 pub trait : count_body caller [ int u8, int u8 ] poly 1 imports
     (Statement.call 1 (method (known 0) 10 0 []) [] ⨾ skip) ≡ none
 trait = refl
+
+-- Put an actual generic call through the verdict constructors, starting
+-- with a linked body. The caller has one closed term for the byte type.
+abbrev actual : Function
+actual = record recorded {
+  generics = record { parameter_count = 0; terms = [ type_term (int u8) ] };
+  parameters = [ int u8 ]; result = int u8; variables = [ int u8 ]; body = site 0
+}
+
+abbrev app : Program
+app = link x86_64 (record { max_type_depth = 128 }) (λ _. none)
+    [ record code { functions = [ (10, identity), (11, actual) ] } ]
+
+pub helper : Ticket app 1 10 [ byte ] 2 0
+helper = leaf app actual [ known 0 ] 10 identity 2 refl refl refl refl (λ _. refl)
+
+pub applied : Ticket app 2 11 [] 4 0
+applied =
+    let entries = include app 1 1 0 10 [ byte ] 2 0 (λ _. refl) helper (blank app 1) in
+    price app 1 11 actual 4 0 entries refl refl refl (λ _. refl)
+
+pub allowed : Receipt app 11 4 0 4 0
+allowed = confirm app 11 4 0 4 0 2 applied refl refl
+
+pub from_quiet : Ticket program 1 7 [] 2 0
+from_quiet =
+    let original = pay c 7 recorded 2 0 (empty c 0) refl (λ _ _ _ _. refl) (λ _ _. refl) in
+    let matches = match_code c program 0 tt tt (refl, (refl, (refl, tt))) refl refl in
+    convert program c 0 matches 7 recorded 2 0 original
+
+pub accepted_read : Receipt program 9 2 1 2 1
+accepted_read =
+    let proof = price program 0 9 reader 2 1 (blank program 0) refl refl refl (λ _. refl) in
+    confirm program 9 2 1 2 1 1 proof refl refl

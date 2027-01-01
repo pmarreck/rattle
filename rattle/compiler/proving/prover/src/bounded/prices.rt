@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
 enum Op {
-    Pay(u64),
+    Pay(u64, u64),
     Call(ItemId, u64),
     Return(u64),
     Exit(u32),
@@ -28,7 +28,7 @@ enum Task<'a> {
 }
 
 #[derive(Drop)]
-pub(super) struct Calculation {
+pub(crate) struct Calculation {
     ops: Vec<Op>,
 }
 
@@ -39,7 +39,7 @@ pub(super) struct Price {
 }
 
 #[never_panics]
-fn direct(value: &Rvalue<'_>) -> bool {
+pub(crate) fn direct(value: &Rvalue<'_>) -> bool {
     match value {
         Rvalue::RoundingCast(mode, ..) => *mode != Mode::AnyNan,
         Rvalue::Cast(..) | Rvalue::TruncatingCast(..) | Rvalue::SaturatingCast(..)
@@ -57,29 +57,108 @@ fn direct(value: &Rvalue<'_>) -> bool {
 }
 
 #[never_panics]
-fn surcharge(size: u64) -> u64 {
+pub(crate) fn surcharge(size: u64) -> u64 {
     if size > 8 { size } else { 0 }
 }
 
-/// The tail must be priced even after a return, as in certify. Visiting
-/// it first also tells us what to charge when a branch falls through.
+#[derive(Drop)]
+pub(crate) struct Walk<'a> {
+    pending: bool,
+    todo: Vec<Task<'a>>,
+    ops: Vec<Op>,
+}
+
+impl<'a> Walk<'a> {
+    #[never_panics]
+    pub(crate) fn new(body: Body<'a>) -> Self {
+        Walk { pending: false, todo: vec![Task::Read(body)], ops: Vec::new() }
+    }
+
+    /// Visit the continuation first, even after a return. An exit
+    /// replaces both continuation prices with those of its target.
+    #[never_panics]
+    pub(crate) fn next(&mut self) -> Option<Statement<'a>> {
+        if self.pending { return None; }
+        while let Some(task) = self.todo.pop() {
+            let mut body = match task {
+                Task::Read(it) => it,
+                Task::Emit(op) => {
+                    self.ops.push(op);
+                    continue;
+                }
+            };
+            let Some(stmt) = body.next() else { continue; };
+            match stmt {
+                Statement::Exit(depth) => self.todo.push(Task::Emit(Op::Exit(depth))),
+                Statement::Block(inside) => {
+                    self.todo.push(Task::Emit(Op::Leave));
+                    self.todo.push(Task::Read(inside));
+                    self.todo.push(Task::Emit(Op::Enter));
+                }
+                Statement::Cond(_, a, b) => {
+                    self.todo.push(Task::Emit(Op::Join));
+                    self.todo.push(Task::Read(a));
+                    self.todo.push(Task::Emit(Op::Next));
+                    self.todo.push(Task::Read(b));
+                    self.todo.push(Task::Emit(Op::Fork));
+                }
+                Statement::Switch(_, mut arms, other) => {
+                    self.todo.push(Task::Emit(Op::Join));
+                    while let Some(arm) = arms.next() {
+                        self.todo.push(Task::Read(arm.body));
+                        self.todo.push(Task::Emit(Op::Next));
+                    }
+                    self.todo.push(Task::Read(other));
+                    self.todo.push(Task::Emit(Op::Fork));
+                }
+                other => {
+                    self.todo.push(Task::Read(body));
+                    // Emit the price after the tail. The caller fills it
+                    // in before asking for the next statement.
+                    self.pending = true;
+                    return Some(other);
+                }
+            }
+            self.todo.push(Task::Read(body));
+        }
+        None
+    }
+
+    #[never_panics]
+    fn charge(&mut self, op: Op) -> Option<()> {
+        if !self.pending { return None; }
+        self.pending = false;
+        let tail = self.todo.pop()?;
+        self.todo.push(Task::Emit(op));
+        self.todo.push(tail);
+        Some(())
+    }
+
+    #[never_panics]
+    pub(crate) fn add(&mut self, steps: u64, bytes: u64) -> Option<()> {
+        self.charge(Op::Pay(steps, bytes))
+    }
+
+    #[never_panics]
+    pub(crate) fn finish(&mut self, steps: u64) -> Option<()> {
+        self.charge(Op::Return(steps))
+    }
+
+    #[never_panics]
+    pub(crate) fn calculation(self) -> Option<Calculation> {
+        if self.pending || !self.todo.is_empty() { return None; }
+        Some(Calculation { ops: self.ops })
+    }
+}
+
 #[never_panics]
 pub(super) fn plan(ctx: &FnCtx<'_>) -> Option<Calculation> {
-    let mut todo = vec![Task::Read(ctx.mir_fn.body.clone())];
-    let mut ops = Vec::new();
-    while let Some(task) = todo.pop() {
-        let mut body = match task {
-            Task::Read(it) => it,
-            Task::Emit(op) => {
-                ops.push(op);
-                continue;
-            }
-        };
-        let Some(stmt) = body.next() else { continue; };
+    let mut walk = Walk::new(ctx.mir_fn.body.clone());
+    while let Some(stmt) = walk.next() {
         match stmt {
             Statement::Assign(dst, value) if direct(&value) => {
                 let (steps, _) = rvalue_cost(ctx, dst, &value).ok()?;
-                todo.push(Task::Emit(Op::Pay(steps)));
+                walk.add(steps, 0)?;
             }
             Statement::Call(dst, FunctionRef::Function(id, mut types), mut args) => {
                 if types.next().is_some() {
@@ -89,66 +168,58 @@ pub(super) fn plan(ctx: &FnCtx<'_>) -> Option<Calculation> {
                 while let Some(x) = args.next() {
                     fee = fee.checked_add(surcharge(operand_bytes(ctx, &x).ok()?))?;
                 }
-                todo.push(Task::Emit(Op::Call(id, fee)));
+                walk.charge(Op::Call(id, fee))?;
             }
             Statement::Return(x) => {
-                todo.push(Task::Emit(Op::Return(copy_steps(operand_bytes(ctx, &x).ok()?))));
-            }
-            Statement::Exit(depth) => todo.push(Task::Emit(Op::Exit(depth))),
-            Statement::Block(inside) => {
-                todo.push(Task::Emit(Op::Leave));
-                todo.push(Task::Read(inside));
-                todo.push(Task::Emit(Op::Enter));
-            }
-            Statement::Cond(_, a, b) => {
-                todo.push(Task::Emit(Op::Join));
-                todo.push(Task::Read(a));
-                todo.push(Task::Emit(Op::Next));
-                todo.push(Task::Read(b));
-                todo.push(Task::Emit(Op::Fork));
-            }
-            Statement::Switch(_, mut arms, other) => {
-                todo.push(Task::Emit(Op::Join));
-                while let Some(arm) = arms.next() {
-                    todo.push(Task::Read(arm.body));
-                    todo.push(Task::Emit(Op::Next));
-                }
-                todo.push(Task::Read(other));
-                todo.push(Task::Emit(Op::Fork));
+                walk.finish(copy_steps(operand_bytes(ctx, &x).ok()?))?;
             }
             _ => return None,
         }
-        todo.push(Task::Read(body));
     }
-    Some(Calculation { ops })
+    walk.calculation()
 }
 
 impl Calculation {
     #[never_panics]
     pub(super) fn evaluate(&self, paid: &BTreeMap<ItemId, Price>) -> Option<u64> {
+        Some(self.both(paid)?.0)
+    }
+
+    #[never_panics]
+    pub(crate) fn counted(&self) -> Option<(u64, u64)> {
+        self.both(&BTreeMap::new())
+    }
+
+    #[never_panics]
+    fn both(&self, paid: &BTreeMap<ItemId, Price>) -> Option<(u64, u64)> {
         let mut exits = Vec::new();
         let mut forks = Vec::new();
-        let mut due: u64 = 0;
+        let mut due = (0u64, 0u64);
         for &op in &self.ops {
             match op {
-                Op::Pay(steps) => due = due.checked_add(steps)?,
-                Op::Call(id, fee) => due = due.checked_add(fee)?.checked_add(paid.get(&id)?.steps)?,
-                Op::Return(steps) => due = steps,
+                Op::Pay(steps, bytes) => {
+                    due = (due.0.checked_add(steps)?, due.1.checked_add(bytes)?);
+                }
+                Op::Call(id, fee) => {
+                    due.0 = due.0.checked_add(fee)?.checked_add(paid.get(&id)?.steps)?;
+                }
+                Op::Return(steps) => due = (steps, 0),
                 Op::Enter => exits.push(due),
                 Op::Leave => { exits.pop()?; }
                 Op::Exit(depth) => {
                     let at = exits.len().checked_sub(1)?.checked_sub(depth as usize)?;
-                    due = exits.get(at)?.checked_add(1)?;
+                    let target = exits.get(at)?;
+                    due = (target.0.checked_add(1)?, target.1);
                 }
-                Op::Fork => forks.push((due, 0u64)),
+                Op::Fork => forks.push((due, (0u64, 0u64))),
                 Op::Next => {
                     let (tail, best) = forks.pop()?;
-                    forks.push((tail, best.max(due)));
+                    forks.push((tail, (best.0.max(due.0), best.1.max(due.1))));
                     due = tail;
                 }
                 Op::Join => {
                     let (_, best) = forks.pop()?;
-                    due = best.max(due).checked_add(1)?;
+                    due = (best.0.max(due.0).checked_add(1)?, best.1.max(due.1));
                 }
             }
         }

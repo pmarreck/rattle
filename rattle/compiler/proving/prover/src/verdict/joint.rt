@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Propose an additional count once all MIR, including generic callees,
+//! is available. A missing proposal leaves the old verdict unchanged.
+//! Every proposed number has to agree with Budget.Verdict on the link.
+
+use super::budgets::{measured, quoted, code};
+use crate::bounded::inventory::Budget;
+use crate::bounded::proofs::evidence;
+use crate::Error;
+use antt::{Module, Term};
+use base::{ItemPath, Name, Span};
+use goals::linking;
+use quote::{constructor, nil, cons, quote_index, quote_id};
+use super::layer::Layer;
+use crate::bounded::copy_steps;
+use crate::bounded::prices::{Walk, direct, surcharge};
+use base::ItemId;
+use layout::{Concrete, Environment, ItemMap, Types};
+use limits::CompilationConfig;
+use mir::{Entry, Function, FunctionRef, GenericArg, Operand, Rvalue, Statement, Ty};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(super) struct Bill {
+    pub(super) steps: u64,
+    pub(super) bytes: u64,
+    pub(super) depth: u64,
+}
+
+#[derive(Drop)]
+pub(super) struct Pass<'a> {
+    declarations: ItemMap,
+    functions: BTreeMap<ItemId, (&'a Layer, usize)>,
+    first_file: usize,
+    tickets: BTreeMap<ItemId, (Name, Bill, u32)>,
+}
+
+impl<'a> Pass<'a> {
+    pub(super) fn new(layers: &'a [Layer], limits: CompilationConfig, first_file: usize) -> Option<Self> {
+        let mut declarations = ItemMap::new(limits);
+        let mut functions = BTreeMap::new();
+        for layer in layers {
+            for (i, f) in layer.mir.functions().iter().enumerate() {
+                if functions.insert(f.id(), (layer, i)).is_some() {
+                    return None;
+                }
+            }
+            for d in layer.mir.declarations() {
+                declarations.insert(d.id(), &d.item().get());
+            }
+        }
+        Some(Pass { declarations, functions, first_file, tickets: BTreeMap::new() })
+    }
+}
+
+#[derive(Drop)]
+struct Frame {
+    env: Environment,
+    sizes: Vec<u64>,
+}
+
+fn size(types: &mut Types<'_>, env: &Environment, ty: Ty) -> Option<u64> {
+    let handle = env.resolve(ty).ok()?;
+    if !types.owns(handle) {
+        return None;
+    }
+    Some(types.layout(handle).ok()?.size())
+}
+
+impl Frame {
+    fn new(types: &mut Types<'_>, f: &Function<'_>, args: &[Concrete]) -> Option<Self> {
+        if !matches!(f.entry, Entry::Start) || !types.owns_all(args) {
+            return None;
+        }
+        let env = types.instantiate(&f.generics, args).ok()?;
+        if !env.all_have_values() {
+            return None;
+        }
+        // Match can_start, including locals the body never reads.
+        size(types, &env, f.result)?;
+        let mut sizes = Vec::new();
+        let mut params = f.parameters.clone();
+        while let Some(ty) = params.next() {
+            sizes.push(size(types, &env, ty)?);
+        }
+        let mut vars = f.variables.clone();
+        while let Some(ty) = vars.next() {
+            sizes.push(size(types, &env, ty)?);
+        }
+        Some(Frame { env, sizes })
+    }
+
+    fn local(&self, i: u32) -> Option<u64> {
+        self.sizes.get(i as usize).copied()
+    }
+
+    fn operand(&self, types: &mut Types<'_>, x: Operand) -> Option<u64> {
+        match x {
+            Operand::Copy(i) => self.local(i),
+            Operand::Constant(t, _) => size(types, &self.env, t),
+            Operand::WideConstant(..) => None,
+        }
+    }
+
+    fn assign(&self, types: &mut Types<'_>, dst: u32, value: &Rvalue<'_>, leaf: bool) -> Option<(u64, u64)> {
+        match value {
+            Rvalue::Load(place) if !leaf && place.projections.len() == 0 => {
+                let n = size(types, &self.env, place.ty)?;
+                Some((n.max(1), n))
+            }
+            Rvalue::AddressOf(_) if !leaf => Some((1, 0)),
+            Rvalue::Extract(..) | Rvalue::BitCast(..) => Some((copy_steps(self.local(dst)?), 0)),
+            Rvalue::Construct(t, ..) => Some((size(types, &self.env, *t)?.max(1), 0)),
+            Rvalue::Operand(x) => Some((copy_steps(self.operand(types, *x)?), 0)),
+            _ if direct(value) => Some((1, 0)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Drop)]
+struct Child {
+    id: ItemId,
+    slots: Vec<u32>,
+    cost: Bill,
+}
+
+fn basic(frame: &Frame, types: &mut Types<'_>, walk: &mut Walk<'_>, stmt: Statement<'_>, quiet: bool) -> Option<()> {
+    match stmt {
+        Statement::Assign(dst, value) => {
+            let (steps, bytes) = frame.assign(types, dst, &value, quiet)?;
+            walk.add(steps, bytes)
+        }
+        Statement::Return(x) => walk.finish(copy_steps(frame.operand(types, x)?)),
+        _ => None,
+    }
+}
+
+fn leaf(types: &mut Types<'_>, f: &Function<'_>, args: &[Concrete]) -> Option<Bill> {
+    let frame = Frame::new(types, f, args)?;
+    let mut walk = Walk::new(f.body.clone());
+    while let Some(stmt) = walk.next() {
+        basic(&frame, types, &mut walk, stmt, true)?;
+    }
+    let (steps, bytes) = walk.calculation()?.counted()?;
+    Some(Bill { steps, bytes, depth: 1 })
+}
+
+// At this point a non-generic helper has a ticket from an earlier row.
+// A generic helper must be a leaf the quiet rule accepts at these types.
+fn count(
+    pass: &Pass<'_>,
+    types: &mut Types<'_>,
+    f: &Function<'_>,
+) -> Option<(Bill, Vec<Child>)> {
+    let frame = Frame::new(types, f, &[])?;
+    let mut walk = Walk::new(f.body.clone());
+    let mut children = Vec::new();
+    let mut depth = 0;
+    while let Some(stmt) = walk.next() {
+        match stmt {
+            Statement::Call(dst, FunctionRef::Function(id, mut gs), mut args) => {
+                let mut slots = Vec::new();
+                let mut concrete = Vec::new();
+                while let Some(g) = gs.next() {
+                    let GenericArg::Known(i) = g else { return None; };
+                    concrete.push(frame.env.lookup(i).ok()?);
+                    slots.push(i);
+                }
+                let cost = if slots.is_empty() {
+                    pass.tickets.get(&id)?.1
+                } else {
+                    let &(layer, index) = pass.functions.get(&id)?;
+                    let callee = layer.mir.functions().get(index)?.item().get();
+                    leaf(types, &callee, &concrete)?
+                };
+                let mut steps = cost.steps.checked_add(1)?.checked_add(surcharge(frame.local(dst)?))?;
+                while let Some(x) = args.next() {
+                    steps = steps.checked_add(surcharge(frame.operand(types, x)?))?;
+                }
+                depth = depth.max(cost.depth);
+                children.push(Child { id, slots, cost });
+                walk.add(steps, cost.bytes)?;
+            }
+            other => basic(&frame, types, &mut walk, other, false)?,
+        }
+    }
+    let (steps, bytes) = walk.calculation()?.counted()?;
+    Some((Bill { steps, bytes, depth: depth.checked_add(1)? }, children))
+}
+
+fn verdict(name: &str) -> Term {
+    let lib = ItemPath::root("RattleStatements").child("Budget").child("Verdict");
+    Term::global(&lib, name).apply(Term::global(&ItemPath::root("Measured"), "running"))
+}
+
+fn numbers(t: Term, cost: Bill) -> Term {
+    t.apply(Term::Number(cost.steps)).apply(Term::Number(cost.bytes))
+}
+
+fn known(slots: &[u32]) -> Term {
+    let mut gs = nil();
+    for slot in slots.iter().rev() {
+        gs = cons(constructor("known").apply(quote_index(*slot)), gs);
+    }
+    gs
+}
+
+fn failure(message: String) -> Error {
+    Error::Antt(antt::Error::Other { message })
+}
+
+fn compare(name: &str, resource: &str, value: u64, clause: Option<Option<u64>>) -> Result<u64, Error> {
+    let Some(Some(limit)) = clause else { return Ok(value); };
+    if value > limit {
+        return Err(failure(format!(
+            "the two cost counters disagree for `{name}` on `cost {resource}`: linked proposal {value}, previously accepted limit {limit}. This is a compiler bug."
+        )));
+    }
+    Ok(limit)
+}
+
+impl<'a> Pass<'a> {
+    fn entries(&self, caller: &Layer, pos: usize, depth: u64, children: Vec<Child>) -> Option<Term> {
+        let mut book = verdict("empty").apply(Term::Number(depth));
+        for Child { id, slots, cost } in children {
+            let (ts, proof) = if slots.is_empty() {
+                let (source, _, _) = self.tickets.get(&id)?;
+                (nil(), Term::global(&measured(source.as_str()), &evidence(id, "ticket")))
+            } else {
+                let &(owner, index) = self.functions.get(&id)?;
+                let ts = verdict("types").apply(quoted(caller, pos)).apply(known(&slots));
+                let proof = verdict("leaf").apply(quoted(caller, pos)).apply(known(&slots))
+                    .apply(quote_id(id)).apply(quoted(owner, index)).apply(Term::Number(cost.steps))
+                    .apply(linking("refl")).apply(linking("refl")).apply(linking("refl")).apply(linking("refl"))
+                    .apply(Term::lambda("r", linking("refl")));
+                (ts, proof)
+            };
+            let gap = depth.checked_sub(cost.depth)?;
+            let head = verdict("add").apply(Term::Number(depth)).apply(Term::Number(cost.depth))
+                .apply(Term::Number(gap)).apply(quote_id(id)).apply(ts);
+            book = numbers(head, cost).apply(Term::lambda("r", linking("refl"))).apply(proof).apply(book);
+        }
+        Some(book)
+    }
+
+    pub(super) fn counts(self) -> BTreeMap<ItemId, (Bill, u32)> {
+        let mut result = BTreeMap::new();
+        for (id, (_, bill, file)) in self.tickets {
+            result.insert(id, (bill, file));
+        }
+        result
+    }
+
+    pub(super) fn emit(
+        &mut self, module: &mut Module, krate: &str, layer: &Layer, j: u64,
+        row: &Budget, replay: Option<(u64, u64)>,
+    ) -> Result<(), Error> {
+        let id = row.id;
+        let damaged = || Error::DamagedInterface(Name::new(krate));
+        let Some(&(owner, index)) = self.functions.get(&id) else { return Err(damaged()); };
+        let Some(f) = owner.mir.functions().get(index) else { return Err(damaged()); };
+        let (cost, proof) = if let Some((steps, d)) = replay {
+            let proof = verdict("quiet").apply(code(layer)).apply(Term::Number(j))
+                .apply(Term::global(&measured(krate), "matches")).apply(quote_id(id))
+                .apply(quoted(owner, index)).apply(Term::Number(steps)).apply(Term::Number(d))
+                .apply(Term::global(&measured(krate), &evidence(id, "replay")));
+            let Some(depth) = d.checked_add(1) else { return Err(damaged()); };
+            (Bill { steps, bytes: 0, depth }, proof)
+        } else {
+            let mut types = Types::new(&self.declarations);
+            let Some((price, children)) = count(self, &mut types, &f.item().get()) else { return Ok(()); };
+            let Some(d) = price.depth.checked_sub(1) else { return Err(damaged()); };
+            let Some(book) = self.entries(owner, index, d, children) else { return Err(damaged()); };
+            let head = verdict("pay").apply(Term::Number(d)).apply(quote_id(id)).apply(quoted(owner, index));
+            let proof = numbers(head, price).apply(book).apply(linking("refl")).apply(linking("refl"))
+                .apply(linking("refl")).apply(Term::lambda("r", linking("refl")));
+            (price, proof)
+        };
+        let steps = compare(f.name().as_str(), "steps", cost.steps, row.steps)?;
+        let bytes = compare(f.name().as_str(), "mem_bytes", cost.bytes, row.mem_bytes)?;
+        let head = verdict("Ticket").apply(Term::Number(cost.depth)).apply(quote_id(id)).apply(nil());
+        // AnTT can reduce a failed comparison to two numbers. Preserve the
+        // function identity separately, after the files used by MIR typing.
+        let Some(file) = self.first_file.checked_add(self.tickets.len()) else { return Err(damaged()); };
+        if file > u32::MAX as usize { return Err(damaged()); }
+        let location = Some(antt::Location::new(file as u32, Span::new(0, 0)));
+        let ticket = evidence(id, "ticket");
+        module.define_opaque(&ticket, numbers(head, cost), proof, location);
+        let claim = |name: &str| numbers(verdict(name).apply(quote_id(id)), cost)
+            .apply(Term::Number(steps)).apply(Term::Number(bytes));
+        let result = claim("accept").apply(Term::Number(cost.depth))
+            .apply(Term::global(&measured(krate), &ticket)).apply(linking("refl")).apply(linking("refl"));
+        module.define_opaque(&evidence(id, "compared"), claim("Receipt"), result, location);
+        if self.tickets.insert(id, (Name::new(krate), cost, file as u32)).is_some() {
+            return Err(damaged());
+        }
+        Ok(())
+    }
+}

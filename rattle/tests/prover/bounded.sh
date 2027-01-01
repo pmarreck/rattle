@@ -94,20 +94,20 @@ END
 step_app contracts
 step_app theorem --contracts "$work/contracts"
 run verdict --mir --cost-report "$work/theorem" > "$work/report"
-grep -qFx '# rattle-cost-v2 x86_64-linux' "$work/report"
+grep -qFx '# rattle-cost-v3 x86_64-linux' "$work/report"
 grep -qFx '# end 7' "$work/report"
 awk -F '\t' 'NR > 1 && $1 ~ /^[0-9]+$/ {
-    if (NF != 11 || $11 != "x86_64-linux" || seen["id" $1]++) exit 1
+    if (NF != 12 || $11 != "x86_64-linux" || seen["id" $1]++) exit 1
     print $2, $3, $4, $5, $6, $7, $8, $9, $10
 }' "$work/report" > "$work/rows"
 LC_ALL=C sort "$work/rows" > "$work/sorted"
 diff -u - "$work/sorted" <<'END'
 app::generic 32 0 128 extra-parameters checked - checked checked
-app::identity symbolic 0 128 2 checked - checked checked
+app::identity symbolic 0 128 2 checked no-access proved checked
 app::legacy - - - - no-limit - no-limit no-limit
-app::main 2 0 128 2 proved no-access checked checked
-app::nested 128 0 256 32 proved no-access checked checked
-app::recorded 32 0 128 2 proved no-access checked checked
+app::main 2 0 128 2 proved no-access proved checked
+app::nested 128 0 256 32 proved no-access proved checked
+app::recorded 32 0 128 2 proved no-access proved checked
 app::store 64 8 128 no-price checked - checked checked
 END
 refuse_report() {
@@ -144,7 +144,34 @@ run verdict --mir --cost-report "$work/theorem" > "$work/report"
 grep -qFx '# end 1' "$work/report"
 awk -F '\t' '$1 ~ /^[0-9]+$/ { print $2, $3, $4, $5, $6, $7, $8, $9, $10 }' "$work/report" > "$work/rows"
 diff -u - "$work/rows" <<'END'
-app::main 2 0 128 2 proved no-access checked checked
+app::main 2 0 128 2 proved no-access proved checked
+END
+
+# A read and a caller that pays for both invocations. The declared step
+# limit of twice leaves room, while both traffic limits are exact.
+cat > "$work/main.rt" <<'END'
+#![bounded]
+fn load(x: &u64) -> u64
+    cost steps { 9 } cost mem_bytes { 8 } cost space { 256 }
+{ *x }
+fn twice(x: &u64) -> u64
+    cost steps { 64 } cost mem_bytes { 16 } cost space { 1024 }
+{ load(x) ^ load(x) }
+fn main() -> u8
+    cost steps { 2 } cost mem_bytes { 0 } cost space { 128 }
+{ 0 }
+END
+step_app contracts
+step_app theorem --contracts "$work/contracts"
+run verdict --mir --cost-report "$work/theorem" > "$work/report"
+awk -F '\t' '$1 ~ /^[0-9]+$/ {
+    if (NF != 12 || $11 != "x86_64-linux") exit 1
+    print $2, $6, $7, $8, $9, $10, $12
+}' "$work/report" | LC_ALL=C sort > "$work/sorted"
+diff -u - "$work/sorted" <<'END'
+app::load 9 proved joint proved checked 8
+app::main 2 proved no-access proved checked 0
+app::twice 22 proved joint proved checked 16
 END
 cat > "$work/main.rt" <<'END'
 #![bounded]
@@ -202,8 +229,8 @@ grep -qx '# sliced core' "$work/report"
 grep -qx '# end 5' "$work/report"
 awk -F '\t' '$1 ~ /^[0-9]+$/ { print $2, $7, $9, $10 }' "$work/report" | LC_ALL=C sort > "$work/sorted"
 diff -u - "$work/sorted" <<'END'
-app::main proved checked checked
-app::nested proved checked checked
+app::main proved proved checked
+app::nested proved proved checked
 app::outside no-limit no-limit no-limit
 core::bare not-examined not-examined not-examined
 core::used not-examined not-examined not-examined
@@ -235,6 +262,39 @@ app::main 2 2 proved
 app::one 2 2 proved
 low::extern-f - - no-limit
 END
+# A helper from a dependency has a separate proof module. Use its
+# proved count at a direct call from the next crate.
+(
+cat >"$work/reader.rt" <<'END'
+#![bounded]
+pub fn fetch(x: &u64) -> u64
+    cost steps { 9 } cost mem_bytes { 8 } cost space { 256 }
+{ *x }
+END
+cat >"$work/forward.rt" <<'END'
+#![bounded]
+fn forward(x: &u64) -> u64
+    cost steps { 11 } cost mem_bytes { 8 } cost space { 512 }
+{ reader::fetch(x) }
+fn main() -> u8 cost steps { 2 } { 0 }
+END
+step interface reader "$work/reader.rt"
+step contracts reader "${proof_args[@]}" "$work/reader.rt"
+step theorem reader "${proof_args[@]}" --contracts "$work/reader.contracts" "$work/reader.rt"
+deps=(--interface "$work/reader.interface" --contracts "$work/reader.contracts")
+step contracts forward "${proof_args[@]}" "${deps[@]}" "$work/forward.rt"
+step theorem forward "${proof_args[@]}" "${deps[@]}" --contracts "$work/forward.contracts" "$work/forward.rt"
+step verdict forward "${proof_args[@]}" --cost-report --mir "$work/reader.theorem" "$work/forward.theorem" > "$work/report"
+awk -F '\t' '$1 ~ /^[0-9]+$/ {
+  if (NF != 12 || $11 != "x86_64-linux") exit 1
+  print $2, $3, $4, $6, $7, $8, $9, $12
+}' "$work/report" | LC_ALL=C sort >"$work/cross"
+diff -u - "$work/cross" <<'END'
+forward::forward 11 8 11 proved joint proved 8
+forward::main 2 - 2 proved no-access no-limit 0
+reader::fetch 9 8 9 proved joint proved 8
+END
+)
 
 # The compiler and AnTT must agree on each conversion, including whether
 # it has a price at all. Lowering emits rounding_cast only in strict mode.
@@ -2397,19 +2457,9 @@ refuse_theorem "ifs_that_nest_33_deep" '`app::deep` has statements that nest mor
 option_inputs=("${libraries[@]}" --logic-hashes "$hashes" --checked-logic "$work/core.logic"
   --untracked --interface "$work/core.interface" --contracts "$work/core.contracts")
 
-# Forming an address can stop on a layout overflow. Charge the address
-# itself in either case. It never copies the entire pointed-to value.
-{
-  echo '#![bounded]'
-  echo 'struct T0 { x: u8 }'
-  for ((i=1; i<=34; i++)); do echo "struct T$i { x: T$((i-1)) }"; done
-  cat <<'END'
-fn nth(xs: &[T34], i: usize) -> &T34
-    requires { i < length xs.now }
-    cost steps { 256 } cost mem_bytes { 0 } cost space { 512 }
-{ &xs[i] }
-END
-} > "$work/deep.rt"
+# shellcheck source=rattle/tests/prover/bounded-layouts.sh
+source "$(dirname "$0")/bounded-layouts.sh"
+layout_inputs "$work"
 for depth in 16 128; do
   step contracts deep "${option_inputs[@]}" --max-type-depth "$depth" "$work/deep.rt"
   step theorem deep "${option_inputs[@]}" --max-type-depth "$depth" --contracts "$work/deep.contracts" \
@@ -2417,44 +2467,11 @@ for depth in 16 128; do
 done
 echo 'PASS bounded positive: indexed references with two different type-depth limits'
 
-# Include a generic type defined in a second crate with a field from a third.
-cat > "$work/base.rt" <<'END'
-pub struct Unit2 { pub lo: u8, pub hi: u8 }
-END
 step interface base --interface "$work/core.interface" "$work/base.rt"
 step contracts base "${option_inputs[@]}" "$work/base.rt"
-cat > "$work/other.rt" <<'END'
-pub struct Thing { pub tag: u8 }
-pub struct Pair<A, B> { pub first: A, pub second: B, pub extra: base::Unit2 }
-pub enum Kind { Empty, Data(u32) }
-END
 step interface other --interface "$work/core.interface" --interface "$work/base.interface" "$work/other.rt"
 base_inputs=("${option_inputs[@]}" --interface "$work/base.interface" --contracts "$work/base.contracts")
 step contracts other "${base_inputs[@]}" "$work/other.rt"
-cat > "$work/addresses.rt" <<'END'
-#![bounded]
-struct Local { tag: u8 }
-fn foreign(xs: &[other::Thing], i: usize) -> &other::Thing
-    requires { i < length xs.now }
-    cost steps { 256 } cost mem_bytes { 0 } cost space { 512 }
-{ &xs[i] }
-fn local(xs: &[Local], i: usize) -> &Local
-    requires { i < length xs.now }
-    cost steps { 256 } cost mem_bytes { 0 } cost space { 512 }
-{ &xs[i] }
-fn optional(xs: &[Option<u8>], i: usize) -> &Option<u8>
-    requires { i < length xs.now }
-    cost steps { 256 } cost mem_bytes { 0 } cost space { 512 }
-{ &xs[i] }
-fn generic(xs: &[other::Pair<base::Unit2, u16>], i: usize) -> &other::Pair<base::Unit2, u16>
-    requires { i < length xs.now }
-    cost steps { 256 } cost mem_bytes { 0 } cost space { 512 }
-{ &xs[i] }
-fn variant(xs: &[other::Kind], i: usize) -> &other::Kind
-    requires { i < length xs.now }
-    cost steps { 256 } cost mem_bytes { 0 } cost space { 512 }
-{ &xs[i] }
-END
 address_inputs=("${base_inputs[@]}" --interface "$work/other.interface" --contracts "$work/other.contracts")
 step contracts addresses "${address_inputs[@]}" "$work/addresses.rt"
 step theorem addresses "${address_inputs[@]}" --contracts "$work/addresses.contracts" \

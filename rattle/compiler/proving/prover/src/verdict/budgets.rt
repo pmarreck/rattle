@@ -3,6 +3,7 @@
 //! Re-check the inventory and the literal clauses, and apply the proofs
 //! to the same quoted program that the ordinary verdict links.
 
+use super::joint::{Bill, Pass};
 use super::layer::Layer;
 use super::quoting;
 use super::staged::{by_refl, quote_limits, target};
@@ -30,12 +31,12 @@ fn among(count: usize) -> Term {
 }
 
 #[never_panics]
-fn measured(krate: &str) -> ItemPath {
+pub(super) fn measured(krate: &str) -> ItemPath {
     ItemPath::root("Measured").child(krate)
 }
 
 #[never_panics]
-fn code(layer: &Layer) -> Term {
+pub(super) fn code(layer: &Layer) -> Term {
     Term::global(&measured(layer.name.as_str()), "priced-code")
 }
 
@@ -83,7 +84,7 @@ fn entry(layer: &Layer, program: &ItemPath, j: u64, name: &str) -> Term {
 }
 
 #[never_panics]
-fn quoted(layer: &Layer, index: usize) -> Term {
+pub(super) fn quoted(layer: &Layer, index: usize) -> Term {
     Term::global(&layer.quoted, &function_label(index))
 }
 
@@ -154,6 +155,7 @@ fn replay(
 
 #[never_panics]
 fn link(
+    pass: &mut Option<Pass<'_>>,
     krate: &str,
     layer: &Layer,
     program: &ItemPath,
@@ -281,8 +283,12 @@ fn link(
         by_refl(&mut module, &evidence(id, "found"), own);
         let result = replay(&mut module, krate, layer, &indices, &ids, &earlier, row, owner, index, answer)?;
         earlier.insert(id, result);
+        if !row.receipt {
+            let Some(pass) = pass else { return Err(damaged()); };
+            pass.emit(&mut module, krate, layer, j, row, result).map_err(|e| vec![e])?;
+        }
         let Some(n) = answer else { continue; };
-        let Some(Some(b)) = row.steps else { continue; };
+        let b = match row.steps { Some(Some(cap)) => cap, _ => n };
         let ty = entry(layer, program, j, "Linked")
             .apply(quote_id(id)).apply(quoted(owner, index)).apply(Term::Number(n)).apply(Term::Number(b));
         let Some((_, depth)) = result else { return Err(damaged()); };
@@ -304,11 +310,13 @@ pub(super) fn prepare(
     stacked: &[&Theorem],
     layers: &[Layer],
     limits: CompilationConfig,
-) -> Result<Vec<(ItemPath, Module)>, Vec<Error>> {
+    first_file: usize,
+) -> Result<(Vec<(ItemPath, Module)>, BTreeMap<ItemId, (Bill, u32)>), Vec<Error>> {
     if stacked.len() != layers.len() {
         return Err(vec![Error::DamagedInterface(base::Name::new("layers"))]);
     }
     let mut modules = Vec::new();
+    let mut pass = None;
     let program = ItemPath::root("Measured");
     let mut module = Module::new();
     module.define("running", cite("RattleDenotation", "Program", "Program"), running(layers, limits), None);
@@ -342,21 +350,47 @@ pub(super) fn prepare(
                 parts.push(part);
             }
         }
-        let (checks, receipts) = link(krate, layer, &program, j, theorem.type_depth,
+        if !theorem.link_data.budgets.as_slice().is_empty() && pass.is_none() {
+            pass = Pass::new(layers, limits, first_file);
+            if pass.is_none() { return Err(vec![Error::DamagedInterface(theorem.krate.clone())]); }
+        }
+        let (checks, receipts) = link(&mut pass, krate, layer, &program, j, theorem.type_depth,
             theorem.link_data.budgets.as_slice(), theorem.link_data.cost_bodies.as_slice(), &parts, &sources)?;
         modules.extend(receipts);
         modules.push((program.child(krate), checks));
     }
-    Ok(modules)
+    let counts = match pass { None => BTreeMap::new(), Some(p) => p.counts() };
+    Ok((modules, counts))
 }
 
-/// Keep AnTT's comparison and give names to the receipt and the MIR it
-/// mentions. A missing body has no index. Multiple lookups can appear
-/// in the same equality, so don't single out one as the cause.
+/// Keep AnTT's comparison. If the compiler's number was refused, name
+/// the row that proposed it even when the comparison has reduced away.
 #[never_panics]
-pub(super) fn explain_helpers(errors: &mut [Error], layers: &[Layer]) {
+pub(super) fn explain(errors: &mut [Error], layers: &[Layer], counts: &BTreeMap<ItemId, (Bill, u32)>) {
     for error in errors {
+        let source = match error {
+            Error::Antt(antt::Error::Rejected { location, message }) |
+            Error::Antt(antt::Error::Undefined { location, message }) => Some((location.file(), message.clone())),
+            _ => None,
+        };
+        if let Some((file, message)) = source {
+            for layer in layers {
+                for f in layer.mir.functions() {
+                    let Some((bill, number)) = counts.get(&f.id()) else { continue; };
+                    if *number != file { continue; }
+                    let name = f.name().as_str();
+                    let steps = bill.steps;
+                    let bytes = bill.bytes;
+                    let text = format!("AnTT rejected the linked cost proof for `{name}` ({steps} steps, {bytes} bytes proposed). This is a compiler bug.\n{message}");
+                    *error = Error::Antt(antt::Error::Other { message: text });
+                    break;
+                }
+            }
+            continue;
+        }
         let Error::Antt(antt::Error::Other { message }) = error else { continue; };
+        // A missing body has no index. Several lookups can appear
+        // in the same equality, so don't single one out as the cause.
         if !message.contains("RattleStatements.Budget.Loop.Platform.Links Measured.running") {
             continue;
         }

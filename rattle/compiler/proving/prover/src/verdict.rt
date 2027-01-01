@@ -5,6 +5,7 @@
 
 mod assembling;
 mod budgets;
+mod joint;
 mod report;
 pub(crate) mod assuming;
 mod layer;
@@ -97,7 +98,7 @@ impl Prover {
         let stacked: Vec<&Theorem> = stacked.iter().map(|it| it.1).collect();
         let (layers, assembled) = (layers_of(&stacked), routines.assembled());
         let uses_avx512 = assembling::uses_avx512(&assembled, allows_avx512);
-        let checks = budgets::prepare(&stacked, &layers, limits)?;
+        let (checks, counts) = budgets::prepare(&stacked, &layers, limits, theorems.len())?;
         quoting::add_all(&mut project, &layers);
         add_budgets(&mut project, checks);
         let program = program_theorem(
@@ -114,14 +115,14 @@ impl Prover {
         let axioms = match self.check_generated(project) {
             Ok(it) => it,
             Err(mut errors) => {
-                budgets::explain_helpers(&mut errors, &layers);
+                budgets::explain(&mut errors, &layers, &counts);
                 let crates: Vec<&Theorem> = theorems.iter().collect();
                 return Err(explain_untyped(errors, &crates, limits));
             }
         };
 
         let cost_report = if report_costs && axioms.is_empty() {
-            report::render(&stacked, &layers, limits)
+            report::render(&stacked, &layers, limits, &counts)
         } else {
             None
         };
