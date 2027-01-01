@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A successful comparison supplies both the exact linked body and its proof.
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Declarations, Concrete
+from std.List use List
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Reflect use Directory, Measures, amount, computed
+from RattleMetered.Budget.Within use absent
+from std.Option use Option, none, some, none-ne-some
+from std.Path use refl, ◌≡◌
+
+abbrev pub empty : Directory absent
+empty _ _ = none
+
+mod _ (r : Rate) (table : Directory r) (D : Declarations) (ps : List Concrete) where
+  abbrev pub bill : Option Function → Option (ℕ × ℕ)
+  bill none = none
+  bill (some f) = amount r table D f ps
+
+  pub extract : (n b : ℕ) (o : Option Function) → bill o ≡ some (n, b)
+      → (f : Function) × ((o ≡ some f) × Measures r table D f ps n b)
+  extract n b none bad = absurd (none-ne-some (n, b) bad)
+  extract n b (some f) eq = (f, (refl, computed r table D f ps n b eq))

@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Reuse the linker's proofs, with the same choices of ghost, home,
+-- weakening, precondition and postcondition at every call.
+mod Honor {𝓁} where
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself
+from RattleAssertions.Quantifiers use given
+from RattleMetered.Budget.Leaves use Leaf
+from RattleMetered.Budget.Strengthen {𝓁} use strengthen
+from RattleSpecs.Proofs.SepQuantifiers use for_each, give
+from RattleSpecs.Proofs.SepTriple {𝓁} use weaken
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use ThreadId
+from RattleSep.Triple {𝓁} use bind_rule, choose_rule, pure_rule
+from RattleMetered.Budget.Admission {𝓁} use table
+from RattleMetered.Budget.Bridge use monitor
+from RattleMetered.Budget.EntryRule use initial
+from RattleMetered.Budget.Fits use Rate, Fits
+from RattleMetered.Budget.Interruption {𝓁} use Ready, Allows, same
+from RattleMetered.Budget.Labels.Threads use do_enter, erased-enter
+from RattleMetered.Budget.Prepay use run
+from RattleMetered.Budget.Relay {𝓁} use relay
+from RattleMetered.Budget.Settle use settle
+from RattleMetered.Budget.Within use Billing, leave
+from RattleTrees.Node use fin
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTriples.Fold use Fold
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Logic, Claim
+from RattleTriples.Triple {𝓁} use Triple
+from std.Path use subst, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ (base : Logic)
+    (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+    (P : Program) where
+  instance abbrev new : Logic
+  new = table base limit pre post
+
+  abbrev pub Contracts : Type (𝓁 + 2)
+  Contracts = (me : ThreadId) (inv : Invocation) (z : base.Ghost inv) →
+      Triple ⦃L = base⦄ (record { thread = me; fold = base.fold inv z })
+        (base.pre me inv z) (enter P inv) (base.post me inv z)
+
+  mod _ (linked : Contracts) (rate : Rate) (c : Claim) (inv : Invocation) (i u : ℕ) where
+    pub honor_with : (fact : Value → Type 0) → ((v : Value) → Leaf (enter P inv) v → fact v) → (z : base.Ghost inv) → Allows c.fold (base.fold inv z)
+        → Billing rate (do_enter P inv) i u → Ready base limit pre post P rate c
+        → Triple c (base.pre c.thread inv z) (run P (do_enter P inv) initial i u) (λ v. given (fact v) (base.post c.thread inv z v))
+    honor_with fact checked z allowed bill ready =
+        let t = do_enter P inv in
+        let old = enter P inv >>= leave in
+        let Q : Value → Assertion = λ v. given (fact v) (base.post c.thread inv z v) in
+        let entry = weaken ⦃L = base⦄ (strengthen ⦃L = base⦄ _ _ (linked c.thread inv z))
+              λ v. for_each λ l. give (checked v l) in
+        let h = bind_rule ⦃L = base⦄ leave entry
+                  λ v. choose_rule ⦃L = base⦄ (fin 0) (λ _. pure v) λ _. pure_rule ⦃L = base⦄ v Q in
+        let a : i + 0 ≡ i = omega in
+        let b : u + 0 ≡ u = omega in
+        let paid = subst (λ x. Fits P rate old (run P t initial i x)) b
+              (subst (λ x. Fits P rate old (run P t initial x (u + 0))) a
+                (subst (λ x. Fits P rate (x >>= leave) (run P t initial (i + 0) (u + 0)))
+                  (erased-enter P inv) (settle P rate bill 0 0))) in
+        relay base limit pre post P rate c (base.fold inv z) allowed ready paid h
+
+    pub honor : (z : base.Ghost inv) → Allows c.fold (base.fold inv z)
+        → Billing rate (do_enter P inv) i u → Ready base limit pre post P rate c
+        → Triple c (base.pre c.thread inv z) (run P (do_enter P inv) initial i u) (base.post c.thread inv z)
+    honor z allowed bill ready =
+        weaken (honor_with (λ _. Unit {0}) (λ _ _. tt) z allowed bill ready) λ _. for_each λ _. itself
+
+  pub monitored : Contracts → (rate : Rate) (me : ThreadId) (inv : Invocation) (i u : ℕ)
+      → (z : base.Ghost inv) → Billing rate (do_enter P inv) i u
+      → Ready base limit pre post P rate (record { thread = me; fold = base.fold inv z })
+      → Triple (record { thread = me; fold = base.fold inv z }) (base.pre me inv z)
+          (monitor P inv i u) (base.post me inv z)
+  monitored linked rate me inv i u z bill ready =
+      choose_rule (fin 0) (λ _. run P (do_enter P inv) initial i u) λ _.
+        honor linked rate (record { thread = me; fold = base.fold inv z }) inv i u
+          z (same (base.fold inv z)) bill ready

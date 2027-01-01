@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Changing the call table leaves the non-call rules of a priced prefix intact.
+mod Rebase {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Quantifiers use given
+from RattleDenotation.Operations use on_world, reserve
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, along, comm, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepLeads {𝓁} use image, implies, leads_from, leads_to, translate
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_all, for_each, for_each_beside, give, picking
+from RattleSpecs.Proofs.SepRule {𝓁} use operation_beside
+from RattleMetered.Budget.Slice use Cost, Head
+from RattleMetered.Budget.LocalTree use LocalTree, local, result, failure, stop, branch, world, space
+from RattleTrees.Node use choose, op, fault, ret
+from RattleTrees.Tree use root
+from RattleTrees.Proofs.Tree use root-node
+from RattleTriples.Triple {𝓁} use Triple, at_tree, at_return, tree_rule, tree_system
+from std.Logic use inl
+from std.Path use refl, subst, sym, ◌≡◌
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use ThreadId
+from RattleMetered.Budget.Admission {𝓁} use table
+from RattleTriples.Fold use Fold
+from RattleTriples.Leading {𝓁} use
+    Leads, System, by_ghost, by_step, by_cases, by_way_of, by_waiting, by_repeating, by_jumping, ghostly
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Logic, shift, performs, Claim, Code
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ (base : Logic)
+    (f : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+  instance abbrev new : Logic
+  new = table base f pre post
+
+  -- Keep the transition system and the assertions fixed, including every obligation.
+  unfoldable pub same_system : {me : ThreadId} {X : System} {I O : X.State → Assertion}
+      → Leads ⦃L = base⦄ me X I O → Leads ⦃L = new⦄ me X I O
+  unfolding ghostly shift
+  same_system (by_ghost I O e) = by_ghost I O e
+  same_system (by_step I O e) = by_step I O e
+  same_system (by_cases I O A K e d) = by_cases I O A K e λ a. same_system (d a)
+  same_system (by_way_of I O K h k) = by_way_of I O K (same_system h) (same_system k)
+  same_system (by_waiting I O own top n e d) =
+      by_waiting I O own top n e λ t. same_system (d t)
+  same_system (by_repeating I O may top e d) =
+      by_repeating I O may top e (same_system d)
+  same_system (by_jumping I O may j e h) = by_jumping I O may j e h
+
+  mod _ {A : Type 0} (c : Claim) where
+    abbrev link : Code A → Code A → Assertion
+    link t u = given ((t ≡ u) × (LocalTree t)) emp
+
+    mod _ (K : Code A → Assertion) where
+      abbrev target : Code A → Assertion
+      target = image link K
+
+      into : {t : Code A} → LocalTree t → K t ∗ emp ⊢ target t
+      into {t} h = choosing _ t (mono itself (give (refl, h)))
+
+      abbrev ok : Head A → Type (𝓁 + 1)
+      ok v = tree_rule ⦃L = base⦄ c K v ∗ emp ⊢ tree_rule ⦃L = new⦄ c target v
+
+      step : {t : Code A} → LocalTree t → ok (root t)
+      unfolding performs RattleTriples.Rule.acts
+      step (result a) = subst ok (sym (root-node (ret a))) (first _)
+      step failure = subst ok (sym (root-node fault)) (first _)
+      step (stop why k) = subst ok (sym (root-node (op (inl (RattleDenotation.Operations.abort why)) k))) (first _)
+      step (branch a k h) = subst ok (sym (root-node (choose a k)))
+          (for_all λ x. mono (picking _ x) itself ⨾ into (h x))
+      step (world r k h) = subst ok (sym (root-node (op (inl (on_world r)) k)))
+          (operation_beside c (inl (on_world r)) (λ x. K (k x)) (λ x. target (k x)) emp
+            λ x. into (h x))
+
+      step (space r k h) = subst ok (sym (root-node (op (inl (reserve r)) k))) (operation_beside c (inl (reserve r)) (λ x. K (k x)) (λ x. target (k x)) emp λ x. into (h x))
+
+      matched : (u : Code A)
+          → image link ((tree_system ⦃L = base⦄ A c).rule K) u
+          ⊢ (tree_system ⦃L = new⦄ A c).rule target u
+      matched u = for_each λ t. comm _ _ ⨾ for_each_beside _ _ λ d.
+        comm _ _ ⨾ step d.1 ⨾ along ((tree_system ⦃L = new⦄ A c).rule target) d.0
+
+    pub transfer : {P : Assertion} {Q : A → Assertion} {t : Code A}
+        → LocalTree t
+        → Triple ⦃L = base⦄ c P t Q
+        → Triple ⦃L = new⦄ c P t Q
+    transfer {P} {Q} {t} bill h = record {
+      leads =
+        let X = tree_system ⦃L = base⦄ A c in
+        let Y = tree_system ⦃L = new⦄ A c in
+        let I = at_tree t P in
+        let O = at_return Q in
+        let start = λ (u : Code A).
+              for_each λ e. choosing (λ x. I x ∗ link x u) t
+                (alone ⨾ mono (give refl) (give (e, bill))) in
+        leads_from _ start (leads_to _
+          (translate X Y link (λ x. x) (λ j. j.lower)
+            (λ K. record {
+              Next = image link K;
+              step = matched K;
+              rest = implies _ _ λ _. itself;
+            }) I O (same_system h.leads))
+          λ u. for_each λ t. comm _ _ ⨾ for_each_beside _ _ λ d.
+             comm _ _ ⨾ first _ ⨾ along O d.0);
+    }
+
+    pub rebase : {P : Assertion} {Q : A → Assertion} {t : Code A} {n : ℕ}
+        → Cost t n
+        → Triple ⦃L = base⦄ c P t Q
+        → Triple ⦃L = new⦄ c P t Q
+    rebase bill = transfer (local bill)

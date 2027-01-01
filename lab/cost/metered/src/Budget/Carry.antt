@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Transport a separation triple along a simulation. A successful return
+-- hands its postcondition and the residual budget to the continuation.
+mod Carry {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use exists, given
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleSep.Triple {𝓁} use from_any
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, alone, comm, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepLeads {𝓁} use image, implies, leads_from, leads_to, translate
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_all, for_each, for_each_beside, give, picking
+from RattleSpecs.Proofs.SepRule {𝓁} use operation_beside
+from RattleMetered.Budget.Passage use
+    Head, Out, Link, Step, impossible, finish, select, perform, Advances, ends
+from RattleTriples.Leading {𝓁} use by_way_of
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Claim, Logic
+from RattleTriples.Triple {𝓁} use Runs, Triple, at_tree, at_return, tree_rule, tree_system
+from std.Path use refl, subst, sym
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ ⦃L : Logic⦄
+    (c : Claim) (out : Out) (rel : Link) (advance : Advances out rel) where
+  abbrev link : Computation → Computation → Assertion
+  link t u = given (rel t u) emp
+
+  mod _ (K : Computation → Assertion) where
+    abbrev target : Computation → Assertion
+    target = image link K
+
+    into : {t u : Computation} → rel t u → K t ∗ emp ⊢ target u
+    into {t} h = choosing _ t (mono itself (give h))
+
+    step : {x y : Head} → Step out rel x y → tree_rule c K x ∗ emp ⊢ tree_rule c target y
+    step (impossible _) = for_each_beside _ _ λ h. absurd h
+    step (finish _ _ _ _ _) = for_each_beside _ _ λ h. absurd h
+    step (select i k g next) = for_all λ x. mono (picking _ x) itself ⨾ into (next x)
+    step (perform o k g next) =
+        operation_beside c o (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (next x)
+
+    matched : (u : Computation)
+        → image link ((tree_system Value c).rule K) u ⊢ (tree_system Value c).rule target u
+    matched u = for_each λ t. comm _ _ ⨾ for_each_beside _ _ λ h.
+      comm _ _ ⨾ step (advance t u h)
+
+  abbrev Answer : Type 0
+  Answer = Value × ℕ × ℕ
+
+  abbrev next : Answer → Computation
+  next z = out z.0 z.1 z.2
+
+  -- The target may itself be the middle of a suspended proof.
+  pub to_states : {P : Assertion} {O : Computation → Assertion} {Φ : Value → Assertion} {t u : Computation}
+      → rel t u → Triple c P t Φ
+      → ((a : Value) (n b : ℕ) → Φ a ⊢ O (out a n b))
+      → Runs c (at_tree u P) O
+  to_states {P} {O} {Φ} {t} {u} proof h rest =
+      let X = tree_system Value c in
+      let I = at_tree t P in
+      let J = at_return Φ in
+      let start = λ (v : Computation).
+            for_each λ e. choosing (λ x. I x ∗ link x v) t
+              (alone ⨾ mono (give refl) (give (subst (rel t) e proof))) in
+      leads_from _ start (leads_to _
+          (translate X X link (λ x. x) (λ j. j.lower)
+            (λ K. record {
+              Next = image link K;
+              step = matched K;
+              rest = implies _ _ λ _. itself;
+            }) I J h.leads)
+          λ v. for_each λ x. comm _ _ ⨾ for_each_beside _ _ λ hx.
+            comm _ _ ⨾ first _ ⨾ for_each λ a. for_each λ e.
+              let z = ends advance {a = a} {u = v} (subst (λ y. rel y v) (sym e) hx) in
+              rest a z.0 z.1 ⨾ along O z.2)
+
+  pub carry : {P : Assertion} {Q Φ : Value → Assertion} {t u : Computation}
+      → rel t u → Triple c P t Φ
+      → ((a : Value) (n b : ℕ) → Triple c (Φ a) (out a n b) Q)
+      → Triple c P u Q
+  carry {P} {Q} {Φ} {t} {u} proof h rest = record {
+    leads =
+      let W = λ (z : Answer). Φ z.0 in
+      let more = λ (v : Computation). exists λ (z : Answer). at_tree (next z) (W z) v in
+      by_way_of _ _ more
+        (to_states {O = more} proof h λ a n b. choosing _ (a, n, b) (give refl))
+        (from_any W next λ z. rest z.0 z.1 z.2);
+  }

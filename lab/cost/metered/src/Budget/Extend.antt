@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Keep the larger budget's extra credit unchanged on every matched step.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Operations use Request, RequestAnswer, reserve, abort, on_world
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMetered.Budget.Labels.Labeled use asks, picks
+from RattleMetered.Budget.Labels.Meaning use Priced
+from RattleMetered.Budget.Labels.Threads use LoggedNode, label_of, do_enter
+from RattleMetered.Budget.Loop.Meter.Count use amount
+from RattleMetered.Budget.Passage use Out, Advances, Step, impossible, finish, select, perform
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Suffix use Related, Pair, Below, more, pop, at, returned, delay
+from RattleMetered.Budget.Watch use
+    Test, Reason, node_of, Seed, view, watch, test, next, pay, access, expose, reject, unsupported, supported,
+    over_steps, over_traffic
+from RattleTrees.Node use choose, op, ret, fin
+from RattleTrees.Proofs.Tree use root-node, root-generate
+from RattleTrees.Tree use root
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use Bool, true, false, cond
+from std.Logic use inl, inr
+from std.Option use Option, some, none
+from std.Path use refl, subst, sym, ◌≡◌
+
+mod _ (P : Program) (m d : ℕ) where
+  debit : {out : Out} (x y : ℕ → Test) (why : Reason) (i n extra : ℕ)
+      → ((left : ℕ) → Pair P m d out (x left) (y (left + extra)))
+      → Pair P m d out (cond (leb i n) (x (n - i)) (reject why))
+          (cond (leb i (n + extra)) (y (n + extra - i)) (reject why))
+  debit {out} x y why i n extra ok = by_test (leb i n) refl
+    where
+      by_test : (b : Bool) → leb i n ≡ b →
+          Pair P m d out (cond b (x (n - i)) (reject why))
+            (cond (leb i (n + extra)) (y (n + extra - i)) (reject why))
+      by_test false _ = impossible _
+      by_test true enabled =
+        let le = (leb-eq-true_iff i n).0 enabled in
+        let enough : leb i (n + extra) ≡ true = grind in
+        let left : (n - i) + extra ≡ (n + extra) - i = omega le in
+        subst (λ b. Pair P m d out (x (n - i)) (cond b (y (n + extra - i)) (reject why)))
+          (sym enough) (subst (λ r. Pair P m d out (x (n - i)) (y r)) left (ok (n - i)))
+
+  mod _ {out : Out} {xs ys : Stack} (below : Below P m d out xs ys) where
+    request : (r : Request) (k : RequestAnswer r → Priced Value) (n b : ℕ)
+        → Pair P m d out (access r k xs n b) (access r k ys (n + m) (b + d))
+    request r k n b = by_case (supported r)
+      where
+        value : Stack → ℕ → ℕ → Test
+        value ks a u = expose (op (inl (on_world r)) λ x. (root (k x), ks, a, u))
+        check : Stack → ℕ → ℕ → Bool → Test
+        check ks a u enabled = cond enabled (cond (leb (amount r) u) (value ks a (u - amount r))
+            (reject over_traffic)) (reject unsupported)
+        by_case : (t : Bool) → Pair P m d out (check xs n b t) (check ys (n + m) (b + d) t)
+        by_case true = debit (value xs n) (value ys (n + m)) over_traffic (amount r) b d
+            λ left. perform (inl (on_world r)) _ _ λ x. at (root (k x)) n left below
+        by_case false = impossible _
+
+    same_step : (v : LoggedNode) (n b : ℕ)
+        → Pair P m d out (next P v xs n b) (next P v ys (n + m) (b + d))
+    same_step (ret (es, a)) n b = pop P m d es a n b below
+    same_step (choose i k) n b = select i _ _ λ a. at (root (k a)) n b below
+    same_step (op (_, picks i) k) n b = select i _ _ λ a. at (root (k a)) n b below
+    same_step (op (_, asks (inl (reserve r))) k) n b =
+        perform (inl (reserve r)) _ _ λ a. at (root (k a)) n b below
+    same_step (op (_, asks (inr inv)) k) n b =
+        select (fin 0) _ _ λ _. at (root (do_enter P inv)) n b (more k below)
+    same_step (op (_, asks (inl (on_world r))) k) n b = request r k n b
+    same_step (op (_, asks (inl (abort why))) _) _ _ = perform (inl (abort why)) _ _ λ x. absurd x
+    same_step _ _ _ = impossible _
+
+    paid : (v : LoggedNode) (n b : ℕ) (price : Option ℕ)
+        → Pair P m d out (pay P v xs n b price) (pay P v ys (n + m) (b + d) price)
+    paid v n b none = impossible _
+    paid v n b (some i) =
+      debit (λ left. next P v xs left b) (λ left. next P v ys left (b + d))
+        over_steps i n m λ left. same_step v left b
+
+  observe : (s : Seed) → root (watch P s) ≡ view P (test P s)
+  observe s = root-generate (λ u. node_of (test P u)) s
+
+  pub advances : (out : Out) → Advances out (Related P m d out)
+  advances out _ _ (at {xs} {ys} v n b below) =
+    let x : Seed = (v, xs, n, b) in
+    let y : Seed = (v, ys, n + m, b + d) in
+    let match = paid below v n b (total (label_of v)) in
+    subst (λ z. Step out (Related P m d out) (root (watch P x)) z) (sym (observe y))
+      (subst (λ z. Step out (Related P m d out) z (view P (test P y))) (sym (observe x)) match)
+  advances out _ _ (returned a n b) =
+    subst (λ z. Step out (Related P m d out) z (root (out a n b)))
+      (sym (root-node (ret a))) (finish a n b _ refl)
+  advances out _ _ (delay {t} {u} h) =
+    let a = choose (fin 0) (λ _. t) in
+    let b = choose (fin 0) (λ _. u) in
+    subst (λ y. Step out (Related P m d out) (root (RattleTrees.Tree.step t)) y) (sym (root-node b))
+      (subst (λ x. Step out (Related P m d out) x b) (sym (root-node a))
+        (select (fin 0) _ _ λ _. h))

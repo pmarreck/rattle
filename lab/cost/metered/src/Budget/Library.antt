@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+mod Library {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleContracts.Link {𝓁} use linked_setting, linked_facts
+from RattleContracts.Main {𝓁} use Executable, guarantee_for, main_call,
+    marked_always, runtime, in_executable
+from RattleContracts.Proofs.Start {𝓁} use all_wanted
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Callee, Value
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleOwnership.Stored.Setting {𝓁} use Declared
+from RattleSep.State.Model {𝓁} use model
+from RattleSpecs.Contract {𝓁} use Typed
+from RattleMetered.Budget.Labels.Meaning use do_call
+from RattleMetered.Budget.LiftRow {𝓁} use Watched
+from RattleMetered.Budget.LinkedLeaf {𝓁} use watched
+from RattleMetered.Budget.Within use Within
+from RattleTriples.Fold use Fold
+from std.List use List, ◌∷◌
+from std.Option use some
+from std.Path use refl, subst, ◌≡◌
+from RattleStatements.Linking.Library {𝓁} use Library, Offered, LocalLibrary, LocalOffer, public_only
+from RattleStatements.Linking.Crates {𝓁} use Requests
+from RattleDescriptions.Use {𝓁} use Use, UseHolds
+from RattleStatements.Linking.Finding {𝓁} use IsIn, holds_if_in
+
+mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
+  abbrev e : Executable
+  e = lib.exe
+  instance abbrev pub R : Resources
+  R = (model all_wanted).0
+  instance abbrev pub S : Setting
+  S = linked_setting e.platform (runtime e.globals ∷ e.crates) (main_call e) (guarantee_for e)
+    lib.verified.no_clash (refl, lib.verified.may_be_silent) (marked_always e lib.verified)
+    (model all_wanted).1 lib.verified.loads.somewhere.0
+
+  mod _ (callee : Callee) (s : Row) (mir : Function) (n b : ℕ)
+      (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+    abbrev pub For : Program → Type (𝓁 + 2)
+    For Q = Q.functions callee.id ≡ some mir → Declared callee s
+      → ((args : List Value) → Typed s.parameters args →
+          Within (do_call Q.declarations mir callee.generic_args args s.result) n b)
+      → Watched Q callee.id callee.generic_args mir n b s limit pre post
+
+    pub at_link : For P
+    at_link = subst For lib.program
+      (watched e.platform (runtime e.globals ∷ e.crates) (main_call e) (guarantee_for e)
+        lib.verified.no_clash (refl, lib.verified.may_be_silent) (marked_always e lib.verified)
+        (model all_wanted).1 lib.verified.loads.somewhere.0 callee s mir n b limit pre post)
+
+  pub actual : Offered exports
+  actual =
+    let linked = linked_facts e.platform (runtime e.globals ∷ e.crates) (main_call e) (guarantee_for e)
+      lib.verified.no_clash (refl, lib.verified.may_be_silent) (marked_always e lib.verified)
+      (model all_wanted).1 lib.verified.loads.somewhere.0 in
+    lib.offers (in_executable e linked.0) refl
+
+  pub offered : (u : Use) → IsIn exports u → UseHolds actual.basics actual.height u
+  offered = holds_if_in (UseHolds actual.basics actual.height) exports actual.each
+
+mod _ (exports : List Use) (requests : Requests) (P : Program)
+    (local_lib : LocalLibrary exports requests P) where
+  abbrev projected : Library exports P
+  projected = public_only exports requests P local_lib
+  instance abbrev resources : Resources
+  resources = R exports P projected
+  instance abbrev setting : Setting
+  setting = S exports P projected
+
+  pub local_rows : LocalOffer exports requests
+  local_rows =
+    let e = projected.exe in
+    let linked = linked_facts e.platform (runtime e.globals ∷ e.crates) (main_call e) (guarantee_for e)
+      projected.verified.no_clash (refl, projected.verified.may_be_silent) (marked_always e projected.verified)
+      (model all_wanted).1 projected.verified.loads.somewhere.0 in
+    local_lib.offers (in_executable e linked.0) refl
+
+  pub inside : (rank : ℕ) (u : Use) → IsIn requests (rank, u)
+      → UseHolds local_rows.basics rank u
+  inside rank u = holds_if_in (λ (x : ℕ × Use). UseHolds local_rows.basics x.0 x.1)
+      requests local_rows.internal (rank, u)

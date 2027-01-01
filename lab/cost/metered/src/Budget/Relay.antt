@@ -1,0 +1,129 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Translate the existing derivation, including its call frames and ghosts.
+mod Relay {𝓁} where
+from RattleDenotation.Operations use on_world, reserve, abort, plain, Request, RequestAnswer
+from RattleLanguage.MemoryOp use load, store, find_static, free_thread_local
+from RattleMetered.Budget.Watch use supported
+from std.Bool use true
+from RattleSpecs.Proofs.SepFold use allowed_within, may_abort_within
+from RattleDenotation.Program use Program
+from RattleMachine.Thread use Computation
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, comm, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepDerived {𝓁} use on_left
+from RattleSpecs.Proofs.SepLeads {𝓁} use image, leads_from, leads_to, translate
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_all, for_each, for_each_beside, give, picking
+from RattleSpecs.Proofs.SepRule {𝓁} use operation_beside
+from RattleMetered.Budget.Fits use Rate, Fits, result, failure, stop, branch, world, space, invoke
+from RattleMetered.Budget.Passage use Head
+from RattleMetered.Budget.Interruption {𝓁} use Allows, Ready, link, waiting, park, continue
+from RattleMetered.Budget.Rebase {𝓁} use same_system
+from RattleTrees.Node use choose, op, fault, ret, fin
+from RattleTrees.Tree use root
+from RattleTrees.Proofs.Tree use root-node
+from RattleTriples.Triple {𝓁} use Triple, at_tree, at_return, tree_rule, tree_system
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, ◌∙◌, sym, ◌≡◌
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use ThreadId
+from RattleMetered.Budget.Admission {𝓁} use table
+from RattleTriples.Fold use Fold
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Logic, performs, Claim
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ (base : Logic)
+    (f : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+    (P : Program) (rate : Rate) (c : Claim) (inner : Fold) (allowed : Allows c.fold inner) where
+  abbrev old : Claim
+  old = record c { fold = inner }
+
+  instance abbrev new : Logic
+  new = table base f pre post
+
+  abbrev pair : Computation → Computation → Assertion
+  pair = link base f pre post P rate c
+
+  mod _ (K : Computation → Assertion) where
+    abbrev target : Computation → Assertion
+    target = waiting base f pre post P rate c K
+
+    into : {t u : Computation} → Fits P rate t u → K t ∗ emp ⊢ target u
+    into {t} h = choosing _ t (mono itself (give h)) ⨾ on_left _
+
+    abbrev ok : Head → Head → Type (𝓁 + 1)
+    ok x y = tree_rule ⦃L = base⦄ old K x ∗ emp ⊢ tree_rule ⦃L = new⦄ c target y
+
+    both : (x y : Head) → ok x y → ok (root (RattleTrees.Tree.node x)) (root (RattleTrees.Tree.node y))
+    both x y e = subst (λ a. ok a (root (RattleTrees.Tree.node y))) (sym (root-node x))
+        (subst (ok x) (sym (root-node y)) e)
+
+    access : (r : Request) (k g : RequestAnswer r → Computation)
+        → supported r ≡ true → ((x : RequestAnswer r) → Fits P rate (k x) (g x))
+        → ok (op (inl (on_world r)) k) (op (inl (on_world r)) g)
+    unfolding performs RattleTriples.Rule.acts
+    access (plain (load p n a)) k g _ h =
+        operation_beside c (inl (on_world (plain (load p n a)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
+    access (plain (store p n a b)) k g _ h =
+        operation_beside c (inl (on_world (plain (store p n a b)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
+    access (plain (find_static id)) k g _ h =
+        operation_beside c (inl (on_world (plain (find_static id)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
+    access (plain (free_thread_local p n)) k g _ h =
+        operation_beside c (inl (on_world (plain (free_thread_local p n)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
+    access _ _ _ bad _ = absurd cc
+
+    step : {t u : Computation} → Fits P rate t u → ok (root t) (root u)
+    unfolding performs RattleTriples.Rule.acts
+    step (result a) = both (ret a) (ret a) (first _)
+    step failure = both fault fault (first _)
+    step (stop why k g) = both (op (inl (abort why)) k) (op (inl (abort why)) g)
+        (first _ ⨾ for_each λ may. choosing _ (allowed_within c.fold inner allowed.0 (abort why) may)
+          (for_each λ h. give (may_abort_within c.fold inner allowed.0 why h)))
+    step (branch a k g h) = both (choose a k) (choose a g)
+        (for_all λ x. mono (picking _ x) itself ⨾ into (h x))
+    step (world r k g ok h) = both (op (inl (on_world r)) k) (op (inl (on_world r)) g)
+        (access r k g ok h)
+    step (space r k g h) = both (op (inl (reserve r)) k) (op (inl (reserve r)) g)
+        (operation_beside c (inl (reserve r)) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x))
+    step (invoke inv k g i u m d cost next) = both (op (inr inv) k) (choose (fin 0) (λ _. _))
+        (first _ ⨾ for_each λ _. for_all λ _. park base f pre post P rate c K inner allowed inv k g i u m d cost next)
+
+    matched : (u : Computation)
+        → image pair ((tree_system ⦃L = base⦄ Value old).rule K) u
+        ⊢ (tree_system ⦃L = new⦄ Value c).rule target u
+    matched u = for_each λ t. comm _ _ ⨾ for_each_beside _ _ λ d. comm _ _ ⨾ step d
+
+  pub relay : {H : Assertion} {Q : Value → Assertion} {t u : Computation}
+      → Ready base f pre post P rate c → Fits P rate t u
+      → Triple ⦃L = base⦄ old H t Q
+      → Triple ⦃L = new⦄ c H u Q
+  relay {H} {Q} {t} {u} ready proof h = record {
+    leads =
+      let X = tree_system ⦃L = base⦄ Value old in
+      let Y = tree_system ⦃L = new⦄ Value c in
+      let I = at_tree t H in
+      let O = at_return Q in
+      let start = λ (v : Computation).
+            for_each λ e. choosing (λ x. I x ∗ pair x v) t
+              (alone ⨾ mono (give refl) (give (subst (Fits P rate t) e proof))) in
+      leads_from _ start (leads_to _
+        (translate X Y pair (λ h t. h (allowed.1 t)) (λ j. j.lower)
+          (λ K. record {
+            Next = target K;
+            step = matched K;
+            rest = continue base f pre post P rate c K ready;
+          }) I O (same_system base f pre post h.leads))
+        λ v. for_each λ x. comm _ _ ⨾ for_each_beside _ _ λ hx.
+          comm _ _ ⨾ first _ ⨾ for_each λ a. for_each λ e.
+            choosing _ a (give (ends a hx e)));
+  }
+    where
+      ends : (a : Value) {t v : Computation} → Fits P rate t v → RattleTrees.Tree.pure a ≡ t
+          → RattleTrees.Tree.pure a ≡ v
+      ends _ (result _) e = e
+      ends a failure e = absurd (let clash = sym (root-node (ret a)) ∙ ap root e ∙ root-node fault in cc only clash)
+      ends a (stop why k g) e = absurd (let clash = sym (root-node (ret a)) ∙ ap root e ∙ root-node (op (inl (abort why)) k) in cc only clash)
+      ends a (branch r k g _) e = absurd (let clash = sym (root-node (ret a)) ∙ ap root e ∙ root-node (choose r k) in cc only clash)
+      ends a (world r k g _ _) e = absurd (let clash = sym (root-node (ret a)) ∙ ap root e ∙ root-node (op (inl (on_world r)) k) in cc only clash)
+      ends a (space r k g _) e = absurd (let clash = sym (root-node (ret a)) ∙ ap root e ∙ root-node (op (inl (reserve r)) k) in cc only clash)
+      ends a (invoke inv k _ _ _ _ _ _ _) e = absurd (let clash = sym (root-node (ret a)) ∙ ap root e ∙ root-node (op (inr inv) k) in cc only clash)

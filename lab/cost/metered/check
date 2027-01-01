@@ -86,3 +86,6 @@ reject Turns 's/s.0 + (1 + p.0 + e.0), s.1/s.0 + e.0, s.1/' priced
   tail -1 log
   reject Crates 's/(base + ask.0) \[ ask.1 \] = λ/(base + 0) [ ask.1 ] = λ/' for_locals TypeMismatch Linking
 )
+
+# A callee result alone cannot stand in for the caller's loop limit.
+reject Entire 's/observe ask z.1/observe ask x/' watch

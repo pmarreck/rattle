@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Interpret each static bill as a relation on the original computation
+-- and the actual monitor. The two extra amounts may come from any caller.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Operations use on_world, abort, reserve
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.Dispatch use raw
+from RattleMetered.Budget.EntryRule use initial, last
+from RattleMetered.Budget.Fits use Rate, Fits, result, failure, stop, branch, world, space, invoke
+from RattleMetered.Budget.Labels.Done use lift-pure
+from RattleMetered.Budget.Labels.Labeled use also, erase, erase-also, erase-lift, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, quietly, erased-reserving
+from RattleMetered.Budget.Prepay use run, charged
+from RattleMetered.Budget.Slice use Code, expand, Cost, done, failed, stopped, pick, request
+from RattleMetered.Budget.Within use Billing, finish, mark, before, room, send, leave, splice, reserve_here
+from RattleTrees.Node use op, fault, choose, fin
+from RattleTrees.Tree use pure, node, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, node-bind, bind_assoc
+from std.Bool use true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+
+mod _ (P : Program) (rate : Rate) where
+  adjust : {t u x y : Computation} → t ≡ x → u ≡ y → Fits P rate x y → Fits P rate t u
+  adjust e d h = subst (λ j. Fits P rate _ j) (sym d) (subst (λ i. Fits P rate i _) (sym e) h)
+
+  mod _ {A : Type 0} (k g : A → Computation) (next : (x : A) → Fits P rate (k x) (g x)) where
+    keep : {t : Code A} {u : ℕ} → Cost t u → Fits P rate (t >>= k) (t >>= g)
+    keep (done x) = adjust (pure-bind x k) (pure-bind x g) (next x)
+    keep (failed _) = adjust (node-bind fault k) (node-bind fault g) failure
+    keep (stopped why h _) =
+        let a = op (inl (abort why)) h in
+        adjust (node-bind a k) (node-bind a g) (stop why _ _)
+    keep (pick a h _ d) = adjust (node-bind (choose a h) k) (node-bind (choose a h) g)
+        (branch a _ _ λ x. keep (d x))
+    keep (request r h _ ok d) =
+        let a = op (inl (on_world r)) h in
+        adjust (node-bind a k) (node-bind a g) (world r _ _ ok λ x. keep (d x))
+
+  abbrev old : Priced Value → Computation
+  old t = erase t >>= leave
+
+  splice_old : {A : Type 0} (t : Code A) (k : A → Priced Value) →
+      old (quietly t >>> k) ≡ (t >>= λ x. old (k x))
+  splice_old t k = ap (λ v. v >>= leave) (splice t k) ∙ bind_assoc t (λ x. erase (k x)) leave
+
+  pub settle : {t : Priced Value} {n b : ℕ} → Billing rate t n b → (x y : ℕ)
+      → Fits P rate (old t) (run P t initial (n + x) (b + y))
+  settle (finish v n b) x y =
+      adjust (ap (λ a. a >>= leave) (erase-lift (pure v)) ∙ pure-bind v leave)
+        (ap (λ t. run P t initial (n + x) (b + y)) (lift-pure v) ∙ last P v (n + x) (b + y))
+        (branch (fin 0) _ _ λ _. result v)
+  settle (mark es {i} {n} {b} {t} price h) x y =
+      let eq : i + n + x ≡ i + (n + x) = omega in
+      adjust (ap (λ a. a >>= leave) (erase-also es t))
+        (ap (λ m. run P (also es t) initial m (b + y)) eq ∙ charged P es t initial i (n + x) (b + y) price)
+        (settle h x y)
+  settle (room r {n} {b} {t} h) x y =
+      adjust (ap (λ a. a >>= leave) (erased-reserving true r t)
+                ∙ node-bind (op (inl (reserve r)) λ _. erase t) leave)
+        (reserve_here P r t (n + x) (b + y)) (space r _ _ λ _. settle h x y)
+  settle (before {t} k {u} {n} {b} h d) x y =
+      let eq : u + b + y ≡ u + (b + y) = omega in
+      adjust (splice_old t k)
+        (ap (λ a. run P (quietly t >>> k) initial (n + x) a) eq ∙ expand P initial (n + x) k (b + y) h)
+        (keep _ _ (λ a. settle (d a) x y) h)
+  settle (send inv f k i u m d cost next) x y =
+      let a = op (inr inv) f in
+      let t = quietly (node a) >>> k in
+      let rest = λ (v : Value). quietly (f v) >>> k in
+      let es : i + m + x ≡ i + (m + x) = omega in
+      let eb : u + d + y ≡ u + (d + y) = omega in
+      adjust (splice_old (node a) k ∙ node-bind a (λ z. old (k z)))
+        (ap (λ w. run P t initial w (u + d + y)) es
+         ∙ ap (λ w. run P t initial (i + (m + x)) w) eb
+         ∙ raw P initial (node a) inv f k (i + (m + x)) (u + (d + y)) refl)
+        (invoke inv _ rest i u (m + x) (d + y) cost λ v p n b.
+          let ns : n + (m + x) ≡ m + (n + x) = omega in
+          let nb : b + (d + y) ≡ d + (b + y) = omega in
+          adjust (sym (splice_old (f v) k))
+            (ap (λ w. run P (rest v) initial w (b + (d + y))) ns
+             ∙ ap (λ w. run P (rest v) initial (m + (n + x)) w) nb)
+            (settle (next v p) (n + x) (b + y)))

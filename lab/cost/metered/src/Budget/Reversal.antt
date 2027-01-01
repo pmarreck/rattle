@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Adding a priced function preserves the proofs for the previous entries.
+mod Reversal {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleDenotation.Program use Program, enter
+from RattleMetered.Budget.Leaves use Leaf
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleMetered.Budget.Book {𝓁} use contracts
+from RattleMetered.Budget.Honor {𝓁} use honor_with
+from RattleMetered.Budget.Interruption {𝓁} use Ready
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Labels.Threads use body_for
+from RattleMetered.Budget.Library {𝓁} use R, S
+from RattleMetered.Budget.Within use Billing
+from RattleMetered.Budget.Reverse use extract, bill
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Reflect use Directory
+from RattleMetered.Budget.Directory use More, MoreWith, first, next
+from RattleStatements.Linking.Library {𝓁} use Library
+from RattleTriples.Fold use Fold
+from RattleTriples.Rule {𝓁} use Claim
+from std.List use List
+from std.Option use some
+from std.Path use subst, sym, ◌≡◌
+
+
+mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
+  instance abbrev resources : Resources
+  resources = R exports P lib
+  instance abbrev setting : Setting
+  setting = S exports P lib
+
+  mod _ (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+    mod _ (r : Rate) (table : Directory r) (k : ℕ) (ps : List Concrete) (n b : ℕ)
+        (proof : bill r table P.declarations ps (P.functions k) ≡ some (n, b))
+        (prior : (c : Claim) → Ready the_logic limit pre post P r c) where
+      pub extend_with : (fact : List Value → Concrete → Value → Type 0)
+          → ((vs : List Value) (res : Concrete) (v : Value) → Leaf (enter P (invoke k ps vs res)) v → fact vs res v)
+          → (c : Claim) → Ready the_logic limit pre post P (MoreWith r k ps n b fact) c
+      extend_with fact checked c _ _ _ (next h) = prior c _ _ _ h
+      extend_with fact checked c _ _ _ (first vs res) =
+          let inv = invoke k ps vs res in
+          let entry = extract r table P.declarations ps n b (P.functions k) proof in
+          let paid = subst (λ o. Billing r (body_for P o inv) n b) (sym entry.1.0)
+                (entry.1.1 vs res) in
+          λ z allowed. honor_with the_logic limit pre post P (contracts exports P lib limit pre post)
+            r c inv n b (fact vs res) (checked vs res) z allowed paid (prior c)
+
+      pub extend : (c : Claim) → Ready the_logic limit pre post P (More r k ps n b) c
+      extend = extend_with (λ _ _ _. Unit {0}) (λ _ _ _ _. tt)

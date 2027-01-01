@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Insert a callee only after pricing its body against the earlier entries.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use Invocation
+from RattleLanguage.Types use Concrete, compare_concrete
+from RattleLanguage.Value use Value, Callee
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Reflect use Directory, replies, result
+from RattleMetered.Budget.Origin use Sound, Expr, den
+from RattleMetered.Budget.Leaves use permits
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, true, false
+from std.List use List
+from std.Option use Option, none, some, some-injective
+from std.Path use ◌≡◌, subst, refl
+
+abbrev same_arguments : Discrete (List Concrete)
+same_arguments = hlevel compare_concrete
+
+abbrev Quote : Rate → ℕ → List Concrete → Type 0
+Quote r k ps = (i u : ℕ) × ((vs : List Value) (res : Concrete) → r.due (invoke k ps vs res) i u)
+
+pub data Added (r : Rate) (id : ℕ) (params : List Concrete) (n b : ℕ) : Invocation → ℕ → ℕ → Type 0 where
+  first : (vs : List Value) (res : Concrete) → Added r id params n b (invoke id params vs res) n b
+  next : {inv : Invocation} {i u : ℕ} → r.due inv i u → Added r id params n b inv i u
+
+mod _ (r : Rate) (id : ℕ) (params : List Concrete) (n b : ℕ) where
+  abbrev gives : (List Value → Concrete → Value → Type 0) → {inv : Invocation} {i u : ℕ}
+      → Added r id params n b inv i u → Value → Type 0
+  gives fact (first vs res) v = fact vs res v
+  gives fact (next h) v = r.gives h v
+
+  abbrev pub MoreWith : (List Value → Concrete → Value → Type 0) → Rate
+  MoreWith fact = record { due = Added r id params n b; gives = gives fact; }
+
+  abbrev pub More : Rate
+  More = MoreWith (λ _ _ _. Unit {0})
+
+mod _ (r : Rate) (old : Directory r) (id : ℕ) (params : List Concrete) (n b : ℕ) where
+  abbrev later : (k : ℕ) (ps : List Concrete) → Option (Quote r k ps) → Option (Quote (More r id params n b) k ps)
+  later _ _ none = none
+  later _ _ (some q) = some (q.0, q.1, λ vs res. next (q.2 vs res))
+
+  abbrev choose : (k : ℕ) (ps : List Concrete) (t : Bool) → eqb id k ≡ t → Option (Quote (More r id params n b) k ps)
+  choose k ps false _ = later k ps (old k ps)
+  choose k ps true p =
+      let charge = Quote (More r id params n b) in
+      elim (same_arguments params ps) [
+        | no _ ↦ later k ps (old k ps)
+        | yes same ↦ some (subst (charge k) same
+            (subst (λ i. charge i params) ((eqb-eq-true_iff id k).0 p) (n, b, λ vs res. first vs res)))
+      ]
+
+  abbrev pub add : Directory (More r id params n b)
+  add k ps = choose k ps (eqb id k) refl
+
+  -- Transport a price and its result guarantee in the same key comparison.
+  mod _ (e : Expr) where
+    abbrev pub strengthened : Rate
+    strengthened = MoreWith r id params n b (λ vs _ v. den e vs ≡ some v)
+    abbrev Item : ℕ → List Concrete → Type 0
+    Item k ps = (o : Option (Quote strengthened k ps)) × (x : Option Expr) ×
+        ((vs : List Value) (t : Concrete) (v : Value) → result strengthened add k ps o vs t v →
+          (u : Expr) → x ≡ some u → den u vs ≡ some v)
+    abbrev other : (k : ℕ) (ps : List Concrete) → Item k ps
+    other k ps = (later k ps (old k ps), none, λ _ _ _ _ _ bad. absurd cc)
+    abbrev select : (k : ℕ) (ps : List Concrete) (t : Bool) → eqb id k ≡ t → Item k ps
+    select k ps false _ = other k ps
+    select k ps true p =
+        elim (same_arguments params ps) [
+          | no _ ↦ other k ps
+          | yes same ↦ subst (Item k) same
+              (subst (λ i. Item i params) ((eqb-eq-true_iff id k).0 p)
+                (some (n, b, λ vs res. first vs res), some e,
+                  λ vs _ v h u eq. subst (λ a. den a vs ≡ some v) (some-injective _ _ eq) h))
+        ]
+    abbrev pub lookup : Directory strengthened
+    lookup k ps = (select k ps (eqb id k) refl).0
+    abbrev pub book : Callee → Option Expr
+    book a = (select a.id a.generic_args (eqb id a.id) refl).1
+    pub checked : Sound book (permits (replies strengthened lookup))
+    checked a = (select a.id a.generic_args (eqb id a.id) refl).2

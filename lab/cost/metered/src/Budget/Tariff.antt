@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Each quoted entry pays calls using only the entries below it.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleMetered.Budget.Origin use Expr
+from RattleMetered.Budget.Directory use More, add
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Reflect use Directory
+from RattleMetered.Budget.Reverse use empty, bill
+from RattleMetered.Budget.Within use absent
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from std.Path use ◌≡◌
+
+pub record Entry : Type 0 where
+  pub id : ℕ
+  pub params : List Concrete
+  pub steps : ℕ
+  pub bytes : ℕ
+
+abbrev pub target : Entry → Callee
+target e = record { id = e.id; generic_args = e.params }
+
+abbrev pub rate : List Entry → Rate
+rate [] = absent
+rate (e ∷ es) = More (rate es) e.id e.params e.steps e.bytes
+
+abbrev pub table : (es : List Entry) → Directory (rate es)
+table [] = empty
+table (e ∷ es) = add (rate es) (table es) e.id e.params e.steps e.bytes
+
+abbrev pub Cost : Program → Entry → List Entry → Type 0
+Cost P e es = bill (rate es) (table es) P.declarations e.params (P.functions e.id) ≡ some (e.steps, e.bytes)
+
+abbrev pub Checked : Program → List Entry → Type 0
+Checked _ [] = Unit {0}
+Checked P (e ∷ es) = (table es e.id e.params ≡ none) × (Cost P e es × Checked P es)
+
+pub data At (e : Entry) : List Entry → Type 0 where
+  here : {es : List Entry} → At e (e ∷ es)
+  later : {d : Entry} {es : List Entry} → At e es → At e (d ∷ es)
+
+-- A request may test the computed limit on a whole family of argument lists.
+-- The second component is the requested value, checked at the link.
+abbrev pub Family : Type 0
+Family = Concrete → Value → Value → List Value → List Value × Value
+
+-- A varying entry is checked on its own and never put in the flat caller table.
+pub data Plan (es : List Entry) (e : Entry) : Type 0 where
+  fixed : At e es → Plan es e
+  linear : ℕ → ℕ → ℕ → ℕ → Plan es e
+  derived : Callee → Expr → Family → ℕ → ℕ → ℕ → ℕ → Plan es e

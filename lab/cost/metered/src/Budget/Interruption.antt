@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A call consumes one machine step, then runs the proved body under the
+-- frame already supplied by the ordinary proof. Every permitted return
+-- rejoins the same continuation assertion with any unspent credit.
+mod Interruption {𝓁} where
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, exists₁, ◌-∗◌, ◌⊢◌
+from RattleAssertions.Derived {𝓁} use ◌or◌
+from RattleAssertions.Quantifiers use given, for_any
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMemory.Memory use ThreadId
+from RattleSep.Proofs.Leads {𝓁} use leads_either
+from RattleSep.Triple {𝓁} use frame
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, applied, choosing₁, comm, for_each₁, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepDerived {𝓁} use on_right
+from RattleSpecs.Proofs.SepLeads {𝓁} use image, implies
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each_beside, for_each, give, picking
+from RattleMetered.Budget.Admission {𝓁} use table
+from RattleMetered.Budget.Carry {𝓁} use to_states
+from RattleMetered.Budget.EntryRule use initial
+from RattleMetered.Budget.Extend use advances
+from RattleMetered.Budget.Fits use Fits, Rate, enter
+from RattleMetered.Budget.Labels.Threads use do_enter
+from RattleMetered.Budget.Prepay use run
+from RattleMetered.Budget.Suffix use Rest, resume, Related, at, caller
+from RattleTrees.Tree use root
+from RattleTriples.Fold use Fold, Includes, IsTotal
+from RattleSpecs.Proofs.SepFold use includes_trans, includes_refl
+from RattleSep.Proofs.Fold use total_callee, total_may_call
+from RattleTriples.Leading {𝓁} use by_cases
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Claim, Logic, calls, entering, meets_row
+from RattleTriples.Triple {𝓁} use Runs, Triple, at_tree
+from std.Option use none, some
+from std.Path use refl
+
+abbrev pub Allows : Fold → Fold → Type 0
+Allows a b = Includes a b × (IsTotal a → IsTotal b)
+
+pub same : (a : Fold) → Allows a a
+same a = (includes_refl a, λ h. h)
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄
+    (base : Logic) (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+    (P : Program) (rate : Rate) (c : Claim) where
+  instance abbrev new : Logic
+  new = table base limit pre post
+
+  abbrev pub Ready : Type (𝓁 + 2)
+  Ready = (inv : Invocation) (i u : ℕ) → (priced : rate.due inv i u) → (z : base.Ghost inv)
+      → Allows c.fold (base.fold inv z)
+      → Triple c (base.pre c.thread inv z) (run P (do_enter P inv) initial i u)
+          (λ v. given (rate.gives priced v) (base.post c.thread inv z v))
+
+  abbrev pub link : Computation → Computation → Assertion
+  link t v = given (Fits P rate t v) emp
+
+  record Ticket : Type (𝓁 + 1) where
+    pub inv : Invocation
+    pub k : Value → Computation
+    pub g : Rest
+    pub i : ℕ
+    pub u : ℕ
+    pub m : ℕ
+    pub d : ℕ
+    pub priced : rate.due inv i u
+    pub next : (v : Value) → rate.gives priced v → (n b : ℕ) → Fits P rate (k v) (resume P m d g initial v n b)
+    pub z : base.Ghost inv
+    pub may : Allows c.fold (base.fold inv z)
+
+  mod _ (K : Computation → Assertion) where
+    abbrev target : Computation → Assertion
+    target = image link K
+
+    abbrev parked : Ticket → Computation → Assertion
+    parked j = at_tree (enter P j.inv j.g (j.i + j.m) (j.u + j.d))
+        (meets_row ⦃L = base⦄ c.thread j.inv j.z λ v. K (j.k v))
+
+    abbrev pub waiting : Computation → Assertion
+    waiting y = target y or exists₁ λ j. parked j y
+
+    pub park : (inner : Fold) → Allows c.fold inner → (inv : Invocation) (k : Value → Computation) (g : Rest) (i u m d : ℕ)
+        → (priced : rate.due inv i u)
+        → ((v : Value) → rate.gives priced v → (n b : ℕ) → Fits P rate (k v) (resume P m d g initial v n b))
+        → calls ⦃L = base⦄ inner c.thread inv (λ v. K (k v)) ⊢ waiting (enter P inv g (i + m) (u + d))
+    park inner permitted inv k g i u m d priced next =
+        for_each₁ λ z. for_each λ may.
+          let j : Ticket = record { inv = inv; k = k; g = g; i = i; u = u; m = m; d = d;
+            priced = priced; next = next; z = z;
+            may = (includes_trans c.fold inner (base.fold inv z) permitted.0 may.0,
+              λ total. let t = permitted.1 total in
+                total_callee inner (base.fold inv z) (total_may_call inner (base.fold inv z) t may).1 t); } in
+          let H = meets_row ⦃L = base⦄ c.thread inv z λ v. K (k v) in
+          (elim (base.fold inv z).measure as (λ a. entering c.thread a H ⊢ H) [
+            | none ↦ comm _ _ ⨾ applied _
+            | some _ ↦ itself
+          ]) ⨾ choosing₁ _ j (give refl) ⨾ on_right _
+
+    one : Ready → (j : Ticket) → Runs c (parked j) target
+    one ready j =
+        let out = resume P j.m j.d j.g initial in
+        let F = for_any λ v. base.post c.thread j.inv j.z v -∗ K (j.k v) in
+        let h = frame F (ready j.inv j.i j.u j.priced j.z j.may) in
+        to_states c out (Related P j.m j.d out) (advances P j.m j.d out)
+          {O = target} (at (root (do_enter P j.inv)) j.i j.u (caller j.g initial)) h
+          λ v n b. for_each_beside _ _ λ fact. comm _ _ ⨾ mono (picking _ v) itself ⨾ applied _ ⨾ alone
+            ⨾ choosing _ (j.k v) (mono itself (give (j.next v fact n b)))
+
+    pub continue : Ready → Runs c waiting target
+    continue ready = leads_either (implies _ _ λ _. itself)
+        (by_cases _ _ Ticket parked (λ _. itself) (one ready))

@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Relate the remaining tree to itself. Every return below it is still a
+-- return of the original tree, even after an arbitrary reply to a call.
+mod Strengthen {𝓁} where
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use given
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.Leaves use At, Leaf, here, chose, replied
+from RattleMetered.Budget.Passage use Head
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, comm, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepLeads {𝓁} use image, implies, leads_from, leads_to, translate
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_all, for_each, for_each_beside, give, picking
+from RattleSpecs.Proofs.SepRule {𝓁} use operation_beside
+from RattleTrees.Node use choose, op, ret
+from RattleTrees.Tree use root
+from RattleTrees.Proofs.Tree use root-node
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Claim, Logic
+from RattleTriples.Triple {𝓁} use Triple, at_tree, at_return, tree_rule, tree_system
+from std.Path use ap, subst, refl, sym, ◌≡◌, ◌∙◌
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ ⦃L : Logic⦄
+    (c : Claim) (t : Computation) where
+  abbrev Under : Head → Type 0
+  Under h = (v : Value) → At v h → Leaf t v
+  abbrev link : Computation → Computation → Assertion
+  link x y = given ((x ≡ y) × Under (root x)) emp
+
+  mod _ (K : Computation → Assertion) where
+    into : (x : Computation) → Under (root x) → K x ∗ emp ⊢ image link K x
+    into x k = choosing _ x (mono itself (give (refl, k)))
+
+    step : (h : Head) → Under h → tree_rule c K h ∗ emp ⊢ tree_rule c (image link K) h
+    step (choose a g) k = for_all λ x. mono (picking _ x) itself ⨾
+        into (g x) (λ v h. k v (chose a g x h))
+    step (op o g) k = operation_beside c o (λ x. K (g x)) (λ x. image link K (g x)) emp λ x.
+        into (g x) (λ v h. k v (replied o g x tt h))
+    step _ _ = for_each_beside _ _ λ bad. absurd bad
+
+    matched : (u : Computation) → image link (λ x. tree_rule c K (root x)) u ⊢ tree_rule c (image link K) (root u)
+    matched u = for_each λ x. comm _ _ ⨾ for_each_beside _ _ λ h.
+        comm _ _ ⨾ subst (λ y. tree_rule c K (root x) ∗ emp ⊢ tree_rule c (image link K) (root y))
+          h.0 (step (root x) h.1)
+
+  pub strengthen : {H : Assertion} {Q : Value → Assertion} → Triple c H t Q →
+      Triple c H t (λ v. given (Leaf t v) (Q v))
+  strengthen {H} {Q} h = record {
+    leads =
+      let X = tree_system Value c in
+      leads_from _ (λ u. for_each λ e.
+          choosing (λ x. at_tree t H x ∗ link x u) t (alone ⨾ mono (give refl) (give (e, λ _ p. p)))) (leads_to _
+        (translate X X link (λ x. x) (λ j. j.lower)
+          (λ K. record { Next = image link K; step = matched K; rest = implies _ _ λ _. itself; })
+          (at_tree t H) (at_return Q) h.leads)
+        λ u. for_each λ x. comm _ _ ⨾ for_each_beside _ _ λ hx.
+          comm _ _ ⨾ first _ ⨾ for_each λ v. for_each λ e.
+            let path = sym (ap root e) ∙ root-node (ret v) in
+            choosing _ v (give (hx.1 v (subst (At v) (sym path) here)) ⨾ give (e ∙ hx.0)));
+  }

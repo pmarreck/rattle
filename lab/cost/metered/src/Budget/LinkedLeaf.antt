@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Ask the existing linker for the row as seen by the calling thread.
+-- Its proof has already accounted for bounds, permissions and weakenings.
+mod LinkedLeaf {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleContracts.Crate {𝓁} use Crate
+from RattleContracts.Link {𝓁} use AlwaysProved, IsConsistent, linked_setting, linked_proof
+from RattleContracts.Program {𝓁} use Platform, program_of, has_no_clash
+from RattleContracts.Proofs.Start {𝓁} use all_wanted
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program, tree_for
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Callee, Value
+from RattleMachine.Statics use Placement
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleOwnership.Stored.Setting {𝓁} use Declared
+from RattleSep.Conclusion use Guarantee
+from RattleSep.Proofs.Adequacy {𝓁} use Proved
+from RattleSep.Proofs.Wanted {𝓁} use Available
+from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
+from RattleSpecs.Proofs.SepQuantifiers use give
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleMetered.Budget.Labels.Meaning use do_call
+from RattleMetered.Budget.LiftRow {𝓁} use Watched, lift_row
+from RattleMetered.Budget.Within use Within
+from RattleTriples.Fold use Fold
+from std.Bool use true
+from std.List use List
+from std.Option use some
+from std.Path use refl, subst, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (P : Program)
+    (placement : Placement P.declarations.target) (main : Invocation) (proof : Proved P placement main)
+    (callee : Callee) (s : Row) where
+  pub contract : Declared callee s
+      → (mir : Function) → P.functions callee.id ≡ some mir
+      → Meets (denotation P.declarations mir callee.generic_args) s
+  contract declared mir named =
+      subst (λ o. Meets (λ args res. tree_for P o (call callee args res)) s) named
+        λ z args typed.
+          strengthen (give refl) (proof.meets (s.claim z).thread (call callee args s.result)
+            (s, declared, z, refl, typed, S.home))
+
+mod _ (platform : Platform) (crates : List Crate) (main : Invocation) (g : Guarantee {𝓁})
+    (apart : has_no_clash platform crates ≡ true) (ok : IsConsistent g)
+    (proofs : AlwaysProved platform crates main g)
+    ⦃R : Resources⦄ (available : Available all_wanted) (placement : Placement platform.target) where
+  abbrev P : Program
+  P = program_of platform crates
+
+  instance abbrev S : Setting
+  S = linked_setting platform crates main g apart ok proofs available placement
+
+  pub watched : (callee : Callee) (s : Row) (mir : Function) (n b : ℕ)
+      (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+      → P.functions callee.id ≡ some mir
+      → Declared callee s
+      → ((args : List Value) → Typed s.parameters args →
+          Within (do_call P.declarations mir callee.generic_args args s.result) n b)
+      → Watched P callee.id callee.generic_args mir n b s limit pre post
+  watched callee s mir n b limit pre post named declared priced =
+      let link = linked_proof platform crates main g apart ok proofs available placement in
+      lift_row P callee.id callee.generic_args mir n b s limit pre post named refl
+        (contract P placement main link callee s declared mir named) priced

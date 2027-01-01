@@ -1,0 +1,82 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A resolved direct call. All arguments and the result type come from the caller's locals.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use Flow, or_fault, run_statement, finish_with
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Syntax use Ty, Operand, Statement, function, GenericArg
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleMetered.Budget.Joint use invoke, closed
+from RattleMetered.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, Event, quietly
+from RattleMetered.Budget.Labels.Threads use do_enter
+from RattleMetered.Budget.Prepay use run, charged
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Regroup use push
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Slice use Code, strip_first, joined
+from RattleMetered.Budget.Watch use test, view, next, reject, over_steps
+from RattleTrees.Node use op
+from RattleTrees.Tree use node, trigger, root, step, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, root-node, trigger-bind
+from native.Bool use leb
+from native.List use get_elem?
+from std.Bool use true, cond
+from std.List use List, ◌∷◌
+from std.Logic use inr
+from std.Option use some, Option
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+pub resolved : (ctx : Context) (ts : List Ty) (ls : Locals) (dst id : ℕ)
+    (gs : List GenericArg) (params : List Concrete) (args : List Operand)
+    (values : List Value) (res : Concrete)
+    → closed ctx gs ≡ some params
+    → traverse (read ctx ls) args ≡ some values
+    → bind (get_elem? ts dst) (concrete ctx) ≡ some res
+    → run_statement ctx ts (Statement.call dst (function id gs) args) ls
+        ≡ node (op (inr (invoke id params values res)) (finish_with ctx ts ls dst))
+resolved ctx ts ls dst id gs params args values res eq reads result =
+  let f : Callee = record { id = id; generic_args = params } in
+  let finish = finish_with ctx ts ls dst in
+  let send : Callee → List Value → Concrete → Code Flow =
+      λ g a t. trigger (inr (call g a t)) >>= finish in
+  let pass = λ (g : Callee) (a : List Value).
+      or_fault (bind (get_elem? ts dst) (concrete ctx)) >>= send g a in
+  let start = λ (g : Callee). or_fault (traverse (read ctx ls) args) >>= pass g in
+  let name : List Concrete → Option Callee = λ ps. some (record { id = id; generic_args = ps }) in
+  ap (λ o. or_fault (bind o name) >>= start) eq ∙ pure-bind f start
+    ∙ ap (λ o. or_fault o >>= pass f) reads ∙ pure-bind values (pass f)
+    ∙ ap (λ o. or_fault o >>= send f values) result ∙ pure-bind res (send f values)
+    ∙ trigger-bind (inr (invoke id params values res)) finish
+
+pub raw : (P : Program) (ks : Stack) (t : Code Flow) (inv : Invocation)
+    (finish : Value → Code Flow) (rest : Flow → Priced Value)
+    (n b : ℕ)
+    → t ≡ node (op (inr inv) finish)
+    → run P (quietly t >>> rest) ks n b
+        ≡ step (run P (do_enter P inv) ((λ v. quietly (finish v) >>> rest) ∷ ks) n b)
+raw P ks t inv finish rest n b ok =
+  let v = joined rest (op (inr inv) finish) in
+  let free : leb 0 n ≡ true = grind in
+  let minus : n - 0 ≡ n = omega in
+  strip_first P ks n rest t b
+    ∙ ap (λ a. node (view P (test P (joined rest a, ks, n, b))))
+        (ap root ok ∙ root-node (op (inr inv) finish))
+    ∙ ap (λ x. node (view P (cond x (next P v ks (n - 0) b) (reject over_steps)))) free
+    ∙ ap (λ j. node (view P (next P v ks j b))) minus
+
+pub dispatch : (P : Program) (ks : Stack) (t : Code Flow) (inv : Invocation)
+    (finish : Value → Code Flow) (rest : Flow → Priced Value)
+    (es : List Event) (i n b : ℕ)
+    → t ≡ node (op (inr inv) finish)
+    → total es ≡ some i
+    → run P (also es (quietly t) >>> rest) ks (i + n) b
+        ≡ step (run P (do_enter P inv) ((λ v. quietly (finish v) >>> rest) ∷ ks) n b)
+dispatch P ks t inv finish rest es i n b ok price =
+  ap (λ a. run P a ks (i + n) b) (push rest es (quietly t))
+    ∙ charged P es (quietly t >>> rest) ks i n b price
+    ∙ raw P ks t inv finish rest n b ok

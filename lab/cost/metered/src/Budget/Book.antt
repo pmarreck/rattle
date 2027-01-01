@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- All the contracts of this link, including private rows and weakenings.
+mod Book {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleContracts.Link {𝓁} use linked_proof
+from RattleContracts.Main {𝓁} use guarantee_for, main_call, marked_always, runtime
+from RattleContracts.Proofs.Start {𝓁} use all_wanted
+from RattleDenotation.Program use Program
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Value use Callee, Value
+from RattleLanguage.Syntax use Function
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleOwnership.Stored.Setting {𝓁} use Declared
+from RattleSep.State.Model {𝓁} use model
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepQuantifiers use give
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleMetered.Budget.Admission {𝓁} use table
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Honor {𝓁} use Contracts, monitored
+from RattleMetered.Budget.Interruption {𝓁} use Ready
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Labels.Meaning use do_call
+from RattleMetered.Budget.Labels.Threads use body_for
+from RattleMetered.Budget.Library {𝓁} use R, S
+from RattleMetered.Budget.LiftRow {𝓁} use Watched, WatchedBy
+from RattleMetered.Budget.Within use Billing
+from RattleStatements.Linking.Library {𝓁} use Library
+from RattleTriples.Fold use Fold
+from RattleTriples.Rule {𝓁} use Claim
+from std.List use List, ◌∷◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+
+mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
+  instance abbrev resources : Resources
+  resources = R exports P lib
+  instance abbrev setting : Setting
+  setting = S exports P lib
+
+  mod _ (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+    pub contracts : Contracts the_logic limit pre post P
+    contracts =
+        let e = lib.exe in
+        subst (Contracts the_logic limit pre post) lib.program
+          (linked_proof e.platform (runtime e.globals ∷ e.crates) (main_call e) (guarantee_for e)
+            lib.verified.no_clash (refl, lib.verified.may_be_silent) (marked_always e lib.verified)
+            (model all_wanted).1 lib.verified.loads.somewhere.0).meets
+
+    pub varying : (target : Callee) (mir : Function) (rate : Rate) (n b : List Value → ℕ) (s : Row)
+        → P.functions target.id ≡ some mir → Declared target s
+        → ((vs : List Value) → Billing rate (do_call P.declarations mir target.generic_args vs s.result) (n vs) (b vs))
+        → ((c : Claim) → Ready the_logic limit pre post P rate c)
+        → WatchedBy P target.id target.generic_args mir n b s limit pre post
+    varying target mir rate n b s named declared priced ready z vs typed =
+        let inv = invoke target.id target.generic_args vs s.result in
+        let cost = subst (λ o. Billing rate (body_for P o inv) (n vs) (b vs)) (sym named) (priced vs) in
+        strengthen ⦃L = table the_logic limit pre post⦄ (give refl)
+          (monitored the_logic limit pre post P contracts rate (s.claim z).thread inv (n vs) (b vs)
+            (s, declared, z, refl, typed, setting.home) cost (ready (s.claim z)))
+
+    pub row : (target : Callee) (mir : Function) (rate : Rate) (n b : ℕ) (s : Row)
+        → P.functions target.id ≡ some mir → Declared target s
+        → ((vs : List Value) → Billing rate (do_call P.declarations mir target.generic_args vs s.result) n b)
+        → ((c : Claim) → Ready the_logic limit pre post P rate c)
+        → Watched P target.id target.generic_args mir n b s limit pre post
+    row target mir rate n b = varying target mir rate (λ _. n) (λ _. b)

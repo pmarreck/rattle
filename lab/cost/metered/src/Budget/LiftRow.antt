@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Lift the original proof once for all callers. No knowledge of the
+-- implementation of the row's contract or its static table is required.
+mod LiftRow {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleAssertions.Quantifiers use given
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleOwnership.Values use HasType
+from RattleSep.Triple {𝓁} use bind_rule, choose_rule, pure_rule
+from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
+from RattleMetered.Budget.Admission {𝓁} use table
+from RattleMetered.Budget.Bridge use monitor
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Labels.Labeled use erase
+from RattleMetered.Budget.Labels.Meaning use do_call, erased-call
+from RattleMetered.Budget.Labels.Threads use body_for
+from RattleMetered.Budget.Prepay use run
+from RattleMetered.Budget.EntryRule use initial
+from RattleMetered.Budget.Rebase {𝓁} use transfer
+from RattleMetered.Budget.Within use Within, agrees, closed, leave
+from RattleTrees.Node use fin
+from RattleTrees.Tree use step, pure, ◌>>=◌
+from RattleTriples.Fold use Fold
+from RattleTriples.Triple {𝓁} use Triple
+from std.List use List
+from std.Option use some
+from std.Path use ap, subst, sym, ◌≡◌, ◌∙◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (P : Program) (id : ℕ) (params : List Concrete)
+    (f : Function) (n b : List Value → ℕ) (s : Row)
+    (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+
+  abbrev pub WatchedBy : Type (𝓁 + 2)
+  WatchedBy = (z : s.Ghost) (args : List Value) → Typed s.parameters args
+    → Triple ⦃L = table the_logic limit pre post⦄ (s.claim z) (mean (s.pre z args))
+        (monitor P (invoke id params args s.result) (n args) (b args))
+        λ v. given (HasType s.result v) (mean (s.post z v))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (P : Program) (id : ℕ) (params : List Concrete)
+    (f : Function) (n b : ℕ) (s : Row)
+    (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+
+  abbrev pub Watched : Type (𝓁 + 2)
+  Watched = WatchedBy P id params f (λ _. n) (λ _. b) s limit pre post
+
+  pub lift_row :
+      P.functions id ≡ some f
+      → P.declarations ≡ S.declarations
+      → Meets (denotation S.declarations f params) s
+      → ((args : List Value) → Typed s.parameters args →
+          Within (do_call P.declarations f params args s.result) n b)
+      → Watched
+  lift_row named same original priced z args typed =
+      let i = invoke id params args s.result in
+      let t = do_call P.declarations f params args s.result in
+      let Q = λ (v : Value). given (HasType s.result v) (mean (s.post z v)) in
+      let H = mean (s.pre z args) in
+      let h = priced args typed in
+      let eq = ap (λ o. step (run P (body_for P o i) initial n b)) named
+                ∙ ap step (agrees P h) in
+      let ordinary = subst (λ d. Meets (denotation d f params) s) (sym same) original in
+      let old = subst (λ u. Triple ⦃L = the_logic⦄ (s.claim z) H u Q)
+          (sym (erased-call P.declarations f params args s.result)) (ordinary z args typed) in
+      let new = transfer the_logic limit pre post (s.claim z) (closed h) old in
+      subst (λ u. Triple ⦃L = table the_logic limit pre post⦄ (s.claim z) H u Q) (sym eq)
+        (choose_rule ⦃L = table the_logic limit pre post⦄ (fin 0) (λ _. erase t >>= leave) λ _.
+          bind_rule ⦃L = table the_logic limit pre post⦄ leave new λ v. choose_rule ⦃L = table the_logic limit pre post⦄ (fin 0) (λ _. pure v) λ _. pure_rule ⦃L = table the_logic limit pre post⦄ v Q)
