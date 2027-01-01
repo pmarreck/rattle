@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Successful increments and true comparisons reveal local values without assuming a well-typed program.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Context use Action, Context, as_usize, gives, has_type, usize_value
+from RattleDenotation.Denotation use or_fault, run_action, finish_with, write, Flow, normally
+from RattleDenotation.Expressions use Locals, update, read_as, read, evaluate
+from RattleDenotation.Operations use Op, Call
+from RattleIntegers.Integer use negsuc, pos, ltb_ℤ
+from RattleLanguage.Operators use binary_value, constant_value
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Value use eqb_IntTy_refl, eq_of_eqb_IntTy
+from RattleLanguage.Syntax use BinaryOp, Operand, lt, add, strict, usize, copy, binary, constant, Ty
+from RattleLanguage.Target use unsigned_word, Target, PointerSize, bits32, bits64
+from RattleLanguage.Value use Value, bool, int, eqb_IntTy, fits
+from RattleMetered.Budget.Leaves use At, Leaf, only
+from RattleOwnership.Values use number_of
+from RattleSep.Places.Typing use has_type_if
+from RattleSep.Statements.Scalars use typed_usize, usize_type
+from RattleTrees.Node use ret, fault, ◌⊕◌
+from RattleTrees.Tree use pure
+from RattleTrees.Proofs.Tree use root-node
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Option use Option, some, none, some-injective
+from std.Path use refl, sym, subst, ap, ◌≡◌, ◌∙◌
+
+mod _ {A : Type 0} where
+  pub returned : (v : A) {x : A} → Leaf {E = Op ⊕ Call} (pure v) x → v ≡ x
+  returned v {x} h = sym (only (subst (At x) (root-node (ret v)) h))
+  pub got : (o : Option A) {x : A} → Leaf (or_fault o) x → o ≡ some x
+  got (some v) h = ap some (returned v h)
+  got none {x} h = elim (subst (At x) (root-node fault) h) [ ]
+
+pub kept : (x : Locals) (d j : ℕ) (v : Value) → eqb j d ≡ false → update x d v j ≡ x j
+kept x d j v e = λ k. cond (e k) (some v) (x j)
+
+mod _ (c : Context) (x : Locals) where
+  pub wrote : (ts : List Ty) (d : ℕ) (v : Value) {y : Locals} → write c ts x d v ≡ some y → update x d v ≡ y
+  wrote ts d v e =
+      let (t, _, h) = bind_found (get_elem? ts d) (λ t. only_if (has_type c v t) (update x d v)) e in
+      (only_if_found (has_type c v t) (update x d v) h).1
+  pub finished : (ts : List Ty) (d : ℕ) (v : Value) {f : Flow} →
+      Leaf (finish_with c ts x d v) f → normally (update x d v) ≡ f
+  finished ts d v h =
+      let k = λ (y : Locals). some (normally y) in
+      let (_, e, r) = bind_found (write c ts x d v) k (got (bind (write c ts x d v) k) h) in
+      ap normally (wrote ts d v e) ∙ some-injective _ _ r
+  abbrev pub at : ℕ → Option ℕ
+  at j = bind (x j) (as_usize c)
+  literal : (t : Target) (s : PointerSize) →
+      let u = unsigned_word (record t { pointer_size = s }) in constant_value (Ty.int u) 1 ≡ some (int u (pos 1))
+  literal t bits32 = refl
+  literal t bits64 = refl
+  left : (i : ℕ) {v : Value} → read_as c x usize (copy i) ≡ some v →
+      (a : ℕ) × (at i ≡ some a) × (v ≡ usize_value c a)
+  left i h =
+      let (u, e, p) = bind_found (x i) (λ u. only_if (has_type c u usize) u) h in
+      let (ok, same) = only_if_found (has_type c u usize) u p in
+      let t = unsigned_word c.declarations.target in
+      let a = number_of u in
+      let eq = (typed_usize ⦃D = c.declarations⦄ (has_type_if ⦃D = c.declarations⦄ (usize_type ⦃D = c.declarations⦄) u ok)).0 in
+      (a, ap (λ o. bind o (as_usize c)) (e ∙ ap some eq) ∙ ap (λ b. only_if b a) (eqb_IntTy_refl t), sym same ∙ eq)
+
+  action : (o : Option Value) {v : Value} → Leaf (run_action (bind o gives)) v → o ≡ some v
+  action (some u) h = ap some (returned u h)
+  action none {v} h = elim (subst (At v) (root-node fault) h) [ ]
+  -- Only a true comparison constrains the sign of the untyped right operand.
+  right : (a : ℕ) (v : Value) → binary_value lt (usize_value c a) v ≡ some (bool true) →
+      (n : ℕ) × (as_usize c v ≡ some n) × (a < n)
+  right a (int t (pos n)) h =
+      let u = unsigned_word c.declarations.target in
+      let (ok, e) = only_if_found (eqb_IntTy u t) (bool (ltb_ℤ (pos a) (pos n))) h in
+      let same = eq_of_eqb_IntTy u t ok in
+      let yes : ltb_ℤ (pos a) (pos n) ≡ true = cc in
+      (n, ap (λ b. only_if b n) (ap (λ r. eqb_IntTy r u) (sym same) ∙ eqb_IntTy_refl u), grind_qf)
+  right a (int t (negsuc n)) h =
+      let contra = (only_if_found (eqb_IntTy (unsigned_word c.declarations.target) t) (bool (ltb_ℤ (pos a) (negsuc n))) h).1 in
+      let yes : ltb_ℤ (pos a) (negsuc n) ≡ true = cc in grind_qf
+  right _ _ h = absurd cc
+
+  via : (o : Option Value) (k : Value → Option Action) {v : Value} →
+      Leaf (run_action (bind o k)) v → (u : Value) × (o ≡ some u) × Leaf (run_action (k u)) v
+  via (some u) k h = (u, refl, h)
+  via none k {v} h = elim (subst (At v) (root-node fault) h) [ ]
+  pair : (op : BinaryOp) (i : ℕ) (r : Operand) {v : Value} →
+      Leaf (run_action (bind (read_as c x usize (copy i)) λ u. bind (read c x r) λ b. bind (binary_value op u b) gives)) v →
+      (a : ℕ) × (b : Value) × (at i ≡ some a) × (read c x r ≡ some b) × (binary_value op (usize_value c a) b ≡ some v)
+  pair op i r h =
+      let k = λ (u b : Value). bind (binary_value op u b) gives in
+      let (u, e, p) = via (read_as c x usize (copy i)) (λ u. bind (read c x r) (k u)) h in
+      let (b, f, q) = via (read c x r) (k u) p in
+      let (a, g, z) = left i e in
+      (a, b, g, f, sym (ap (λ u. binary_value op u b) z) ∙ action (binary_value op u b) q)
+  abbrev pub Less : ℕ → ℕ → Type 0
+  Less i w = (a n : ℕ) × (at i ≡ some a) × (at w ≡ some n) × (a < n)
+  pub compared : (i w : ℕ) → Leaf (run_action (evaluate c x (binary lt usize (copy i) (copy w)))) (bool true) → Less i w
+  compared i w h =
+      let (a, v, e, f, g) = pair lt i (copy w) h in
+      let (n, j, l) = right a v g in (a, n, e, ap (λ o. bind o (as_usize c)) f ∙ j, l)
+
+  pub advanced : (i : ℕ) {v : Value} → Leaf (run_action (evaluate c x (binary (add strict) usize (copy i) (constant usize 1)))) v →
+      (a : ℕ) × (at i ≡ some a) × (as_usize c v ≡ some (a + 1))
+  advanced i {v} h =
+      let (a, b, e, f, g) = pair (add strict) i (constant usize 1) h in
+      let t = c.declarations.target in
+      let u = unsigned_word t in
+      let check = λ (v : Value). only_if (has_type c v usize) v in
+      let one = usize_value c 1 in
+      let eq = (only_if_found (has_type c one usize) one (sym (ap (λ o. bind o check) (literal t t.pointer_size)) ∙ f)).1 in
+      let n = a + 1 in
+      let val = usize_value c n in
+      let when = λ (ok : Bool). cond ok (only_if (fits u (pos n)) val) none in
+      let actual = sym (ap when (eqb_IntTy_refl u)) ∙ ap (binary_value (add strict) (usize_value c a)) eq ∙ g in
+      let match = (only_if_found (fits u (pos n)) val actual).1 in
+      (a, e, sym (ap (as_usize c) match) ∙ ap (λ z. only_if z n) (eqb_IntTy_refl u))

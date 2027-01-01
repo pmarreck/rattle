@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A test is charged once. Its alternatives share the same continuation.
+from Prim.Native.Nat use ℕ, max, ◌+◌
+from RattleDenotation.Context use Context, as_bits
+from RattleDenotation.Denotation use Flow, or_fault
+from RattleDenotation.Expressions use Locals, read
+from RattleLanguage.Options use bind, find, is_some
+from RattleLanguage.Syntax use Arms, arm, switch, Operand, Body, Ty, ◌⨾◌
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Fork use Next, Fits, follow, sequence, Needs, Gives, Then, first
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, do_arms, do_body, quietly
+from RattleMetered.Budget.Leaves use Calls, permits, join_with, silent_with, allowed
+from RattleMetered.Budget.Post use Ticket, Proof, raise
+from RattleMetered.Budget.Regroup use group
+from RattleMetered.Budget.Widths use maybe
+from RattleMetered.Budget.Within use Billing
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, false
+from std.List use List
+from std.Path use subst, sym, refl
+
+mod _ (r : Rate) (rel : Calls) (c : Context) (ts : List Ty) (k : Next) (N : Needs) where
+  abbrev pub Covers : Arms → ℕ → ℕ → Type 1
+  Covers arms n b = (v : ℕ) (ls : Locals) → Gives rel N (do_arms c ts arms v ls) → Billing r (do_arms c ts arms v ls >>> k) n b
+
+  pub choose : (a d : Priced Flow) (i u j w : ℕ)
+      → (Gives rel N a → Billing r (a >>> k) i u) → (Gives rel N d → Billing r (d >>> k) j w)
+      → (p : Bool) → Gives rel N (cond p a d) → Billing r (cond p a d >>> k) (max i j) (max u w)
+  choose _ _ _ _ _ _ h _ true ok = raise r omega omega (h ok)
+  choose _ _ _ _ _ _ _ h false ok = raise r omega omega (h ok)
+
+  abbrev pub both : (keys : List ℕ) (body : Body) (rest : Arms)
+      → Proof r rel c ts k N body → Ticket (Covers rest) → Ticket (Covers (arm keys body rest))
+  both keys body rest a d =
+      (max a.0 d.0, max a.1 d.1, λ v ls.
+        choose (do_body c ts body ls) (do_arms c ts rest v ls) a.0 a.1 d.0 d.1 (a.2 ls)
+          (d.2 v ls) (is_some (find (eqb v) keys)))
+
+mod _ (r : Rate) (rel : Calls) (c : Context) (ts : List Ty) (k : Next) (N : Needs) where
+  pub dispatch : (tail : Body) (src : Operand) (arms : Arms) (n b : ℕ)
+      → Covers r rel c ts (follow c ts k tail) (Then rel c ts tail N) arms n b
+      → Fits {rate = r} rel c ts k N (switch src arms ⨾ tail) (1 + n) b
+  dispatch tail src arms n b h =
+      sequence rel c ts k N tail (switch src arms) 1 n b (λ _. refl) λ ls need.
+        let o = bind (read c ls src) as_bits in
+        let pick = λ (v : ℕ). do_arms c ts arms v ls in
+        let g = follow c ts k tail in
+        subst (λ t. Billing r t n b) (sym (group g (quietly (or_fault o)) pick))
+          (first (λ v. pick v >>> g) n b (maybe o) λ v l.
+            h v ls λ x p. need x (join_with (permits rel) (quietly (or_fault o)) pick (silent_with (permits rel) _ (allowed rel (maybe o) l)) p))

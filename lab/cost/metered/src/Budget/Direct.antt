@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A direct, fully instantiated call. Operand lookup and result layout can
+-- fault. A successful dispatch must use the price for this invocation.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use Flow, or_fault, finish_with, write, normally
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use call
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Syntax use Statement, Body, Ty, GenericArg, Operand, function, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleMetered.Budget.Joint use closed
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, runs, quietly
+from RattleMetered.Budget.Leaves use Calls, permits, raw, Reaches, Ends as Hit, allowed, bind_leaf, pure_leaf, silent_with, At, replied, along
+from RattleMetered.Budget.Fork use Next, Fits, follow, sequence, first, Then, Needs
+from RattleMetered.Budget.Routes use restrict, possible, forward, locals, select, Ends
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Slice use Code, failed
+from RattleMetered.Budget.Widths use maybe
+from RattleMetered.Budget.Within use Billing, send
+from RattleTrees.Node use fault, op
+from RattleTrees.Tree use trigger, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, pure-bind, node-bind, trigger-bind
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, some
+from std.Path use subst, sym, refl, ap, ◌∙◌, ◌≡◌
+
+pub selected : (rel : Calls) (d : RattleMetered.Budget.Routes.Route) (t : Code Flow) → Ends d t →
+    (x : Flow) → Hit (raw (permits rel)) t x → Hit (raw (permits rel)) t (select d x)
+selected rel d t eq x h =
+    subst (λ u. Hit (raw (permits rel)) u (select d x)) eq (bind_leaf t (λ v. RattleTrees.Tree.pure (select d v)) h (pure_leaf _))
+
+mod _ {rate : Rate} (rel : Calls) (c : Context) (ts : List Ty) (g : Next) (N : Needs)
+    (dst id : ℕ) (gs : List GenericArg) (params : List Concrete) (args : List Operand) (rest : Body) (fee i u m d : ℕ) where
+  abbrev name : Callee
+  name = record { id = id; generic_args = params }
+
+  abbrev site : Statement
+  site = Statement.call dst (function id gs) args
+
+  abbrev k : Flow → Priced Value
+  k = follow c ts g rest
+
+  abbrev head : Code Flow → Type 1
+  head t = ((x : Flow) → Hit (raw (permits rel)) t x → Then rel c ts rest N x) → Billing rate (quietly t >>> k) (i + m) (u + d)
+
+  mod _ (tail : Fits {rate = rate} rel c ts g N rest m d) where
+    through : {A : Type 0} (x : Option A) (g : A → Code Flow)
+        → ((a : A) → head (g a)) → head (or_fault x >>= g)
+    through none g _ =
+        subst head (sym (node-bind fault g)) λ _.
+          along k (failed u) λ x l. elim (subst (At x) (root-node fault) l) [ ]
+    through (some a) g h = subst head (sym (pure-bind a g)) (h a)
+
+    pub direct : closed c gs ≡ some params → ((ls : Locals) → total [ runs c ts site ls ] ≡ some fee)
+        → (pay : (vs : List Value) (res : Concrete) → rate.due (call name vs res) i u)
+        → ((vs : List Value) (res : Concrete) (v : Value) → rate.gives (pay vs res) v → rel (call name vs res) v)
+        → Fits {rate = rate} rel c ts g N (site ⨾ rest) (fee + (i + m)) (u + d)
+    direct args_ok price pay promises = sequence rel c ts g N rest site fee (i + m) (u + d) price λ ls need.
+        let result = bind (get_elem? ts dst) (concrete c) in
+        let next = finish_with c ts ls dst in
+        let invoke : Callee → List Value → Concrete → Code Flow =
+            λ who a res. trigger (inr (call who a res)) >>= next in
+        let values = traverse (read c ls) args in
+        let start : Callee → Code Flow =
+            λ who. or_fault values >>= λ a. or_fault result >>= invoke who a in
+        let resolve : List Concrete → Option Callee =
+            λ ps. some (record { id = id; generic_args = ps }) in
+        let proof = subst head (sym (ap (λ o. or_fault (bind o resolve) >>= start) args_ok ∙ pure-bind name start))
+              (through values (λ a. or_fault result >>= invoke name a) λ a.
+                through result (invoke name a) λ res.
+                  subst head (sym (trigger-bind (inr (call name a res)) next))
+                    (λ grant. send (call name a res) next k i u m d (pay a res) λ v fact.
+                      let o = write c ts ls dst v in
+                      let cost = maybe (bind o λ l. some (normally l)) in
+                      let image = possible forward normally o (λ _. refl) in
+                      subst (λ t. Billing rate t m d)
+                        (sym (restrict forward k cost image))
+                        (first (λ x. k (normally (locals x))) m d cost λ x l.
+                          tail (locals x) (grant _ (subst (Reaches (raw (permits rel)) _) (sym (root-node (op (inr (call name a res)) next)))
+                            (replied (inr (call name a res)) next v (promises a res v fact)
+                              (selected rel forward (next v) image x (allowed rel cost l)))))))) in
+        proof λ x h. need x (silent_with (permits rel) _ h)

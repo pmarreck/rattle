@@ -1,6 +1,8 @@
 -- Copyright 2026 Peter Marreck / Mecha LLC
 -- SPDX-License-Identifier: AGPL-3.0-only
 
+-- This experiment prices projected loads and stores and additional MIR
+-- operations separately so the released Budget.Prices table stays stable.
 -- Prices for MIR events. A call here pays for passing values. Plan adds
 -- the price of the callee and the rest of the calling function.
 

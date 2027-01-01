@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The skip case is also the base case after the final assignment.
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use Flow, normally
+from RattleLanguage.Syntax use skip
+from RattleMetered.Budget.Fork use Next
+from RattleMetered.Budget.Labels.Done use lift-pure
+from RattleMetered.Budget.Labels.Meaning use do_body
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleMetered.Budget.Leaves use At, only, forget
+from RattleMetered.Budget.Post use Post, Proof
+from RattleMetered.Budget.Reflect use check, replies
+from RattleMetered.Budget.Within use Billing, absent
+from RattleTrees.Node use ret
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use root
+from std.List use []
+from std.Option use Option, some, none
+from std.Path use ap, sym, subst, ◌≡◌, ◌∙◌
+
+mod _ (c : Context) (ls : Locals) (k : Next) (h : Billing absent (k (normally ls)) 0 0) where
+  abbrev N : Flow → Type 0
+  N u = u ≡ normally ls
+  pay : (u : Flow) → N u → Billing absent (k u) 0 0
+  pay u eq = subst (λ v. Billing absent (k v) 0 0) (sym eq) h
+  abbrev post : Post absent k N
+  post = record { normal = (0, 0, λ x. pay (normally x));
+      returns = (0, 0, λ v. pay _); jump = λ d. (0, 0, λ x. pay _) }
+  abbrev Present : Option (Proof absent (replies absent (λ _ _. none)) c [] k N skip) → Type 0
+  Present none = ⊥
+  Present (some _) = Unit {0}
+  abbrev get : (o : Option (Proof absent (replies absent (λ _ _. none)) c [] k N skip)) → Present o → Proof absent (replies absent (λ _ _. none)) c [] k N skip
+  get none bad = absurd bad
+  get (some p) _ = p
+  pub accepted : Billing absent (do_body c [] skip ls >>> k) 0 0
+  accepted =
+      let p = get (check absent (λ _ _. none) c [] k N post skip) tt in
+      p.2 ls λ u z. ap (λ a. a.1) (only (subst (At (z.0, u))
+        (ap root (lift-pure (normally ls)) ∙ root-node (ret ([], normally ls))) (forget z.1)))

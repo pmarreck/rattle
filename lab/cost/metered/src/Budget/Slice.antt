@@ -1,0 +1,167 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- An ordinary fragment and a labeled continuation. No hypothesis
+-- about the continuation, the caller stack, or future answers.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Operations use Op, Call, Request, RequestAnswer, on_world, abort
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use AbortKind
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.Labels.Labeled use also, asks, faults, picks, noting, lift, root-lift, plain, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Event, Priced, quietly
+from RattleMetered.Budget.Labels.Threads use LoggedNode, label_of
+from RattleMetered.Budget.Loop.Meter.Count use amount
+from RattleMetered.Budget.Prepay use run, see, prepaid
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Watch use supported, test, view, pay, next, expose, reject, over_steps, over_traffic, unsupported, access
+from RattleTrees.Node use Node, Arity, Choice, choose, op, fault, ret, graft, ◌⊕◌
+from RattleTrees.Tree use Tree, node, root, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, root-bind, node-bind
+from native.Bool use leb
+from std.Bool use true, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, sym, refl, fun_ext, ◌∙◌, ◌≡◌
+
+abbrev pub Code : Type 0 → Type 0
+Code A = Tree (Op ⊕ Call) A
+
+abbrev pub Head : Type 0 → Type 0
+Head A = Node (Op ⊕ Call) A (Code A)
+
+-- Exactly u bytes on return. No extra charge after a fault.
+pub data Cost {A : Type 0} : Code A → ℕ → Type 0 where
+  done : (x : A) → Cost (node (ret x)) 0
+  failed : (u : ℕ) → Cost (node fault) u
+  stopped : (why : AbortKind) (h : ⊥ → Code A) (u : ℕ)
+      → Cost (node (op (inl (abort why)) h)) u
+  pick : (a : Arity) (k : Choice a → Code A) (u : ℕ)
+      → ((c : Choice a) → Cost (k c) u) → Cost (node (choose a k)) u
+  request : (r : Request) (k : RequestAnswer r → Code A) (u : ℕ)
+      → supported r ≡ true → ((a : RequestAnswer r) → Cost (k a) u)
+      → Cost (node (op (inl (on_world r)) k)) (amount r + u)
+
+unit : (es : List Event) → es ++ [] ≡ es
+unit [] = refl
+unit (e ∷ es) = ap (λ xs. e ∷ xs) (unit es)
+
+mod _ {A : Type 0} (k : A → Priced Value) where
+  abbrev pub joined : Head A → LoggedNode
+  joined (ret a) = root (k a)
+  joined (op o h) = op ([], asks o) λ x. quietly (h x) >>> k
+  joined (choose a h) = op ([], picks a) λ x. quietly (h x) >>> k
+  joined fault = op ([], faults) λ x. quietly (absurd x) >>> k
+
+  abbrev plug : Head A → List Event → LoggedNode
+  plug v es =
+      graft (λ it. root (also it.0 (k it.1))) (λ u. u >>> k) (noting es (plain lift v))
+
+  payment : (v : Head A) (es : List Event) → plug v es ≡ noting es (joined v)
+  payment (ret a) es = root-node (noting (es ++ []) (root (k a)))
+      ∙ ap (λ xs. noting xs (root (k a))) (unit es)
+  payment (op _ _) _ = refl
+  payment (choose _ _) _ = refl
+  payment fault es = ap (λ h. op (es ++ [], faults) h) (fun_ext λ e. absurd e)
+
+  pub bare : (t : Code A) → root (quietly t >>> k) ≡ noting [] (joined (root t))
+  bare t =
+      let f = λ (it : List Event × A). also it.0 (k it.1) in
+      root-bind (quietly t) f
+      ∙ ap (graft (λ a. root (f a)) (λ u. u >>= f)) (root-lift t ∙ unchanged (root t))
+      ∙ payment (root t) []
+    where
+      unchanged : (v : Head A) → plain {Event = Event} (lift {Event = Event}) v ≡ noting [] (plain {Event = Event} (lift {Event = Event}) v)
+      unchanged (ret _) = refl
+      unchanged (op _ _) = refl
+      unchanged (choose _ _) = refl
+      unchanged fault = refl
+
+  pub marked : (t : Code A) (es : List Event)
+      → root (also es (quietly t) >>> k) ≡ noting es (joined (root t))
+  marked t es =
+      let f = λ (it : List Event × A). also it.0 (k it.1) in
+      root-bind (also es (quietly t)) f
+      ∙ ap (graft (λ a. root (f a)) (λ u. u >>= f))
+        (root-node (noting es (root (quietly t))) ∙ ap (noting es) (root-lift t))
+      ∙ payment (root t) es
+
+mod _ (P : Program) (ks : Stack) (n : ℕ) where
+  abbrev show_node : LoggedNode → ℕ → Computation
+  show_node v b = node (view P (test P (v, ks, n, b)))
+
+  direct : (v : LoggedNode) (b : ℕ) → label_of v ≡ [] →
+      show_node v b ≡ node (view P (next P v ks n b))
+  direct v b h =
+      let free : leb 0 n ≡ true = grind in
+      let minus : n - 0 ≡ n = omega in
+      ap (λ x. node (view P x)) (
+        ap (λ es. pay P v ks n b (total es)) h
+        ∙ ap (λ x. cond x (next P v ks (n - 0) b) (reject over_steps)) free
+        ∙ ap (λ i. next P v ks i b) minus)
+
+  access_ok : (r : Request) (k : RequestAnswer r → Priced Value) (u b : ℕ)
+      → supported r ≡ true
+      → access r k ks n (amount r + u + b) ≡
+        expose (op (inl (on_world r)) λ a. (root (k a), ks, n, u + b))
+  access_ok r k u b ok =
+      let left : amount r + u + b - amount r ≡ u + b = omega in
+      let enough : leb (amount r) (amount r + u + b) ≡ true = grind in
+      let ask = λ (m : ℕ). expose (op (inl (on_world r)) λ a. (root (k a), ks, n, m)) in
+      let t = ask (amount r + u + b - amount r) in
+      ap (λ y. cond y (cond (leb (amount r) (amount r + u + b)) t (reject over_traffic)) (reject unsupported)) ok
+      ∙ ap (λ x. cond x t (reject over_traffic)) enough ∙ ap ask left
+
+  mod _ {A : Type 0} (k : A → Priced Value) where
+    pub strip_first : (t : Code A) (b : ℕ)
+        → run P (quietly t >>> k) ks n b ≡ show_node (joined k (root t)) b
+    strip_first t b =
+        let zero : n ≡ 0 + n = omega in
+        see P _ ∙ ap (λ x. node (view P x)) (
+          ap (λ v. test P (v, ks, n, b)) (bare k t)
+          ∙ ap (λ i. test P (noting [] (joined k (root t)), ks, i, b)) zero
+          ∙ prepaid P [] (joined k (root t)) ks 0 n b refl)
+
+    mod _ (b : ℕ) where
+      abbrev cont : A → Computation
+      cont a = run P (k a) ks n b
+
+      pub expand : {t : Code A} {u : ℕ} → Cost t u →
+          run P (quietly t >>> k) ks n (u + b) ≡ (t >>= cont)
+      expand (done x) =
+          let zero : 0 + b ≡ b = omega in
+          strip_first _ _ ∙ ap (λ v. show_node (joined k v) (0 + b)) (root-node (ret x))
+          ∙ ap (show_node (root (k x))) zero ∙ sym (see P _)
+          ∙ sym (RattleTrees.Proofs.Tree.pure-bind x cont)
+      expand (failed u) =
+          strip_first _ _ ∙ ap (λ v. show_node (joined k v) (u + b)) (root-node fault)
+          ∙ direct (joined k fault) (u + b) refl ∙ sym (node-bind fault cont)
+      expand (stopped why h u) =
+          let v = op (inl (abort why)) h in
+          strip_first _ _ ∙ ap (λ s. show_node (joined k s) (u + b)) (root-node v)
+          ∙ direct (joined k v) (u + b) refl
+          ∙ ap (λ f. node (op (inl (abort why)) f)) (fun_ext λ x. absurd x)
+          ∙ sym (node-bind v cont)
+      expand (pick a h u branches) =
+          let v = choose a h in
+          strip_first _ _ ∙ ap (λ s. show_node (joined k s) (u + b)) (root-node v)
+          ∙ direct (joined k v) _ refl
+          ∙ ap (λ f. node (choose a f)) (fun_ext λ x. expand (branches x))
+          ∙ sym (node-bind v cont)
+      expand (request r h u ok branches) =
+          let v = op (inl (on_world r)) h in
+          strip_first _ _ ∙ ap (λ s. show_node (joined k s) (amount r + u + b)) (root-node v)
+          ∙ direct (joined k v) _ refl
+          ∙ ap (λ x. node (view P x)) (access_ok r (λ a. quietly (h a) >>> k) u b ok)
+          ∙ ap (λ f. node (op (inl (on_world r)) f)) (fun_ext λ x. expand (branches x))
+          ∙ sym (node-bind v cont)
+
+      pub prefix : (es : List Event) (i : ℕ) {t : Code A} {u : ℕ}
+          → total es ≡ some i → Cost t u →
+          run P (also es (quietly t) >>> k) ks (i + n) (u + b) ≡ (t >>= cont)
+      prefix es i {t} {u} price h =
+          see P _ ∙ ap (λ x. node (view P x)) (
+              ap (λ v. test P (v, ks, i + n, u + b)) (marked k t es)
+              ∙ prepaid P es (joined k (root t)) ks i n (u + b) price)
+          ∙ sym (strip_first t (u + b)) ∙ expand h

@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Keep the operational layout and both equations used to resolve it.
+from Prim.Native.Nat use max
+from RattleDenotation.Context use Context, Action, concrete, with_layout, performs
+from RattleDenotation.Operations use abort
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Ty, type_overflow
+from RattleLanguage.Types use Concrete
+from RattleMetered.Budget.Plan use known
+from RattleMetered.Budget.Prices use built
+from std.Option use Option, some, none
+from std.Path use ap, ◌≡◌, ◌∙◌
+
+mod _ (c : Context) (t : Ty) where
+  pub record Fixed : Type 0 where
+    pub layout : Layout
+    pub work : built c t ≡ some (max layout.size 1)
+    pub resolve : (k : Layout → Option Action) →
+        bind (concrete c t) (λ x. with_layout c x k) ≡ k layout
+
+  abbrev pub fix : (v : Concrete) → concrete c t ≡ some v →
+      (l : Layout) → layout_of c.declarations v ≡ some l → Fixed
+  fix v h l d =
+    let eq = ap (λ o. bind o (layout_of c.declarations)) h ∙ d in
+    record {
+      layout = l;
+      work = ap (λ o. bind o λ a. some (max a.size 1)) eq;
+      resolve = λ k. ap (λ o. bind o λ x. with_layout c x k) h ∙
+          ap (λ o. elim o [ some x ↦ k x | none ↦ performs (abort type_overflow) absurd ]) d
+    }
+
+  abbrev pub fixed : Option Fixed
+  fixed = bind (known (concrete c t)) λ v.
+      bind (known (layout_of c.declarations v.0)) λ l.
+        some (fix v.0 v.1 l.0 l.1)

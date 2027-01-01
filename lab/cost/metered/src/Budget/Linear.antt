@@ -1,0 +1,171 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Fold a sequence from the end. The proof at an assignment may assume
+-- nothing about the locals. An early exit does not have to spend the tail.
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Fork use first
+from RattleMetered.Budget.Words use got
+from RattleLanguage.Proofs.Options use only_if_found
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use
+    Flow, normally, check_result, context_of, goes_on, or_fault, returned_value, aborting, run_statement
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Room, reserve, for_frame, for_tables
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Options use only_if, is_some
+from RattleLanguage.Syntax use Function, Body, Ty, Statement, skip, type_overflow, local_types, ◌⨾◌
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from RattleMetered.Budget.Labels.Labeled use asks, also, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use
+    Priced, enters, leaves, reserving_too, quietly, go_on, do_body, do_statement, do_function, do_call, runs
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Regroup use group, push
+from RattleMetered.Budget.Slice use Cost, Code, stopped, done
+from RattleMetered.Budget.Widths use maybe
+from RattleMetered.Budget.Within use Billing, absent, finish, room, mark, before
+from RattleTrees.Proofs.Tree use node-bind
+from RattleTrees.Node use op
+from RattleTrees.Tree use pure
+from RattleMetered.Budget.Labels.Done use lift-pure, done-then
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, subst, sym, refl, ◌≡◌, ◌∙◌
+
+mod _ {rate : Rate} where
+  pub free : {A : Type 0} {t : Code A} (k : A → Priced Value) (n b : ℕ)
+      → Cost t 0 → ((x : A) → Billing rate (k x) n b) → Billing rate (quietly t >>> k) n b
+  free {t} k n b h d =
+      let zero : 0 + b ≡ b = omega in
+      subst (Billing rate (quietly t >>> k) n) zero (before k h d)
+
+  reserve_then : (needed : Bool) (r : Room) (t : Priced Value) (k : Value → Priced Value) (n b : ℕ)
+      → Billing rate (t >>> k) n b → Billing rate (reserving_too needed r t >>> k) n b
+  reserve_then false _ _ _ _ _ h = h
+  reserve_then true r t k n b h =
+      subst (λ v. Billing rate v n b)
+        (sym (node-bind (op ([], asks (inl (reserve r))) λ _. t) λ it. also it.0 (k it.1)))
+        (room r h)
+
+  mod _ (f : Function) (params : List Concrete) where
+    abbrev end : Value → Priced Value
+    end v = also [ leaves f params ] (quietly (pure v))
+
+    ends : (n b : ℕ) (v : Value) → Billing rate (end v) n b
+    ends n b v =
+        let zero : 0 + n ≡ n = omega in
+        subst (λ i. Billing rate (end v) i b) zero (mark [ leaves f params ] {i = 0} refl (finish v n b))
+
+    mod _ (c : Context) where
+      abbrev pub exit : Flow → Priced Value
+      exit x = quietly (or_fault (returned_value c f.result x)) >>> end
+
+      pub leaves_now : (n b : ℕ) (x : Flow) → Billing rate (exit x) n b
+      leaves_now n b x = free end n b (maybe (returned_value c f.result x)) (ends n b)
+
+      abbrev ts : List Ty
+      ts = local_types f
+
+      abbrev pub Walk : Body → ℕ → ℕ → Type 1
+      Walk body n b = (ls : Locals) → Billing rate (do_body c ts body ls >>> exit) n b
+
+      pub empty : (n b : ℕ) → Walk skip n b
+      empty n b ls = free exit n b (done (normally ls)) (leaves_now n b)
+
+      mod _ (s : Statement) (rest : Body) (i u n b : ℕ) where
+        abbrev pub follow : Flow → Priced Value
+        follow x = go_on (do_body c ts rest) x >>> exit
+
+        pub after : Walk rest n b → (x : Flow) → Billing rate (follow x) n b
+        after h (normally ls) = h ls
+        after _ x = free exit n b (done x) (leaves_now n b)
+
+        abbrev head : Locals → Priced Flow
+        head ls = reserving_too (is_some (late_method s)) for_tables (do_statement c ts s ls)
+
+        pub line :
+            ((ls : Locals) → head ls ≡ quietly (run_statement c ts s ls))
+            → ((ls : Locals) → total [ runs c ts s ls ] ≡ some i)
+            → ((ls : Locals) → Cost (run_statement c ts s ls) u)
+            → Walk rest n b → Walk (s ⨾ rest) (i + n) (u + b)
+        line flat price cost tail ls =
+            let es = [ runs c ts s ls ] in
+            let t = quietly (run_statement c ts s ls) in
+            let eq = group exit (also es (head ls)) (go_on (do_body c ts rest))
+                ∙ ap (λ a. also es a >>> follow) (flat ls)
+                ∙ push follow es t in
+            subst (λ v. Billing rate v (i + n) (u + b)) (sym eq)
+              (mark es (price ls) (before follow (cost ls) (after tail)))
+
+    mod _ (D : Declarations) (args : List Value) (res : Concrete) (n b : ℕ) where
+      abbrev Here : Context → Locals → Type 1
+      Here c ls = Billing rate (do_body c (local_types f) f.body ls >>> exit c) n b
+      body : (c : Context) → Here c (get_elem? args) → Billing rate (do_function c f args >>> end) n b
+      body c proof =
+          let loc = only_if (have_types c args f.parameters) (get_elem? args) in
+          let start = quietly (or_fault loc) in
+          let go = λ (ls : Locals). do_body c (local_types f) f.body ls in
+          let ret = λ (x : Flow). quietly (or_fault (returned_value c f.result x)) in
+          subst (λ v. Billing rate v n b) (sym (group end start (λ ls. go ls >>> ret)))
+            (first (λ ls. go ls >>> ret >>> end) n b (maybe loc) λ ls h.
+              let e = (only_if_found (have_types c args f.parameters) (get_elem? args) (got loc h)).1 in
+              subst (λ v. Billing rate v n b) (sym (group end (go ls) ret)) (subst (Here c) e proof))
+
+      abbrev checked : Context → Bool → Priced Value
+      checked c ok = cond ok
+          (quietly (or_fault (check_result c f res)) >>> λ _. do_function c f args)
+          (quietly (aborting type_overflow))
+
+      ready : (c : Context) (ok : Bool) → Here c (get_elem? args) → Billing rate (checked c ok >>> end) n b
+      ready c false _ = free end n b (stopped type_overflow _ 0) (ends n b)
+      ready c true proof =
+          let r = check_result c f res in
+          subst (λ v. Billing rate v n b) (sym (group end (quietly (or_fault r)) (λ _. do_function c f args)))
+            (free (λ _. do_function c f args >>> end) n b (maybe r) λ _. body c proof)
+
+      abbrev run : Context → Priced Value
+      run c = checked c (goes_on c f args res)
+
+      abbrev k : Context → Priced Value
+      k c = run c >>> end
+
+      enter : Billing rate (quietly (or_fault (context_of D f params)) >>> k) n b →
+          Billing rate (do_call D f params args res) n b
+      enter paid =
+          let e = [ enters f params ] in
+          let ctx = context_of D f params in
+          let test = λ (c : Context). checked c (goes_on c f args res) in
+          let start = quietly (or_fault ctx) in
+          let inner = start >>> test in
+          let tables = reserving_too (builds_tables f) for_tables inner in
+          let frame = reserving_too true for_frame tables in
+          let zero : 0 + n ≡ n = omega in
+          subst (λ v. Billing rate v n b) (sym (push end e frame))
+            (subst (λ j. Billing rate (also e (frame >>> end)) j b) zero
+              (mark e {i = 0} refl (reserve_then true for_frame tables end n b
+                (reserve_then (builds_tables f) for_tables inner end n b
+                  (subst (λ v. Billing rate v n b) (sym (group end start test))
+                    paid)))))
+
+      pub function : ((c : Context) → Walk c f.body n b) → Billing rate (do_call D f params args res) n b
+      function proof = enter (free k n b (maybe (context_of D f params))
+          λ c. ready c (goes_on c f args res) (proof c (get_elem? args)))
+
+      pub initial : (c : Context) → context_of D f params ≡ some c →
+          Here c (get_elem? args) → Billing rate (do_call D f params args res) n b
+      initial c known h =
+          let zero : 0 + n ≡ n = omega in
+          let paid = ready c (goes_on c f args res) h in
+          enter (subst (λ o. Billing rate (quietly (or_fault o) >>> k) n b) (sym known)
+            (subst (λ t. Billing rate t n b)
+              (sym (ap (λ v. v >>> k) (lift-pure c) ∙ done-then [] c k))
+              (subst (λ j. Billing rate (also [] (k c)) j b) zero (mark [] {i = 0} refl paid))))
+      pub at_context : (c : Context) → context_of D f params ≡ some c →
+          Walk c f.body n b → Billing rate (do_call D f params args res) n b
+      at_context c known h = initial c known (h (get_elem? args))
+
+abbrev pub Covers : Function → List Concrete → Context → Body → ℕ → ℕ → Type 1
+Covers = Walk {rate = absent}

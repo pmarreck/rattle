@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A missing pointer faults. For actual reads and writes the layout used
+-- for pricing has to be the one used by the operational semantics.
+from Prim.Native.Nat use ℕ, max, ◌+◌
+from RattleDenotation.Context use Context, Action, performs, with_layout
+from RattleDenotation.Denotation use run_action, run_statement, finish_with, write, normally
+from RattleDenotation.Expressions use Locals, read, store_action, needed_align, with_place
+from RattleDenotation.Operations use on_memory, plain, abort
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.MemoryOp use load as get, store as put
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Ty, Local, Operand, Place, type_overflow, load, store, assign
+from RattleLanguage.Value use Pointer, unit
+from RattleMetered.Budget.Location use walk, resolved, work
+from RattleMetered.Budget.Plan use known
+from RattleLanguage.Types use Concrete
+from RattleMetered.Budget.Slice use Cost, stopped, failed, request, done
+from RattleMetered.Budget.Widths use continue, maybe, nans, sequence
+from RattleTrees.Tree use pure, ◌>>=◌
+from std.List use List
+from std.Option use Option, some, none
+from std.Path use refl, subst, sym, ap, ◌≡◌, ◌∙◌
+
+mod _ (place : Place) where
+  abbrev access : Pointer → Layout → Option Action
+  access p l = performs (on_memory (get p l.size (needed_align place l.align))) l.decode
+
+  fetch : (p : Pointer) (l : Layout) → Cost (run_action (access p l)) l.size
+  fetch p l =
+      let same : l.size + 0 ≡ l.size = omega in
+      subst (Cost (run_action (access p l))) same
+        (request (plain (get p l.size (needed_align place l.align))) _ 0 refl λ b. maybe (l.decode b))
+
+  abbrev send : Pointer → Layout → Option Bytes → Option Action
+  send p l o = bind o λ bytes. performs (on_memory (put p l.size (needed_align place l.align) bytes)) λ _. some unit
+
+  write_bytes : (p : Pointer) (l : Layout) (o : Option Bytes) → Cost (run_action (send p l o)) l.size
+  write_bytes _ l none = failed l.size
+  write_bytes p l (some bytes) =
+      let same : l.size + 0 ≡ l.size = omega in
+      subst (Cost (run_action (send p l (some bytes)))) same
+        (request (plain (put p l.size (needed_align place l.align) bytes)) _ 0 refl λ _. done unit)
+
+mod _ (c : Context) (place : Place) where
+  pub record Meter : Type 0 where
+    pub ty : Concrete
+    pub l : Layout
+    pub selected : resolved c place ≡ some ty
+    pub laid : layout_of c.declarations ty ≡ some l
+    pub price : work c place ≡ some (max l.size 1)
+
+  abbrev pub measure : Option Meter
+  measure = bind (known (resolved c place)) λ t.
+      bind (known (layout_of c.declarations t.0)) λ l.
+        some record {
+          ty = t.0; l = l.0; selected = t.1; laid = l.1;
+          price = ap (λ o. bind o λ a. some (max a.size 1))
+              (ap (λ o. bind o (layout_of c.declarations)) t.1 ∙ l.1)
+        }
+
+  mod _ (m : Meter) (ts : List Ty) (ls : Locals) where
+    mod _ (k : Pointer → Layout → Option Action) where
+      abbrev next : Pointer → Concrete → Option Action
+      next x t = with_layout c t (k x)
+
+      count : ((p : Pointer) (l : Layout) → Cost (run_action (k p l)) l.size)
+          → Cost (run_action (with_place c ls place next)) m.l.size
+      count paid =
+          let H = λ (o : Option Action). Cost (run_action o) m.l.size in
+          walk c ls H (failed _) (stopped type_overflow _ _) place next
+            (λ x t h.
+              let eq = std.Option.some-injective t m.ty (sym h ∙ m.selected) in
+              let laid = ap (layout_of c.declarations) eq ∙ m.laid in
+              subst H (sym (ap (λ o. elim o [
+                some l ↦ k x l | none ↦ performs (abort type_overflow) absurd ]) laid))
+                (paid x m.l))
+            (m.ty, m.selected)
+
+    pub read_cost : (dst : Local) →
+        Cost (run_statement c ts (assign dst (load place)) ls) m.l.size
+    read_cost dst = continue (finish_with c ts ls dst) (count (access place) (fetch place))
+        λ v. maybe (bind (write c ts ls dst v) λ out. some (normally out))
+
+    pub write_cost : (value : Operand) →
+        Cost (run_statement c ts (store place value) ls) m.l.size
+    write_cost value =
+        let a = store_action c ls place value in
+        let k = λ (bits : ℕ). run_action (a bits) >>= λ _. pure (normally ls) in
+        let out = λ (bits : ℕ) (l : Layout). bind (read c ls value) (l.encode bits) in
+        let same : 0 + m.l.size ≡ m.l.size = omega in
+        subst (Cost (run_statement c ts (store place value) ls)) same
+          (sequence k m.l.size (λ bits. continue (λ _. pure (normally ls))
+            (count (λ p l. send place p l (out bits l)) (λ p l. write_bytes place p l (out bits l)))
+            λ _. done (normally ls)) (nans (read c ls value)))

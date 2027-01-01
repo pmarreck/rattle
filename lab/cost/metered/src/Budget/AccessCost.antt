@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- One resolution and one width, including all choices of NaN bits.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context, Action, performs, with_layout
+from RattleDenotation.Denotation use
+    run_statement, run_action, finish_with, normally, write
+from RattleDenotation.Expressions use Locals, read, needed_align, store_action
+from RattleDenotation.Operations use abort, on_memory, plain
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.MemoryOp use load as get, store as put
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Local, Operand, Place, Ty, assign, store, load, type_overflow
+from RattleLanguage.Value use Pointer, unit
+from RattleMetered.Budget.Resolve use Sink, Route, route, found, missing, overflow
+from RattleMetered.Budget.Slice use Cost, failed, done, stopped, request
+from RattleMetered.Budget.Widths use continue, maybe, nans, sequence
+from RattleTrees.Tree use pure, ◌>>=◌
+from std.List use List
+from std.Option use Option, some, none
+from std.Path use refl, subst, ◌≡◌
+
+abbrev size : Option Layout → ℕ
+size none = 0
+size (some l) = l.size
+
+abbrev reading : Place → Pointer → Layout → Option Action
+reading p x l = performs (on_memory (get x l.size (needed_align p l.align))) l.decode
+
+abbrev writing : Place → Pointer → Layout → Option Bytes → Option Action
+writing p x l b = bind b λ bytes.
+    performs (on_memory (put x l.size (needed_align p l.align) bytes)) λ _. some unit
+
+abbrev at_layout : Option Layout → (Layout → Option Action) → Option Action
+at_layout l k = elim l [ some a ↦ k a | none ↦ performs (abort type_overflow) absurd ]
+
+load_width : (p : Place) (x : Pointer) (o : Option Layout) →
+    Cost (run_action (at_layout o (reading p x))) (size o)
+load_width _ _ none = stopped type_overflow _ 0
+load_width p x (some l) =
+    let same : l.size + 0 ≡ l.size = omega in
+    subst (Cost (run_action (reading p x l))) same
+      (request (plain (get x l.size (needed_align p l.align))) _ 0 refl λ b. maybe (l.decode b))
+
+store_width : (p : Place) (x : Pointer) (l : Layout) (o : Option Bytes) →
+    Cost (run_action (writing p x l o)) l.size
+store_width _ _ l none = failed l.size
+store_width p x l (some b) =
+    let same : l.size + 0 ≡ l.size = omega in
+    subst (Cost (run_action (writing p x l (some b)))) same
+      (request (plain (put x l.size (needed_align p l.align) b)) _ 0 refl λ _. done unit)
+
+mod _ (c : Context) (ls : Locals) (p : Place) where
+  abbrev width_of : {f : Sink → Option Action} → Route f → ℕ
+  width_of missing = 0
+  width_of overflow = 0
+  width_of (found x t) = size (layout_of c.declarations t)
+
+  abbrev pub width : ℕ
+  width = width_of (route c ls p)
+
+  loads : {f : Sink → Option Action} (d : Route f) →
+      Cost (run_action (f λ x t. with_layout c t (reading p x))) (width_of d)
+  loads missing = failed 0
+  loads overflow = stopped type_overflow _ 0
+  loads (found x t) = load_width p x (layout_of c.declarations t)
+
+  mod _ (src : Operand) (bits : ℕ) where
+    abbrev output : Pointer → Layout → Option Action
+    output x l = writing p x l (bind (read c ls src) (l.encode bits))
+
+    by_layout : (x : Pointer) (o : Option Layout) →
+        Cost (run_action (at_layout o (output x))) (size o)
+    by_layout _ none = stopped type_overflow _ 0
+    by_layout x (some l) = store_width p x l (bind (read c ls src) (l.encode bits))
+
+    stores : {f : Sink → Option Action} (d : Route f) →
+        Cost (run_action (f λ x t. with_layout c t (output x))) (width_of d)
+    stores missing = failed 0
+    stores overflow = stopped type_overflow _ 0
+    stores (found x t) = by_layout x (layout_of c.declarations t)
+
+  pub load_cost : (ts : List Ty) (dst : Local) →
+      Cost (run_statement c ts (assign dst (load p)) ls) width
+  load_cost ts dst = continue (finish_with c ts ls dst) (loads (route c ls p))
+      λ v. maybe (bind (write c ts ls dst v) λ out. some (normally out))
+
+  pub store_cost : (ts : List Ty) (src : Operand) →
+      Cost (run_statement c ts (store p src) ls) width
+  store_cost ts src =
+      let k = λ (bits : ℕ). run_action (store_action c ls p src bits) >>= λ _. pure (normally ls) in
+      let same : 0 + width ≡ width = omega in
+      subst (Cost (run_statement c ts (store p src) ls)) same
+        (sequence k width (λ bits. continue (λ _. pure (normally ls))
+              (stores src bits (route c ls p)) λ _. done (normally ls))
+          (nans (read c ls src)))

@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Non-payload assignments. A static address still asks the machine to locate it.
+mod Assignments {𝓁} where
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use
+    Flow, run_action, run_rvalue, run_statement, finish_with, write, normally
+from RattleDenotation.Expressions use Locals, evaluate
+from RattleDenotation.Operations use for_tables
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Syntax use Ty, Body, Local, Rvalue, StaticId, static_pointer, assign, intrinsic, addr, with_addr, function_pointer, repeat, transmute, wide
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+from RattleMetered.Budget.ComputeCost use local, quiet
+from RattleMetered.Budget.Labels.Meaning use Priced, runs, reserving_too, do_statement
+from RattleMetered.Budget.Ordinary {𝓁} use Takes, sequence
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Slice use Cost, Code
+from RattleMetered.Budget.Widths use continue, maybe
+from RattleTrees.Tree use ◌>>=◌
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Claim, Logic
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use refl, subst, sym, ◌≡◌
+
+mod _ (ctx : Context) (ts : List Ty) (ls : Locals) (dst : Local) where
+  abbrev t : Rvalue → Code Value
+  t r = run_action (evaluate ctx ls r)
+
+  flat : (r : Rvalue) → local r ≡ true
+      → (run_rvalue ctx.declarations.target r (evaluate ctx ls r) ≡ t r)
+        × (late_method (assign dst r) ≡ none)
+  flat (intrinsic (transmute _ _) _) _ = (refl, refl)
+  flat (intrinsic (wide _ _) _) _ = (refl, refl)
+  flat (intrinsic (repeat _) _) _ = (refl, refl)
+  flat (intrinsic addr _) _ = (refl, refl)
+  flat (intrinsic with_addr _) _ = (refl, refl)
+  flat (intrinsic _ _) h = absurd cc
+  flat (function_pointer _) h = absurd cc
+  flat _ _ = (refl, refl)
+
+  pub cost : (r : Rvalue) → local r ≡ true → Cost (run_statement ctx ts (assign dst r) ls) 0
+  cost r h =
+    let finish = finish_with ctx ts ls dst in
+    subst (λ u. Cost (u >>= finish) 0) (sym (flat r h).0)
+      (continue finish (quiet ctx ls r h)
+        λ v. maybe (bind (write ctx ts ls dst v) λ out. some (normally out)))
+
+  pub location : (id : StaticId) →
+      total [ runs ctx ts (assign dst (static_pointer id)) ls ] ≡ some 1
+  location _ = refl
+
+  pub compute : ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ ⦃L : Logic⦄
+      (P : Program) (ks : Stack) (c : Claim) (Q : Value → Assertion)
+      (rest : Body) (g : Flow → Priced Value)
+      (r : Rvalue) → local r ≡ true → Takes P ks c Q ctx ts ls rest g (assign dst r) 0
+  compute P ks c Q rest g r h H Φ i n b priced =
+    let s = assign dst r in
+    sequence P ks c Q ctx ts ls rest g {H = H} {Φ = Φ} s i 0 n b
+      (λ j. reserving_too (is_some ((flat r h).1 j)) for_tables (do_statement ctx ts s ls))
+      priced (cost r h)

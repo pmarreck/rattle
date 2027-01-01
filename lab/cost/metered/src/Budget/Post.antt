@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Each continuation carries the cost of each possible control transfer.
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use returning, normally, exiting, after_block
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Body, Ty
+from RattleMetered.Budget.Fork use Needs, Then, Next, Fits, pass, follow, extra
+from RattleMetered.Budget.Leaves use Calls, permits, one_with
+from RattleMetered.Budget.Labels.Meaning use Priced, quietly
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleTrees.Tree use pure
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Within use Billing
+from RattleLanguage.Value use Value
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use subst, ◌≡◌
+
+abbrev pub Ticket : (ℕ → ℕ → Type 1) → Type 1
+Ticket P = (n b : ℕ) × P n b
+
+abbrev pub bind : {A B : Type 1} → Option A → (A → Option B) → Option B
+bind none _ = none
+bind (some a) f = f a
+
+abbrev pub Cont : Type 0
+Cont = Next
+
+abbrev pub leave : Cont → Cont
+leave k x = quietly (pure (after_block x)) >>> k
+
+mod _ (rate : Rate) where
+  pub raise : {t : Priced Value} {n b i u : ℕ} →
+      n ≤ i → b ≤ u → Billing rate t n b → Billing rate t i u
+  raise {t} {n} {b} {i} {u} h d a =
+      let x : n + (i - n) ≡ i = omega h in
+      let y : b + (u - b) ≡ u = omega d in
+      subst (Billing rate t i) y
+        (subst (λ m. Billing rate t m (b + (u - b))) x (extra (i - n) (u - b) a))
+
+  pub record Post (k : Cont) (N : Needs) : Type 1 where
+    pub returns : Ticket (λ n b. (v : Value) → N (returning v) → Billing rate (k (returning v)) n b)
+    pub normal : Ticket (λ n b. (ls : Locals) → N (normally ls) → Billing rate (k (normally ls)) n b)
+    pub jump : (d : ℕ) → Ticket (λ n b. (ls : Locals) → N (exiting d ls) → Billing rate (k (exiting d ls)) n b)
+
+  mod _ (c : Context) (ts : List Ty) (k : Cont) where
+    abbrev pub onward : Body → Cont
+    onward rest = follow c ts k rest
+
+  mod _ (rel : Calls) (c : Context) (ts : List Ty) (k : Cont) (N : Needs) where
+    abbrev pub Proof : Body → Type 1
+    Proof body = Ticket (λ n b. Fits {rate = rate} rel c ts k N body n b)
+
+    pub widen : (body : Body) (p : Proof body) (n b : ℕ) →
+        p.0 ≤ n → p.1 ≤ b → Fits {rate = rate} rel c ts k N body n b
+    widen body p n b h d ls ok = raise h d (p.2 ls ok)
+
+    abbrev pub advance : Post k N → (rest : Body) → Proof rest → Post (onward c ts k rest) (Then rel c ts rest N)
+    advance a rest p =
+      record {
+        returns = (a.returns.0, a.returns.1, λ v ok. pass k (returning v) (a.returns.2 v (ok _ (one_with (permits rel) _))));
+        normal = p;
+        jump = λ d. ((a.jump d).0, (a.jump d).1, λ ls ok.
+            pass k (exiting d ls) ((a.jump d).2 ls (ok _ (one_with (permits rel) _))))
+      }
+
+  mod _ (k : Cont) (N : Needs) (a : Post k N) where
+    abbrev escape : (d : ℕ) → Ticket (λ n b. (ls : Locals) → N (after_block (exiting d ls)) →
+        Billing rate (leave k (exiting d ls)) n b)
+    escape zero = (a.normal.0, a.normal.1, λ ls ok. pass k (normally ls) (a.normal.2 ls ok))
+    escape (suc d) = ((a.jump d).0, (a.jump d).1, λ ls ok.
+        pass k (exiting d ls) ((a.jump d).2 ls ok))
+
+    abbrev pub enclose : Post (leave k) (λ u. N (after_block u))
+    enclose = record {
+        returns = (a.returns.0, a.returns.1, λ v ok. pass k (returning v) (a.returns.2 v ok));
+        normal = (a.normal.0, a.normal.1, λ ls ok. pass k (normally ls) (a.normal.2 ls ok));
+        jump = escape
+      }

@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A continuation sees the flow leaving each arm. A jump can skip a long
+-- suffix without using its steps or bytes.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Context use Context, as_bool
+from RattleDenotation.Denotation use Flow, exiting, after_block, or_fault
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use for_tables
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Syntax use Statement, Ty, Body, Operand, block, exit, skip, ◌⨾◌
+from RattleLanguage.Value use Value
+from RattleMetered.Budget.Labels.Done use lift-pure, done-then
+from RattleMetered.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use
+    Priced, runs, do_body, do_statement, quietly, reserving_too, go_on
+from RattleMetered.Budget.Leaves use Calls, Outcome, permits, join_with, one_with, tagged_with, silent_with, allowed, along, Leaf
+from RattleMetered.Budget.Slice use Code
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Regroup use group, push
+from RattleMetered.Budget.Slice use Cost
+from RattleMetered.Budget.Widths use maybe
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Within use Billing, mark
+from RattleTrees.Tree use pure
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, sym, refl, ◌≡◌, ◌∙◌
+
+abbrev pub Next : Type 0
+Next = Flow → Priced Value
+
+abbrev pub follow : Context → List Ty → Next → Body → Next
+follow c ts k rest x = go_on (do_body c ts rest) x >>> k
+
+abbrev pub outward : Context → List Ty → Next → Body → Next
+outward c ts k rest x = quietly (pure (after_block x)) >>> follow c ts k rest
+
+abbrev pub Needs : Type 1
+Needs = Flow → Type 0
+
+abbrev pub Gives : Calls → Needs → Priced Flow → Type 0
+Gives rel N t = (u : Flow) → Outcome (permits rel) t u → N u
+
+abbrev pub Then : Calls → Context → List Ty → Body → Needs → Needs
+Then rel c ts rest N x = Gives rel N (go_on (do_body c ts rest) x)
+
+mod _ {rate : Rate} where
+  pub first : {A : Type 0} (k : A → Priced Value) (n b : ℕ) {t : Code A} → Cost t 0 →
+      ((x : A) → Leaf t x → Billing rate (k x) n b) → Billing rate (quietly t >>> k) n b
+  first k n b p h = let z : 0 + b ≡ b = omega in subst (Billing rate _ n) z (along k p h)
+
+  pub extra : (m d : ℕ) {t : Priced Value} {n b : ℕ} →
+      Billing rate t n b → Billing rate t (n + m) (b + d)
+  extra = RattleMetered.Budget.Within.extra
+
+  pub pass : (k : Next) (x : Flow) {n b : ℕ} →
+      Billing rate (k x) n b → Billing rate (quietly (pure x) >>> k) n b
+  pass k x {n} {b} h =
+      let eq : 0 + n ≡ n = omega in
+      subst (λ t. Billing rate t n b)
+        (sym (ap (λ v. v >>> k) (lift-pure x) ∙ done-then [] x k))
+        (subst (λ j. Billing rate (also [] (k x)) j b) eq (mark [] {i = 0} refl h))
+
+  mod _ (rel : Calls) (c : Context) (ts : List Ty) where
+    abbrev pub Fits : Next → Needs → Body → ℕ → ℕ → Type 1
+    Fits k N body n b = (ls : Locals) → Gives rel N (do_body c ts body ls) → Billing rate (do_body c ts body ls >>> k) n b
+
+    abbrev head : Statement → Locals → Priced Flow
+    head s ls = reserving_too (is_some (late_method s)) for_tables (do_statement c ts s ls)
+
+    pub at_head : (k : Next) (rest : Body) (s : Statement) (ls : Locals) (i n b : ℕ)
+        → total [ runs c ts s ls ] ≡ some i → Billing rate (head s ls >>> follow c ts k rest) n b
+        → Billing rate (do_body c ts (s ⨾ rest) ls >>> k) (i + n) b
+    at_head k rest s ls i n b price h =
+        let es = [ runs c ts s ls ] in
+        let eq = group k (also es (head s ls)) (go_on (do_body c ts rest)) ∙ push (follow c ts k rest) es (head s ls) in
+        subst (λ t. Billing rate t (i + n) b) (sym eq) (mark es price h)
+    mod _ (k : Next) (N : Needs) (rest : Body) where
+      pub sequence : (s : Statement) (i n b : ℕ)
+          → ((ls : Locals) → total [ runs c ts s ls ] ≡ some i)
+          → ((ls : Locals) → Gives rel (Then rel c ts rest N) (head s ls) → Billing rate (head s ls >>> follow c ts k rest) n b)
+          → Fits k N (s ⨾ rest) (i + n) b
+      sequence s i n b price h ls given =
+          at_head k rest s ls i n b (price ls) (h ls λ x p y q.
+            let es = [ runs c ts s ls ] in
+            given y (join_with (permits rel) (also es (head s ls)) (go_on (do_body c ts rest)) (tagged_with (permits rel) es (head s ls) p) q))
+
+      pub inside : (body : Body) (n b : ℕ)
+          → Fits (outward c ts k rest) (λ u. Then rel c ts rest N (after_block u)) body n b → Fits k N (block body ⨾ rest) n b
+      inside body n b h =
+          let zero : 0 + n ≡ n = omega in
+          subst (λ j. Fits k N (block body ⨾ rest) j b) zero
+            (sequence (block body) 0 n b (λ _. refl) λ ls need.
+              subst (λ t. Billing rate t n b)
+                (sym (group (follow c ts k rest) (do_body c ts body ls)
+                  λ x. quietly (pure (after_block x)))) (h ls λ x p.
+                    need (after_block x) (join_with (permits rel) (do_body c ts body ls) (λ u. quietly (pure (after_block u))) p (one_with (permits rel) _))))
+
+      pub fork : (src : Operand) (on_true on_false : Body) (n b : ℕ)
+          → Fits (follow c ts k rest) (Then rel c ts rest N) on_true n b → Fits (follow c ts k rest) (Then rel c ts rest N) on_false n b
+          → Fits k N (Statement.cond src on_true on_false ⨾ rest) (1 + n) b
+      fork src on_true on_false n b h d =
+          sequence (Statement.cond src on_true on_false) 1 n b (λ _. refl) λ ls need.
+            let o = bind (read c ls src) as_bool in
+            let pick = λ (v : Bool). cond v (do_body c ts on_true ls) (do_body c ts on_false ls) in
+            let g = follow c ts k rest in
+            let choose : (v : Bool) → Gives rel (Then rel c ts rest N) (pick v) → Billing rate (pick v >>> g) n b =
+                  elim [ true ↦ h ls | false ↦ d ls ] in
+            subst (λ t. Billing rate t n b) (sym (group g (quietly (or_fault o)) pick))
+              (first (λ v. pick v >>> g) n b (maybe o) λ v l.
+                choose v λ x p. need x (join_with (permits rel) (quietly (or_fault o)) pick (silent_with (permits rel) _ (allowed rel (maybe o) l)) p))
+
+    pub jump : (k : Next) (N : Needs) (depth n b : ℕ)
+        → ((ls : Locals) → N (exiting depth ls) → Billing rate (k (exiting depth ls)) n b)
+        → Fits k N (exit depth ⨾ skip) (1 + n) b
+    jump k N depth n b h =
+      sequence k N skip (exit depth) 1 n b (λ _. refl) λ ls need.
+        pass (follow c ts k skip) (exiting depth ls) (pass k (exiting depth ls) (h ls (need _ (one_with (permits rel) _) _ (one_with (permits rel) _))))

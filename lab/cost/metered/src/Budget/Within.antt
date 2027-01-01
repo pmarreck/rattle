@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A finite call-free computation. The two limits are upper bounds. A return
+-- discards any surplus, so different replies may spend different amounts.
+from RattleDenotation.Denotation use Flow
+from RattleDenotation.Operations use Invocation
+from RattleMetered.Budget.Fits use Rate
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Operations use Room, reserve
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.EntryRule use initial, last
+from RattleMetered.Budget.Labels.Done use lift-pure
+from RattleMetered.Budget.Labels.Labeled use also, asks, erase, erase-also, erase-lift, erase-then, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, Event, quietly, reserving_too, erased-reserving
+from RattleMetered.Budget.LocalTree use LocalTree, result, space, local, append
+from RattleMetered.Budget.Prepay use run, see, charged
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Slice use Cost, Code, expand
+from RattleMetered.Budget.Watch use next, view, test, reject, over_steps
+from RattleTrees.Node use op
+from RattleTrees.Tree use node, pure, step, ◌>>=◌
+from RattleTrees.Proofs.Tree use bind_assoc, node-bind, pure-bind, root-node
+from native.Bool use leb
+from std.Bool use true, cond
+from std.List use List, []
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, fun_ext, subst, sym, ◌≡◌, ◌∙◌
+
+pub data Billing : Rate → Priced Value → ℕ → ℕ → Type 1 where
+  finish : {rate : Rate} → (x : Value) (n b : ℕ) → Billing rate (quietly (pure x)) n b
+  mark : {rate : Rate} → (es : List Event) {i n b : ℕ} {t : Priced Value}
+      → total es ≡ some i → Billing rate t n b → Billing rate (also es t) (i + n) b
+  room : {rate : Rate} → (r : Room) {n b : ℕ} {t : Priced Value} → Billing rate t n b
+      → Billing rate (reserving_too true r t) n b
+  before : {rate : Rate} → {A : Type 0} {t : Code A} (k : A → Priced Value) {u n b : ℕ}
+      → Cost t u → ((x : A) → Billing rate (k x) n b)
+      → Billing rate (quietly t >>> k) n (u + b)
+
+  send : {rate : Rate} (inv : Invocation) (fin : Value → Code Flow) (k : Flow → Priced Value)
+      (i u m d : ℕ) → (priced : rate.due inv i u)
+      → ((v : Value) → rate.gives priced v → Billing rate (quietly (fin v) >>> k) m d)
+      → Billing rate (quietly (RattleTrees.Tree.node (op (inr inv) fin)) >>> k) (i + m) (u + d)
+
+abbrev pub absent : Rate
+absent = record { due = λ _ _ _. ⊥; gives = λ _ _. Unit {0}; }
+
+abbrev pub Within : Priced Value → ℕ → ℕ → Type 1
+Within = Billing absent
+
+pub splice : {A : Type 0} (t : Code A) (k : A → Priced Value) →
+    erase (quietly t >>> k) ≡ (t >>= λ x. erase (k x))
+splice t k = erase-then (quietly t) k ∙ ap (λ a. a >>= λ x. erase (k x)) (erase-lift t)
+
+pub closed : {t : Priced Value} {n b : ℕ} → Within t n b → LocalTree (erase t)
+closed (finish x _ _) = subst LocalTree (sym (erase-lift (pure x))) (result x)
+closed (mark es _ h) = subst LocalTree (sym (erase-also es _)) (closed h)
+closed (room r {t} h) = subst LocalTree (sym (erased-reserving true r t))
+    (space r (λ _. erase t) λ _. closed h)
+closed (before {t} k h d) = subst LocalTree (sym (splice t k))
+    (append (λ x. erase (k x)) (λ x. closed (d x)) (local h))
+
+closed (send _ _ _ _ _ _ _ h _) = absurd h
+
+abbrev pub leave : Value → Computation
+leave v = step (pure v)
+
+mod _ (P : Program) where
+  abbrev pass : Room → Computation → Computation
+  pass r t = node (op (inl (reserve r)) λ _. t)
+
+  pub reserve_here : (r : Room) (t : Priced Value) (n b : ℕ) →
+      run P (reserving_too true r t) initial n b ≡ pass r (run P t initial n b)
+  reserve_here r t n b =
+      let minus : n - 0 ≡ n = omega in
+      let free : leb 0 n ≡ true = grind in
+      let v = op ([], asks (inl (reserve r))) λ (_ : Unit {0}). t in
+      see P _
+      ∙ ap (λ u. node (view P (test P (u, initial, n, b)))) (root-node v)
+      ∙ ap (λ x. node (view P (cond x (next P v initial (n - 0) b) (reject over_steps)))) free
+      ∙ ap (λ j. pass r (run P t initial j b)) minus
+
+  pub agrees : {t : Priced Value} {n b : ℕ} → Within t n b →
+      run P t initial n b ≡ (erase t >>= leave)
+  agrees (finish x n b) =
+      ap (λ u. run P u initial n b) (lift-pure x)
+      ∙ last P x n b ∙ sym (pure-bind x leave)
+      ∙ ap (λ u. u >>= leave) (sym (erase-lift (pure x)))
+  agrees (mark es {i} {n} {b} {t} price h) =
+      charged P es t initial i n b price ∙ agrees h
+      ∙ ap (λ u. u >>= leave) (sym (erase-also es t))
+  agrees (room r {n} {b} {t} h) =
+      reserve_here r t n b ∙ ap (pass r) (agrees h)
+      ∙ sym (node-bind (op (inl (reserve r)) λ _. erase t) leave)
+      ∙ ap (λ u. u >>= leave) (sym (erased-reserving true r t))
+  agrees (before {t} k {u} {n} {b} h d) =
+      expand P initial n k b h
+      ∙ ap (λ f. t >>= f) (fun_ext λ x. agrees (d x))
+      ∙ sym (bind_assoc t (λ x. erase (k x)) leave)
+      ∙ ap (λ a. a >>= leave) (sym (splice t k))
+  agrees (send _ _ _ _ _ _ _ h _) = absurd h
+
+pub extra : {rate : Rate} → (m d : ℕ) {t : Priced Value} {n b : ℕ} →
+    Billing rate t n b → Billing rate t (n + m) (b + d)
+extra {rate} m d (finish v n b) = finish v (n + m) (b + d)
+extra {rate} m d (room r h) = room r (extra m d h)
+extra {rate} m d (mark es {i} {n} {b} {t} e h) =
+    let eq : i + (n + m) ≡ (i + n) + m = omega in
+    subst (λ j. Billing rate (also es t) j (b + d)) eq (mark es e (extra m d h))
+extra {rate} m d (before {t} k {u} {n} {b} h branches) =
+    let eq : u + (b + d) ≡ (u + b) + d = omega in
+    subst (Billing rate (quietly t >>> k) (n + m)) eq (before k h λ a. extra m d (branches a))
+
+extra {rate} m d (send inv f k i u n b price h) =
+    let a : i + (n + m) ≡ i + n + m = omega in
+    let z : u + (b + d) ≡ u + b + d = omega in
+    let t = quietly (node (op (inr inv) f)) >>> k in
+    subst (Billing rate t (i + n + m)) z
+      (subst (λ j. Billing rate t j (u + (b + d))) a
+        (send inv f k i u (n + m) (b + d) price λ v p. extra m d (h v p)))

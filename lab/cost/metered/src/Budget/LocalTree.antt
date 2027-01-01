@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Keep the call table out of a proof, even if branches differ in length.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use Request, RequestAnswer, Room, on_world, abort, reserve
+from RattleLanguage.Syntax use AbortKind
+from RattleMetered.Budget.Slice use Code, Cost, done, failed, stopped, pick, request
+from RattleTrees.Node use Arity, Choice, op, choose, fault
+from RattleTrees.Proofs.Tree use pure-bind, node-bind
+from RattleTrees.Tree use node, pure, ◌>>=◌
+from std.Logic use inl
+from std.Path use subst, sym
+
+pub data LocalTree {A : Type 0} : Code A → Type 0 where
+  result : (x : A) → LocalTree (pure x)
+  failure : LocalTree (node fault)
+  stop : (why : AbortKind) (h : ⊥ → Code A) → LocalTree (node (op (inl (abort why)) h))
+  branch : (a : Arity) (k : Choice a → Code A)
+      → ((x : Choice a) → LocalTree (k x)) → LocalTree (node (choose a k))
+  world : (r : Request) (k : RequestAnswer r → Code A)
+      → ((x : RequestAnswer r) → LocalTree (k x)) → LocalTree (node (op (inl (on_world r)) k))
+  space : (r : Room) (k : Unit {0} → Code A)
+      → ((x : Unit {0}) → LocalTree (k x)) → LocalTree (node (op (inl (reserve r)) k))
+
+pub local : {A : Type 0} {t : Code A} {u : ℕ} → Cost t u → LocalTree t
+local (done x) = result x
+local (failed _) = failure
+local (stopped why h _) = stop why h
+local (pick a k _ h) = branch a k λ x. local (h x)
+local (request r k _ _ h) = world r k λ x. local (h x)
+
+mod _ {A B : Type 0} (k : A → Code B) (after : (x : A) → LocalTree (k x)) where
+  pub append : {t : Code A} → LocalTree t → LocalTree (t >>= k)
+  append (result x) = subst LocalTree (sym (pure-bind x k)) (after x)
+  append failure = subst LocalTree (sym (node-bind fault k)) failure
+  append (stop why h) = subst LocalTree (sym (node-bind (op (inl (abort why)) h) k)) (stop why _)
+  append (branch a h d) = subst LocalTree (sym (node-bind (choose a h) k))
+    (branch a (λ x. h x >>= k) λ x. append (d x))
+  append (world r h d) = subst LocalTree (sym (node-bind (op (inl (on_world r)) h) k))
+    (world r (λ x. h x >>= k) λ x. append (d x))
+  append (space r h d) = subst LocalTree (sym (node-bind (op (inl (reserve r)) h) k))
+    (space r (λ x. h x >>= k) λ x. append (d x))

@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, Action, as_pointer, as_usize, concrete, with_layout, performs
+from RattleDenotation.Expressions use Locals, with_place, with_field, offset_by, read
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleDenotation.Operations use abort
+from RattleIntegers.Integer use ℤ, pos, ◌*ℤ◌
+from RattleLanguage.Layout use Layout, layout_of, shape_of
+from RattleLanguage.Options use bind, ◌>>=◌
+from RattleLanguage.Syntax use Place, deref, further, unaligned, element_of, field_of, type_overflow
+from RattleLanguage.Types use Concrete, array_of, simd_of, variants_of
+from RattleLanguage.Value use Pointer
+from native.List use get_elem?
+from std.Option use Option, some, none
+
+-- Generalize Place.walk. Selecting the address and type is independent
+-- of what is done with them, including the NaN choices for a store.
+abbrev pub Sink : Type 0
+Sink = Pointer → Concrete → Option Action
+
+pub data Route : (Sink → Option Action) → Type 0 where
+  missing : Route (λ _. none)
+  overflow : Route (λ _. performs (abort type_overflow) absurd)
+  found : (p : Pointer) (t : Concrete) → Route (λ k. k p t)
+
+abbrev through : {A : Type 0} (x : Option A) (f : A → Sink → Option Action)
+    → ((a : A) → Route (f a)) → Route (λ k. bind x λ a. f a k)
+through none _ _ = missing
+through (some a) _ next = next a
+
+abbrev layout : (x : Option Layout) (f : Layout → Sink → Option Action)
+    → ((a : Layout) → Route (f a))
+    → Route (λ k. elim x [ some l ↦ f l k | none ↦ performs (abort type_overflow) absurd ])
+layout none _ _ = overflow
+layout (some l) _ next = next l
+
+abbrev follow : {f : Sink → Option Action} (act : Sink → Sink)
+    → ((p : Pointer) (c : Concrete) → Route (λ k. act k p c))
+    → Route f → Route (λ k. f (act k))
+follow _ _ missing = missing
+follow _ _ overflow = overflow
+follow _ h (found p c) = h p c
+
+mod _ (c : Context) (ls : Locals) where
+  abbrev field : (v i : ℕ) (x : Pointer) (t : Concrete)
+      → Route (λ k. with_field c ls v i k x t)
+  field v i x t =
+      let get = λ (l : Layout) (k : Sink). (do
+            shape ← shape_of c.declarations t
+            f ← bind (get_elem? shape.variants v) λ fields. get_elem? fields i
+            vs ← variants_of c.declarations t
+            ty ← bind (get_elem? vs v) λ fields. get_elem? fields i
+            k (offset_by x f.offset) ty) in
+      layout (layout_of c.declarations t) get λ _.
+        through (shape_of c.declarations t) _ λ shape.
+        through (bind (get_elem? shape.variants v) λ fields. get_elem? fields i) _ λ f.
+        through (variants_of c.declarations t) _ λ vs.
+        through (bind (get_elem? vs v) λ fields. get_elem? fields i)
+          (λ ty k. k (offset_by x f.offset) ty) (found (offset_by x f.offset))
+
+  abbrev at_index : ℕ → Sink → Sink
+  at_index i k x (array_of t n) = with_field c ls 0 i k x (array_of t n)
+  at_index i k x (simd_of t n) = with_field c ls 0 i k x (simd_of t n)
+  at_index _ _ _ _ = none
+
+  abbrev elem : (i : ℕ) (x : Pointer) (t : Concrete) → Route (λ k. at_index i k x t)
+  elem i x (array_of t n) = field 0 i x (array_of t n)
+  elem i x (simd_of t n) = field 0 i x (simd_of t n)
+  elem _ _ _ = missing
+
+  abbrev pub route : (p : Place) → Route (with_place c ls p)
+  route (deref src ty) =
+      through (bind (read c ls src) as_pointer)
+        (λ x k. bind (concrete c ty) (k x)) λ x.
+        through (concrete c ty) (λ t k. k x t) (found x)
+  route (unaligned p) = route p
+  route (field_of p v i) = follow (with_field c ls v i) (field v i) (route p)
+  route (further p src) =
+      let go = λ (count : ℤ) (x : Pointer) (ty : Concrete) (l : Layout).
+            moved_by c x (count *ℤ pos l.size) in
+      let act = λ (count : ℤ) (k : Sink) (x : Pointer) (ty : Concrete).
+            with_layout c ty λ l. k (go count x ty l) ty in
+      through (bind (read c ls src) (as_word c)) (λ count k. with_place c ls p (act count k)) λ count.
+        follow (act count)
+          (λ x t. layout (layout_of c.declarations t) (λ l k. k (go count x t l) t)
+            λ l. found (go count x t l) t)
+          (route p)
+  route (element_of p src) =
+      through (bind (read c ls src) (as_usize c)) (λ i k. with_place c ls p (at_index i k))
+        λ i. follow (at_index i) (elem i) (route p)

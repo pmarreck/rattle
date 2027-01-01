@@ -1,0 +1,260 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Reflect structured MIR into a price and its proof. Unsupported statements
+-- yield no certificate, even if a particular execution would skip them.
+from Prim.Native.Nat use ℕ, zero, suc, max, ◌≤◌, ◌+◌
+from RattleDenotation.Denotation use after_block, Flow, normally, returning, exiting, context_of
+from RattleDenotation.Context use Context
+from RattleMetered.Budget.Plan use known
+from RattleLanguage.Syntax use GenericArg, Arms, arm, otherwise, switch, Body, Function, Operand, Statement, Ty, function, block, exit, skip, local_types, ◌⨾◌
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value, unit
+from RattleMetered.Budget.Atom use Atom, atom, event
+from RattleMetered.Budget.Linear use exit as finish
+from RattleMetered.Budget.Fork use Needs, Then, Fits, pass, inside, fork, jump, sequence
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleTrees.Tree use pure
+from RattleMetered.Budget.Labels.Meaning use quietly, do_call
+from RattleMetered.Budget.Routes use Route, select, forward, back, restrict, value, locals
+from RattleMetered.Budget.Linear use leaves_now, at_context
+from RattleMetered.Budget.Post use
+    Post, Cont, Proof, Ticket, bind, advance, onward, enclose, leave, widen
+from RattleMetered.Budget.Within use Billing, absent
+from RattleMetered.Budget.Leaves use Calls, permits, Outcome, allowed, one_with, along, silent_with
+from RattleDenotation.Operations use call
+from RattleLanguage.Options use bind as chain
+from RattleMetered.Budget.Prices use overhead
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Direct use direct, selected
+from RattleMetered.Budget.Switch use Covers as AllArms, both, dispatch
+from RattleMetered.Budget.Joint use invoke, closed as arguments
+from std.List use List, []
+from std.Option use Option, some, none, none-ne-some, some-injective
+from std.Path use ap, sym, subst, ◌≡◌, ◌∙◌
+
+abbrev Quote : Rate → ℕ → List Concrete → Type 0
+Quote rate id params = (i u : ℕ) × ((vs : List Value) (res : Concrete) → rate.due (invoke id params vs res) i u)
+abbrev pub Directory : Rate → Type 0
+Directory rate = (id : ℕ) (params : List Concrete) → Option (Quote rate id params)
+
+mod _ (rate : Rate) (lookup : Directory rate) where
+  abbrev pub result : (id : ℕ) (ps : List Concrete) → Option (Quote rate id ps) → List Value → Concrete → Value → Type 0
+  result _ _ none _ _ _ = Unit {0}
+  result _ _ (some b) vs res v = rate.gives (b.2 vs res) v
+  abbrev pub replies : Calls
+  replies (call name vs res) = result name.id name.generic_args (lookup name.id name.generic_args) vs res
+
+  mod _ (c : Context) (ts : List Ty) where
+    mod _ (k : Cont) (N : Needs) (a : Post rate k N) (rest : Body) (p : Proof rate replies c ts k N rest) where
+      abbrev next : (d : Route) → Ticket (λ n b. (x : Flow) → Then replies c ts rest N (select d x) →
+          Billing rate (onward rate c ts k rest (select d x)) n b)
+      next forward = (p.0, p.1, λ x. p.2 (locals x))
+      next back = (a.returns.0, a.returns.1, λ x ok.
+          pass k (returning (value x)) (a.returns.2 (value x) (ok _ (one_with (permits replies) _))))
+
+      abbrev single : (s : Statement) → Option (Atom c ts s) → Option (Proof rate replies c ts k N (s ⨾ rest))
+      single _ none = none
+      single s (some h) =
+          let t = next h.route in
+          let g = onward rate c ts k rest in
+          some (h.steps + t.0, h.traffic + t.1,
+            sequence replies c ts k N rest s h.steps t.0 (h.traffic + t.1) (event c ts s h) λ ls need.
+              let pay = h.payload ls in
+              let eq = ap (λ u. u >>> g) (h.plain ls) ∙ restrict h.route g pay (h.ends ls) in
+              subst (λ u. Billing rate u t.0 (h.traffic + t.1)) (sym eq)
+                (along (λ x. g (select h.route x)) pay λ x l.
+                  t.2 x (need _ (subst (λ v. Outcome (permits replies) v (select h.route x)) (sym (h.plain ls))
+                    (silent_with (permits replies) _ (selected replies h.route _ (h.ends ls) x (allowed replies pay l)))))))
+
+      abbrev called : (dst id : ℕ) (gs : List GenericArg) (params : List Concrete) (args : List Operand)
+          → arguments c gs ≡ some params
+          → Option ((b : Quote rate id params) × (lookup id params ≡ some b))
+          → Option ((fee : ℕ) × (overhead c ts dst args ≡ some fee))
+          → Option (Proof rate replies c ts k N (Statement.call dst (function id gs) args ⨾ rest))
+      called dst id gs params args h (some (bill, found)) (some fee) =
+          some (fee.0 + (bill.0 + p.0), bill.1 + p.1,
+            direct replies c ts k N dst id gs params args rest fee.0 bill.0 bill.1 p.0 p.1 p.2 h
+              (λ _. ap (λ o. chain o λ i. some (i + 0)) fee.1 ∙ ap some omega) bill.2
+              (λ vs res v. subst (λ q. result id params q vs res v) (sym found)))
+      called _ _ _ _ _ _ _ _ = none
+
+      abbrev dispatch_call : (dst id : ℕ) (gs : List GenericArg) (args : List Operand)
+          → Option ((ps : List Concrete) × (arguments c gs ≡ some ps))
+          → Option (Proof rate replies c ts k N (Statement.call dst (function id gs) args ⨾ rest))
+      dispatch_call _ _ _ _ none = none
+      dispatch_call dst id gs args (some h) =
+          called dst id gs h.0 args h.1 (known (lookup id h.0)) (known (overhead c ts dst args))
+
+    abbrev mutual
+      pub check : (k : Cont) (N : Needs) → Post rate k N → (body : Body) → Option (Proof rate replies c ts k N body)
+      check k N a skip = some (a.normal.0, a.normal.1, λ ls ok. pass k (normally ls) (a.normal.2 ls (ok _ (one_with (permits replies) _))))
+      check k N a (exit d ⨾ skip) =
+          let h = a.jump d in
+          some (1 + h.0, h.1, jump replies c ts k N d h.0 h.1 h.2)
+      check k N a (block body ⨾ rest) = bind (check k N a rest) λ p.
+          let g = onward rate c ts k rest in
+          bind (check (leave g) (λ u. Then replies c ts rest N (after_block u)) (enclose rate g (Then replies c ts rest N) (advance rate replies c ts k N a rest p)) body) λ h.
+            some (h.0, h.1, inside replies c ts k N rest body h.0 h.1 h.2)
+      check k N a (Statement.cond src left right ⨾ rest) = bind (check k N a rest) λ p.
+          let g = onward rate c ts k rest in
+          let next = advance rate replies c ts k N a rest p in
+          bind (check g (Then replies c ts rest N) next left) λ x.
+          bind (check g (Then replies c ts rest N) next right) λ y.
+            let n = max x.0 y.0 in
+            let b = max x.1 y.1 in
+            some (1 + n, b, fork replies c ts k N rest src left right n b
+              (widen rate replies c ts g (Then replies c ts rest N) left x n b omega omega) (widen rate replies c ts g (Then replies c ts rest N) right y n b omega omega))
+      check k N a (switch src arms ⨾ rest) = bind (check k N a rest) λ p.
+          let g = onward rate c ts k rest in
+          bind (cases g (Then replies c ts rest N) (advance rate replies c ts k N a rest p) arms) λ h.
+            some (1 + h.0, h.1, dispatch rate replies c ts k N rest src arms h.0 h.1 h.2)
+      check k N a (Statement.call dst (function id gs) args ⨾ rest) = bind (check k N a rest) λ p.
+          dispatch_call k N a rest p dst id gs args (known (arguments c gs))
+      check k N a (s ⨾ rest) = bind (check k N a rest) λ p. single k N a rest p s (atom c ts s)
+
+      pub cases : (k : Cont) (N : Needs) → Post rate k N → (arms : Arms)
+          → Option (Ticket (AllArms rate replies c ts k N arms))
+      cases k N a (otherwise body) = bind (check k N a body) λ p. some (p.0, p.1, λ _. p.2)
+      cases k N a (arm keys body rest) = bind (check k N a body) λ x.
+          bind (cases k N a rest) λ y. some (both rate replies c ts k N keys body rest x y)
+
+  mod _ (D : Declarations) (f : Function) (params : List Concrete) where
+    abbrev pub Measures : ℕ → ℕ → Type 1
+    Measures n b = (args : List Value) (res : Concrete) →
+        Billing rate (do_call D f params args res) n b
+
+    abbrev resolved : Option ((c : Context) × (context_of D f params ≡ some c)) → Option (Ticket Measures)
+    resolved none = none
+    resolved (some a) =
+      let c = a.0 in
+      let end = finish {rate = rate} f params c in
+      let free : Post rate end (λ _. Unit {0}) = record {
+        returns = (0, 0, λ v _. leaves_now f params c 0 0 (returning v));
+        normal = (0, 0, λ ls _. leaves_now f params c 0 0 (normally ls));
+        jump = λ d. (0, 0, λ ls _. leaves_now f params c 0 0 (exiting d ls))
+      } in
+      bind (check c (local_types f) end (λ _. Unit {0}) free f.body) λ p.
+        some (p.0, p.1, λ args res. at_context f params D args res p.0 p.1 c a.1 (λ ls. p.2 ls (λ _ _. tt)))
+
+    abbrev pub certify : Option (Ticket Measures)
+    certify = resolved (known (context_of D f params))
+
+    abbrev quote : Option (Ticket Measures) → Option (ℕ × ℕ)
+    quote none = none
+    quote (some p) = some (p.0, p.1)
+
+    abbrev pub amount : Option (ℕ × ℕ)
+    amount = quote certify
+
+    mod _ (n b : ℕ) where
+      verifies : (o : Option (Ticket Measures)) → quote o ≡ some (n, b) → Measures n b
+      verifies none h = absurd (none-ne-some (n, b) h)
+      verifies (some p) h =
+          subst (λ t. Measures t.0 t.1) (some-injective (p.0, p.1) (n, b) h) p.2
+
+      pub computed : amount ≡ some (n, b) → Measures n b
+      computed = verifies certify
+
+-- An empty directory gives the call-free checker.
+abbrev pub Covers : Declarations → Function → ℕ → ℕ → Type 1
+Covers = λ D f. Measures absent (λ _ _. none) D f []
+
+abbrev pub price : Declarations → Function → Option (ℕ × ℕ)
+price = λ D f. amount absent (λ _ _. none) D f []
+
+pub sound : (D : Declarations) (f : Function) (n b : ℕ) → price D f ≡ some (n, b) → Covers D f n b
+sound D f = computed absent (λ _ _. none) D f []
+
+mod _ (rate : Rate) (lookup : Directory rate) where
+  -- Changing the payment after a body changes the price by at most the same amount.
+  mod _ (m d : ℕ) where
+    abbrev Diff : {P Q : ℕ → ℕ → Type 1} → Ticket P → Ticket Q → Type 0
+    Diff x y = (x.0 ≤ y.0 + m) × (x.1 ≤ y.1 + d)
+    abbrev Match : {P Q : ℕ → ℕ → Type 1} → Option (Ticket P) → Option (Ticket Q) → Type 0
+    Match (some x) (some y) = Diff x y
+    Match none none = Unit
+    Match _ _ = ⊥
+    both_bind : {P Q U V : ℕ → ℕ → Type 1} (x : Option (Ticket P)) (y : Option (Ticket Q))
+        (f : Ticket P → Option (Ticket U)) (g : Ticket Q → Option (Ticket V)) → Match x y →
+        ((a : Ticket P) (b : Ticket Q) → Diff a b → Match (f a) (g b)) → Match (bind x f) (bind y g)
+    both_bind (some a) (some b) f g e h = h a b e
+    both_bind none none _ _ _ _ = tt
+    both_bind _ _ _ _ e _ = absurd e
+    mod _ {k l : Cont} {N M : Needs} (a : Post rate k N) (b : Post rate l M) where
+      abbrev Close : Type 0
+      Close = Diff a.normal b.normal × Diff a.returns b.returns × ((j : ℕ) → Diff (a.jump j) (b.jump j))
+    mod _ {k l : Cont} {N M : Needs} (a : Post rate k N) (b : Post rate l M) where
+      block_fee : Close a b → Close (enclose rate k N a) (enclose rate l M b)
+      block_fee h = (h.0, h.1, λ j. elim j as (λ j. Diff ((enclose rate k N a).jump j) ((enclose rate l M b).jump j))
+          [ zero ↦ h.0 | suc i ↦ h.2 i ])
+    mod _ (c : Context) (ts : List Ty) where
+      abbrev scan : (k : Cont) (N : Needs) → Post rate k N → (b : Body) → Option (Proof rate (replies rate lookup) c ts k N b)
+      scan = check rate lookup c ts
+      mod _ {k l : Cont} {N M : Needs} (a : Post rate k N) (b : Post rate l M) (r : Body)
+          (x : Proof rate (replies rate lookup) c ts k N r) (y : Proof rate (replies rate lookup) c ts l M r) (h : Close a b) (e : Diff x y) where
+        advance_fee : Close (advance rate (replies rate lookup) c ts k N a r x) (advance rate (replies rate lookup) c ts l M b r y)
+        advance_fee = (e, h.1, h.2)
+        one_fee : (s : Statement) (v : Option (Atom c ts s)) →
+            Match (single rate lookup c ts k N a r x s v) (single rate lookup c ts l M b r y s v)
+        one_fee s none = tt
+        one_fee s (some v) =
+            let j = λ (u : Route). elim u as (λ u. Diff (next rate lookup c ts k N a r x u) (next rate lookup c ts l M b r y u)) [ forward ↦ e | back ↦ h.1 ] in
+            let z = j v.route in (omega, omega)
+        charge : (dst id : ℕ) (gs : List GenericArg) (params : List Concrete) (args : List Operand) (ok : arguments c gs ≡ some params)
+            (o : Option ((b : Quote rate id params) × (lookup id params ≡ some b)))
+            (f : Option ((fee : ℕ) × (overhead c ts dst args ≡ some fee))) →
+            Match (called rate lookup c ts k N a r x dst id gs params args ok o f)
+                  (called rate lookup c ts l M b r y dst id gs params args ok o f)
+        charge _ _ _ _ _ _ (some (t, _)) (some f) = (omega, omega)
+        charge _ _ _ _ _ _ _ _ = tt
+        call_fee : (dst id : ℕ) (gs : List GenericArg) (args : List Operand) (o : Option ((ps : List Concrete) × (arguments c gs ≡ some ps))) →
+            Match (dispatch_call rate lookup c ts k N a r x dst id gs args o)
+                  (dispatch_call rate lookup c ts l M b r y dst id gs args o)
+        call_fee _ _ _ _ none = tt
+        call_fee dst id gs args (some p) = charge dst id gs p.0 args p.1 (known (lookup id p.0)) (known (overhead c ts dst args))
+      mutual
+        fee : {k l : Cont} {N M : Needs} (a : Post rate k N) (b : Post rate l M) → Close a b → (r : Body) →
+            Match (scan k N a r) (scan l M b r)
+        fee a b h skip = h.0
+        fee a b h (exit j ⨾ skip) = let g = h.2 j in (omega, g.1)
+        fee a b h (block u ⨾ r) = both_bind _ _ _ _ (fee a b h r) λ x y e.
+            both_bind _ _ _ _ (fee _ _ (block_fee (advance rate (replies rate lookup) c ts _ _ a r x) (advance rate (replies rate lookup) c ts _ _ b r y) (advance_fee a b r x y h e)) u) λ _ _ g. g
+        fee a b h (Statement.cond v u w ⨾ r) = both_bind _ _ _ _ (fee a b h r) λ x y e.
+            let next = advance_fee a b r x y h e in
+            both_bind _ _ _ _ (fee _ _ next u) λ i j g.
+            both_bind _ _ _ _ (fee _ _ next w) λ k l t. (omega, omega)
+        fee a b h (switch v u ⨾ r) = both_bind _ _ _ _ (fee a b h r) λ x y e.
+            both_bind _ _ _ _ (arm_fee _ _ (advance_fee a b r x y h e) u) λ i j g. (omega, g.1)
+        fee a b h (Statement.call dst (function id gs) args ⨾ r) = both_bind _ _ _ _ (fee a b h r) λ x y e.
+            call_fee a b r x y h e dst id gs args (known (arguments c gs))
+        fee a b h (s ⨾ r) = both_bind _ _ _ _ (fee a b h r) λ x y e. one_fee a b r x y h e s (atom c ts s)
+        arm_fee : {k l : Cont} {N M : Needs} (a : Post rate k N) (b : Post rate l M) → Close a b → (r : Arms) →
+            Match (cases rate lookup c ts k N a r) (cases rate lookup c ts l M b r)
+        arm_fee a b h (otherwise u) = both_bind _ _ _ _ (fee a b h u) λ _ _ g. g
+        arm_fee a b h (arm _ u r) = both_bind _ _ _ _ (fee a b h u) λ i j g.
+            both_bind _ _ _ _ (arm_fee a b h r) λ k l t. (omega, omega)
+
+  abbrev flat : (k : Cont) (N : Needs) (m d : ℕ) → ((f : Flow) → N f → Billing rate (k f) m d) → Post rate k N
+  flat k N m d h = record { returns = (m, d, λ v. h (returning v)); normal = (m, d, λ x. h (normally x));
+      jump = λ j. (m, d, λ x. h (exiting j x)) }
+  abbrev stop : Cont
+  stop _ = quietly (pure unit)
+  abbrev blank : Post rate stop (λ _. ⊥)
+  blank = flat stop (λ _. ⊥) 0 0 (λ _ h. absurd h)
+  mod _ (c : Context) (ts : List Ty) (b : Body) where
+    abbrev pair : Option (Proof rate (replies rate lookup) c ts stop (λ _. ⊥) b) → Option (ℕ × ℕ)
+    pair none = none
+    pair (some y) = some (y.0, y.1)
+    abbrev pub quote_body : Option (ℕ × ℕ)
+    quote_body = pair (check rate lookup c ts stop (λ _. ⊥) blank b)
+    mod _ (i u : ℕ) (k : Cont) (N : Needs) (m d : ℕ) where
+      read : (x : Option (Proof rate (replies rate lookup) c ts k N b)) (y : Option (Proof rate (replies rate lookup) c ts stop (λ _. ⊥) b)) →
+          Match m d x y → pair y ≡ some (i, u) → Fits {rate = rate} (replies rate lookup) c ts k N b (i + m) (u + d)
+      read _ none _ e = absurd cc
+      read none (some _) g _ = absurd g
+      read (some x) (some y) g e =
+          let same = some-injective (y.0, y.1) (i, u) e in
+          subst (λ (t : ℕ × ℕ). Fits {rate = rate} (replies rate lookup) c ts k N b (t.0 + m) (t.1 + d)) same
+            (widen rate (replies rate lookup) c ts k N b x (y.0 + m) (y.1 + d) g.0 g.1)
+      pub uniform : quote_body ≡ some (i, u) → ((f : Flow) → N f → Billing rate (k f) m d) →
+          Fits {rate = rate} (replies rate lookup) c ts k N b (i + m) (u + d)
+      uniform e h = read _ _ (fee m d c ts (flat k N m d h) blank ((omega, omega), (omega, omega), λ _. (omega, omega)) b) e

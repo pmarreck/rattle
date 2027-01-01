@@ -1,0 +1,198 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Zero payload traffic, including static address lookups, faults and NaN choices.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Action, Context, type_layout, concrete, gives, as_usize, usize_value, with_layout
+from RattleDenotation.Denotation use run_action, or_fault
+from RattleDenotation.Expressions use Locals, read, read_as, cast_by, evaluate, gives_in, with_bits
+from RattleDenotation.Operations use plain
+from RattleLanguage.MemoryOp use find_static
+from RattleDenotation.Intrinsics use intrinsic_action, as_struct
+from RattleLanguage.Floats use some_nan
+from RattleLanguage.Layout use layout_of, Layout
+from RattleLanguage.Operators use wide_values, binary_mode, binary_value, cast_value, reinterpreted_value,
+    rounded_value, saturated_value, truncated_value, unary_mode, unary_value
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Syntax use Mode, any_nan, Ty, Rvalue, BinaryOp, operand, unary, binary,
+    cast, truncating_cast, saturating_cast, rounding_cast, bit_cast, extract, construct, address_of, static_pointer, intrinsic, repeat, transmute, wide, WideOp, addr, with_addr,
+    const_value, variant_of, size_of, align_of, type_overflow
+from RattleLanguage.Target use has_intrinsic
+from RattleLanguage.Types use Concrete, array_of, as_const, lookup
+from RattleLanguage.Value use Value, aggregate, from_values, to_values, maybe_nan, float, ptr, has_nan
+from RattleMetered.Budget.Place use walk
+from RattleMetered.Budget.Slice use Cost, done, failed, pick, stopped, request
+from RattleTrees.Node use ω, choose
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use true, false, cond, Bool
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub Quiet : Option Action → Type 0
+Quiet o = Cost (run_action o) 0
+
+through : {A : Type 0} (o : Option A) (f : A → Option Action)
+    → ((a : A) → Quiet (f a)) → Quiet (bind o f)
+through none _ _ = failed 0
+through (some a) f h = h a
+
+bits : (v : Value) → Quiet (with_bits v)
+bits (maybe_nan f (some b)) = done (float f b)
+bits (maybe_nan f none) = pick ω _ 0 λ x. done (float f (some_nan f x))
+bits _ = failed 0
+
+out : (m : Mode) (v : Value) → Quiet (gives_in m v)
+out any_nan v = bits v
+out _ v = done v
+
+one : (m : Mode) (x : Option Value) → Quiet (bind x (gives_in m))
+one m x = through x _ (out m)
+
+pair : (op : BinaryOp) (x y : Option Value) →
+    Quiet (bind x λ a. bind y λ b. bind (binary_value op a b) (gives_in (binary_mode op)))
+pair op x y = through x _ λ a. through y _ λ b. one (binary_mode op) (binary_value op a b)
+
+field : (v : Value) (tag i : ℕ) → Quiet (elim v [
+    aggregate _ own fields ↦ cond (eqb own tag) (bind (get_elem? (from_values fields) i) gives) none
+    | _ ↦ none ])
+field (aggregate _ own fields) tag i =
+    let got = get_elem? (from_values fields) i in
+    elim (eqb own tag) as (λ t. Quiet (cond t (bind got gives) none)) [
+      true ↦ through got gives done | false ↦ failed 0 ]
+field _ _ _ = failed 0
+
+mod _ (c : Context) where
+  copied : (value : Value) (t : Concrete) → Quiet (elim t [
+    array_of element count ↦ bind (layout_of c.declarations element) λ l.
+        bind (l.encode 0 value) λ _. gives (
+          aggregate (array_of element count) 0 (to_values (RattleLanguage.Options.repeat count value)))
+    | _ ↦ none ])
+  copied value (array_of t n) =
+      through (layout_of c.declarations t) _ λ l. through (l.encode 0 value) _ λ _.
+        done (aggregate (array_of t n) 0 (to_values (RattleLanguage.Options.repeat n value)))
+  copied _ _ = failed 0
+
+  decoded : (x : Option Value) → Cost (or_fault x) 0
+  decoded none = failed 0
+  decoded (some v) = done v
+
+  -- The intrinsic encodes and decodes a value locally. It issues no
+  -- load or store, even when NaN bits are chosen nondeterministically.
+  converted : (x y : Ty) (vs : List Value) → Quiet (intrinsic_action c (transmute x y) vs)
+  converted x y [ v ] =
+    through (type_layout c x) _ λ old. through (type_layout c y) _ λ new.
+      let result = λ (n : ℕ). cond (eqb old.size new.size) (bind (old.encode n v) new.decode) none in
+      elim (has_nan v) as (λ t. Quiet (cond t (some (choose ω result)) (bind (result 0) gives))) [
+        true ↦ pick ω _ 0 λ i. decoded (result i)
+        | false ↦ through (result 0) gives done ]
+  converted _ _ [] = failed 0
+  converted _ _ (_ ∷ _ ∷ _) = failed 0
+
+  widened : (op : WideOp) (t : Ty) (vs : List Value) → Quiet (intrinsic_action c (wide op t) vs)
+  widened op t vs =
+    through (bind (concrete c t) (as_struct c)) _ λ ty.
+      through (wide_values op vs) _ λ fields. done (aggregate ty 0 (to_values fields))
+
+  repeated : (ty : Ty) (vs : List Value) → Quiet (intrinsic_action c (repeat ty) vs)
+  repeated ty [ v ] = through (concrete c ty) _ (copied v)
+  repeated _ [] = failed 0
+  repeated _ (_ ∷ _ ∷ _) = failed 0
+
+  address : (vs : List Value) → Quiet (intrinsic_action c addr vs)
+  address [ ptr p ] = done (usize_value c p.address)
+  address _ = failed 0
+
+  changed : (vs : List Value) → Quiet (intrinsic_action c with_addr vs)
+  changed [ ptr p, v ] = through (as_usize c v) _ λ a. done (ptr (record p { address = a }))
+  changed _ = failed 0
+
+  sized : (f : Layout → ℕ) (t : Concrete) →
+      Quiet (with_layout c t λ l. gives (usize_value c (f l)))
+  sized f t = elim (layout_of c.declarations t) as (λ o. Quiet (elim o [
+        some l ↦ gives (usize_value c (f l))
+        | none ↦ RattleDenotation.Context.performs (RattleDenotation.Operations.abort type_overflow) absurd
+      ])) [
+        some l ↦ done (usize_value c (f l)) | none ↦ stopped type_overflow _ 0
+      ]
+
+variant : (v : Value) → Quiet (elim v [
+    aggregate _ tag _ ↦ gives (RattleLanguage.Value.int RattleLanguage.Syntax.u32
+        (RattleIntegers.Integer.pos tag)) | _ ↦ none ])
+variant (aggregate _ tag _) = done _
+variant _ = failed 0
+
+abbrev pub local : Rvalue → Bool
+local (operand _) = true
+local (unary _ _ _) = true
+local (binary _ _ _ _) = true
+local (cast _ _ _) = true
+local (truncating_cast _ _ _) = true
+local (saturating_cast _ _ _) = true
+local (rounding_cast _ _ _ _) = true
+local (bit_cast _ _ _) = true
+local (construct _ _ _) = true
+local (extract _ _ _) = true
+local (address_of _) = true
+local (static_pointer _) = true
+local (intrinsic (transmute _ _) _) = true
+local (intrinsic (wide _ _) _) = true
+local (intrinsic (repeat _) _) = true
+local (intrinsic addr _) = true
+local (intrinsic with_addr _) = true
+local (variant_of _) = true
+local (const_value _) = true
+local (size_of _) = true
+local (align_of _) = true
+local _ = false
+
+mod _ (c : Context) (ls : Locals) where
+  pub quiet : (r : Rvalue) → local r ≡ true → Quiet (evaluate c ls r)
+  quiet (operand a) _ = through (read c ls a) gives done
+  quiet (static_pointer id) _ = request (plain (find_static id)) _ 0 refl λ p. done (ptr p)
+  quiet (unary op ty a) _ = one (unary_mode op) (bind (read_as c ls ty a) (unary_value op))
+  quiet (binary op ty a b) _ = pair op (read_as c ls ty a) (read c ls b)
+  quiet (cast x y a) _ = through (cast_by c ls cast_value x y a) gives done
+  quiet (truncating_cast x y a) _ = through (cast_by c ls truncated_value x y a) gives done
+  quiet (saturating_cast x y a) _ = through (cast_by c ls saturated_value x y a) gives done
+  quiet (rounding_cast m x y a) _ = one m (cast_by c ls (rounded_value m) x y a)
+  quiet (bit_cast x y a) _ = through (cast_by c ls reinterpreted_value x y a) gives done
+  quiet (construct t i fields) _ =
+      through (concrete c t) _ λ ty. through (traverse (read c ls) fields) _ λ vs.
+        done (aggregate ty i (to_values vs))
+  quiet (extract a t i) _ = through (read c ls a) _ λ v. field v t i
+  quiet (address_of p) _ = walk c ls Quiet (failed 0) (stopped _ _ 0) p
+      (λ x _. gives (ptr x)) λ x _. done (ptr x)
+  quiet (intrinsic (transmute x y) args) _ =
+      let inputs = traverse (read c ls) args in
+      elim (has_intrinsic c.declarations.target (transmute x y))
+        as (λ b. Quiet (cond b (bind inputs (intrinsic_action c (transmute x y))) none)) [
+          true ↦ through inputs _ (converted c x y)
+          | false ↦ failed 0 ]
+  quiet (intrinsic (wide op t) args) _ =
+      let inputs = traverse (read c ls) args in
+      elim (has_intrinsic c.declarations.target (wide op t))
+        as (λ b. Quiet (cond b (bind inputs (intrinsic_action c (wide op t))) none)) [
+          true ↦ through inputs _ (widened c op t)
+          | false ↦ failed 0 ]
+  quiet (intrinsic (repeat t) args) _ =
+      let inputs = traverse (read c ls) args in
+      elim (has_intrinsic c.declarations.target (repeat t))
+        as (λ b. Quiet (cond b (bind inputs (intrinsic_action c (repeat t))) none)) [
+          true ↦ through inputs _ (repeated c t)
+          | false ↦ failed 0 ]
+  quiet (variant_of a) _ = through (read c ls a) _ variant
+  quiet (const_value i) _ = through (bind (lookup c.environment i) as_const) _
+      λ n. done (usize_value c n)
+  quiet (size_of t) _ = through (concrete c t) _ (sized c (λ l. l.size))
+  quiet (align_of t) _ = through (concrete c t) _ (sized c (λ l. l.align))
+  quiet (intrinsic addr xs) _ =
+      let inputs = traverse (read c ls) xs in
+      elim (has_intrinsic c.declarations.target addr)
+        as (λ b. Quiet (cond b (bind inputs (intrinsic_action c addr)) none)) [
+          true ↦ through inputs _ (address c) | false ↦ failed 0 ]
+  quiet (intrinsic with_addr xs) _ =
+      let inputs = traverse (read c ls) xs in
+      elim (has_intrinsic c.declarations.target with_addr)
+        as (λ b. Quiet (cond b (bind inputs (intrinsic_action c with_addr)) none)) [
+          true ↦ through inputs _ (changed c) | false ↦ failed 0 ]
+  quiet _ h = absurd cc

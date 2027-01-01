@@ -1,0 +1,177 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Rebuild the same fragment with its possible return witnesses attached.
+-- The old universal before then quantifies over exactly these pairs.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use abort, on_world, plain, RequestAnswer, Op, Call, Invocation
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Value use Value, Pointer, unit
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Labels.Labeled use Marked, Act, Reply, also, lift, plain as lifted, root-lift, noting, asks, picks, faults, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Event, Priced, quietly
+from RattleMetered.Budget.Slice use Head, Code, Cost, done, failed, stopped, pick, request, joined, bare
+from RattleMetered.Budget.Within use Billing, before, finish
+from RattleTrees.Node use Signature, graft, Node, Arity, Choice, ret, choose, op, fault, ◌⊕◌
+from RattleTrees.Tree use Tree, node, root, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use root_injective, root-node, root-bind
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, fun_ext, sym, subst, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Policy : Signature → Type 1
+Policy E = (o : E.Operation) → E.Answer o → Type 0
+
+abbrev pub any : {E : Signature} → Policy E
+any _ _ = Unit {0}
+
+mod _ {E : Signature} {A : Type 0} where
+  pub data Reaches (ok : Policy E) (x : A) : Node E A (Tree E A) → Type 0 where
+    here : Reaches ok x (ret x)
+    chose : (a : Arity) (h : Choice a → Tree E A) (c : Choice a) → Reaches ok x (root (h c)) → Reaches ok x (choose a h)
+    replied : (o : E.Operation) (h : E.Answer o → Tree E A) (v : E.Answer o) → ok o v →
+        Reaches ok x (root (h v)) → Reaches ok x (op o h)
+  abbrev pub At : A → Node E A (Tree E A) → Type 0
+  At = Reaches any
+  abbrev pub Ends : Policy E → Tree E A → A → Type 0
+  Ends ok t x = Reaches ok x (root t)
+  abbrev pub Leaf : Tree E A → A → Type 0
+  Leaf = Ends any
+  into : {ok : Policy E} {x : A} {v : Node E A (Tree E A)} → Reaches ok x v → Ends ok (node v) x
+  into {ok} {x} {v} = subst (Reaches ok x) (sym (root-node v))
+  pub only : {x y : A} → At x (ret y) → x ≡ y
+  only here = refl
+
+  pub forget : {ok : Policy E} {x : A} {v : Node E A (Tree E A)} → Reaches ok x v → At x v
+  forget here = here
+  forget (chose a k c p) = chose a k c (forget p)
+  forget (replied o k c _ p) = replied o k c tt (forget p)
+
+split : {A : Type 0} (k : A → Priced Value) (v : Head A) → root (quietly (node v) >>> k) ≡ noting [] (joined k v)
+split k v = bare k (node v) ∙ ap (λ x. noting [] (joined k x)) (root-node v)
+
+mod _ {A : Type 0} (k : A → Priced Value) {t : Code A} where
+  abbrev B : Type 0
+  B = (x : A) × Leaf t x
+  abbrev g : B → Priced Value
+  g y = k y.0
+  pack : {s : Code A} {u : ℕ} → Cost s u → ((x : A) → Leaf s x → Leaf t x) →
+      (v : Code B) × (Cost v u × ((quietly v >>> g) ≡ (quietly s >>> k)))
+  pack (done x) f =
+      let y : B = (x, f x (into here)) in
+      (pure y, (done y, root_injective (split g (ret y) ∙ sym (split k (ret x)))))
+  pack (failed u) _ = (node fault, (failed u, root_injective (split g fault ∙
+      ap (λ h. op ([], faults) h) (fun_ext λ x. absurd x) ∙ sym (split k fault))))
+  pack (stopped w h u) _ = (node (op (inl (abort w)) λ x. absurd x), (stopped w _ u,
+      root_injective (split g _ ∙ ap (λ j. op ([], asks (inl (abort w))) j)
+        (fun_ext λ x. absurd x) ∙ sym (split k (op (inl (abort w)) h)))))
+  pack (pick a h u p) f =
+      let z = λ (c : Choice a). pack (p c) (λ x l. f x (into (chose a h c l))) in
+      (node (choose a λ c. (z c).0), (pick a _ u (λ c. (z c).1.0), root_injective
+        (split g _ ∙ ap (λ j. op ([], picks a) j) (fun_ext λ c. (z c).1.1) ∙ sym (split k (choose a h)))))
+  pack (request r h u ok p) f =
+      let o : (Op ⊕ Call).Operation = inl (on_world r) in
+      let z = λ (c : RequestAnswer r). pack (p c) (λ x l. f x (into (replied o h c tt l))) in
+      (node (op o λ c. (z c).0), (request r _ u ok (λ c. (z c).1.0), root_injective
+        (split g _ ∙ ap (λ j. op ([], asks o) j) (fun_ext λ c. (z c).1.1) ∙ sym (split k (op o h)))))
+
+  pub along : {r : Rate} {u n b : ℕ} → Cost t u → ((x : A) → Leaf t x → Billing r (k x) n b) →
+      Billing r (quietly t >>> k) n (u + b)
+  along {r} {u} {n} {b} p h =
+      let z = pack p (λ _ l. l) in
+      subst (λ v. Billing r v n (u + b)) z.1.1 (before g z.1.0 λ y. h y.0 y.1)
+
+pub fixed : {r : Rate} (k : Locals → Priced Value) (ls : Locals) (a : Value) → Billing r (k (update ls 0 a)) 0 0 →
+    Billing r (quietly (pure (update ls 0 a)) >>> k) 0 0
+fixed {r} k ls a h = let after = update ls 0 a in along k (done after) λ x path.
+    subst (λ y. Billing r (k y) 0 0) (sym (only (subst (At x) (root-node (ret after)) path))) h
+
+pub read : (r : Rate) (p : Pointer) →
+    Billing r (quietly (node (op (inl (on_world (plain (load p 1 1)))) λ _. pure unit)) >>> λ _. quietly (pure unit)) 0 1
+read r p = along (λ _. quietly (pure unit)) (request (plain (load p 1 1)) _ 0 refl λ _. done unit)
+    λ _ _. finish unit 0 0
+
+mod _ {E : Signature} {A : Type 0} {ok : Policy E} where
+  pub pure_leaf : (x : A) → Ends ok (pure x) x
+  pure_leaf x = into here
+
+  pub bind_leaf : {B : Type 0} (t : Tree E A) (g : A → Tree E B) {x : A} {y : B} →
+      Ends ok t x → Ends ok (g x) y → Ends ok (t >>= g) y
+  bind_leaf t g {x} {y} h d = subst (Reaches ok y) (sym (root-bind t g)) (walk h)
+    where
+      walk : {v : Node E A (Tree E A)} → Reaches ok x v → Reaches ok y (graft (λ a. root (g a)) (λ s. s >>= g) v)
+      walk here = d
+      walk (chose a k c p) = chose a _ c (subst (Reaches ok y) (sym (root-bind (k c) g)) (walk p))
+      walk (replied o k c fact p) = replied o _ c fact (subst (Reaches ok y) (sym (root-bind (k c) g)) (walk p))
+
+abbrev pub Calls : Type 1
+Calls = Invocation → Value → Type 0
+
+pub record Rule : Type 1 where
+  pub holds : (a : Act (Op ⊕ Call)) → Reply a → Type 0
+  pub pick : (a : Arity) (c : Choice a) → holds (picks a) c
+
+abbrev pub free : Rule
+free = record { holds = λ _ _. Unit {0}; pick = λ _ _. tt; }
+abbrev test : Calls → (a : Act (Op ⊕ Call)) → Reply a → Type 0
+test rel (asks (inr inv)) v = rel inv v
+test _ _ _ = Unit {0}
+abbrev pub permits : Calls → Rule
+permits rel = record { holds = test rel; pick = λ _ _. tt; }
+abbrev pub raw : Rule → Policy (Op ⊕ Call)
+raw r o = r.holds (asks o)
+abbrev pub marked : Rule → Policy (Marked (Op ⊕ Call) Event)
+marked r o = r.holds o.1
+
+abbrev pub Outcome : {A : Type 0} → Rule → Priced A → A → Type 0
+Outcome ok t x = (es : List Event) × Ends (marked ok) t (es, x)
+abbrev pub Out : {A : Type 0} → Priced A → A → Type 0
+Out = Outcome free
+
+mod _ (ok : Rule) {A : Type 0} where
+  pub silent_with : (t : Code A) {x : A} → Ends (raw ok) t x → Outcome ok (quietly t) x
+  silent_with t {x} h = ([], subst (Reaches (marked ok) ([], x)) (sym (root-lift t)) (walk h))
+    where
+      walk : {v : Head A} → Reaches (raw ok) x v → Reaches (marked ok) ([], x) (lifted {Event = Event} lift v)
+      walk here = here
+      walk (chose a k c p) = replied ([], picks a) _ c (ok.pick a c) (subst (Reaches (marked ok) ([], x)) (sym (root-lift (k c))) (walk p))
+      walk (replied o k c fact p) = replied ([], asks o) _ c fact (subst (Reaches (marked ok) ([], x)) (sym (root-lift (k c))) (walk p))
+
+  pub one_with : (x : A) → Outcome ok (quietly (pure x)) x
+  one_with x = silent_with _ (pure_leaf x)
+
+  pub tagged_with : (es : List Event) (t : Priced A) {x : A} → Outcome ok t x → Outcome ok (also es t) x
+  tagged_with es t {x} (ls, h) = walk h
+    where
+      walk : {v : Node (RattleMetered.Budget.Labels.Labeled.Marked (Op ⊕ Call) Event) (List Event × A) (Priced A)}
+          → Reaches (marked ok) (ls, x) v → Outcome ok (node (noting es v)) x
+      walk here = (es ++ ls, into here)
+      walk (chose a k c p) = (ls, into (replied (es, picks a) k c (ok.pick a c) p))
+      walk (replied (zs, o) k c fact p) = (ls, into (replied (es ++ zs, o) k c fact p))
+
+mod _ (ok : Rule) {A B : Type 0} where
+  pub join_with : (t : Priced A) (g : A → Priced B) {x : A} {y : B}
+      → Outcome ok t x → Outcome ok (g x) y → Outcome ok (t >>> g) y
+  join_with t g {x} {y} (es, h) d =
+      let w = tagged_with ok es (g x) d in (w.0, bind_leaf t (λ a. also a.0 (g a.1)) h w.1)
+
+mod _ {A : Type 0} where
+  pub silent : (t : Code A) {x : A} → Leaf t x → Out (quietly t) x
+  silent = silent_with free
+  pub one : (x : A) → Out (quietly (pure x)) x
+  one = one_with free
+  pub tagged : (es : List Event) (t : Priced A) {x : A} → Out t x → Out (also es t) x
+  tagged = tagged_with free
+  pub join : {B : Type 0} (t : Priced A) (g : A → Priced B) {x : A} {y : B}
+      → Out t x → Out (g x) y → Out (t >>> g) y
+  join {B} = join_with free
+
+  pub allowed : (rel : Calls) {t : Code A} {n : ℕ} {x : A} → Cost t n → Leaf t x → Ends (raw (permits rel)) t x
+  allowed rel {x = x} (done a) h =
+      subst (λ v. Ends (raw (permits rel)) (node (ret a)) v) (sym (only (subst (At x) (root-node (ret a)) h))) (into here)
+  allowed rel {x = x} (failed _) h = elim (subst (At x) (root-node fault) h) [ ]
+  allowed rel {x = x} (stopped w k _) h = elim (subst (At x) (root-node (op (inl (abort w)) k)) h) [
+    | replied _ _ bad _ _ ↦ absurd bad ]
+  allowed rel {x = x} (pick a k _ p) h = elim (subst (At x) (root-node (choose a k)) h) [
+    | chose _ _ c l ↦ into (chose a k c (allowed rel (p c) l)) ]
+  allowed rel {x = x} (request r k _ _ p) h = elim (subst (At x) (root-node (op (inl (on_world r)) k)) h) [
+    | replied _ _ c _ l ↦ into (replied (inl (on_world r)) k c tt (allowed rel (p c) l)) ]

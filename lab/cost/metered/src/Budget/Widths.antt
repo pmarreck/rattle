@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Composition of ordinary fragments. Every returning answer leaves
+-- the same traffic for the rest. A fault need not exhaust it.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Operations use on_world, abort
+from RattleDenotation.Denotation use or_fault, choose_nans
+from RattleDenotation.Expressions use holds_of
+from RattleLanguage.Value use Value, has_nan
+from RattleMetered.Budget.Slice use Code, Cost, done, failed, stopped, pick, request
+from RattleMetered.Budget.Loop.Meter.Count use amount
+from RattleTrees.Tree use pure, node, ◌>>=◌
+from RattleTrees.Node use choose, op, fault, ω
+from RattleTrees.Proofs.Tree use node-bind, pure-bind
+from std.Bool use cond, true, false
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use subst, sym, ◌≡◌
+
+pub maybe : {A : Type 0} (x : Option A) → Cost (or_fault x) 0
+maybe none = failed 0
+maybe (some a) = done a
+
+pub nans : (v : Option Value) → Cost (choose_nans v) 0
+nans v = elim (holds_of v has_nan) as (λ t. Cost (cond t (node (choose ω pure)) (pure 0)) 0) [
+  true ↦ pick ω pure 0 done
+  | false ↦ done 0
+]
+
+mod _ {A B : Type 0} (k : A → Code B) (d : ℕ) (after : (a : A) → Cost (k a) d) where
+  pub sequence : {t : Code A} {u : ℕ} → Cost t u → Cost (t >>= k) (u + d)
+  sequence (done x) =
+      let same : d ≡ 0 + d = omega in
+      subst (λ n. Cost (pure x >>= k) n) same
+        (subst (λ a. Cost a d) (sym (pure-bind x k)) (after x))
+  sequence (failed u) =
+      subst (λ a. Cost a (u + d)) (sym (node-bind fault k)) (failed _)
+  sequence (stopped why h u) =
+      subst (λ a. Cost a (u + d)) (sym (node-bind (op (inl (abort why)) h) k))
+        (stopped why _ _)
+  sequence (pick a h u branches) =
+      subst (λ t. Cost t (u + d)) (sym (node-bind (choose a h) k))
+        (pick a (λ x. h x >>= k) (u + d) λ x. sequence (branches x))
+  sequence (request r h u ok branches) =
+      let sum : amount r + (u + d) ≡ amount r + u + d = omega in
+      subst (λ n. Cost (node (op (inl (on_world r)) h) >>= k) n) sum (
+        subst (λ a. Cost a (amount r + (u + d))) (sym (node-bind (op (inl (on_world r)) h) k))
+          (request r (λ x. h x >>= k) (u + d) ok λ x. sequence (branches x)))
+
+pub continue : {A B : Type 0} {t : Code A} {u : ℕ} (k : A → Code B)
+    → Cost t u → ((a : A) → Cost (k a) 0) → Cost (t >>= k) u
+continue {t} {u} k h next =
+    let same : u + 0 ≡ u = omega in
+    subst (Cost (t >>= k)) same (sequence k 0 next h)

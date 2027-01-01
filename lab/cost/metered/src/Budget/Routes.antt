@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Only the continuation after an actual result of this statement matters.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, normally, returning, run_statement, run_action,
+    run_rvalue, write, finish_with, or_fault, choose_nans
+from RattleDenotation.Expressions use Locals, evaluate, read, store_action
+from RattleDenotation.Operations use abort, on_world
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Ty, Local, Operand, Rvalue, Place, assign, store, return
+from RattleLanguage.Value use Value, unit
+from RattleMetered.Budget.Labels.Labeled use noting, asks, picks, faults, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, quietly
+from RattleMetered.Budget.Slice use Head, Code, Cost, done, failed, stopped, pick, request, joined, bare
+from RattleTrees.Node use fault, ret, op, choose
+from RattleTrees.Tree use node, pure, root, ◌>>=◌
+from RattleTrees.Proofs.Tree use root_injective, root-node, node-bind, pure-bind, bind_assoc
+from std.List use List, []
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, sym, refl, ◌≡◌, ◌∙◌
+
+pub data Route : Type 0 where
+  forward back : Route
+
+abbrev pub locals : Flow → Locals
+locals (normally ls) = ls
+locals _ = λ _. none
+
+abbrev pub value : Flow → Value
+value (returning v) = v
+value _ = unit
+
+abbrev pub select : Route → Flow → Flow
+select forward x = normally (locals x)
+select back x = returning (value x)
+
+mod _ (d : Route) where
+  abbrev keep : Flow → Code Flow
+  keep x = pure (select d x)
+
+  abbrev pub Ends : Code Flow → Type 0
+  Ends t = (t >>= keep) ≡ t
+
+  after : {A : Type 0} (t : Code A) (k : A → Code Flow)
+      → ((x : A) → Ends (k x)) → Ends (t >>= k)
+  after t k h = bind_assoc t k keep ∙ ap (λ f. t >>= f) (fun_ext h)
+
+  pub possible : {A : Type 0} (f : A → Flow) (o : Option A)
+      → ((a : A) → select d (f a) ≡ f a)
+      → Ends (or_fault (bind o λ a. some (f a)))
+  possible f none _ = node-bind fault keep
+  possible f (some a) h = pure-bind (f a) keep ∙ ap pure (h a)
+
+  mod _ (k : Flow → Priced Value) where
+    abbrev route : Flow → Priced Value
+    route x = k (select d x)
+
+    split : (k : Flow → Priced Value) (v : Head Flow)
+        → root (quietly (node v) >>> k) ≡ noting [] (joined k v)
+    split g v = bare g (node v) ∙ ap (λ x. noting [] (joined g x)) (root-node v)
+
+    mapped : {t : Code Flow} {u : ℕ} → Cost t u →
+        (quietly (t >>= keep) >>> k) ≡ (quietly t >>> route)
+    mapped (done x) = ap (λ t. quietly t >>> k) (pure-bind x keep)
+        ∙ root_injective (split k (ret (select d x)) ∙ sym (split route (ret x)))
+    mapped (failed _) = ap (λ t. quietly t >>> k) (node-bind fault keep)
+        ∙ root_injective (split k fault ∙ ap (λ f. op ([], faults) f) (fun_ext λ x. absurd x) ∙ sym (split route fault))
+    mapped (stopped why h _) =
+        let v = op (inl (abort why)) h in
+        ap (λ t. quietly t >>> k) (node-bind v keep)
+        ∙ root_injective (split k _ ∙ ap (λ f. op ([], asks (inl (abort why))) f)
+            (fun_ext λ x. absurd x) ∙ sym (split route v))
+    mapped (pick a h _ q) =
+        let v = choose a h in
+        ap (λ t. quietly t >>> k) (node-bind v keep)
+        ∙ root_injective (split k _ ∙ ap (λ f. op ([], picks a) f)
+            (fun_ext λ x. mapped (q x)) ∙ sym (split route v))
+    mapped (request r h _ _ q) =
+        let v = op (inl (on_world r)) h in
+        ap (λ t. quietly t >>> k) (node-bind v keep)
+        ∙ root_injective (split k _ ∙ ap (λ f. op ([], asks (inl (on_world r))) f)
+            (fun_ext λ x. mapped (q x)) ∙ sym (split route v))
+
+    pub restrict : {t : Code Flow} {u : ℕ} → Cost t u → Ends t →
+        (quietly t >>> k) ≡ (quietly t >>> route)
+    restrict q h = ap (λ t. quietly t >>> k) (sym h) ∙ mapped q
+
+mod _ (c : Context) (ts : List Ty) (ls : Locals) where
+  pub assigned : (d : Local) (r : Rvalue) → Ends forward (run_statement c ts (assign d r) ls)
+  assigned d r = after forward (run_rvalue c.declarations.target r (evaluate c ls r))
+      (finish_with c ts ls d) λ v. possible forward normally (write c ts ls d v) λ _. refl
+
+  pub stored : (p : Place) (x : Operand) → Ends forward (run_statement c ts (store p x) ls)
+  stored p x =
+      let k = λ (_ : Value). pure (normally ls) in
+      let t = λ (bits : ℕ). run_action (store_action c ls p x bits) in
+      after forward (choose_nans (read c ls x)) (λ bits. t bits >>= k)
+        λ bits. after forward (t bits) k λ _. pure-bind (normally ls) (keep forward)
+
+  pub returned : (x : Operand) → Ends back (run_statement c ts (return x) ls)
+  returned x = possible back returning (read c ls x) λ _. refl
