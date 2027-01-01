@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: AGPL-3.0-only AND Apache-2.0
+-- The function records below are fixed test inputs from Rattle core.
+-- Copyright 2026 Anthropic PBC. See rattle/NOTICE and rattle/LICENSE.
+-- Rendered from the Quoted-core MIR for slice length and put_copies.
+-- This checks how the caller learns its limit, without linking a program.
+from RattleLanguage.Syntax use Function, add, address_of, assign, binary, block, bool, call, cond, constant, construct, copy, deref, exit, extract, function, further, generic, int, known, loop, lt, named_term, non_null, operand, raw_pointer, return, seq, skip, strict, sub, type_term, u32, u8, unit, usize
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Options use ◌>>=◌
+from RattleLanguage.Target use bits64
+from RattleLanguage.Types use Concrete, Declarations, scalar
+from RattleLanguage.Value use Value, aggregate, to_values, Callee
+from RattleMetered.Budget.Directory use add as insert
+from RattleMetered.Budget.Journey use walk_with
+from RattleMetered.Budget.Origin use Expr, arg, field, initial, den, rules
+from RattleMetered.Budget.Results use summary
+from RattleMetered.Budget.Reverse use empty
+from RattleMetered.Budget.Slots use slot32
+from RattleMetered.Budget.Turns use split_at
+from RattleMetered.Budget.Within use absent
+from std.List use [], ◌∷◌
+from std.Option use Option, some
+from std.Bool use false
+from std.Path use refl, ◌≡◌
+
+abbrev length : Function
+length = record { generics = record { parameter_count = 1; terms = ((named_term 12759133523821173070 (0 ∷ [])) ∷ []); }; parameters = ((generic 1) ∷ []); result = usize; variables = (usize ∷ (non_null ∷ (non_null ∷ (usize ∷ ((int u32) ∷ (unit ∷ (raw_pointer ∷ (non_null ∷ (non_null ∷ []))))))))); body = (seq (assign 1 (extract (copy 0) 0 1)) (seq (return (copy 1)) skip)); }
+abbrev copies : Function
+copies = record { generics = record { parameter_count = 1; terms = ((named_term 13522817929328472137 (0 ∷ [])) ∷ ((named_term 13068910171434477845 (1 ∷ [])) ∷ ((type_term usize) ∷ ((named_term 6131031293254680128 (3 ∷ (3 ∷ []))) ∷ ((named_term 12759133523821173070 (1 ∷ [])) ∷ []))))); }; parameters = ((generic 2) ∷ ((generic 0) ∷ [])); result = unit; variables = (usize ∷ (usize ∷ ((generic 4) ∷ (usize ∷ ((generic 5) ∷ (bool ∷ (usize ∷ (non_null ∷ (unit ∷ (non_null ∷ (non_null ∷ (usize ∷ ((int u32) ∷ (unit ∷ (raw_pointer ∷ (non_null ∷ (non_null ∷ []))))))))))))))))); body = (seq (assign 13 (extract (copy 0) 0 1)) (seq (assign 11 (extract (copy 0) 0 0)) (seq (assign 6 (construct (generic 5) 0 ((copy 11) ∷ ((copy 13) ∷ [])))) (seq (call 5 (function 4235604310792349540 ((known 1) ∷ [])) ((copy 6) ∷ [])) (seq (assign 4 (construct (generic 4) 0 ((constant usize 0) ∷ ((copy 5) ∷ [])))) (seq (assign 2 (extract (copy 4) 0 0)) (seq (assign 3 (extract (copy 4) 0 1)) (seq (block (seq (loop (seq (assign 7 (binary lt usize (copy 2) (copy 3))) (seq (cond (copy 7) (seq (assign 8 (operand (copy 2))) (seq (assign 13 (extract (copy 0) 0 1)) (seq (assign 11 (extract (copy 0) 0 0)) (seq (assign 13 (binary (sub strict) usize (copy 13) (copy 8))) (seq (assign 13 (binary (sub strict) usize (copy 13) (constant usize 1))) (seq (assign 17 (address_of (further (deref (copy 11) (generic 1)) (copy 8)))) (seq (assign 9 (address_of (deref (copy 17) (generic 1)))) (seq (call 10 (function 15841200118321942127 ((known 0) ∷ [])) ((copy 9) ∷ ((copy 1) ∷ []))) (seq (assign 2 (binary (add strict) usize (copy 2) (constant usize 1))) skip))))))))) (seq (exit 1) skip)) skip))) skip)) (seq (return (constant unit 0)) skip))))))))); }
+
+mod _ (D : Declarations) where
+  abbrev target : Declarations
+  target = record D { target = record D.target { pointer_size = bits64 } }
+  abbrev result : Option Expr
+  result = context_of target length slot32.params >>= λ c. summary c length.body
+  pub computed : result ≡ some (field 0 1 (arg 0))
+  computed = refl
+
+  abbrev book : Callee → Option Expr
+  book a = insert absent empty slot32.id slot32.params slot32.steps slot32.bytes a.id a.generic_args >>= λ _. result
+  abbrev bound : Option Expr
+  bound = context_of target copies [ scalar (int u8) ] >>= λ c. split_at copies.body >>= λ p.
+      walk_with (rules c book) false initial p.0 >>= λ z. z.0 3
+  pub closed : (t : Concrete) (p n : Value) →
+      (bound >>= λ e. den e [ aggregate t 0 (to_values [ p, n ]) ]) ≡ some n
+  closed _ _ _ = refl

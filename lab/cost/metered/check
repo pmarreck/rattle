@@ -9,7 +9,7 @@ export ANTT_CACHE_DIR=$work/cache
 bash lab/cost/metered/prepare "$work"
 # Keep test statements out of the project assembled by prepare.
 mkdir "$work/logic/metered/src/Controls"
-cp lab/cost/metered/controls/*.antt "$work/logic/metered/src/Controls/"
+install -m600 lab/cost/metered/controls/*.antt "$work/logic/metered/src/Controls/"
 cd "$work/logic/metered"
 echo 'pub mod Controls' >>src/Lib.antt
 {
@@ -95,3 +95,10 @@ reject Slots 's/^at0 = (choose rows 0 tt)/at0 = (choose rows 1 tt)/' at0
 
 # A local request must identify the exact rank as well as the function.
 reject LocalRows 's/→ Position asks offset (height, calls_function f)$/→ Position asks offset (0, calls_function f)/' check
+
+# The selected expression must evaluate to the length, even when the
+# pointer and the length have different values.
+reject Origins 's/≡ some n$/≡ some p/' closed TypeMismatch Controls
+
+# Without a matching helper, the caller cannot recover the limit.
+reject Origins 's/book a = insert absent empty slot32.id/book a = insert absent empty 0/' closed TypeMismatch Controls

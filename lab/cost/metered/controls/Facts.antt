@@ -1,0 +1,162 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Test controls only. No library proof imports this module.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from RattleMetered.Budget.Origin use rules as origins, Expr, arg, pack, field, empty as nil, more, set, initial, build, den, limit
+from RattleDenotation.Denotation use Flow, normally, and_then, run_body, finish_with
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, update, read_callee
+from RattleLanguage.Syntax use Place, load, return, copy, Body, FunctionRef, seq, skip, Statement, function, unit
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value
+from RattleMetered.Budget.Journey use Rules, Valid, follows, walk_with
+from std.Bool use false, true, cond
+from RattleMetered.Budget.Directory use MoreWith, More, first, add
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌, erase-then, erase-lift
+from RattleDenotation.Operations use Invocation
+from RattleMetered.Budget.Leaves use Rule, permits, Reaches, Ends, Outcome, raw, replied, pure_leaf, forget, one_with, join_with, silent_with
+from RattleMetered.Budget.Outcomes use split, plain_with
+from RattleMetered.Budget.Words use returned, finished
+from RattleTrees.Proofs.Tree use root-node
+from RattleMetered.Budget.Labels.Meaning use Priced, quietly, do_body, erased-body
+from RattleMetered.Budget.Reflect use Directory, replies, uniform, quote_body
+from RattleMetered.Budget.Reverse use empty
+from RattleMetered.Budget.Slice use Code
+from RattleMetered.Budget.Slots use slot32
+from RattleMetered.Budget.Within use absent, Billing, send
+from RattleTrees.Node use op
+from RattleTrees.Tree use node, pure
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, ◌≡◌, refl, subst, sym, ◌∙◌
+
+mod _ (expected : Value) (vs : List Value) (res : Concrete) where
+  abbrev row : Rate
+  row = MoreWith absent slot32.id slot32.params 2 0 (λ _ _ v. v ≡ expected)
+
+  pub conditional : (fin : Value → Code Flow) (k : Flow → Priced Value) (m d : ℕ)
+      → ((v : Value) → v ≡ expected → Billing row (quietly (fin v) >>> k) m d)
+      → Billing row (quietly (node (op (inr (invoke slot32.id slot32.params vs res)) fin)) >>> k) (2 + m) (0 + d)
+  conditional fin k m d pay =
+      send _ fin k 2 0 m d (first vs res) λ v fact. pay v fact
+
+  abbrev table : Directory row
+  table = add absent empty slot32.id slot32.params 2 0
+
+  pub fresh : (v : Value) → replies row table (invoke slot32.id slot32.params vs res) v → v ≡ expected
+  fresh _ h = h
+
+  pub inherited : (v : Value) → replies (More row slot32.id [] 1 0) (add row table slot32.id [] 1 0) (invoke slot32.id slot32.params vs res) v → v ≡ expected
+  inherited _ h = h
+
+mod _ (inv : Invocation) (expected : Value) where
+  abbrev offer : (p : Value → Type 0) × p expected
+  offer = ((λ v. v ≡ expected), refl)
+  abbrev rule : Rule
+  rule = permits (λ _. offer.0)
+  abbrev ask : Invocation → Code Value
+  ask i = node (op (inr i) pure)
+  abbrev chain : Priced Value
+  chain = quietly (pure inv) >>> λ i. quietly (ask i)
+
+  pub exists : Outcome rule chain expected
+  exists = join_with rule (quietly (pure inv)) (λ i. quietly (ask i)) (one_with rule inv)
+      (silent_with rule (ask inv) (subst (Reaches (raw rule) expected) (sym (root-node (op (inr inv) pure)))
+        (replied (inr inv) pure expected offer.1 (pure_leaf expected))))
+
+  pub exact : (v : Value) → Outcome rule chain v → v ≡ expected
+  exact v h =
+      let witness = subst (λ t. Ends (raw rule) t v) (erase-then (quietly (pure inv)) (λ i. quietly (ask i)))
+            (plain_with rule chain v h) in
+      let (i, (_, tail)) = split v _ _ witness in
+      let leaf = subst (λ t. Ends (raw rule) t v) (erase-lift (ask i)) tail in
+      elim (subst (Reaches (raw rule) v) (root-node (op (inr i) pure)) leaf) [
+        | replied _ _ x fact p ↦ sym (returned x (forget p)) ∙ fact ]
+
+abbrev site : Body
+site = seq (Statement.call 0 (function 7 []) []) skip
+pub missing : (c : Context) → quote_body absent empty c [ unit ] site ≡ none
+missing _ = refl
+
+mod _ (expected : Value) (c : Context) (x : Locals) where
+  abbrev prices : Rate
+  prices = MoreWith absent 7 [] 2 0 (λ _ _ v. v ≡ expected)
+  abbrev book : Directory prices
+  book = add absent empty 7 [] 2 0
+  abbrev ok : Rule
+  ok = permits (replies prices book)
+  pub paid : (k : Flow → Priced Value) → Billing prices (k (normally (update x 0 expected))) 0 0 →
+      Billing prices (do_body c [ unit ] site x >>> k) 3 0
+  paid k pay =
+      let out = normally (update x 0 expected) in
+      uniform prices book c [ unit ] site 3 0 k (λ f. out ≡ f) 0 0 refl
+        (λ f e. subst (λ a. Billing prices (k a) 0 0) e pay) x λ f h.
+          let p = subst (λ t. Ends (raw ok) t f) (erased-body c [ unit ] site x) (plain_with ok _ f h) in
+          let (a, (s, tail)) = split f _ _ p in
+          let (who, (head, p1)) = split a _ _ s in
+          let (args, (_, p2)) = split a _ _ p1 in
+          let (res, (_, p3)) = split a _ _ p2 in
+          let (v, (got, last)) = split a _ (finish_with c [ unit ] x 0) p3 in
+          let eq = finished c x [ unit ] 0 v (forget last) in
+          let at_end = subst (λ b. Ends (raw ok) (and_then (run_body c [ unit ] skip) b) f) (sym eq) tail in
+          let who_eq = returned _ (forget head) in
+          let hit = subst (λ n. Ends (raw ok) (node (op (inr (RattleDenotation.Operations.call n args res)) pure)) v) (sym who_eq) got in
+          elim (subst (Reaches (raw ok) v) (root-node _) hit) [
+            | replied _ _ y fact l ↦ ap (λ u. normally (update x 0 u)) (sym fact ∙ returned y (forget l))
+                  ∙ returned _ (forget at_end) ]
+
+  -- Remember the last call's destination and syntax. All other writes drop the fact.
+  abbrev State : Type 0
+  State = Option (ℕ × FunctionRef)
+  abbrev rules : Rules State
+  rules = record {
+    dead = none; reject = λ _. false; merge = λ _ _. none; branch = λ _ _. (none, none);
+    write = λ _ _ _. none; on_call = λ _ d name _. some (d, name);
+  }
+  abbrev Holds : State → Locals → Type 0
+  Holds none _ = Unit {0}
+  Holds (some (d, name)) y = (before : Locals) × (who : Callee) × (vs : List Value) ×
+      (res : Concrete) × (v : Value) × (read_callee c before name ≡ some who) ×
+      raw ok (inr (RattleDenotation.Operations.call who vs res)) v × (y ≡ update before d v)
+  lawful : Valid rules c Holds
+  lawful = record {
+    rule = ok; join = λ _ _ _ _. tt; put = λ _ _ _ _ _ _ _. tt;
+    take = λ _ y _ b _ _. elim b as (λ t. Holds (cond t none none) y) [ false ↦ tt | true ↦ tt ];
+    called = λ _ y d name _ who vs res v _ _ found _ _ fact. (y, who, vs, res, v, found, fact, refl);
+  }
+
+  pub stored : (y : Locals) → Outcome ok (do_body c [ unit ] site x) (normally y) → y 0 ≡ some expected
+  unfolding lawful
+  stored y h =
+      let p = subst (λ t. Ends (raw ok) t (normally y)) (erased-body c [ unit ] site x)
+            (plain_with ok _ _ h) in
+      let z : State = some (0, function 7 []) in
+      let (before, who, vs, res, v, found, fact, eq) = follows rules c [ unit ] Holds lawful none site x
+            (normally y) tt p (z, λ _. none) refl in
+      let result = subst (λ a. raw ok (inr (RattleDenotation.Operations.call a vs res)) v)
+            (sym (some-injective _ who found)) fact in
+      ap (λ a. a 0) eq ∙ ap some result
+
+  pub early : walk_with rules false none (seq (return (copy 0)) skip) ≡ none
+  early = refl
+
+pub overwrite : (c : Context) (a : Place) → set initial 0 (build c initial (load a)) 0 ≡ none
+overwrite _ _ = refl
+pub variant : (t : Concrete) (v : Value) → den (field 1 0 (pack t 0 (more (arg 0) nil))) [ v ] ≡ none
+variant _ _ = refl
+
+abbrev deep : ℕ → Expr
+deep zero = arg 0
+deep (suc n) = field 0 0 (deep n)
+pub fits : limit (deep 31) ≡ some (deep 31)
+fits = refl
+pub exceeds : limit (deep 32) ≡ none
+exceeds = refl
+
+pub unknown : (c : Context) → (origins c (λ _. none)).on_call initial 0 (function 7 []) [] 0 ≡ none
+unknown _ = refl
+pub capped : (c : Context) → (origins c (λ _. some (field 0 0 (arg 0)))).on_call
+    (λ _. some (deep 31)) 0 (function 7 []) [ copy 0 ] 0 ≡ none
+capped _ = refl

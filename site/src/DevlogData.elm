@@ -54,6 +54,13 @@ latestDay =
           , proofDetail = "In a separate build without proofs, the previous and current compilers produced identical PrintableBinary executables, byte for byte."
           , controlNote = "The proof covers the linked intermediate code. It leaves the native executable unverified. The original zlib decompressor still has no proof of its full resource use."
           }
+        , { commit = "metered-loops"
+          , badge = "Experiment"
+          , title = "How much does an empty loop cost?"
+          , summary = "Even with no input, the encoder checks whether it has reached the end. A proof needs to pay for that check. So far we’ve written a separate limit and proof by hand for each loop. The experimental library in lab/cost aims to automate that work. It reads the compiled function body and works out a price for each trip through the loop, including calls to helpers."
+          , proofDetail = "In a separate experiment we tried the same library on the encoder. It charged for an entire extra trip, including four bytes of traffic. That allowance is too generous to prove the encoder’s four-bytes-per-input-byte limit. The linked proof above accounts for the exit separately."
+          , controlNote = "Remove the counter increment from the sample loop and the analysis declines to give a price. The new calculation runs separately from the released #![bounded] checker."
+          }
         , { commit = "test-coverage"
           , badge = "Reproduction"
           , title = "What does ./test cover?"
