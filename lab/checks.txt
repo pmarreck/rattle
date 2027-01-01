@@ -22,6 +22,7 @@ lab/codec/check-layouts.sh	by lab/codec/check-costs
 lab/codec/check-names	by test
 lab/cost/check	by lab/check
 lab/cost/experiment/check	by lab/separate
+lab/cost/metered/check	by lab/check
 lab/cost/original_zlib/check	by lab/check
 lab/determinism/check.lua	by lab/check
 lab/determinism/domain/check	by lab/check

@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A proof tree may be studied using machine adequacy without changing
+-- either the real executable or the logic of loads. A private program
+-- wraps the tree in one frame reservation and gives it one contract.
+mod Admission {𝓁} where
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, ◌at◌, ◌∗◌, ◌⊢◌
+from RattleAssertions.Ghost {𝓁} use supply
+from RattleTriples.Milestones {𝓁} use heard, mint
+from RattleAssertions.Derived {𝓁} use never
+from RattleDenotation.Operations use Invocation, reserve, for_frame, call
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value
+use RattleMachine.Machine as Real
+use RattleMachine.Thread as Thread
+from RattleSep.Adequate.Mirror {𝓁} use copy_steps, first_copy
+from RattleSep.Adequate.Machine use no_steps
+from RattleSep.Adequate.Runs {𝓁} use reach
+from RattleDenotation.Platform use Event
+from RattleMachine.World use World
+from RattleMemory.Memory use ThreadId
+from RattleSep.Adequate.Books {𝓁} use Books, new_seat
+from RattleSep.Adequate.Machine use live, new_thread
+from RattleSep.Adequate.Plans {𝓁} use arrived, stand
+from RattleSep.Adequate.Pool {𝓁} use IsFor
+from RattleSep.Adequate.Runs {𝓁} use Safe
+from RattleSep.Adequate.Seats {𝓁} use unborn
+from RattleSep.Adequate.Thread {𝓁} use Bodies, Mode, claim, first_call
+from RattleSep.Derived {𝓁} use anything
+from RattleSep.Triple {𝓁} use op_rule
+from RattleSep.Proofs.Possible use Possible, still
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, at_mono, choosing₁, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepFold use includes_refl
+from RattleSpecs.Proofs.SepQuantifiers use give
+from RattleTriples.Fold use Fold, Includes
+from RattleTriples.Memory {𝓁} use Machine
+from RattleTriples.Rule {𝓁} use Logic, Code, everything, finishes, meets_row
+from RattleTriples.Triple {𝓁} use Triple
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, ∥∥₁_elim
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+abbrev pub isolated : Program → Code Value → Program
+isolated P t = record P { functions = λ _. none; foreign = λ _ _ _. t }
+
+mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄
+    (base : Logic) (f : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion) where
+  instance abbrev pub table : Logic
+  table = record base {
+    Ghost = λ _. Unit {𝓁 + 1};
+    fold = λ _ _. f;
+    pre = λ me _ _. pre me;
+    post = λ me _ _. post me;
+  }
+
+  abbrev mode : Mode
+  mode = record { strict = false; limit = M.fold }
+
+  -- The caller owns the precondition and a continuation that can
+  -- discharge its outstanding obligations for any permitted return.
+  abbrev pub Legal : Invocation → World → ℕ → Type (𝓁 + 1)
+  Legal inv w n = Possible (everything w n ∗ (heard [] ∗ mint ∗ supply M.horizons false 0) ∗ unborn 1 ∗
+      (meets_row 0 inv tt (finishes (claim 0 M.fold)) at w.history.views 0))
+
+  mod _ (P : Program) (t : Code Value) (allowed : Includes M.fold f)
+      (proof : (me : ThreadId) → Triple (claim me f) (pre me) t (post me)) where
+    pub admit : (me : ThreadId) (i : Invocation) →
+        Triple (claim me f) (pre me) (enter (isolated P t) i) (post me)
+    admit me (call _ _ _) =
+        op_rule (inl (reserve for_frame)) ⦃may = tt⦄ (λ _. t) (λ _. pre me) λ _. proof me
+
+    instance abbrev pub bodies : Bodies
+    bodies = record { tree = enter (isolated P t); meets = λ me i _. admit me i; Goal = λ _ _. ⊥ }
+
+    abbrev initial : Invocation → Books
+    initial inv = record {
+      seats = elim [
+        | zero ↦ new_seat 0 mode M.fold (includes_refl M.fold, λ bad. absurd cc, includes_refl M.fold)
+            (λ _. refl) inv
+        | suc _ ↦ record { mode = mode; stands = stand (arrived (λ _. never) λ _. anything) }
+      ];
+      news = [];
+      horizon = 0;
+    }
+
+    pub seat : (inv : Invocation) (w : World) (n : ℕ) → Legal inv w n →
+        Safe n (live [ new_thread inv ] w)
+    seat inv w n h =
+        let begin : meets_row 0 inv tt (finishes (claim 0 M.fold)) ⊢
+              first_call 0 mode M.fold (includes_refl M.fold, λ bad. absurd cc, includes_refl M.fold)
+                (λ _. refl) inv = choosing₁ _ tt (give (allowed, λ bad. absurd cc, allowed)) in
+        (initial inv, still (mono itself (mono itself (mono itself
+          (at_mono _ (begin ⨾ give refl) ⨾ alone)))) h, refl)
+
+    -- All choices made by adequacy remain under propositional truncation.
+    -- Only an impossible outcome is eliminated.
+    pub excludes : IsFor P → (inv : Invocation) (w : World) → w.sleepers ≡ [] →
+        ((n : ℕ) → Legal inv w n) → (trace : List Event) →
+        Real.Steps (isolated P t) (Real.running [ Thread.new_thread inv ] w)
+          (Real.halted Real.faulted trace) → ⊥
+    excludes ok inv w awake legal trace steps =
+        let inside = live [ new_thread inv ] w in
+        let copy = copy_steps (isolated P t) M.outside inside steps
+              (1, first_copy inv w awake, no_steps inside) in
+        let safe = reach (isolated P t) ok (λ _. refl) (λ _ _ h. h) copy 0 in
+        ∥∥₁_elim (safe.1 (seat inv w safe.0 (legal safe.0))) (λ (x y : ⊥). absurd x)
+          λ bad. bad.lower.0.lower

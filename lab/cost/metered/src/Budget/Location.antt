@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A projected field gets its type from the declarations. Computing an
+-- address has no payload. The selected field, not its parent, is copied.
+from Prim.Native.Nat use ℕ, max
+from RattleDenotation.Context use Context, Action, as_pointer, concrete, with_layout, performs
+from RattleDenotation.Expressions use Locals, with_place, with_field, offset_by, read
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleDenotation.Operations use abort
+from RattleIntegers.Integer use ℤ, pos, ◌*ℤ◌
+from RattleLanguage.Layout use Layout, layout_of, shape_of
+from RattleLanguage.Options use bind, ◌>>=◌
+from RattleLanguage.Syntax use Place, deref, further, unaligned, element_of, field_of, type_overflow
+from RattleLanguage.Types use Concrete, variants_of
+from RattleLanguage.Value use Pointer
+from native.List use get_elem?
+from std.Option use Option, some, none, none-ne-some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+
+parent : (o : Option Concrete) (f : Concrete → Option Concrete) →
+    ((x : Concrete) × (bind o f ≡ some x)) → ((t : Concrete) × (o ≡ some t))
+parent none _ h = absurd (none-ne-some h.0 h.1)
+parent (some x) _ _ = (x, refl)
+
+mod _ (c : Context) where
+  abbrev field_ty : ℕ → ℕ → Concrete → Option Concrete
+  field_ty v i t = bind (variants_of c.declarations t) λ vs.
+      bind (get_elem? vs v) λ fields. get_elem? fields i
+
+  abbrev pub resolved : Place → Option Concrete
+  resolved (deref _ ty) = concrete c ty
+  resolved (field_of p v i) = bind (resolved p) (field_ty v i)
+  resolved (unaligned p) = resolved p
+  resolved (further p _) = resolved p
+  resolved (element_of _ _) = none
+
+  abbrev pub layout : Place → Option Layout
+  layout p = bind (resolved p) (layout_of c.declarations)
+
+  abbrev pub work : Place → Option ℕ
+  work p = bind (layout p) λ l. some (max l.size 1)
+
+  mod _ (ls : Locals) (H : Option Action → Type 0) (bad : H none)
+      (stopped : H (performs (abort type_overflow) absurd)) where
+    through : {A : Type 0} → (x : Option A) (f : A → Option Action) →
+        ((a : A) → x ≡ some a → H (f a)) → H (bind x f)
+    through none _ _ = bad
+    through (some a) _ h = h a refl
+
+    laid : (l : Option Layout) (f : Layout → Option Action) → ((a : Layout) → H (f a))
+        → H (elim l [ some a ↦ f a | none ↦ performs (abort type_overflow) absurd ])
+    laid none _ _ = stopped
+    laid (some a) _ h = h a
+
+    mod _ (v i : ℕ) (next : Pointer → Concrete → Option Action) (x : Pointer) (k : Concrete) where
+      field : ((p : Pointer) (t : Concrete) → field_ty v i k ≡ some t → H (next p t))
+          → H (with_field c ls v i next x k)
+      field ok =
+          let get = λ (l : Layout). (do
+                shape ← shape_of c.declarations k
+                f ← bind (get_elem? shape.variants v) λ fields. get_elem? fields i
+                vs ← variants_of c.declarations k
+                t ← bind (get_elem? vs v) λ fields. get_elem? fields i
+                next (offset_by x f.offset) t) in
+          laid (layout_of c.declarations k) get λ _.
+            through (shape_of c.declarations k) _ λ shape _.
+            through (bind (get_elem? shape.variants v) λ fields. get_elem? fields i) _ λ f _.
+            through (variants_of c.declarations k) _ λ vs h.
+            through (bind (get_elem? vs v) λ fields. get_elem? fields i) _ λ t d.
+              ok (offset_by x f.offset) t
+                (ap (λ o. bind o λ ys. bind (get_elem? ys v) λ fs. get_elem? fs i) h ∙ d)
+
+    pub walk : (p : Place) (next : Pointer → Concrete → Option Action) →
+        ((x : Pointer) (k : Concrete) → resolved p ≡ some k → H (next x k)) →
+        ((t : Concrete) × (resolved p ≡ some t)) → H (with_place c ls p next)
+    walk (deref src ty) next ok _ =
+        through (bind (read c ls src) as_pointer) (λ x. bind (concrete c ty) (next x)) λ x _.
+          through (concrete c ty) (next x) (ok x)
+    walk (unaligned p) next ok has = walk p next ok has
+    walk (field_of p v i) next ok has =
+        walk p (with_field c ls v i next)
+          (λ x k h. field v i next x k λ y t d. ok y t (ap (λ o. bind o (field_ty v i)) h ∙ d))
+          (parent (resolved p) (field_ty v i) has)
+    walk (further p src) next ok has =
+        let go = λ (count : ℤ) (x : Pointer) (ty : Concrete) (l : Layout).
+              next (moved_by c x (count *ℤ pos l.size)) ty in
+        let act = λ (count : ℤ) (x : Pointer) (ty : Concrete). with_layout c ty (go count x ty) in
+        through (bind (read c ls src) (as_word c)) (λ count. with_place c ls p (act count)) λ count _.
+          walk p (act count) (λ x k h. laid (layout_of c.declarations k) (go count x k)
+            λ l. ok (moved_by c x (count *ℤ pos l.size)) k h) has
+    walk (element_of _ _) _ _ has = absurd (none-ne-some has.0 has.1)

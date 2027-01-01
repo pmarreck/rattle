@@ -6,6 +6,7 @@ luajit lab/determinism/schedules.lua
 bash lab/proofs/check
 bash lab/stack/check
 bash lab/cost/check
+bash lab/cost/metered/check
 bash lab/cost/original_zlib/check
 bash lab/determinism/domain/check
 bash lab/determinism/rules/check

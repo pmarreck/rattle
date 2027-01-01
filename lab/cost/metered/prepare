@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Assemble a separate AnTT project. Run from the repository root.
+set -euo pipefail
+export LC_ALL=C
+work=${1:?pass an empty directory}
+given=$PWD/lab/cost/metered
+out=$work/logic/metered
+mkdir "$work/logic"
+ln -s "$PWD/rattle/antt" "$work/antt"
+for project in "$PWD"/rattle/logic/*; do
+  ln -s "$project" "$work/logic/"
+done
+mkdir "$out"
+mkdir "$out/src"
+cp "$given/antt-project.json" "$out/"
+(cd "$given" && find src -type f -name '*.antt' | while read -r file; do
+  install -Dm600 "$file" "$out/$file"
+done)
+cd "$out"
+# Check the existing proofs again with the experimental event prices
+# and supported requests. Keep each shared proof in one source file.
+while read -r module; do
+  file="src/Budget/$module.antt"
+  mkdir -p "${file%/*}"
+  test ! -e "$file"
+  sed 's/RattleStatements\.Budget\./RattleMetered.Budget./g' "../statements/$file" >"$file"
+done <"$given/shared.txt"
+
+# Discover the module tree, including new files in nested directories.
+find src -type d | sort | while read -r dir; do
+  index=$dir.antt
+  if [[ $dir == src ]]; then index=src/Lib.antt; fi
+  test ! -e "$index"
+  {
+    echo '-- SPDX-License-Identifier: AGPL-3.0-only'
+    find "$dir" -mindepth 1 -maxdepth 1 \( -name '*.antt' -o -type d \) -printf '%f\n' |
+      sed -e '/^Lib\.antt$/d' -e 's/\.antt$//' -e 's/^/pub mod /' | sort
+  } >"$index"
+done

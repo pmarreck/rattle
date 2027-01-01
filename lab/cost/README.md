@@ -13,6 +13,21 @@ waiting caller. Another leaves out the cost of a reservation.
 We test the definitions too, because a proof can still pass if the log
 stops recording each trip back to the top of a loop.
 
+## Computing bounds from function bodies
+
+The [metered experiment](metered/prepare) checks a proof library for
+computing limits on interpreter steps and memory traffic from compiled
+function bodies. It runs separately from the released `#![bounded]`
+checker. A traffic limit counts bytes moved by loads and stores. It
+doesn't tell you how much memory is live at once.
+
+The experiment rechecks shared proofs with a different price table.
+For instance, a load from a struct field pays for the field it reads.
+[Location](metered/src/Budget/Location.antt) follows the projection
+through the type declarations. If the analysis can't resolve the place,
+it declines to give a price. The test swaps the variant and field indices
+and checks that the proof fails.
+
 ## What to read
 
 Start with [Result.antt](../../rattle/logic/statements/src/Budget/Result.antt). Given the proof for a

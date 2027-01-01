@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Run at the repository root with the project's AnTT on PATH.
+set -euo pipefail
+export LC_ALL=C
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+export ANTT_CACHE_DIR=$work/cache
+bash lab/cost/metered/prepare "$work"
+cd "$work/logic/metered"
+
+# A successful exit alone does not tell us which files AnTT checked.
+find src -name '*.antt' -type f | sort >sources
+if ! antt check -j 1 src >log 2>&1 ||
+   grep -Eq 'warning:|[1-9][0-9]* with holes|ON TRUST|were not checked|DependsOnUnadmitted' log ||
+   ! sed -n 's/^\(src\/.*\.antt\): [0-9][0-9]* declaration(s) admitted, 0 rejected, 0 with holes$/\1/p' log |
+       sort | diff -u sources -; then
+  cat log >&2
+  exit 1
+fi
+tail -2 log
+
+# Demand a proof error at the named declaration. A broken import,
+# a no-op edit or a parser error must fail the control.
+reject() {
+  local file=src/Budget/$1.antt edit=$2 goal=$3 rc=0
+  cp "$file" original
+  sed "$edit" original >"$file"
+  if cmp -s original "$file"; then echo "No edit for $goal" >&2; exit 1; fi
+  antt check --no-advice -j 1 "$file" >log 2>&1 || rc=$?
+  if [[ $rc != 1 ]] || ! awk -v file="$file" -v goal="$goal" '
+    /^[^ ]+\.antt:[0-9]+:[0-9]+: / {
+      if (index($0,file ":") != 1 || !/: TypeMismatch: / ||
+          !(index($0,"TypeMismatch: in `" goal "`:") || index($0,"(in `" goal "`)"))) exit 1
+      seen++
+    }
+    END { if (!seen) exit 1 }
+  ' log; then
+    echo "Expected refusal in $file ($goal), exit $rc" >&2
+    cat log >&2
+    exit 1
+  fi
+  cat original >"$file"
+  echo "Refused $file ($goal)"
+}
+
+# Swapping the variant and field could charge the wrong layout.
+reject Location 's/resolved p) (field_ty v i)$/resolved p) (field_ty i v)/' walk
