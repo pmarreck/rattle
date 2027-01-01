@@ -4,6 +4,7 @@
 set -euo pipefail
 umask 077
 source lab/limit-cpus
+lab_pin
 mode=$1
 shift
 compiler=$(realpath .nix-out/rattle/bin/rattle)
@@ -29,8 +30,8 @@ if [[ ! -d $work/rattle ]]; then
 fi
 cd "$work/rattle"
 export ANTT_CACHE_DIR="$work/cache" RATTLE_DEV_STATE="$work/trial"
-opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
-flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
+opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount="$lab_bazel_jobs")
+flags=(--jobs="$lab_bazel_jobs" --lockfile_mode=error --define=checked=off)
 echo "Development compiler $compiler"
 case "$mode" in
   trial) bazel "${opts[@]}" run "${flags[@]}" //pilot:pilot.dev -- "$@" ;;

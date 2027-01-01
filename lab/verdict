@@ -3,6 +3,7 @@
 set -uo pipefail
 set +f
 source lab/limit-cpus || exit 1
+lab_pin || exit 1
 work=$(mktemp -d "$1/verdict.XXXXXXXX") || exit 1
 printf 'Verdict workspace %s\n' "$work"
 mkdir -p "$work/rattle/build" || exit 1
@@ -21,8 +22,8 @@ mkdir -p "$work/rattle/packed/src" &&
   ln -s "$packed"/src/*.rt "$work/rattle/packed/src/" || exit 1
 cd "$work/rattle" || exit 1
 export ANTT_CACHE_DIR="$work/cache"
-opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount=2)
-flags=(--jobs=2 --lockfile_mode=error --define=checked=off)
+opts=(--batch --nosystem_rc --nohome_rc --output_user_root="$work/root" --host_jvm_args=-XX:ActiveProcessorCount="$lab_bazel_jobs")
+flags=(--jobs="$lab_bazel_jobs" --lockfile_mode=error --define=checked=off)
 bazel "${opts[@]}" build "${flags[@]}" --subcommands //pilot //packed //chain //library/core >"$work/verdict.log" 2>&1 ||
   { tail -80 "$work/verdict.log" >&2; exit 1; }
 # A normal binary with no requested axioms writes no .verdict.axioms file.
@@ -45,7 +46,7 @@ for part in separate codec cost validator backend/isa-oracle backend/arm64/fixtu
   mkdir -p "$(dirname "$staged/lab/$part")" && cp -rT "$checkout/lab/$part" "$staged/lab/$part" || exit 1
   diff -rq "$root/lab/$part" "$staged/lab/$part" || { echo "The checkout isn't what this test began with: lab/$part" >&2; exit 1; }
 done
-(cd "$staged" && bash lab/separate "$work") || exit 1
+(cd "$staged" && bash lab/separate "$work" "$lab_check_jobs") || exit 1
 binary="$PWD/bazel-bin/packed/packed"
 (cd "$root" && bash lab/simd/amd64/instructions "$binary") || exit 1
 mv packed/src/main.rt "$work/packed.rt" || exit 1

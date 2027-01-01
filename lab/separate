@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# separate WORKSPACE: the checks that need the compiler and the checked proofs of `core` and of the logic,
+# separate WORKSPACE JOBS runs checks that need the compiler and the checked proofs of `core` and of the logic,
 # which `lab/verdict` has just built in WORKSPACE. The environment has the emitters and LLVM (flake.nix).
 set -euo pipefail
 set +f
 work=$1/separate
+jobs=${2:?missing job count}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || exit 1
 built=$1/rattle/bazel-bin
 mkdir -p "$work/logic/_main"
 # The folders that `bazel test` would lay out for a test of the prover.
@@ -14,7 +16,6 @@ export RATTLE RATTLE_LOGIC_RUNFILES="$work/logic/_main" RATTLE_CORE_DIR="$built/
 export RATTLE_CHECKED_LOGIC="$built/bazel/checked_linux_logic" RATTLE_LOGIC_HASHES="$built/bazel/linux_logic.hashes"
 export MIR_CORE="$PWD/rattle/library/core"
 export VALIDATOR_IS_CHECKED=1 # `./test` has run lab/validator/check, through nix/units.nix.
-export TMPDIR=$work
 
 checks=(
   lab/codec/check-costs
@@ -25,14 +26,16 @@ checks=(
   lab/validator/conjunction_77/replay.sh
   lab/backend/isa-oracle/run_x64.sh
 )
-# Two at a time. They don't depend on each other, and all have to pass.
+# All have to pass. Keep compiler caches and temporary files private to each check.
 status=0 running=0
 for i in "${!checks[@]}"; do
-  if ((running == 2)); then
+  if ((running == jobs)); then
     wait -n || status=1
     running=$((running - 1))
   fi
   (
+    export TMPDIR="$work/$i" ANTT_CACHE_DIR="$work/$i/cache"
+    mkdir -p "$ANTT_CACHE_DIR"
     if bash "${checks[i]}" >"$work/$i.log" 2>&1; then
       echo "Passed: ${checks[i]}"
     else

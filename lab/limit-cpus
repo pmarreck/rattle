@@ -1,13 +1,72 @@
-# Proof actions request at least 12 threads each, even with --jobs=2. Keep the whole process tree on a quarter
-# of the CPUs that this task may use, and on 2 to 12 of them.
-allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' /proc/self/status) || exit 1
-cpus=()
-IFS=, read -ra ranges <<<"$allowed"
-for range in "${ranges[@]}"; do
-  [[ $range =~ ^([0-9]+)(-([0-9]+))?$ ]] || exit 1
-  for ((cpu = BASH_REMATCH[1]; cpu <= ${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}; cpu++)); do cpus+=("$cpu"); done
-done
-share=$((${#cpus[@]} / 4))
-((share < 2)) && share=2
-((share > 12)) && share=12
-taskset -pc "$(IFS=,; echo "${cpus[*]:0:share}")" "$$" || exit 1
+# Proof actions run their own threads. Use a quarter of the allowed CPUs,
+# subject to the quota, and budget 8 GiB per concurrent job.
+lab_limits() {
+  local proc=$1 cgroups=$2 group dir range cpu quota period file limit used inactive share memory slots
+  local -a ranges cpus=()
+  local allowed
+  allowed=$(sed -n 's/^Cpus_allowed_list:[[:space:]]*//p' "$proc/self/status") || return 1
+  IFS=, read -ra ranges <<<"$allowed"
+  for range in "${ranges[@]}"; do
+    [[ $range =~ ^([0-9]+)(-([0-9]+))?$ ]] || return 1
+    for ((cpu = BASH_REMATCH[1]; cpu <= ${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}; cpu++)); do cpus+=("$cpu"); done
+  done
+  (( ${#cpus[@]} )) || return 1
+  share=$((${#cpus[@]} / 4))
+  (( share >= 2 )) || share=2
+  (( share <= 48 )) || share=48
+  (( share <= ${#cpus[@]} )) || share=${#cpus[@]}
+  memory=$(sed -n 's/^MemAvailable:[[:space:]]*\([0-9]*\) kB$/\1/p' "$proc/meminfo") || return 1
+  [[ $memory =~ ^[0-9]+$ ]] || return 1
+  memory=$((memory * 1024))
+
+  # A parent can have a tighter limit than the leaf. At the root the
+  # controller files can be absent, including in a cgroup namespace.
+  group=$(sed -n 's/^0::\///p' "$proc/self/cgroup") || return 1
+  dir=${cgroups}${group:+/$group}
+  while :; do
+    [[ -d $dir ]] || return 1
+    if [[ -f $dir/cpu.max ]]; then
+      read -r quota period <"$dir/cpu.max" || return 1
+      if [[ $quota != max ]]; then
+        [[ $quota =~ ^[0-9]+$ && $period =~ ^[1-9][0-9]*$ ]] || return 1
+        slots=$(((quota + period - 1) / period))
+        (( share <= slots )) || share=$slots
+      fi
+    fi
+    for file in memory.high memory.max; do
+      [[ -f $dir/$file ]] || continue
+      read -r limit <"$dir/$file" || return 1
+      [[ $limit != max ]] || continue
+      read -r used <"$dir/memory.current" || return 1
+      # Earlier checks can leave reclaimable file pages in this group.
+      inactive=$(sed -n 's/^inactive_file //p' "$dir/memory.stat") || return 1
+      [[ $limit =~ ^[0-9]+$ && $used =~ ^[0-9]+$ && $inactive =~ ^[0-9]+$ ]] || return 1
+      used=$((used > inactive ? used - inactive : 0))
+      (( limit - used >= memory )) || memory=$((limit - used))
+    done
+    [[ $dir != "$cgroups" ]] || break
+    dir=${dir%/*}
+  done
+
+  slots=$((memory / (8 * 1024 * 1024 * 1024)))
+  (( share > 0 )) || return 1
+  if (( slots < 1 )); then
+    echo "Less than 8 GiB available for proofs. Running one job at a time." >&2
+    slots=1
+  fi
+  (( slots <= share )) || slots=$share
+  lab_cpus=$(IFS=,; echo "${cpus[*]:0:share}")
+  # The separate checks can themselves run several compiler processes.
+  lab_bazel_jobs=$((share / 5))
+  lab_check_jobs=$((share / 8))
+  (( lab_bazel_jobs >= 2 )) || lab_bazel_jobs=2
+  (( lab_check_jobs >= 2 )) || lab_check_jobs=2
+  (( lab_bazel_jobs <= slots )) || lab_bazel_jobs=$slots
+  (( lab_check_jobs <= slots )) || lab_check_jobs=$slots
+}
+
+lab_pin() {
+  lab_limits /proc /sys/fs/cgroup || return 1
+  printf 'Proof CPUs %s, Bazel jobs %d, parallel checks %d\n' "$lab_cpus" "$lab_bazel_jobs" "$lab_check_jobs"
+  taskset -pc "$lab_cpus" "$$"
+}
