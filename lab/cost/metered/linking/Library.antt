@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Retain the linker's evidence before adequacy forgets the individual rows.
+mod Library {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleContracts.Link {𝓁} use Loads
+from RattleContracts.Main {𝓁} use Executable, ExecutableProof, InExecutable, HasAProof, VerifiedWith,
+    guarantee_for, interface_for, main_call, program_for, proved_keeps, runtime
+from RattleContracts.Program {𝓁} use has_no_clash
+from RattleDenotation.Program use Program
+from RattleDescriptions.Crate {𝓁} use Every
+from RattleDescriptions.Use {𝓁} use Basics, Use, UseHolds
+from RattleOwnership.Name {𝓁} use Name
+from RattleOwnership.Needs use Mark
+from RattleOwnership.Setting {𝓁} use IsMarked, Setting
+from RattleStatements.Linking.Crates {𝓁} use Requests
+from RattleSep.Conclusion use Guarantees
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+mod _ (exports : List Use) (requests : Requests) where
+  mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+    pub record LocalOffer : Type (𝓁 + 1) where
+      pub basics : Basics
+      pub height : ℕ
+      pub each : Every (UseHolds basics height) exports
+      pub internal : Every (λ (item : ℕ × Use). UseHolds basics item.0 item.1) requests
+
+  pub record LocalLibrary (P : Program) : Type (𝓁 + 4) where
+    pub exe : Executable
+    pub mark : Name → Mark
+    pub verified : VerifiedWith exe mark
+    pub program : program_for exe ≡ P
+    pub offers : ⦃R : Resources⦄ ⦃S : Setting⦄ → InExecutable exe → mark ≡ S.mark → LocalOffer
+
+  mod _ (e : Executable) where
+    abbrev pub Certified : Type (𝓁 + 4)
+    Certified = Guarantees (program_for e) (main_call e) (guarantee_for e) × LocalLibrary (program_for e)
+
+    pub certify : {mark : Name → Mark}
+        → has_no_clash e.platform (runtime e.globals ∷ e.crates) ≡ true
+        → Loads (program_for e)
+        → e.protocol.Allowed []
+        → IsMarked (interface_for e) mark
+        → ((R : Resources) (S : Setting ⦃R = R⦄) → InExecutable e ⦃R = R⦄ ⦃S = S⦄ → mark ≡ S.mark
+            → ExecutableProof e ⦃R = R⦄ ⦃S = S⦄ × LocalOffer ⦃R = R⦄ ⦃S = S⦄)
+        → Certified
+    certify {mark} apart loads silent marked both =
+        let proof : HasAProof e mark = record {
+          marked = marked;
+          proof = λ ⦃R⦄ ⦃S⦄ inside marks. (both R S inside marks).0;
+        } in
+        (proved_keeps e apart loads silent proof,
+          record {
+            exe = e; mark = mark; program = refl;
+            verified = record {
+              marked = proof.marked; no_clash = apart; loads = loads;
+              may_be_silent = silent; proof = proof.proof;
+            };
+            offers = λ ⦃R⦄ ⦃S⦄ inside marks. (both R S inside marks).1;
+          })
+
+-- With no requested private uses these are the original public types.
+abbrev pub Library : List Use → Program → Type (𝓁 + 4)
+Library exports = LocalLibrary exports []
+
+mod _ (exports : List Use) ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  abbrev pub Offered : Type (𝓁 + 1)
+  Offered = LocalOffer exports []
+
+-- Forgetting a local inspection cannot affect which imports are usable.
+mod _ (exports : List Use) (requests : Requests) (P : Program) where
+  abbrev pub public_only : LocalLibrary exports requests P → Library exports P
+  public_only lib = record {
+    exe = lib.exe; mark = lib.mark; verified = lib.verified; program = lib.program;
+    offers = λ ⦃R⦄ ⦃S⦄ inside marks.
+      let rows = lib.offers ⦃R = R⦄ ⦃S = S⦄ inside marks in
+      record { basics = rows.basics; height = rows.height; each = rows.each; internal = tt };
+  }

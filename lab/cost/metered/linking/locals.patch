@@ -1,0 +1,371 @@
+# SPDX-License-Identifier: AGPL-3.0-only AND Apache-2.0
+# Adapted from RattleStatements, Copyright 2026 Anthropic PBC.
+# Preserve evidence of individual uses before closing the program.
+--- a/Linking.antt
++++ b/Linking.antt
+@@ -4,6 +4,7 @@
+ -- The proofs of a crate's theorem and of a program's.
+
+ pub mod Builtins
++pub mod Library
+ pub mod Closing
+ pub mod Laws
+ pub mod Crates
+--- a/Linking/Closing.antt
++++ b/Linking/Closing.antt
+@@ -12,7 +12,7 @@
+ from RattleContracts.Forms.RunsMain {𝓁, 𝓁} use RunsMain, starting
+ from RattleContracts.Link {𝓁} use Loads, may_start
+ from RattleContracts.Main {𝓁} use
+-    Executable, InExecutable, guarantee_for, is_granted, main_call, program_for, proved_keeps,
++    Executable, InExecutable, guarantee_for, is_granted, main_call, program_for,
+     interface_for, runtime
+ from RattleContracts.Markers {𝓁} use markers_with
+ from RattleContracts.Program {𝓁} use has_no_clash
+@@ -50,6 +50,8 @@
+ from RattleOwnership.Stage use everything
+ from RattleOwnership.Values use IsValidTarget
+ from RattleSep.Conclusion use Guarantee, Guarantees
++from RattleStatements.Linking.Library {𝓁} use Library, LocalLibrary, Certified, certify
++from RattleStatements.Linking.Crates {𝓁} use Internal, Requests
+ from RattleSep.Proofs.Fold use allows_both
+ from RattleSep.Script {𝓁} use ◌▸◌
+ from RattleSpecs.Ambient {𝓁} use Globals, HasGlobals, fstatics, static_entry
+@@ -344,7 +346,8 @@
+                 callees host known asked
+
+   -- The program starts in `f`, which is called within this fold.
+-  pub closed_under :
++  abbrev ClosedUnder {ℓ} : (Executable → Type ℓ) → Type (𝓁 + 3 ⊔ ℓ)
++  ClosedUnder conclusion =
+       (main : MainContract {κ, μ}) (f : FunctionContract) (fold : Fold)
+       (panics : fold.may_abort ≡ true → main.wanted.may_panic ≡ true)
+       (inputs : known.loading.launcher.Input)
+@@ -372,8 +375,11 @@
+             → UseHolds ⦃R = R⦄ ⦃S = S⦄ G all.height (calls_function f)
+             → RunsMain whole ⦃R = R⦄ ⦃S = S⦄)
+           → MeetWithin host (program_for e).declarations c trees known.foreign.specs
+-          → Guarantees (program_for whole) (main_call whole) (guarantee_for whole)
+-  closed_under main f fold panics inputs is_given has_main no_clash loads values starts shared runs
++          → conclusion whole
++
++  certified_under : (requests : Requests) → Internal all.specs requests
++      → ClosedUnder (Certified exports requests)
++  certified_under requests local_rows main f fold panics inputs is_given has_main no_clash loads values starts shared runs
+         foreign =
+       let launch = launch_of known.loading inputs in
+       let measure = rank_cost all.height no_cost no_calls in
+@@ -391,7 +397,7 @@
+           (each_found _ (items_at D c.definitions) (λ i. (distinct i D).4) λ _ _ found. found)
+           (each_found _ (rules_of c.rules) (λ i. (distinct i D).8) λ _ _ found. found) in
+       let followed = each_followed table program.types D c.rules agree in
+-      proved_keeps e {mark = the_marks} no_clash
++      certify exports requests e {mark = the_marks} no_clash
+         (still_loads trees
+           (subst Loads (same_program host known.valid c main all.specs launch measure) loads))
+         (elim main.clauses as (λ it. (protocol_of launch.started it).Allowed []) [
+@@ -399,11 +405,11 @@
+           | without_io _ ↦ tt
+           | about_io _ _ ↦ record { lower = inl refl }
+         ])
+-        (record {
+-          marked =
+-              linked_marks (interface_for e) (rules_of c.rules)
+-                (each_fits table (interface_for e) D c.rules agree all.rules);
+-          proof = λ ⦃R⦄ ⦃S⦄ inside marks.
++        (linked_marks (interface_for e) (rules_of c.rules)
++                (each_fits table (interface_for e) D c.rules agree all.rules))
++        (λ R S inside marks.
++              let instance resources = R in
++              let instance setting = S in
+               let globals : HasGlobals = record {
+                 globals = the_globals;
+                 defines = inside.ambient;
+@@ -454,7 +460,7 @@
+               let P = UseHolds G all.height in
+               let offer =
+                 every_in P exports (it.0 all.height omega) [ calls_function f ] has_main in
+-              record {
++              (record {
+                 each_crate =
+                     (λ _. record {
+                       assumptions = assumptions;
+@@ -503,10 +509,22 @@
+                             mean (fstatics (globals_of h.target c known.loading.sharing).statics))
+                           (sym same_host));
+                 main = starting _ (runs R S inside G offer.0);
+-              };
+-        })
++              }, record { basics = G; height = all.height; each = it.0 all.height omega;
++                internal = every_by
++                  (λ (x : ℕ × Use). HoldFrom basics G.markers (0 + x.0) [ x.1 ])
++                  (λ (x : ℕ × Use). UseHolds G x.0 x.1)
++                  (λ x h. (h x.0 omega).0) requests
++                  (local_rows.provide basics G.markers 0 λ _ _ row. declares inside.sees.0 row);
++              }))
++
++  -- The original interface is used by the generated limit checks.
++  pub closed_under : ClosedUnder (λ e. Guarantees (program_for e) (main_call e) (guarantee_for e))
++  closed_under main f fold panics inputs is_given has_main no_clash loads values starts shared runs foreign =
++      (certified_under [] record { provide = λ _ _ _ _. tt } main f fold panics inputs is_given has_main no_clash loads values starts shared
++        runs foreign).0
+
+-  closed : (main : MainContract {κ, μ}) (limit : ℕ) (may : Builtin → Bool)
++  closed : (requests : Requests) → Internal all.specs requests
++      → (main : MainContract {κ, μ}) (limit : ℕ) (may : Builtin → Bool)
+       → AreCovered (allowed_to_main {𝓁} main.wanted) may
+         × (may panic ≡ true → main.wanted.may_panic ≡ true)
+       → (inputs : known.loading.launcher.Input)
+@@ -532,8 +550,8 @@
+               (with_specs_of host known.valid c main all.specs launch measure)) {
+                 fold = fold_of_main main.wanted may measure;
+               } in
+-          Guarantees (program_for it) (main_call it) (guarantee_for it)
+-  closed main limit may (covered, panics) inputs is_given has_main no_clash loads values starts
++          Certified exports requests it
++  closed requests local_rows main limit may (covered, panics) inputs is_given has_main no_clash loads values starts
+         shared foreign =
+       let launch = launch_of known.loading inputs in
+       let measure = rank_cost all.height no_cost no_calls in
+@@ -544,7 +562,7 @@
+           } in
+       let f = main_function main limit in
+       let floor = record (first_floor no_calls limit) { rank = all.height; is_deep = λ _ _. tt } in
+-      closed_under main f e.fold panics inputs is_given has_main no_clash loads values starts shared
++      certified_under requests local_rows main f e.fold panics inputs is_given has_main no_clash loads values starts shared
+         (λ R S inside G offer.
+           let instance resources = R in
+           let instance setting = S in
+@@ -612,8 +630,9 @@
+         ≡ map (claimed_zeros host.target) contents.thread_locals
+     pub statics : MarksAreRight host known.valid contents main known.loading
+
+-  correct_with :
+-      ProgramLinks
++  pub correct_local :
++      (links : ProgramLinks) (requests : Requests)
++      → Internal (all_together (given_by host known (every_import crates)) crates links.exported.1).specs requests
+       → (inputs : known.loading.launcher.Input)
+       → known.loading.launcher.loader.may_give inputs ≡ true
+       → let launch = launch_of known.loading inputs in
+@@ -622,7 +641,8 @@
+             (with_statics launch.statics (record linked { foreign = trees }))
+             main.id
+             (claim_of main launch.started)
+-  correct_with links inputs is_given linked_loads =
++          × LocalLibrary exports requests (with_statics launch.statics (record linked { foreign = trees }))
++  correct_local links requests local_rows inputs is_given linked_loads =
+       let launch = launch_of known.loading inputs in
+       let c = contents in
+       let all = all_together (given_by host known (every_import crates)) crates links.exported.1 in
+@@ -644,7 +664,7 @@
+                 Every (λ id. position_of id it.statics ≡ none)
+                   known.loading.launcher.loader.exports)
+               (sym links.same_code) links.loads.are_free)
+-            main lock_limit may covered inputs is_given links.exported.0 links.no_clash loads
++            requests local_rows main lock_limit may covered inputs is_given links.exported.0 links.no_clash loads
+             (λ placement.
+               each_equal
+                 (loaded_values host known.valid c main (launch_of known.loading inputs) placement)
+@@ -664,22 +684,41 @@
+             (runs_correctly
+               (limited (executable_of host known.valid (code_of c) main launch measure))
+               (limited (with_specs_of host known.valid c main all.specs launch measure)) refl refl
+-              refl (still_loads trees loads) (keeps may covered)) in
++              refl (still_loads trees loads) (keeps may covered).0) in
+       let e =
+         beside trees (foreign_specs known c)
+           (executable_of host known.valid (all_code code) main launch measure) in
+-      keeps_main_claim host known.valid code launch measure trees (foreign_specs known c) main
+-        (keeps_within (program_for e) (main_call e) (effects_of_main main.wanted.may_panic)
+-          main.wanted.limit
+-          λ may covered.
+-            main_does_only host known.valid code launch measure trees (foreign_specs known c) main
+-              may
+-              (runs (and_marks main.wanted may)
+-                (λ o it.
+-                    allows_both (all_but_panics main.wanted.may_panic) may o
+-                      (marks_cover main.wanted o it) (covered o it),
+-                  λ both. grind only both)))
+-        (runs (all_but_panics main.wanted.may_panic) (marks_cover main.wanted, λ it. it))
++      -- The original link proof also supplies the rows, for this input and this code.
++      let exact = (λ i. program_for (executable_of host known.valid (links.same_code i) main launch measure))
++            ∙ is_the_link host known.valid code launch measure main in
++      let library = (keeps (all_but_panics main.wanted.may_panic) (marks_cover main.wanted, λ it. it)).1 in
++      let correct =
++        keeps_main_claim host known.valid code launch measure trees (foreign_specs known c) main
++          (keeps_within (program_for e) (main_call e) (effects_of_main main.wanted.may_panic)
++            main.wanted.limit
++            λ may covered.
++              main_does_only host known.valid code launch measure trees (foreign_specs known c) main
++                may
++                (runs (and_marks main.wanted may)
++                  (λ o it.
++                      allows_both (all_but_panics main.wanted.may_panic) may o
++                        (marks_cover main.wanted o it) (covered o it),
++                    λ both. grind only both)))
++          (runs (all_but_panics main.wanted.may_panic) (marks_cover main.wanted, λ it. it)) in
++      (correct, subst (LocalLibrary exports requests) (ap (λ p. record p { foreign = trees }) exact) library)
++
++  pub correct_with :
++      ProgramLinks
++      → (inputs : known.loading.launcher.Input)
++      → known.loading.launcher.loader.may_give inputs ≡ true
++      → let launch = launch_of known.loading inputs in
++        Loads (with_statics launch.statics linked)
++        → IsCorrect
++            (with_statics launch.statics (record linked { foreign = trees }))
++            main.id
++            (claim_of main launch.started)
++          × Library exports (with_statics launch.statics (record linked { foreign = trees }))
++  correct_with links = correct_local links [] record { provide = λ _ _ _ _. tt }
+
+   pub linked_is_correct :
+       ProgramLinks
+@@ -691,7 +730,7 @@
+       let (first, it) = links.loads.starts main.id in
+       record {
+         starts = (first, record { is_given = it.is_given; starts = it.starts });
+-        given = λ inputs it. correct_with links inputs it.is_given (
++        given = λ inputs it. (correct_with links inputs it.is_given (
+             links.loads.given main.id inputs
+-              (record { is_given = it.is_given; starts = it.starts }));
++              (record { is_given = it.is_given; starts = it.starts }))).0;
+       }
+--- a/Linking/Crates.antt
++++ b/Linking/Crates.antt
+@@ -565,10 +565,45 @@
+       (no_function_is_asked it functions caller one)
+ no_function_is_asked _ _ _ _ = tt
+
+-pub crate_is_proved : (c : Contents) (imports exports : List Use) (proofs : CrateProofs)
++-- The crate's own ranks start at the height of its dependencies. Keep a
++-- local use separate from the exports that importers can find.
++abbrev pub Requests : Type (𝓁 + 3)
++Requests = List (ℕ × Use)
++
++pub record Internal (specs : Offer) (requested : Requests) : Type (𝓁 + 2) where
++  pub provide : ⦃R : Resources⦄ ⦃S : Setting⦄ (runtime : HasRuntime) (markers : Markers) (base : ℕ)
++    → ((f : Callee) (row : Row) → (specs S.declarations markers base).Declares f row
++        → Declared f row)
++    → Every (λ (ask : ℕ × Use). HoldFrom runtime markers (base + ask.0) [ ask.1 ]) requested
++
++abbrev pub Selected : List RankedFunction → Requests → Type (𝓁 + 3)
++Selected functions requested = Every (λ (ask : ℕ × Use).
++    in_functions (keyed offer_key functions) ask.0 ask.1 ≡ some ask.1) requested
++
++for_locals : (functions : List RankedFunction) (requested : Requests)
++    → Selected functions requested
++    → Internal (λ D markers base. specs_in D markers base functions) requested
++for_locals _ [] _ = record { provide = λ _ _ _ _. tt }
++for_locals functions (ask ∷ rest) ok = record {
++  provide = λ runtime markers base declared.
++    let listed = each_listed runtime markers base functions declared in
++    let at_rank : HoldFrom runtime markers (base + ask.0) [ ask.1 ] = λ (callees : ℕ) (high : base + ask.0 ≤ callees).
++      let P = Holds runtime markers base callees in
++      let found = found_in_functions base (IsOffered markers) (Holds runtime markers base)
++          (λ _ _ _ _ _ it. it) (λ _ _ it. it) functions listed ask.0 callees high ask.1 in
++      (subst (IfFound P) ok.0 found, tt) in
++    (at_rank, (for_locals functions rest ok.1).provide runtime markers base declared);
++}
++
++abbrev pub WithLocals : Contents → List Use → List Use → Requests → Type (𝓁 + 3)
++WithLocals c imports exports requested =
++    (p : CrateIsProved c imports exports) × Internal p.specs requested
++
++pub with_locals : (c : Contents) (imports exports : List Use) (proofs : CrateProofs)
+     → CrateChecks c imports exports proofs
+-    → CrateIsProved c imports exports
+-crate_is_proved c imports exports proofs checks =
++    → (requested : Requests) → Selected (proofs.functions ++ proofs.more_specs) requested
++    → WithLocals c imports exports requested
++with_locals c imports exports proofs checks requested ok =
+     let own = as_proved c proofs in
+     let functions = proofs.functions ++ proofs.more_specs in
+     let besides_laws = in_scope c imports exports proofs in
+@@ -578,7 +613,7 @@
+     let answers : answers_for c imports exports proofs functions exports besides_laws of_bodies
+         ≡ answers_for c imports exports proofs functions exports (λ _. some) (λ _. some) =
+       λ i. (checks i).1 in
+-    subst (λ it. CrateIsProved it imports exports) {x = own} {y = c} (λ i. (checks i).0)
++    subst (λ it. WithLocals it imports exports requested) {x = own} {y = c} (λ i. (checks i).0)
+       (record {
+         height = proofs.height;
+         specs = λ D markers base. specs_in D markers base functions;
+@@ -684,4 +719,32 @@
+             found_are_met bodies markers base (MeetIfAsked bodies markers)
+               (met_if_asked bodies markers) proofs.laws own imports functions imported
+               (each_met bodies markers base functions met) proofs.height exports λ i. (answers i).3;
+-      })
++      }, for_locals functions requested ok)
++
++pub crate_is_proved : (c : Contents) (imports exports : List Use) (proofs : CrateProofs)
++    → CrateChecks c imports exports proofs
++    → CrateIsProved c imports exports
++crate_is_proved c imports exports proofs checks =
++    (with_locals c imports exports proofs checks [] tt).0
++
++-- One equality over the inferred requests avoids a proof term per search.
++mod _ (c : Contents) (imports exports : List Use) where
++  mod _ (proofs : CrateProofs) (checks : CrateChecks c imports exports proofs)
++      (requested : Requests) where
++    abbrev lookup : ℕ × Use → Option Use
++    lookup ask =
++        in_functions (keyed offer_key (proofs.functions ++ proofs.more_specs)) ask.0 ask.1
++    abbrev answer : ℕ × Use → Option Use
++    answer ask = some ask.1
++
++    pub seal : map lookup requested ≡ map answer requested
++        → WithLocals c imports exports requested
++    seal checked = with_locals c imports exports proofs checks requested
++        (each_equal lookup answer requested checked)
++
++  mod _ (requested : Requests) (pair : WithLocals c imports exports requested) where
++    abbrev pub ordinary : CrateIsProved c imports exports
++    ordinary = pair.0
++
++    pub retained : Internal ordinary.specs requested
++    retained = pair.1
+--- a/Linking/Programs.antt
++++ b/Linking/Programs.antt
+@@ -30,6 +30,7 @@
+ from RattleSpecs.Markers {𝓁} use Markers
+ from RattleSpecs.Runtime {𝓁} use HasRuntime
+ from RattleSpecs.Spec {𝓁} use Specs, Trees
++from RattleStatements.Linking.Crates {𝓁} use Internal, Requests
+ from RattleStatements.Linking.Builtins {𝓁} use builtins_are_proved
+ from RattleStatements.Linking.Finding {𝓁} use IsIn, every_apart, every_in, every_joined
+ from RattleStatements.Linking.Launching {𝓁} use KnownLoader, static_code
+@@ -391,3 +392,32 @@
+             every_joined (P callees) one.exports exported (this callees (omega only high))
+               (those callees (omega only high));
+     }
++
++-- Bring a row of one crate into the linked proof without admitting a
++-- new import. A dependency's height is already present in its base.
++mod _ (facts : List Use) (one : LinkedCrate) (rest : List LinkedCrate)
++    (each : Every AreExported (all_imports facts (one ∷ rest))) where
++  abbrev combined : CrateIsProved (all_contents (one ∷ rest)) facts
++      (all_exports facts (one ∷ rest))
++  combined = all_together facts (one ∷ rest) each
++  abbrev below : CrateIsProved (all_contents rest) facts (all_exports facts rest)
++  below = all_together facts rest each.1
++
++  pub lower : (wanted : Requests)
++      → Internal below.specs wanted → Internal combined.specs wanted
++  unfolding all_together
++  lower wanted h = record {
++    provide = λ runtime markers base declared.
++      h.provide runtime markers base λ f row it. declared f row (inr it);
++  }
++
++  pub higher : (rank : ℕ) (u : Use)
++      → Internal one.proof.specs [ (rank, u) ]
++      → Internal combined.specs [ (below.height + rank, u) ]
++  unfolding all_together
++  higher rank u h = record {
++    provide = λ runtime markers base declared.
++      let holds = h.provide runtime markers (base + below.height)
++            λ f row it. declared f row (inl it) in
++      ((λ callees high. holds.0 callees (omega only high)), tt);
++  }

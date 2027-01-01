@@ -34,7 +34,7 @@ tail -2 log
 # Demand a proof error at the named declaration. A broken import,
 # a no-op edit or a parser error must fail the control.
 reject() {
-  local file=src/Budget/$1.antt edit=$2 goal=$3 rc=0
+  local file=src/${5:-Budget}/$1.antt edit=$2 goal=$3 rc=0
   cp "$file" original
   sed "$edit" original >"$file"
   if cmp -s original "$file"; then echo "No edit for $goal" >&2; exit 1; fi
@@ -71,3 +71,18 @@ reject Progress 's/rank c i w y < rank c i w x/rank c i w y < rank c i w y/' sou
 
 # Omitting the last test of the condition undercharges even an empty loop.
 reject Turns 's/s.0 + (1 + p.0 + e.0), s.1/s.0 + e.0, s.1/' priced
+
+# The closing theorem must retain the actual rank of each local use.
+(
+  cd ../statements
+  export ANTT_CACHE_DIR=$work/link-cache
+  file=src/Linking/Closing.antt
+  if ! antt check -j 1 "$file" >log 2>&1 ||
+     ! grep -Eq "^$file: [1-9][0-9]* declaration\(s\) admitted, 0 rejected, 0 with holes" log ||
+     grep -Eq 'warning:|ON TRUST|were not checked|DependsOnUnadmitted' log; then
+    cat log >&2
+    exit 1
+  fi
+  tail -1 log
+  reject Crates 's/(base + ask.0) \[ ask.1 \] = λ/(base + 0) [ ask.1 ] = λ/' for_locals TypeMismatch Linking
+)

@@ -9,7 +9,21 @@ out=$work/logic/metered
 mkdir "$work/logic"
 ln -s "$PWD/rattle/antt" "$work/antt"
 for project in "$PWD"/rattle/logic/*; do
-  ln -s "$project" "$work/logic/"
+  if [[ ${project##*/} == statements ]]; then
+    # Apply the extension only inside the new project. The inputs may
+    # be read-only Nix store files. Never patch through a symlink.
+    copy=$work/logic/statements
+    mkdir "$copy"
+    (cd "$project" && find -L src -type f -name '*.antt' | while read -r file; do
+      install -Dm600 "$file" "$copy/$file"
+    done)
+    cp "$project/antt-project.json" "$copy/"
+    (cd "$copy/src" && git apply --no-index "$given/linking/locals.patch")
+    test ! -e "$copy/src/Linking/Library.antt"
+    cp "$given/linking/Library.antt" "$copy/src/Linking/"
+  else
+    ln -s "$project" "$work/logic/"
+  fi
 done
 mkdir "$out"
 mkdir "$out/src"
