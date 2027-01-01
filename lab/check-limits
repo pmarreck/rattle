@@ -25,11 +25,17 @@ expect() {
   fi
 }
 
+unset RATTLE_CORES
 expect 7 16 7 1 1
+[[ $lab_small_jobs == 1 && $lab_cost_workers == 1 ]]
 expect 2,5-7,16-19 32 2,5 2 2
 expect 0-127 64 "$(seq -s, 0 31)" 6 4
+[[ $lab_small_jobs == 16 && $lab_cost_workers == 8 ]]
+RATTLE_CORES=9 expect 0-127 64 "$(seq -s, 0 31)" 6 4
+[[ $lab_small_jobs == 4 && $lab_cost_workers == 4 ]]
 expect 0-255 96 "$(seq -s, 0 47)" 9 6
 expect 0-127 23 "$(seq -s, 0 31)" 2 2
+[[ $lab_small_jobs == 11 && $lab_cost_workers == 3 ]]
 echo '800000 100000' >"$group/parent/cpu.max"
 expect 0-127 96 "$(seq -s, 0 7)" 2 2
 echo '4800000 100000' >"$group/parent/cpu.max"
@@ -48,6 +54,7 @@ expect 0-127 96 "$(seq -s, 0 31)" 1 1
 echo "inactive_file $((32 * gib))" >"$group/parent/child/memory.stat"
 expect 0-127 96 "$(seq -s, 0 31)" 2 2
 expect 0-127 7 "$(seq -s, 0 31)" 1 1 2>"$work/warning"
+[[ $lab_small_jobs == 1 && $lab_cost_workers == 1 ]]
 grep -Fq 'Running one job' "$work/warning"
 if select_jobs bad 96; then echo 'Invalid CPU set accepted' >&2; exit 1; fi
 echo '0 100000' >"$group/parent/cpu.max"

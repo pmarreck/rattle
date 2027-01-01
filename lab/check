@@ -1,18 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
-bash lab/codec/check
-luajit lab/determinism/check.lua
-luajit lab/determinism/schedules.lua
-bash lab/proofs/check
-bash lab/stack/check
-bash lab/cost/check
-bash lab/cost/metered/check
-bash lab/cost/original_zlib/check
-bash lab/determinism/domain/check
-bash lab/determinism/rules/check
-bash lab/backend/arm64/proofs/check
-bash lab/backend/x86_64/proofs/check
-bash lab/determinism/runs/check
-bash lab/determinism/storage/check
-bash lab/determinism/native-byte/check
-bash lab/bazel-tests/triage-test
+source lab/limit-cpus
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+bash lab/check-parallel
+checks=(
+  lab/cost/check
+  lab/codec/check
+  lab/determinism/check.lua
+  lab/determinism/schedules.lua
+  lab/proofs/check
+  lab/stack/check
+  lab/cost/metered/check
+  lab/cost/original_zlib/check
+  lab/determinism/domain/check
+  lab/determinism/rules/check
+  lab/backend/arm64/proofs/check
+  lab/backend/x86_64/proofs/check
+  lab/determinism/runs/check
+  lab/determinism/storage/check
+  lab/determinism/native-byte/check
+  lab/bazel-tests/triage-test
+)
+lab_limits /proc /sys/fs/cgroup "${#checks[@]}"
+echo "Running ${#checks[@]} checks in $lab_small_jobs lanes with $lab_cost_workers cost workers"
+export LAB_COST_WORKERS=$lab_cost_workers
+bash lab/parallel "$work" "$lab_small_jobs" "${checks[@]}"
+for i in "${!checks[@]}"; do cat "$work/$i.log"; done

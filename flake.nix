@@ -79,7 +79,7 @@
       '';
       suite = runner "suite" [
         bootstrap.antt bootstrap.rattle experiments.bazel experiments.x86
-        pkgs.util-linux pkgs.binutils-unwrapped
+        pkgs.util-linux pkgs.binutils-unwrapped pkgs.time
         pkgs.gawk pkgs.llvmPackages.llvm  # verify_words.sh
         pkgs.findutils pkgs.gnutar pkgs.stdenv.cc  # lab/separate
       ] ''

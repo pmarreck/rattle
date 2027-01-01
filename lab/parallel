@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# One wrapper per check. Even a signal or exit 255 in a check must not
+# make xargs stop dispatching the remaining work.
+set -euo pipefail
+if [[ $1 == --one ]]; then
+  work=$2 index=$3 script=$4
+  export TMPDIR="$work/$index" ANTT_CACHE_DIR="$work/$index/cache"
+  mkdir "$TMPDIR" "$ANTT_CACHE_DIR"
+  runner=bash
+  if [[ $script == *.lua ]]; then runner=luajit; fi
+  if command time -f 'user=%U system=%S peak_process_KiB=%M' -o "$work/$index.time" \
+      "$runner" "$script" >"$work/$index.log" 2>&1; then
+    printf '%s\n' "$script" >"$work/$index.passed"
+  else
+    echo "FAILED: $script (status $?)" >&2
+    cat "$work/$index.log" >&2
+    exit 1
+  fi
+  exit 0
+fi
+
+work=$1 jobs=$2
+shift 2
+[[ $jobs =~ ^[1-9][0-9]*$ && $# -gt 0 ]]
+checks=("$@")
+status=0
+for i in "${!checks[@]}"; do [[ ! -e $work/$i.passed && ! -e $work/$i ]]; done
+for i in "${!checks[@]}"; do
+  printf '%s\0%s\0' "$i" "${checks[i]}"
+done | xargs -0 -n 2 -P "$jobs" bash "$0" --one "$work" || status=1
+for i in "${!checks[@]}"; do
+  if [[ -f $work/$i.passed ]] && [[ $(<"$work/$i.passed") == "${checks[i]}" ]]; then
+    echo "Passed: ${checks[i]}"
+    echo "Resources for ${checks[i]} $(<"$work/$i.time")"
+  else
+    echo "No pass recorded for ${checks[i]}" >&2
+    status=1
+  fi
+done
+exit "$status"

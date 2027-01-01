@@ -26,28 +26,4 @@ checks=(
   lab/validator/conjunction_77/replay.sh
   lab/backend/isa-oracle/run_x64.sh
 )
-# All have to pass. Keep compiler caches and temporary files private to each check.
-status=0 running=0
-for i in "${!checks[@]}"; do
-  if ((running == jobs)); then
-    wait -n || status=1
-    running=$((running - 1))
-  fi
-  (
-    export TMPDIR="$work/$i" ANTT_CACHE_DIR="$work/$i/cache"
-    mkdir -p "$ANTT_CACHE_DIR"
-    if bash "${checks[i]}" >"$work/$i.log" 2>&1; then
-      echo "Passed: ${checks[i]}"
-    else
-      echo "FAILED: ${checks[i]}" >&2
-      tail -60 "$work/$i.log" >&2
-      exit 1
-    fi
-  ) &
-  running=$((running + 1))
-done
-while ((running > 0)); do
-  wait -n || status=1
-  running=$((running - 1))
-done
-exit "$status"
+exec bash lab/parallel "$work" "$jobs" "${checks[@]}"

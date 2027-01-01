@@ -308,31 +308,36 @@ refuse Recorded 's/id = 7;/id = 8;/' Recorded recorded_traffic
 refuse Recorded '/^pub recorded_traffic/,$ { s/id = 7;/id = 9;/; s/7 recorded/9 reader/g; }' Recorded recorded_traffic
 refuse Auto 's/pub finite : Finite P n id/pub finite : Finite P n 0/' Auto deliver
 
-# Each worker has its own edited sources, logs and writable cache. Seed
-# both from the successful check. Wait for both before removing either.
+# Never share a writable cache or edited source between workers.
+du -sk "$work/cache" | awk '{print "Seed cache per cost worker (KiB)", $1}'
+workers=${LAB_COST_WORKERS:-2}
+[[ $workers =~ ^[1-9][0-9]*$ ]] && (( workers <= ${#cases[@]} / 4 )) || exit 1
 worker() {
   local offset=$1 dir="$work/worker-$1" i count=0
   mkdir "$dir"
   cp -a "$work"/{logic,antt,third_party,cache} "$dir/"
   export ANTT_CACHE_DIR="$dir/cache"
   cd "$dir/logic/statements"
-  for (( i = offset; i < ${#cases[@]}; i += 8 )); do
+  for (( i = 4 * offset; i < ${#cases[@]}; i += 4 * workers )); do
     check_one "${cases[@]:i:4}"
     count=$((count + 1))
   done
   echo "$count" > "$dir/count"
 }
 
-worker 0 &
-first=$!
-worker 4 &
-second=$!
+pids=()
+for (( i=0; i<workers; i++ )); do
+  worker "$i" &
+  pids+=("$!")
+done
 status=0
-wait "$first" || status=1
-wait "$second" || status=1
-if (( status != 0 )); then exit 1; fi
-read -r a < "$work/worker-0/count"
-read -r b < "$work/worker-4/count"
-refused=$((a + b))
+for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+(( status == 0 )) || exit 1
+refused=0
+for (( i=0; i<workers; i++ )); do
+  read -r count <"$work/worker-$i/count"
+  (( count == (${#cases[@]} / 4 + workers - 1 - i) / workers ))
+  refused=$((refused + count))
+done
 (( refused * 4 == ${#cases[@]} ))
 echo "lab/cost/check passed with $refused expected refusals"

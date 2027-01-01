@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# The synthetic checks record their own completion, independently of the runner.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "${work:?}"' EXIT
+cat >"$work/pass" <<'CASE'
+set -eu
+[[ $ANTT_CACHE_DIR == "$TMPDIR/cache" && -d $ANTT_CACHE_DIR ]]
+mkdir "$ANTT_CACHE_DIR/unique"
+echo done >"$TMPDIR/done"
+CASE
+echo 'echo failed-on-purpose >&2; exit 255' >"$work/fail"
+cat >"$work/signal" <<'CASE'
+echo terminating-on-purpose >&2
+# Record this disposable child and its start identifier before it exits.
+cat "/proc/$$/stat" >"$TMPDIR/identity"
+kill -TERM "$$"
+CASE
+for bad in fail signal; do
+  dir="$work/$bad-run"
+  mkdir "$dir"
+  if bash lab/parallel "$dir" 2 "$work/pass" "$work/$bad" "$work/pass" >"$dir/output" 2>&1; then
+    echo "Scheduler accepted $bad" >&2
+    exit 1
+  fi
+  grep -Fq "FAILED: $work/$bad" "$dir/output"
+  grep -Eq '^(failed|terminating)-on-purpose$' "$dir/output"
+  [[ -s $dir/0/done && -s $dir/2/done && ! -e $dir/1.passed ]]
+  [[ $(grep -c '^Passed: ' "$dir/output") == 2 ]]
+done
+echo 'The scheduler reports failures and signals and runs both neighbors'

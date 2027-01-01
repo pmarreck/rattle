@@ -63,6 +63,20 @@ lab_limits() {
   (( lab_check_jobs >= 2 )) || lab_check_jobs=2
   (( lab_bazel_jobs <= slots )) || lab_bazel_jobs=$slots
   (( lab_check_jobs <= slots )) || lab_check_jobs=$slots
+  # Small checks get 2 GiB each. For nested single-threaded refusals,
+  # reserve 1.5 CPUs per neighbor and 1 GiB per private worker.
+  local cores=${RATTLE_CORES:-$share} gib=$((memory / 1073741824)) neighbors
+  [[ $cores =~ ^[1-9][0-9]*$ ]] || return 1
+  (( cores <= share )) || cores=$share
+  lab_small_jobs=${3:-16}
+  (( lab_small_jobs <= cores/2 )) || lab_small_jobs=$((cores/2))
+  (( lab_small_jobs <= gib/2 )) || lab_small_jobs=$((gib/2))
+  (( lab_small_jobs > 0 && gib >= 8 )) || lab_small_jobs=1
+  neighbors=$((lab_small_jobs - 1))
+  lab_cost_workers=$((cores - (neighbors * 3 + 1) / 2))
+  (( lab_cost_workers <= gib - 2 * neighbors )) || lab_cost_workers=$((gib - 2 * neighbors))
+  (( lab_cost_workers <= 8 )) || lab_cost_workers=8
+  (( lab_cost_workers > 0 && gib >= 8 )) || lab_cost_workers=1
 }
 
 lab_pin() {
