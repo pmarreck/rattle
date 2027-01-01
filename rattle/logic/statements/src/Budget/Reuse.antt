@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Import an existing call price into the joint account. The other way
 -- around would treat requests of width zero as if they never happened.
-from Prim.Native.Nat use ℕ, suc, zero
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌
 from RattleDenotation.Operations use Invocation, Room, call, for_frame
 from RattleDenotation.Program use Program
 from RattleDenotation.Tables use builds_tables
@@ -27,22 +27,23 @@ mod _ (P : Program) where
   Import r = (inv : Invocation) (n : ℕ) → price P r inv n → fee P r inv n (some 0)
 
   mod _ (r : ℕ) (child : Import r) where
-    pub lift : {A : Type 0} (j : ℕ) (f : A → ℕ) (v : View A) (n : ℕ) →
-        See (price P r) j f v n → Check (fee P r) j f (λ _. 0) v n (some 0)
-    lift zero _ _ _ _ = tt
-    lift (suc _) _ (ret _) _ (i, (h, enough)) = (i, (h, enough, omega))
-    lift (suc _) _ (op (_, faults) _) _ h = h
-    lift (suc j) f (op (_, asks (inr inv)) k) _ (i, m, l, (h, enough, pay, next)) =
-        (i, m, l, 0, 0, (h, (enough.0, enough.1, omega), child inv m pay,
-            λ a. lift j f (root (k a)) l (next a)))
-    lift (suc _) _ (op (_, asks (inl _)) _) _ h = absurd h
-    lift (suc _) _ (op (_, picks _) _) _ h = absurd h
-    lift (suc _) _ fault _ h = absurd h
-    lift (suc _) _ (choose _ _) _ h = absurd h
+    pub lift : {A : Type 0} (j : ℕ) (f g : A → ℕ) (b : ℕ) → ((a : A) → g a ≤ b) →
+        (v : View A) (n : ℕ) →
+        See (price P r) j f v n → Check (fee P r) j f g v n (some b)
+    lift zero _ _ _ _ _ _ _ = tt
+    lift (suc _) _ _ _ ok (ret (_, a)) _ (i, (h, enough)) = (i, (h, enough, ok a))
+    lift (suc _) _ _ _ _ (op (_, faults) _) _ h = h
+    lift (suc j) f g b ok (op (_, asks (inr inv)) k) _ (i, m, l, (h, enough, pay, next)) =
+        (i, m, l, 0, b, (h, (enough.0, enough.1, omega), child inv m pay,
+            λ a. lift j f g b ok (root (k a)) l (next a)))
+    lift (suc _) _ _ _ _ (op (_, asks (inl _)) _) _ h = absurd h
+    lift (suc _) _ _ _ _ (op (_, picks _) _) _ h = absurd h
+    lift (suc _) _ _ _ _ fault _ h = absurd h
+    lift (suc _) _ _ _ _ (choose _ _) _ h = absurd h
 
     enter : (rs : List Room) (t : Priced Value) (n : ℕ) →
         Quiet (price P r) rs t n → Due P (fee P r) rs t n 0
-    enter [] t n proof = λ j. lift j (λ _. 0) (root t) n (proof j)
+    enter [] t n proof = λ j. lift j (λ _. 0) (λ _. 0) 0 (λ _. omega) (root t) n (proof j)
     enter (_ ∷ rs) _ n (es, t, (is, free, rest)) =
         (es, t, (is, free, enter rs t n rest))
 

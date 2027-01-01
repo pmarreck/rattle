@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- One assignment, including a failed operand, type or layout check.
+-- A normal return leaves the entire continuation budget intact.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from RattleDenotation.Context use Context, Action, performs, gives
+from RattleDenotation.Denotation use Flow, finish_with, normally, or_fault, run_action, write
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Op, Call, abort
+from RattleLanguage.Syntax use Place, Ty, address_of, assign, type_overflow
+from RattleLanguage.Value use Value, ptr
+from RattleStatements.Budget.Account use Check, Rate
+from RattleStatements.Budget.Compose use Allows, add
+from RattleStatements.Budget.Labels.Done use lift-pure
+from RattleStatements.Budget.Labels.Labeled use plain, lift, root-lift, also
+from RattleStatements.Budget.Labels.Meaning use quietly, do_statement, runs
+from RattleStatements.Budget.Place use walk
+from RattleStatements.Budget.Plan use fee, Jumps
+from RattleTrees.Node use fault, op, graft, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, root-bind, pure-bind
+from RattleTrees.Tree use node, root, Tree, ◌>>=◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use Option, some, none
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+mod _ (p : Rate) (n b : ℕ) (out sizes : Jumps) where
+  abbrev pub After : Tree (Op ⊕ Call) Flow → Type 0
+  After t = Allows p (fee n out) (fee b sizes) (quietly t) n b
+
+  wrote : (locals : Option Locals) → After (or_fault (RattleLanguage.Options.bind locals λ l. some (normally l)))
+  wrote none zero = tt
+  wrote none (suc j) = subst (λ v. Check p (suc j) (fee n out) (fee b sizes) v n (some b))
+      (sym (root-lift (node fault) ∙ ap (plain lift) (root-node fault))) (0, (refl, omega))
+  wrote (some _) zero = tt
+  wrote (some l) (suc j) = subst (λ v. Check p (suc j) (fee n out) (fee b sizes) v n (some b))
+      (sym (ap root (lift-pure (normally l)) ∙ root-node (ret ([], normally l)))) (0, (refl, omega, omega))
+
+  mod _ (c : Context) (ts : List Ty) (ls : Locals) (dst : ℕ) where
+    abbrev pub save : Option Action → Type 0
+    save a = After (run_action a >>= finish_with c ts ls dst)
+
+    pub saved : (x : Value) → save (gives x)
+    saved x = subst After (sym (pure-bind x (finish_with c ts ls dst))) (wrote (write c ts ls dst x))
+
+    pub bad : save none
+    bad zero = tt
+    bad (suc j) =
+        let k = finish_with c ts ls dst in
+        let law = root-bind (node fault) k ∙ ap (graft (λ a. root (k a)) (λ t. t >>= k)) (root-node fault) in
+        subst (λ v. Check p (suc j) (fee n out) (fee b sizes) v n (some b))
+          (sym (root-lift (node fault >>= k) ∙ ap (plain lift) law)) (0, (refl, omega))
+
+    stopped : save (performs (abort type_overflow) absurd)
+    stopped zero = tt
+    stopped (suc j) =
+        let k = finish_with c ts ls dst in
+        let r = op (inl (abort type_overflow)) (λ x. or_fault (absurd x)) in
+        let law = root-bind (node r) k ∙ ap (graft (λ a. root (k a)) (λ t. t >>= k)) (root-node r) in
+        subst (λ v. Check p (suc j) (fee n out) (fee b sizes) v n (some b))
+          (sym (root-lift (node r >>= k) ∙ ap (plain lift) law)) (refl, (0, (refl, omega)))
+
+    pub address : (place : Place) →
+        Allows p (fee n out) (fee b sizes)
+          (also [ runs c ts (assign dst (address_of place)) ls ]
+            (do_statement c ts (assign dst (address_of place)) ls)) (1 + n) b
+    address place =
+        let s = assign dst (address_of place) in
+        add p (fee n out) (fee b sizes) [ runs c ts s ls ] (do_statement c ts s ls)
+          1 n b (1 + n) b omega omega (1, (refl, omega))
+          (walk c ls save bad stopped place (λ x _. gives (ptr x)) (λ x _. saved (ptr x)))

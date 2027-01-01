@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A test copy of the straight-line MIR shape for read_bit. This checks the
+-- rule on this body. Only the compiler can bind it to the linked item.
+from RattleDenotation.Context use Context
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Environment
+from Prim.Native.Nat use ℕ, suc
+from RattleStatements.Budget.Plan use Prices
+from RattleLanguage.Syntax use Body, Ty, int, u8, u32, usize, generic, unit, raw_pointer, non_null,
+    assign, operand, copy, return, skip, cast, binary, div, rem, sub, shr, strict, bit_and,
+    address_of, load, deref, further, extract, constant, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from RattleStatements.Budget.Path use count, certified, Safe
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+abbrev ts : List Ty
+ts = [ generic 1, usize, int u32, usize, int u32, usize, int u32, int u32, usize, int u8, non_null, non_null, usize, int u32, unit, raw_pointer, non_null, non_null ]
+abbrev body : Body
+body = assign 3 (binary (div strict) usize (copy 1) (constant usize 8)) ⨾
+    assign 5 (binary (rem strict) usize (copy 1) (constant usize 8)) ⨾
+    assign 4 (cast usize (int u32) (copy 5)) ⨾
+    assign 8 (operand (copy 3)) ⨾
+    assign 12 (extract (copy 0) 0 1) ⨾
+    assign 10 (extract (copy 0) 0 0) ⨾
+    assign 12 (binary (sub strict) usize (copy 12) (copy 8)) ⨾
+    assign 12 (binary (sub strict) usize (copy 12) (constant usize 1)) ⨾
+    assign 16 (address_of (further (deref (copy 10) (int u8)) (copy 8))) ⨾
+    assign 9 (load (deref (copy 16) (int u8))) ⨾
+    assign 7 (cast (int u8) (int u32) (copy 9)) ⨾
+    assign 6 (binary (shr strict) (int u32) (copy 7) (copy 4)) ⨾
+    assign 2 (binary bit_and (int u32) (copy 6) (constant (int u32) 1)) ⨾
+    return (copy 2) ⨾
+    skip
+
+mod _ (P : Program) (env : Environment) (depth r : ℕ) (book : Prices P r) where
+  abbrev c : Context
+  c = record { declarations = record P.declarations { target = x86_64; limits = record { max_type_depth = suc depth } }; environment = env }
+
+  pub bill : count c ts P r book body ≡ some (14, 1)
+  bill = refl
+
+  pub safe : Safe c ts P r book body 14 1
+  safe = certified c ts P r book body 14 1 bill

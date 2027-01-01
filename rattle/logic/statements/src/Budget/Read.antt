@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The event and the access refer to one instruction. Faults before
+-- the request spend no traffic. Faults in decoding have already spent it.
+from Prim.Native.Nat use ℕ, zero, suc, max, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, performs, as_pointer, concrete, with_layout, type_layout
+from RattleDenotation.Denotation use Flow, finish_with, run_action, or_fault
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use Op, Call, Request, RequestAnswer, on_world, plain as memory, abort
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Operand, Ty, assign, deref, Rvalue, type_overflow
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Value
+from RattleStatements.Budget.Account use Check, Rate, Access
+from RattleStatements.Budget.Address use After, saved, bad
+from RattleStatements.Budget.Compose use Allows, add
+from RattleStatements.Budget.Labels.Labeled use plain, lift, root-lift, also, noting
+from RattleStatements.Budget.Labels.Meaning use quietly, do_statement, runs, Event
+from RattleStatements.Budget.Loop.Meter.Count use amount
+from RattleStatements.Budget.Plan use fee, Jumps
+from RattleStatements.Budget.Prices use total
+from RattleTrees.Node use op, graft, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, root-bind
+from RattleTrees.Tree use node, root, Tree, ◌>>=◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use Option, some, none
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (p : Rate) (n b : ℕ) (out sizes : Jumps) (e : Event) (d : ℕ)
+    (price : total [ e ] ≡ some d) (positive : 1 ≤ d) where
+  abbrev pub Marked : (Value → Tree (Op ⊕ Call) Flow) → Option Action → ℕ → Type 0
+  Marked k a width = Allows p (fee n out) (fee b sizes)
+      (also [ e ] (quietly (run_action a >>= k))) (d + n) (width + b)
+
+  pub charged : (r : Request) (reply : RequestAnswer r → Option Value)
+      (k : Value → Tree (Op ⊕ Call) Flow) → Access r →
+      ((a : RequestAnswer r) → After p n b out sizes (or_fault (reply a) >>= k)) →
+      Marked k (performs (on_world r) reply) (amount r)
+  charged _ _ _ _ _ zero = tt
+  charged r reply k ok next (suc j) =
+      let v = op (inl (on_world r)) (λ a. or_fault (reply a)) in
+      let t = node v >>= k in
+      let eq = root-bind (node v) k ∙ ap (graft (λ a. root (k a)) (λ u. u >>= k)) (root-node v) in
+      let law = root-lift t ∙ ap (plain lift) eq in
+      subst (λ x. Check p (suc j) (fee n out) (fee b sizes) x (d + n) (some (amount r + b)))
+        (sym (root-node (noting [ e ] (root (quietly t))) ∙ ap (noting [ e ]) law))
+        (d, n, b, (ok, price, (omega, omega positive, omega), λ a. next a j))
+
+-- A direct dereference uses the very layout that supplied the price.
+-- There is no second computation of the width in the proof.
+mod _ (c : Context) (ty : Ty) (own : Concrete) (l : Layout)
+    (is : concrete c ty ≡ some own) (has : layout_of c.declarations own ≡ some l) where
+  pub sized : type_layout c ty ≡ some l
+  sized = ap (λ k. bind k (layout_of c.declarations)) is ∙ has
+
+  pub at_pointer : (H : Option Action → Type 0) (opn : Pointer → Layout → Option Action)
+      (a : Option Pointer) → H none → ((x : Pointer) → H (opn x l)) →
+      H (bind a λ x. bind (concrete c ty) λ k. with_layout c k (opn x))
+  at_pointer _ _ none fail _ = fail
+  at_pointer H opn (some x) _ next =
+      subst (λ a. H (bind a λ k. with_layout c k (opn x))) (sym is)
+        (subst (λ a. H (elim a [ some t ↦ opn x t | none ↦ performs (abort type_overflow) absurd ]))
+          (sym has) (next x))
+
+  mod _ (p : Rate) (n b : ℕ) (out sizes : Jumps) (ts : List Ty) (ls : Locals) (dst : ℕ) where
+    decoded : (a : Option Value) →
+        After p n b out sizes (or_fault a >>= finish_with c ts ls dst)
+    decoded none = bad p n b out sizes c ts ls dst
+    decoded (some x) = saved p n b out sizes c ts ls dst x
+
+    pub reading : (src : Operand) →
+        Allows p (fee n out) (fee b sizes)
+          (also [ runs c ts (assign dst (Rvalue.load (deref src ty))) ls ]
+            (do_statement c ts (assign dst (Rvalue.load (deref src ty))) ls))
+          (max l.size 1 + n) (l.size + b)
+    reading src =
+        let e = runs c ts (assign dst (Rvalue.load (deref src ty))) ls in
+        let d = max l.size 1 in
+        let eq : total [ e ] ≡ some d =
+            ap (λ a. bind (bind a λ t. some (max t.size 1)) λ i. some (i + 0)) sized ∙ ap some omega in
+        let k = finish_with c ts ls dst in
+        let attempt = λ (x : Pointer) (t : Layout).
+              performs (on_world (memory (load x t.size t.align))) t.decode in
+        at_pointer (λ a. Marked p n b out sizes e d eq omega k a l.size) attempt
+          (bind (read c ls src) as_pointer)
+          (add p (fee n out) (fee b sizes) [ e ] (quietly (run_action none >>= k))
+            d n b (d + n) (l.size + b) omega omega (d, (eq, omega)) (decoded none))
+          λ x. charged p n b out sizes e d eq omega (memory (load x l.size l.align)) l.decode k tt
+            λ bytes. decoded (l.decode bytes)

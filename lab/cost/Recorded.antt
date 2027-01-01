@@ -1,10 +1,14 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- A two-step identity like recorded in rattle/tests/prover/bounded.sh,
 -- here at a local test ID. Go through the linked proof constructor.
+from RattleStatements.Budget.Plan use Prices
+from RattleDenotation.Context use Context
+from RattleStatements.Budget.Bundle use call as compute_call, item
+from RattleStatements.Budget.Path use Safe, certified
 from RattleDenotation.Operations use call
 from RattleDenotation.Program use Program
 from RattleGuarantees.Crates use CrateCode, link
-from RattleLanguage.Syntax use Function, int, u8, u64, non_null, assign, operand, return, copy, skip,
+from RattleLanguage.Syntax use Body, Ty, Function, Statement, function, constant, int, u8, u64, non_null, assign, operand, return, copy, skip,
     load, deref, ◌⨾◌
 from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete
@@ -55,3 +59,23 @@ recorded_traffic =
     let required = accept c 7 recorded 2 0 32 refl refl paid in
     let matches = match_code c program 0 tt tt (refl, (refl, (refl, tt))) refl refl in
     (deliver c program 0 7 recorded 2 32 matches required).traffic
+
+-- Prove the helper's price from its linked body. Calling it costs
+-- three steps including the call. Preserve both later byte reads.
+abbrev twice : Body
+twice = Statement.call 2 (function 7 []) [ constant (int u64) 3 ] ⨾
+    assign 1 (load (deref (copy 0) (int u8))) ⨾
+    assign 1 (load (deref (copy 0) (int u8))) ⨾
+    return (copy 1) ⨾ skip
+
+abbrev outer : Context
+outer = record { declarations = program.declarations; environment = [] }
+abbrev ts : List Ty
+ts = [ non_null, int u8, int u64 ]
+abbrev book : Prices program 1
+book = item program 1 7 2 recorded
+    (compute_call program 0 7 recorded 2 (λ _. none) program.declarations refl refl refl refl)
+    (λ _. none)
+
+pub both : Safe outer ts program 1 book twice 6 2
+both = certified outer ts program 1 book twice 6 2 refl

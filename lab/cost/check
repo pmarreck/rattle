@@ -24,10 +24,11 @@ while IFS= read -r -d "" file; do
 done < <(find -L "$given/src" -type f -name "*.antt" -print0)
 # Add the linked example to the test copy alone. Replace the symlink
 # before editing the list of modules.
-{ cat "$given/src/Budget.antt"; printf '\npub mod Recorded\npub mod Casts\n'; } >edited
+{ cat "$given/src/Budget.antt"; printf '\npub mod Recorded\npub mod Casts\npub mod Bit\n'; } >edited
 mv -f edited src/Budget.antt
 ln -s "$root/lab/cost/Recorded.antt" src/Budget/Recorded.antt
 ln -s "$root/lab/cost/Casts.antt" src/Budget/Casts.antt
+ln -s "$root/lab/cost/Bit.antt" src/Budget/Bit.antt
 status=0
 antt check -j 2 src >log 2>&1 || status=$?
 tail -2 log
@@ -189,6 +190,30 @@ refuse Casts '/^pub charged /s/some 2/some 1/' Casts charged
 refuse Casts '/^pub wide_charge /s/some 17/some 16/' Casts wide_charge
 refuse Casts '/^pub wide_charge /s/some 17/some 2/' Casts wide_charge
 refuse Casts '/^pub nondeterministic /,+1s/≡ none/≡ some 2/' Casts nondeterministic
+# Address formation does not touch the world, even if layout fails.
+# A direct load must account for the actual layout, including faults.
+refuse Prices '/Rvalue\.address_of /s/= some 1/= some 0/' Address address
+refuse Address '/^    pub address /,+3s/(1 + n) b/n b/' Address address
+refuse Address '/^    pub address /,+3s/(1 + n) b/(1 + n) 0/' Address address
+refuse Place '/^  layout none/s/= stopped/= bad/' Place layout
+refuse Prices '/Rvalue\.load /s/= built c t/= some 1/' Read reading
+refuse Read '/^    pub reading /,+4s/(l.size + b)/b/' Read reading
+refuse Read '/^    pub reading /,+4s/(max l.size 1 + n)/(l.size + n)/' Read reading
+refuse Read '/^    pub reading /,+4s/(max l.size 1 + n)/(max l.size 1)/' Read reading
+refuse Read '/^  pub charged /,+4s/(amount r)$/0/' Read charged
+refuse Read 's/layout_of c.declarations own ≡ some l/layout_of c.declarations own ≡ none/' Read sized
+
+# A quiet call cannot reset the budget of the following loads.
+refuse Recorded '/^pub both /,$ s/twice 6 2/twice 5 2/g' Recorded both
+refuse Recorded '/^pub both /,$ s/twice 6 2/twice 6 1/g' Recorded both
+refuse Recorded '/^twice =/s/function 7/function 8/' Recorded both
+refuse Bit '/^  pub bill /s/(14, 1)/(13, 1)/' Bit bill
+refuse Bit '/^  pub bill /s/(14, 1)/(14, 0)/' Bit bill
+refuse Path 's/(max l.0.size 1 + n, l.0.size + b,/(max l.0.size 1 + n, b,/' Path propose
+refuse Path 's/(max l.0.size 1 + n, l.0.size + b,/(max l.0.size 1 + n, l.0.size,/' Path propose
+refuse Path 's/some (1 + n, b, λ ls. address/some (n, b, λ ls. address/' Path propose
+refuse Path 's/Quiet P r book c ts (s ⨾ skip)/Quiet P r book c ts skip/' Path one
+refuse Reuse 's/(i, m, l, 0, b,/(i, m, l, 0, 0,/' Reuse lift
 
 # The constructors that the compiler applies.
 refuse Auto 's/with_id c.code.types i) (P.declarations.types i)/with_id c.code.types 0) (P.declarations.types i)/' Auto agrees

@@ -9,6 +9,10 @@ pub mod Charges
 pub mod Both
 pub mod Reuse
 pub mod Compose
+pub mod Place
+pub mod Address
+pub mod Read
+pub mod Path
 pub mod Calls
 pub mod Rank
 pub mod Plan

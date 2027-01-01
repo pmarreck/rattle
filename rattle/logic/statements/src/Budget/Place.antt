@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Computing a place can fail, stop on layout overflow or give a pointer.
+-- None of these paths needs a load. Quantify over the layout so even an
+-- abstract type-depth limit need not reduce during proof checking.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, Action, as_pointer, as_usize, concrete, with_layout, performs
+from RattleDenotation.Expressions use Locals, with_place, with_field, offset_by, read
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleDenotation.Operations use abort
+from RattleIntegers.Integer use ℤ, pos, ◌*ℤ◌
+from RattleLanguage.Layout use Layout, layout_of, shape_of
+from RattleLanguage.Options use bind, ◌>>=◌
+from RattleLanguage.Syntax use Place, deref, further, unaligned, element_of, field_of, type_overflow
+from RattleLanguage.Types use Concrete, array_of, simd_of, variants_of
+from RattleLanguage.Value use Pointer
+from native.List use get_elem?
+from std.Option use Option, some, none
+
+mod _ (c : Context) (ls : Locals) (H : Option Action → Type 0) (bad : H none)
+    (stopped : H (performs (abort type_overflow) absurd)) where
+  through : {A : Type 0} → (x : Option A) (f : A → Option Action) →
+      ((a : A) → H (f a)) → H (bind x f)
+  through none _ _ = bad
+  through (some a) _ h = h a
+
+  layout : (l : Option Layout) (f : Layout → Option Action) → ((a : Layout) → H (f a))
+      → H (elim l [ some a ↦ f a | none ↦ performs (abort type_overflow) absurd ])
+  layout none _ _ = stopped
+  layout (some a) _ h = h a
+
+  mod _ (next : Pointer → Concrete → Option Action) (ok : (x : Pointer) (k : Concrete) → H (next x k)) where
+    field : (v i : ℕ) (x : Pointer) (k : Concrete) → H (with_field c ls v i next x k)
+    field v i x k =
+        let get = λ (l : Layout). (do
+              shape ← shape_of c.declarations k
+              f ← bind (get_elem? shape.variants v) λ fields. get_elem? fields i
+              vs ← variants_of c.declarations k
+              t ← bind (get_elem? vs v) λ fields. get_elem? fields i
+              next (offset_by x f.offset) t) in
+        layout (layout_of c.declarations k) get λ _.
+          through (shape_of c.declarations k) _ λ shape.
+          through (bind (get_elem? shape.variants v) λ fields. get_elem? fields i) _ λ f.
+          through (variants_of c.declarations k) _ λ vs.
+          through (bind (get_elem? vs v) λ fields. get_elem? fields i) _ (ok (offset_by x f.offset))
+
+    elem : (i : ℕ) (x : Pointer) (k : Concrete) → H (elim k [
+        array_of t n ↦ with_field c ls 0 i next x (array_of t n)
+        | simd_of t n ↦ with_field c ls 0 i next x (simd_of t n)
+        | _ ↦ none ])
+    elem i x (array_of t n) = field 0 i x (array_of t n)
+    elem i x (simd_of t n) = field 0 i x (simd_of t n)
+    elem _ _ _ = bad
+
+  pub walk : (p : Place) (next : Pointer → Concrete → Option Action) →
+      ((x : Pointer) (k : Concrete) → H (next x k)) → H (with_place c ls p next)
+  walk (deref src ty) next ok =
+      through (bind (read c ls src) as_pointer) (λ x. bind (concrete c ty) (next x)) λ x.
+        through (concrete c ty) (next x) (ok x)
+  walk (unaligned p) next ok = walk p next ok
+  walk (field_of p v i) next ok = walk p (with_field c ls v i next) (field next ok v i)
+  walk (further p src) next ok =
+      let go = λ (count : ℤ) (x : Pointer) (ty : Concrete) (l : Layout).
+            next (moved_by c x (count *ℤ pos l.size)) ty in
+      let act = λ (count : ℤ) (x : Pointer) (ty : Concrete). with_layout c ty (go count x ty) in
+      through (bind (read c ls src) (as_word c)) (λ count. with_place c ls p (act count)) λ count.
+        walk p (act count) λ x k. layout (layout_of c.declarations k) (go count x k)
+          λ l. ok (moved_by c x (count *ℤ pos l.size)) k
+  walk (element_of p src) next ok =
+      let act : ℕ → Pointer → Concrete → Option Action = λ (i : ℕ) (x : Pointer). elim [
+          array_of t n ↦ with_field c ls 0 i next x (array_of t n)
+          | simd_of t n ↦ with_field c ls 0 i next x (simd_of t n)
+          | _ ↦ none ] in
+      through (bind (read c ls src) (as_usize c)) (λ i. with_place c ls p (act i)) λ i.
+        walk p (act i) (elem next ok i)
