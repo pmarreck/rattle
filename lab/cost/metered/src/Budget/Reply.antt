@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- In a one-thread invocation a load or store can change the memory
+-- and history, but cannot put the executing thread to sleep.
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from RattleLanguage.Value use Value
+from RattleMetered.Budget.Labels.Meaning use Priced, Event
+from RattleMetered.Budget.Labels.Steps use goes
+from RattleMetered.Budget.Labels.Threads use arrive
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Balance use Due
+from RattleMetered.Budget.Watch use watch, access, view, supported, known, reject, over_traffic
+from RattleMetered.Budget.Follow use Clear, Holds, tail, land, impossible as denied
+from RattleTrees.Tree use root
+from native.Bool use leb, leb-eq-true_iff
+from RattleDenotation.Operations use Request, RequestAnswer, plain, on_world
+from RattleLanguage.MemoryOp use MemoryOp, MemoryAnswer, find_static, load, store, free_thread_local
+from RattleMachine.History use History, record_access
+from RattleMachine.Machine use is_asleep, schedules, first_step, performs
+from RattleMachine.Thread use at_node
+from RattleMachine.World use World, RequestChoice, perform, perform_plain, plain_access, refusals
+from RattleDenotation.Program use Program
+from RattleMemory.Memory use MemoryChoice, perform_memory
+from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
+from RattleMetered.Budget.Loop.Meter.Count use Known, amount
+from RattleTrees.Node use op
+from std.Bool use Bool, true, false, cond
+from std.List use List, []
+from std.Logic use inl
+from std.Option use some, none
+from std.Path use ◌≡◌, refl, subst, sym
+
+abbrev Stayed : {A : Type 0} → Result (A × World) → Type 0
+Stayed (done pair) = pair.1.sleepers ≡ []
+Stayed _ = Unit {0}
+
+after : {A B : Type 0} (x : Result A) (k : A → Result (B × World)) →
+    ((a : A) → Stayed (k a)) → Stayed (x >>= k)
+after (done a) _ h = h a
+after impossible _ _ = tt
+after undefined _ _ = tt
+
+mod _ (P : Program) (w : World) where
+  abbrev target : RattleLanguage.Target.Target
+  target = P.declarations.target
+
+  plain_stays : (o : MemoryOp) (choice : MemoryChoice o) →
+      w.sleepers ≡ [] → Stayed (perform_plain target 0 o choice w)
+  plain_stays o choice awake =
+      let update = λ (v : MemoryAnswer o). elim (plain_access o v) as (λ _. Result History) [
+            some new ↦ record_access 0 new w.history | none ↦ done w.history ] in
+      let finish : MemoryAnswer o → RattleMemory.Memory.Memory → History → Result (MemoryAnswer o × World) = λ (v : MemoryAnswer o) (mem : RattleMemory.Memory.Memory) (h : History).
+            done
+              (v, record w { memory = mem; history = h; trace = refusals o v w.trace }) in
+      after (perform_memory target o choice w.memory)
+        (λ a. update a.0 >>= finish a.0 a.1) λ a.
+          after (update a.0) (finish a.0 a.1) λ _. awake
+
+  kept : (r : Request) (choice : RequestChoice r) → Known r →
+      w.sleepers ≡ [] → Stayed (perform target 0 r choice w)
+  kept (plain (load x n a)) choice _ = plain_stays (load x n a) choice
+  kept (plain (store x n a bytes)) choice _ = plain_stays (store x n a bytes) choice
+  kept (plain (find_static id)) choice _ = plain_stays (find_static id) choice
+  kept (plain (free_thread_local x n)) choice _ = plain_stays (free_thread_local x n) choice
+  kept _ _ h = absurd h
+
+  pub awake : (r : Request) (choice : RequestChoice r) (answer : RequestAnswer r) (u : World) →
+      Known r → w.sleepers ≡ [] → perform target 0 r choice w ≡ done (answer, u) →
+      u.sleepers ≡ []
+  awake r choice _ _ ok h eq = subst Stayed eq (kept r choice ok h)
+
+mod _ (P W : Program) (w : World) (e : Bool) (empty : w.sleepers ≡ [])
+    (r : Request) (k : RequestAnswer r → Priced Value) (ks : Stack) (n b : ℕ) where
+  abbrev pub Permit : Type 0
+  Permit = Known r × (amount r ≤ b) ×
+      Clear W w e (op (inl (on_world r)) λ a. watch P (root (k a), ks, n, b - amount r))
+
+  pub permit : Clear W w e (view P (access r k ks n b)) → Permit
+  permit h = check (supported r) (leb (amount r) b) refl refl h
+    where
+      check : (can fit : Bool) → supported r ≡ can → leb (amount r) b ≡ fit →
+          Clear W w e (view P (cond can
+            (cond fit (RattleMetered.Budget.Watch.expose
+                (op (inl (on_world r)) λ a. (root (k a), ks, n, b - amount r)))
+                (reject over_traffic))
+            (reject RattleMetered.Budget.Watch.unsupported))) → Permit
+      check true true ok size safe = (known r ok, (leb-eq-true_iff _ _).0 size, safe)
+      check true false _ _ safe = absurd (denied W w empty e safe)
+      check false _ _ _ safe = absurd (denied W w empty e safe)
+
+  pub reply : W.declarations.target ≡ P.declarations.target →
+      (log : List Event) (c : RequestChoice r) (a : RequestAnswer r) (u : World) →
+      perform P.declarations.target 0 r c w ≡ done (a, u) →
+      Clear W w e (view P (access r k ks n b)) →
+      Known r × Due (Holds P W) n b (amount r) (goes (arrive log (k a) ks) u)
+  reply same log c a u ok h =
+      let q = permit h in
+      let f = λ (v : RequestAnswer r). watch P (root (k v), ks, n, b - amount r) in
+      let paid = subst (λ t. perform t 0 r c w ≡ done (a, u)) (sym same) ok in
+      (q.0, land P W u (awake P w r c a u q.0 empty ok) e log (k a) ks n b (amount r) (b - amount r)
+        (omega q.1) λ trace rest.
+          q.2 trace (first_step (schedules _ w 0 (at_node (op (inl (on_world r)) f) (tail e)) refl
+            (subst (λ sleepers. is_asleep (record w { sleepers = sleepers }) 0 ≡ false)
+              (sym empty) refl) (performs r f (tail e) c a u paid)) rest))

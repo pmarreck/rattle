@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Append the caller once, underneath any pending internal calls.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.EntryRule use initial
+from RattleMetered.Budget.Labels.Done use done
+from RattleMetered.Budget.Labels.Meaning use Event, Priced
+from RattleMetered.Budget.Labels.Threads use LoggedNode
+from RattleMetered.Budget.Passage use Out, Step, finish, select
+from RattleMetered.Budget.Prepay use run, see
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Watch use Test, view, next, watch, test, reject, over_steps
+from RattleTrees.Node use ret, fin
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use node, root, pure, step
+from native.Bool use leb
+from std.Bool use true, cond
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev pub final : Out
+final a _ _ = pure a
+
+abbrev pub Rest : Type 0
+Rest = Value → Priced Value
+
+mod _ (P : Program) (m d : ℕ) where
+  abbrev pub resume : Rest → Stack → Out
+  resume k ks a n b = run P (k a) ks (n + m) (b + d)
+
+  pub data Below : Out → Stack → Stack → Type 0 where
+    same : Below final [] []
+    caller : (k : Rest) (ks : Stack) → Below (resume k ks) initial (k ∷ ks)
+    more : {out : Out} {xs ys : Stack} (k : Rest) → Below out xs ys → Below out (k ∷ xs) (k ∷ ys)
+
+  pub data Related (out : Out) : Computation → Computation → Type 0 where
+    at : {xs ys : Stack} (v : LoggedNode) (n b : ℕ) → Below out xs ys
+        → Related out (watch P (v, xs, n, b)) (watch P (v, ys, n + m, b + d))
+    returned : (v : Value) (n b : ℕ) → Related out (pure v) (out v n b)
+    delay : {t u : Computation} → Related out t u → Related out (step t) (step u)
+
+  abbrev pub Pair : Out → Test → Test → Type 0
+  Pair out x y = Step out (Related out) (view P x) (view P y)
+
+  pub pop : {out : Out} {xs ys : Stack} (es : List Event) (a : Value) (n b : ℕ)
+      → Below out xs ys → Pair out (next P (ret (es, a)) xs n b)
+          (next P (ret (es, a)) ys (n + m) (b + d))
+  pop es a n b same = finish a n b _ (root-node (ret a))
+  pop es a n b (more k below) = select (fin 0) _ _ λ _. at (root (k a)) n b below
+  pop es a n b (caller k ks) =
+    let free : leb 0 n ≡ true = grind in
+    let eq : run P (done [] a) [] n b ≡ pure a =
+      see P _ ∙ ap (λ t. node (view P (test P (t, [], n, b)))) (root-node (ret ([], a)))
+        ∙ ap (λ x. node (view P (cond x (next P (ret ([], a)) [] (n - 0) b)
+            (reject over_steps)))) free in
+    select (fin 0) _ _ λ _. subst (λ t. Related (resume k ks) t (resume k ks a n b))
+      (sym eq) (returned a n b)

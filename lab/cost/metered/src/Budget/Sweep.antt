@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use MemoryOp, free_thread_local
+from RattleLanguage.Options use bind
+from RattleLanguage.Value use BlockId, Value
+from RattleMachine.Machine use schedules, moves, cleans_up, first_step, is_asleep
+from RattleMachine.Thread use at_node, returns
+from RattleMachine.World use World
+from RattleMemory.ThreadLocals use cleanup
+from RattleMetered.Budget.Follow use Clear
+from RattleMetered.Budget.Labels.Done use done
+from RattleMetered.Budget.Labels.Labeled use asks
+from RattleMetered.Budget.Labels.Meaning use Priced
+from RattleMetered.Budget.Loop.Meter.Count use Release
+from RattleMetered.Budget.Watch use expose, reject, over_traffic, watch, view, next, node_of, test
+from RattleTrees.Node use ret, op
+from RattleTrees.Proofs.Tree use root-generate, root-node, root_injective
+from RattleTrees.Tree use root, pure
+from native.Bool use leb-eq-true_iff
+from native.List use get_elem?
+from std.Bool use Bool, cond, true, false
+from std.List use [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use subst, sym, refl, ◌≡◌, ◌∙◌, ap
+
+mod _ (P W : Program) (w : World) (awake : w.sleepers ≡ []) (a : Value) where
+  ready : is_asleep w 0 ≡ false
+  ready = subst (λ sleepers. is_asleep (record w { sleepers = sleepers }) 0 ≡ false)
+      (sym awake) refl
+
+  leave : (e : Bool) → Clear W w e (ret a) → Clear W w false (ret a)
+  leave false h = h
+  leave true h =
+      subst (Clear W w false) (root-node (ret a)) λ trace rest.
+        h trace (first_step (schedules _ w 0 (at_node (ret a) [ pure ]) refl ready
+          (moves (returns a pure []))) rest)
+
+  same : (n b : ℕ) → watch P (root (done [] a), [], n, b) ≡ pure a
+  same n b =
+      let t : Priced Value = done [] a in
+      root_injective (root-generate (λ s. node_of (test P s)) (root t, [], n, b)
+        ∙ ap (λ v. view P (test P (v, [], n, b))) (root-node (ret ([], a)))
+        ∙ ap (λ yes_no. view P (std.Bool.cond yes_no (next P (ret ([], a)) [] (n - 0) b) (RattleMetered.Budget.Watch.reject RattleMetered.Budget.Watch.over_steps))) ((leb-eq-true_iff 0 n).1 omega)
+        ∙ sym (root-node (ret a)))
+
+  pub follows : (e : Bool) (id : BlockId) (o : MemoryOp) (n b : ℕ) →
+      bind (get_elem? w.memory id) (cleanup 0 id) ≡ some o →
+      Release o → Clear W w e (ret a) →
+      Clear W w false (view P (next P (op ([], asks (inl (on_memory o))) λ _. done [] a) [] n b))
+  follows e id (free_thread_local p size) n b ok _ safe =
+      let o = free_thread_local p size in
+      let q : Clear W w false (op (inl (on_memory o)) λ _. pure a) =
+            λ trace rest. leave e safe trace (first_step
+              (schedules _ w 0 (at_node (ret a) []) refl ready (cleans_up a id o ok)) rest) in
+      let step = expose (op (inl (on_memory o)) λ _. (root (done [] a), [], n, b - 0)) in
+      subst (λ ok. Clear W w false (view P (cond ok step (reject over_traffic))))
+        (sym ((leb-eq-true_iff 0 b).1 omega))
+        (subst (λ t. Clear W w false (op (inl (on_memory o)) λ _. t)) (sym (same n (b - 0))) q)
+  follows _ _ _ _ _ _ h _ = absurd h

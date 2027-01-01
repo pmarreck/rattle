@@ -46,3 +46,6 @@ reject() {
 
 # Swapping the variant and field could charge the wrong layout.
 reject Location 's/resolved p) (field_ty v i)$/resolved p) (field_ty i v)/' walk
+
+# Once the monitor starts, its byte allowance must be the claimed one.
+reject Bridge 's/NoFault (isolated P (monitor inv n b))/NoFault (isolated P (monitor inv n n))/' bridge

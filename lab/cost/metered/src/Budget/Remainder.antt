@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A state at which safety has already been established may rule out
+-- impossible answers. Retain memory, history and trace across wakeups.
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
+from RattleDenotation.Operations use RequestAnswer, on_world, reserve, abort
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleLanguage.Syntax use type_overflow
+from RattleMachine.World use World, RequestChoice, perform
+from RattleMemory.Result use done
+from RattleMetered.Budget.Labels.Labeled use asks, faults
+from RattleMetered.Budget.Labels.Meaning use Priced, Event
+from RattleMetered.Budget.Labels.Threads use LoggedNode, Logged, label_of, do_enter, arrive,
+    LoggedStep, calls_one, has_room, picks_one, picks_silently, returns_one
+from RattleMetered.Budget.Labels.Steps use goes
+from RattleMetered.Budget.Balance use Invariant, Due
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Loop.Meter.Count use Known, amount
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use root
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub still : World → World
+still w = record w { sleepers = [] }
+
+abbrev pub Stack : Type 0
+Stack = List (Value → Priced Value)
+
+mod _ (G : Type 0) (post : G → World → Value → Type 0) (P : Program) where
+  abbrev pub Pay : (World → G → LoggedNode → ℕ → ℕ → Type 0) →
+      World → G → Priced Value → ℕ → ℕ → Type 0
+  Pay future w q t n b = (i m : ℕ) ×
+      ((total (label_of (root t)) ≡ some i) × (i + m ≤ n) × future w q (root t) m b)
+
+  -- Depth bounds the derivation only. At zero there is no certificate,
+  -- even for an empty label.
+  abbrev pub Future : ℕ → World → G → LoggedNode → ℕ → ℕ → Type 0
+  Future zero _ _ _ _ _ = ⊥
+  Future (suc _) w q (ret (_, v)) _ _ = post q w v
+  Future (suc _) _ _ (op (_, faults) _) _ _ = Unit {0}
+  Future (suc _) _ _ (op (_, asks (inl (abort why))) _) _ _ = why ≡ type_overflow
+  Future (suc j) w q (op (_, asks (inl (reserve _))) k) n b =
+      Pay (Future j) w q (k tt) n b
+  Future (suc j) w q (op (_, asks (inl (on_world req))) k) n b =
+      (d : ℕ) × (Known req × (amount req + d ≤ b) ×
+        ((u : World) → still u ≡ w → (c : RequestChoice req) (a : RequestAnswer req) (v : World) →
+           perform P.declarations.target 0 req c u ≡ done (a, v) →
+           Pay (Future j) (still v) q (k a) n d))
+  Future (suc j) w q (op (_, asks (inr inv)) k) n b =
+      (i m u d : ℕ) × (r : G) × ((i + m ≤ n) × (u + d ≤ b) ×
+         Pay (Future j) w r (do_enter P inv) i u ×
+         ((v : World) (a : Value) → post r v a → Pay (Future j) v q (k a) m d))
+  Future _ _ _ _ _ _ = ⊥
+
+  abbrev pub Saved : G → Stack → ℕ → ℕ → Type 0
+  Saved _ [] _ _ = Unit {0}
+  Saved q (k ∷ ks) n b = (i m u d j : ℕ) × (r : G) × ((i + m ≤ n) × (u + d ≤ b) ×
+      ((v : World) (a : Value) → post q v a → Pay (Future j) v r (k a) i u) × Saved r ks m d)
+
+  abbrev pub Stock : Invariant
+  Stock w it n b = (i m u d j : ℕ) × (q : G) × ((i + m ≤ n) × (u + d ≤ b) ×
+      Future (suc j) (still w) q it.now i u × Saved q it.callers m d)
+
+  pub enter : (w : World) (log : List Event) (t : Priced Value) (ks : Stack) (q : G)
+      (i m u d n b k j : ℕ) → i + m ≤ n → k + (u + d) ≤ b →
+      Pay (Future j) (still w) q t i u → Saved q ks m d →
+      Due Stock n b k (goes (arrive log t ks) w)
+  enter _ _ _ _ _ _ _ _ _ _ _ _ zero _ _ (_, _, (_, _, lost)) _ = absurd lost
+  enter _ _ _ _ q _ m u d _ _ _ (suc j) h l (a, v, (p, r, f)) tail =
+      (a, v + m, u + d, (p, omega (h, r), l, (v, m, u, d, j, q, (omega, omega, f, tail))))
+
+  pub move : {it next : Logged} → LoggedStep P it next → (w : World) (n b : ℕ) →
+      Stock w it n b → Due Stock n b 0 (goes next w)
+  move (picks_silently _ _ _ _ _) _ _ _ h = absurd h.6.2
+  move (picks_one _ _ _ _ _ _) _ _ _ h = absurd h.6.2
+  move (has_room _ _ k ks log) w n b (i, m, u, d, j, q, (h, l, bill, tail)) =
+      enter w log (k tt) ks q i m u d n b 0 j h (omega l) bill tail
+  move (calls_one _ inv k ks log) w n b
+      (_, m, _, d, j, q, (h, l, (x, y, z, t, r, (a, c, bill, more)), tail)) =
+      enter w log (do_enter P inv) (k ∷ ks) r x (y + m) z (t + d) n b 0 j
+        (omega (h, a)) (omega (l, c)) bill (y, m, t, d, j, q, (omega, omega, more, tail))
+  move (returns_one _ v k ks log) w n b
+      (_, _, _, _, _, _, (h, l, got, (i, m, u, d, j, r, (a, c, more, tail)))) =
+      enter w log (k v) ks r i m u d n b 0 j (omega (h, a)) (omega (l, c))
+        (more (still w) v got) tail

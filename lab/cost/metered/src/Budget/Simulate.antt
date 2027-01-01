@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleDenotation.Operations use on_world, plain, reserve, for_frame, for_scope, for_tables,
+    abort, find_thread_local, system_call, spawn
+use RattleDenotation.Platform
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use allocate_stack
+from RattleLanguage.Syntax use AbortKind
+from RattleMachine.Thread use Thread, ThreadStep, at_node
+from RattleMachine.Machine use
+    State, StepBy, Outcome, halted, running, moves, halts, ending, runs_out, exhausts, spawn_fails,
+    spawns, cleans_up, calls_platform, misuses_platform, performs, violates
+from RattleMachine.Machine use awaken
+from RattleMetered.Budget.Follow use Holds, advance, impossible
+from RattleMetered.Budget.Reply use permit, reply
+from RattleMetered.Budget.Sweep use follows
+from std.Bool use false
+from RattleMachine.World use World
+from RattleMetered.Budget.Labels.Labeled use asks, picks, faults, strip, erase
+from RattleMetered.Budget.Labels.Meaning use Event
+from RattleMetered.Budget.Labels.Threads use Logged, LoggedNode, bare_thread, bare_caller
+from RattleMetered.Budget.Labels.Steps use
+    Then, goes, goes_beside, ends, bare_then, takes, moves_exact, cleanup_exact, performs_exact
+from RattleMetered.Budget.Labels.Exact use follows_exact
+from RattleMetered.Budget.Loop.Meter.Count use Reservation, Supported, amount, charge
+from RattleMetered.Budget.Loop.Meter.Clean use clean
+from RattleMetered.Budget.Balance use Closed, Due
+from RattleMetered.Budget.Remainder use Stack
+from RattleTrees.Node use ret, op, fault, choose
+from native.List use get_elem?
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some, none-ne-some
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev live : State → Type 0
+live (halted _ _) = ⊥
+live (running _ _) = Unit {0}
+
+mod _ (P W : Program) (same : W.declarations.target ≡ P.declarations.target) where
+  abbrev I : World → Logged → ℕ → ℕ → Type 0
+  I = Holds P W
+
+  mod _ (w : World) (n b : ℕ) (x : Thread) where
+    rests : (k : ℕ) → k ≤ b → (t : Then) (o : Outcome) (trace : List RattleDenotation.Platform.Event)
+        → bare_then P [ x ] w 0 t ≡ halted o trace → Due I n b k t
+    rests _ h (ends _ _) _ _ _ = h
+    rests _ _ (goes _ _) _ _ p = absurd (subst live p tt)
+    rests _ _ (goes_beside _ _ _) _ _ p = absurd (subst live p tt)
+
+    allowed : {kind : AbortKind} (v : LoggedNode) (ks : Stack) (log : List Event)
+        → runs_out (at_node (strip erase v) (map bare_caller ks)) ≡ some kind →
+        I w (record { now = v; callers = ks; log = log }) n b →
+        Reservation (at_node (strip erase v) (map bare_caller ks))
+    allowed (op (_, asks (inl (reserve for_frame))) _) _ _ _ _ = tt
+    allowed (op (_, asks (inl (reserve (for_scope _)))) _) _ _ _ _ = tt
+    allowed (op (_, asks (inl (reserve for_tables))) _) _ _ _ _ = tt
+    allowed (op (_, asks (inl (on_world (plain (allocate_stack _ _))))) _) _ _ _ h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    allowed (op (_, asks (inl (on_world (find_thread_local _ _ _)))) _) _ _ _ h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    allowed {kind} _ _ _ eq _ = absurd (none-ne-some kind eq)
+    moving : (it : Logged) {after : Thread} (m : ThreadStep P (bare_thread it) after) →
+        I w it n b → Due I n b 0 (takes P [ x ] w 0 it (moves m)).0
+    moving it m h = subst (Due I n b 0) (sym (moves_exact P [ x ] w 0 it m))
+        (advance P W (follows_exact P it m).1 w n b h)
+
+    stopping : (it : Logged) (o : Outcome) (ok : ending 0 (bare_thread it) ≡ some o) →
+        Due I n b 0 (takes P [ x ] w 0 it (halts _ o ok)).0
+    stopping it o ok = let t = takes P [ x ] w 0 it (halts _ o ok) in rests 0 omega t.0 _ _ t.1
+
+    full : (it : Logged) (kind : AbortKind) (ok : runs_out (bare_thread it) ≡ some kind) →
+        I w it n b → Reservation (bare_thread it) ×
+          Due I n b 0 (takes P [ x ] w 0 it (exhausts {kind = kind} _ ok)).0
+    full it kind ok h = let t = takes P [ x ] w 0 it (exhausts {kind = kind} _ ok) in
+        (allowed it.now it.callers it.log ok h, rests 0 omega t.0 _ _ t.1)
+
+    abbrev at : LoggedNode → Stack → List Event → Logged
+    at v ks log = record { now = v; callers = ks; log = log }
+
+    safe : (v : LoggedNode) (ks : Stack) (log : List Event) {a : State}
+        (s : StepBy P [ x ] w 0 (at_node (strip erase v) (map bare_caller ks)) a)
+        → I w (record { now = v; callers = ks; log = log }) n b →
+        Supported P s × Due I n b (charge P s)
+          (takes P [ x ] w 0 (record { now = v; callers = ks; log = log }) s).0
+    safe (op (es, asks (inl (on_world r))) k) ks log (performs _ _ _ c a u ok)
+        (empty, (e, good)) =
+        let h = reply P W w e empty r k ks n b same log c a u ok good in
+        (h.0, subst (Due I n b (amount r)) (sym (performs_exact P [ x ] w 0 es log r k ks c a u ok)) h.1)
+    safe (op (es, asks (inl (on_world r))) k) ks log (violates _ _ _ c ok) h =
+        let t = takes P [ x ] w 0
+              (record { now = op (es, asks (inl (on_world r))) k; callers = ks; log = log })
+              (violates r _ _ c ok) in
+        let q = permit P W w h.1.0 h.0 r k ks n b h.1.1 in
+        (q.0, rests (amount r) q.1 t.0 _ _ t.1)
+    safe (ret (es, a)) [] log (cleans_up _ id o ok) (awake, (e, clear)) =
+        let freed = clean 0 id (get_elem? w.memory id) o ok in
+        (freed, subst (Due I n b 0) (sym (cleanup_exact P [ x ] w 0 es log a id o ok))
+          (0, n, b, (refl, omega, omega, (awake, (false, follows P W w awake a e id o n b ok freed.0 clear)))))
+    safe (op (_, asks (inl (system_call _ _))) _) _ _ (calls_platform _ _ _ _ _ _ _ _) h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    safe (op (_, asks (inl (system_call _ _))) _) _ _ (misuses_platform _ _ _ _ _ _) h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    safe (op (_, asks (inl (spawn _ _))) _) _ _ (spawns _ _ _) h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    safe (op (_, asks (inl (spawn _ _))) _) _ _ (spawn_fails _ _ _) h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    safe (ret (es, a)) [] log (moves m) h = (tt, moving (at (ret (es, a)) [] log) m h)
+    safe (ret (es, a)) [] log (halts _ o ok) _ = (tt, stopping (at (ret (es, a)) [] log) o ok)
+    safe (ret (es, a)) [] log (exhausts {kind = kind} _ ok) h = full (at (ret (es, a)) [] log) kind ok h
+    safe (ret (es, a)) (caller ∷ callers) log (moves m) h = (tt, moving (at (ret (es, a)) (caller ∷ callers) log) m h)
+    safe (ret (es, a)) (caller ∷ callers) log (halts _ o ok) _ = (tt, stopping (at (ret (es, a)) (caller ∷ callers) log) o ok)
+    safe (ret (es, a)) (caller ∷ callers) log (exhausts {kind = kind} _ ok) h = full (at (ret (es, a)) (caller ∷ callers) log) kind ok h
+    safe fault ks log (moves m) h = (tt, moving (at fault ks log) m h)
+    safe fault ks log (halts _ o ok) _ = (tt, stopping (at fault ks log) o ok)
+    safe fault ks log (exhausts {kind = kind} _ ok) h = full (at fault ks log) kind ok h
+    safe (choose ar k) ks log (moves m) h = (tt, moving (at (choose ar k) ks log) m h)
+    safe (choose ar k) ks log (halts _ o ok) _ = (tt, stopping (at (choose ar k) ks log) o ok)
+    safe (choose ar k) ks log (exhausts {kind = kind} _ ok) h = full (at (choose ar k) ks log) kind ok h
+    safe (op (es, picks ar) k) ks log (moves m) h = (tt, moving (at (op (es, picks ar) k) ks log) m h)
+    safe (op (es, picks ar) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, picks ar) k) ks log) o ok)
+    safe (op (es, picks ar) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, picks ar) k) ks log) kind ok h
+    safe (op (es, faults) k) ks log (moves m) h = (tt, moving (at (op (es, faults) k) ks log) m h)
+    safe (op (es, faults) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, faults) k) ks log) o ok)
+    safe (op (es, faults) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, faults) k) ks log) kind ok h
+    safe (op (es, asks (inr inv)) k) ks log (moves m) h = (tt, moving (at (op (es, asks (inr inv)) k) ks log) m h)
+    safe (op (es, asks (inr inv)) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, asks (inr inv)) k) ks log) o ok)
+    safe (op (es, asks (inr inv)) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, asks (inr inv)) k) ks log) kind ok h
+    safe (op (es, asks (inl (reserve arg))) k) ks log (moves m) h = (tt, moving (at (op (es, asks (inl (reserve arg))) k) ks log) m h)
+    safe (op (es, asks (inl (reserve arg))) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, asks (inl (reserve arg))) k) ks log) o ok)
+    safe (op (es, asks (inl (reserve arg))) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, asks (inl (reserve arg))) k) ks log) kind ok h
+    safe (op (es, asks (inl (on_world arg))) k) ks log (moves m) h = (tt, moving (at (op (es, asks (inl (on_world arg))) k) ks log) m h)
+    safe (op (es, asks (inl (on_world arg))) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, asks (inl (on_world arg))) k) ks log) o ok)
+    safe (op (es, asks (inl (on_world arg))) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, asks (inl (on_world arg))) k) ks log) kind ok h
+    safe (op (es, asks (inl (spawn arg y))) k) ks log (moves m) h = (tt, moving (at (op (es, asks (inl (spawn arg y))) k) ks log) m h)
+    safe (op (es, asks (inl (spawn arg y))) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, asks (inl (spawn arg y))) k) ks log) o ok)
+    safe (op (es, asks (inl (spawn arg y))) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, asks (inl (spawn arg y))) k) ks log) kind ok h
+    safe (op (es, asks (inl (system_call arg y))) k) ks log (moves m) h = (tt, moving (at (op (es, asks (inl (system_call arg y))) k) ks log) m h)
+    safe (op (es, asks (inl (system_call arg y))) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, asks (inl (system_call arg y))) k) ks log) o ok)
+    safe (op (es, asks (inl (system_call arg y))) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, asks (inl (system_call arg y))) k) ks log) kind ok h
+    safe (op (es, asks (inl (abort arg))) k) ks log (moves m) h = (tt, moving (at (op (es, asks (inl (abort arg))) k) ks log) m h)
+    safe (op (es, asks (inl (abort arg))) k) ks log (halts _ o ok) _ = (tt, stopping (at (op (es, asks (inl (abort arg))) k) ks log) o ok)
+    safe (op (es, asks (inl (abort arg))) k) ks log (exhausts {kind = kind} _ ok) h = full (at (op (es, asks (inl (abort arg))) k) ks log) kind ok h
+
+  still : (w : World) (id : ℕ) → w.sleepers ≡ [] → w ≡ awaken id w
+  still w id eq = subst (λ s. record w { sleepers = s } ≡ awaken id (record w { sleepers = s })) (sym eq) refl
+
+  pub closed : Closed I P
+  closed w it n b h = (λ id. subst (λ u. I u it n b) (still w id h.0) h, λ x a s. safe w n b x it.now it.callers it.log s h)

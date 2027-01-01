@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleMetered.Budget.Balance use sound
+from RattleMetered.Budget.Labels.Meaning use Event
+from RattleMetered.Budget.Labels.Done use done
+from RattleMetered.Budget.Labels.Runs use logs_of, carries_all, starts, bare-starts
+from RattleMetered.Budget.Labels.Threads use do_enter, label_of
+from RattleMetered.Budget.Loop.Meter.Count use bytes, Covered
+from RattleMetered.Budget.Prefix use Fits, AllCuts
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Remainder use still, Pay, Future, Stock
+from RattleMetered.Budget.Transition use closed
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use ret
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev pub Bound : Program → Invocation → World → ℕ → ℕ → Type 0
+Bound P inv w n b = (end : State) (steps : Steps P (running [ new_thread inv ] w) end) →
+    let last = (carries_all P (starts inv w) (bare-starts inv w) steps).0 in
+    ((es : List Event) × ((logs_of last ≡ [ es ]) × Fits es n × AllCuts es n)) ×
+    Covered P steps × (bytes P steps ≤ b)
+
+mod _ (G : Type 0) (post : G → World → Value → Type 0) (P : Program)
+    (top : G) (finished : (w : World) (v : Value) → post top w v) where
+  blank : (w : World) (v : Value) (j : ℕ) →
+      Pay G post P (Future G post P (suc j)) w top (done [] v) 0 0
+  blank w v j = (0, 0, (subst (λ node. total (label_of node) ≡ some 0)
+      (sym (root-node (ret ([], v)))) refl, omega,
+      subst (λ node. Future G post P (suc j) w top node 0 0) (sym (root-node (ret ([], v)))) (finished w v)))
+
+  pub fixed : (inv : Invocation) (w : World) (n b j : ℕ) (q : G) →
+      Pay G post P (Future G post P (suc j)) (still w) q (do_enter P inv) n b →
+      Bound P inv w n b
+  fixed inv w n b j q h =
+      sound (Stock G post P) n P (closed G post P top finished) b inv w
+        (n, 0, b, 0, suc j, top, (omega, omega,
+          (n, 0, b, 0, q, (omega, omega, h, λ u a _. blank u a j)), tt))

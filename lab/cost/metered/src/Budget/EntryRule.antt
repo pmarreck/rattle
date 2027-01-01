@@ -1,0 +1,161 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Rules for the entry of a resolved function and the result after its body.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Denotation use Flow, check_result, context_of, goes_on, or_fault, returned_value, aborting
+from RattleDenotation.Operations use Room, for_frame, for_tables, reserve
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use Function, type_overflow, local_types
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.Bridge use monitor
+from RattleMetered.Budget.Enter use end, checked
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Labels.Done use done, lift-pure, done-then
+from RattleMetered.Budget.Labels.Labeled use asks, also, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, Event, quietly, enters, leaves, reserving_too, do_body, do_function
+from RattleMetered.Budget.Labels.Threads use body_for
+from RattleMetered.Budget.Prepay use run, see, charged
+from RattleMetered.Budget.Regroup use group, push
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Watch use test, view, next, reject, over_steps
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use node-bind, root-node
+from RattleTrees.Tree use step, node, pure, root
+from native.Bool use leb
+from native.List use get_elem?
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+abbrev pub initial : Stack
+initial = [ done [] ]
+
+abbrev reserved : Room → Computation → Computation
+reserved kind t = node (op (inl (reserve kind)) λ _. t)
+
+abbrev pub room : Computation → Computation
+room = reserved for_frame
+
+abbrev pub tables : Bool → Computation → Computation
+tables false t = t
+tables true t = reserved for_tables t
+
+mod _ (P : Program) (ks : Stack) (n b : ℕ) where
+  pub past : {A : Type 0} (x : A) (k : A → Priced Value) →
+      run P (quietly (pure x) >>> k) ks n b ≡ run P (k x) ks n b
+  past x k =
+    let zero : n ≡ 0 + n = omega in
+    ap (λ t. run P t ks n b) (ap (λ t. t >>> k) (lift-pure x) ∙ done-then [] x k)
+    ∙ ap (λ m. run P (also [] (k x)) ks m b) zero
+    ∙ charged P [] (k x) ks 0 n b refl
+
+  past_two : {A B : Type 0} (x : A) (k : A → Priced B) (g : B → Priced Value) →
+      run P (quietly (pure x) >>> k >>> g) ks n b ≡ run P (k x >>> g) ks n b
+  past_two x k g = ap (λ t. run P t ks n b) (group g (quietly (pure x)) k)
+    ∙ past x (λ a. k a >>> g)
+
+  -- Both reservations pass through the monitor. Neither spends payload credit.
+  reserve_one : (kind : Room) (t : Priced Value) (k : Value → Priced Value) →
+      run P (reserving_too true kind t >>> k) ks n b ≡ reserved kind (run P (t >>> k) ks n b)
+  reserve_one kind t k =
+      let minus : n - 0 ≡ n = omega in
+      let free : leb 0 n ≡ true = grind in
+      let v = op ([], asks (inl (reserve kind))) λ (_ : Unit {0}). t >>> k in
+      let a = op ([], asks (inl (reserve kind))) λ (_ : Unit {0}). t in
+      let go = λ (x : List Event × Value). also x.0 (k x.1) in
+      see P _
+      ∙ ap (λ u. node (view P (test P (u, ks, n, b))))
+          (ap root (node-bind a go) ∙ root-node v)
+      ∙ ap (λ x. node (view P (cond x (next P v ks (n - 0) b) (reject over_steps)))) free
+      ∙ ap (λ j. reserved kind (run P (t >>> k) ks j b)) minus
+
+  reserve_tables : (needed : Bool) (t : Priced Value) (k : Value → Priced Value) →
+      run P (reserving_too needed for_tables t >>> k) ks n b ≡ tables needed (run P (t >>> k) ks n b)
+  reserve_tables false _ _ = refl
+  reserve_tables true t k = reserve_one for_tables t k
+
+  pub reserve_frame : (f : Function) (t : Priced Value) →
+      run P (also [ enters f [] ] (reserving_too true for_frame t) >>> end f) ks n b
+        ≡ room (run P (t >>> end f) ks n b)
+  reserve_frame f t =
+      let tag = [ enters f [] ] in
+      let r = reserving_too true for_frame t in
+      let zero : n ≡ 0 + n = omega in
+      ap (λ u. run P u ks n b) (push (end f) tag r)
+      ∙ ap (λ i. run P (also tag (r >>> end f)) ks i b) zero
+      ∙ charged P tag (r >>> end f) ks 0 n b refl
+      ∙ reserve_one for_frame t (end f)
+
+abbrev pub exit : Context → Function → Flow → Priced Value
+exit ctx f flow = quietly (or_fault (returned_value ctx f.result flow)) >>> end f
+
+abbrev pub body : Context → Function → List Value → Priced Value
+body ctx f args = do_body ctx (local_types f) f.body (get_elem? args) >>> exit ctx f
+
+mod _ (P : Program) (f : Function) (ctx : Context) (args : List Value) (res : Concrete)
+    (n b : ℕ) where
+  pub open_frame : (id : ℕ)
+      → P.functions id ≡ some f
+      → context_of P.declarations f [] ≡ some ctx
+      → goes_on ctx f args res ≡ true
+      → check_result ctx f res ≡ some tt
+      → have_types ctx args f.parameters ≡ true
+      → monitor P (invoke id [] args res) n b
+        ≡ step (room (tables (builds_tables f) (run P (body ctx f args) initial n b)))
+  open_frame id named resolves go result types =
+      let i = invoke id [] args res in
+      let test = checked f args res in
+      let options = quietly (or_fault (context_of P.declarations f [])) >>> test in
+      let prepare = λ (_ : Unit {0}). do_function ctx f args in
+      let actual = quietly (or_fault (check_result ctx f res)) >>> prepare in
+      let run_body = λ (l : Locals). do_body ctx (local_types f) f.body l >>>
+          λ flow. quietly (or_fault (returned_value ctx f.result flow)) in
+      let evaluate = λ (t : Priced Value). run P t initial n b in
+      ap step (
+        ap evaluate (ap (λ x. body_for P x i) named)
+        ∙ reserve_frame P initial n b f (reserving_too (builds_tables f) for_tables options)
+        ∙ ap room (reserve_tables P initial n b (builds_tables f) options (end f))
+        ∙ ap (λ t. room (tables (builds_tables f) t)) (
+          ap evaluate (ap (λ o. quietly (or_fault o) >>> test >>> end f) resolves)
+          ∙ past_two P initial n b ctx test (end f)
+          ∙ ap evaluate (
+            ap (λ t. cond t actual (quietly (aborting type_overflow)) >>> end f) go
+            ∙ ap (λ a. quietly (or_fault a) >>> prepare >>> end f) result)
+          ∙ past_two P initial n b tt prepare (end f)
+          ∙ ap evaluate (ap (λ t. quietly (or_fault (only_if t (get_elem? args))) >>> run_body >>> end f) types)
+          ∙ past_two P initial n b (get_elem? args) run_body (end f)
+          ∙ ap evaluate (group (end f) (do_body ctx (local_types f) f.body (get_elem? args))
+              λ flow. quietly (or_fault (returned_value ctx f.result flow)))))
+
+-- The top-level return is silent and the caller simply returns the value.
+-- Unused credit is permitted on either branch.
+pub last : (P : Program) (v : Value) (n b : ℕ) →
+    run P (done [] v) initial n b ≡ step (pure v)
+last P v n b =
+    let free : leb 0 n ≡ true = grind in
+    let minus : n - 0 ≡ n = omega in
+    let observe : (ks : Stack) → run P (done [] v) ks n b ≡
+          node (view P (next P (ret ([], v)) ks n b)) =
+      λ ks. see P _ ∙ ap (λ t. node (view P (test P (t, ks, n, b)))) (root-node (ret ([], v)))
+        ∙ ap (λ x. node (view P (cond x (next P (ret ([], v)) ks (n - 0) b) (reject over_steps)))) free
+        ∙ ap (λ i. node (view P (next P (ret ([], v)) ks i b))) minus in
+    observe initial ∙ ap step (observe [])
+
+pub finish : (P : Program) (ctx : Context) (f : Function) (x : Flow) (v : Value) (n b : ℕ)
+    → returned_value ctx f.result x ≡ some v →
+    run P (exit ctx f x) initial n b ≡ step (pure v)
+finish P ctx f x v n b ok =
+    let zero : n ≡ 0 + n = omega in
+    ap (λ o. run P (quietly (or_fault o) >>> end f) initial n b) ok
+    ∙ past P initial n b v (end f)
+    ∙ ap (λ i. run P (end f v) initial i b) zero
+    ∙ charged P [ leaves f [] ] (quietly (pure v)) initial 0 n b refl
+    ∙ ap (λ t. run P t initial n b) (lift-pure v)
+    ∙ last P v n b

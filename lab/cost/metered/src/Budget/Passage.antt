@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- One step of the smaller computation. A fault on the left has no
+-- obligation on the right because it can never justify a triple.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use Op, Call
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleTrees.Node use Node, Arity, Choice, choose, ret, op, fault, ◌⊕◌
+from RattleTrees.Tree use root, pure
+from RattleTrees.Proofs.Tree use root_injective, root-node
+from std.Path use subst, ◌≡◌
+
+abbrev pub Head : Type 0
+Head = Node (Op ⊕ Call) Value Computation
+
+abbrev pub Out : Type 0
+Out = Value → ℕ → ℕ → Computation
+
+abbrev pub Link : Type 1
+Link = Computation → Computation → Type 0
+
+pub data Step (out : Out) (link : Link) : Head → Head → Type 0 where
+  impossible : (v : Head) → Step out link fault v
+  finish : (a : Value) (n b : ℕ) (v : Head)
+      → root (out a n b) ≡ v → Step out link (ret a) v
+  select : (i : Arity) (k g : Choice i → Computation)
+      → ((x : Choice i) → link (k x) (g x)) → Step out link (choose i k) (choose i g)
+  perform : (o : (Op ⊕ Call).Operation) (k g : (Op ⊕ Call).Answer o → Computation)
+      → ((x : (Op ⊕ Call).Answer o) → link (k x) (g x)) → Step out link (op o k) (op o g)
+
+abbrev pub Advances : Out → Link → Type 0
+Advances out link = (t u : Computation) → link t u → Step out link (root t) (root u)
+
+abbrev pub Ends : Out → Value → Computation → Type 0
+Ends out a u = (n : ℕ) × (b : ℕ) × (out a n b ≡ u)
+
+end : {out : Out} {link : Link} {a : Value} {u : Computation}
+    → Step out link (ret a) (root u) → Ends out a u
+end (finish a n b _ e) = (n, b, root_injective e)
+
+pub ends : {out : Out} {link : Link} → Advances out link
+    → {a : Value} {u : Computation} → link (pure a) u → Ends out a u
+ends {out} {link} advances {a} {u} h =
+    end (subst (λ v. Step out link v (root u)) (root-node (ret a)) (advances _ _ h))

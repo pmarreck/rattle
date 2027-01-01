@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Prepending a paid label does not change the continuation, even
+-- when that continuation itself is unpriced or over budget.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.Labels.Labeled use also, noting, asks, picks, faults
+from RattleMetered.Budget.Labels.Meaning use Event, Priced
+from RattleMetered.Budget.Labels.Threads use LoggedNode, label_of
+from RattleMetered.Budget.Prices use total, steps_of
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Watch use Seed, watch, test, pay, view, next, node_of
+from RattleTrees.Node use choose, op, fault, ret
+from RattleTrees.Tree use node, root
+from RattleTrees.Proofs.Tree use root-generate, root_injective, root-node
+from native.Bool use leb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ap, sym, refl, ◌∙◌, ◌≡◌
+
+abbrev plus : Option ℕ → Option ℕ → Option ℕ
+plus a b = bind a λ i. bind b λ j. some (i + j)
+
+assoc : (a b c : Option ℕ) → plus a (plus b c) ≡ plus (plus a b) c
+assoc none _ _ = refl
+assoc (some _) none _ = refl
+assoc (some _) (some _) none = refl
+assoc (some i) (some j) (some k) = let eq : i + (j + k) ≡ (i + j) + k = omega in ap some eq
+
+sum : (xs ys : List Event) → total (xs ++ ys) ≡ plus (total xs) (total ys)
+sum [] ys = zero_at (total ys)
+  where
+    zero_at : (x : Option ℕ) → x ≡ plus (some 0) x
+    zero_at none = refl
+    zero_at (some i) = let eq : i ≡ 0 + i = omega in ap some eq
+sum (e ∷ xs) ys = ap (plus (steps_of e)) (sum xs ys) ∙ assoc (steps_of e) (total xs) (total ys)
+
+unit : (es : List Event) → es ≡ es ++ []
+unit [] = refl
+unit (e ∷ es) = ap (λ xs. e ∷ xs) (unit es)
+
+labels : (es : List Event) (v : LoggedNode) → label_of (noting es v) ≡ es ++ label_of v
+labels es (ret _) = refl
+labels es (op _ _) = refl
+labels es fault = unit es
+labels es (choose _ _) = unit es
+
+mod _ (P : Program) where
+  abbrev pub run : Priced Value → Stack → ℕ → ℕ → Computation
+  run t ks n b = watch P (root t, ks, n, b)
+
+  pub see : (s : Seed) → watch P s ≡ node (view P (test P s))
+  see s = root_injective (root-generate (λ u. node_of (test P u)) s
+    ∙ sym (root-node (view P (test P s))))
+
+  same : (es : List Event) (v : LoggedNode) (ks : Stack) (n b : ℕ) →
+      next P (noting es v) ks n b ≡ next P v ks n b
+  same _ (ret _) _ _ _ = refl
+  same _ (choose _ _) _ _ _ = refl
+  same _ (op (_, asks o) _) _ _ _ = refl
+  same _ (op (_, picks _) _) _ _ _ = refl
+  same _ (op (_, faults) _) _ _ _ = refl
+  same _ fault _ _ _ = refl
+
+  cancel : (es : List Event) (v : LoggedNode) (ks : Stack) (i n b : ℕ) (x : Option ℕ)
+      → pay P (noting es v) ks (i + n) b (plus (some i) x) ≡ pay P v ks n b x
+  cancel _ _ _ _ _ _ none = refl
+  cancel es v ks i n b (some j) =
+    let equal : leb (i + j) (i + n) ≡ leb j n = grind in
+    let remain : (i + n) - (i + j) ≡ n - j = omega in
+    ap (λ t. cond t (next P (noting es v) ks ((i + n) - (i + j)) b)
+            (RattleMetered.Budget.Watch.reject RattleMetered.Budget.Watch.over_steps)) equal
+    ∙ ap (λ t. cond (leb j n) t (RattleMetered.Budget.Watch.reject RattleMetered.Budget.Watch.over_steps))
+        (same es v ks _ b ∙ ap (λ u. next P v ks u b) remain)
+
+  pub prepaid : (es : List Event) (v : LoggedNode) (ks : Stack) (i n b : ℕ)
+      → total es ≡ some i → test P (noting es v, ks, i + n, b) ≡ test P (v, ks, n, b)
+  prepaid es v ks i n b ok =
+    ap (pay P (noting es v) ks (i + n) b)
+      (ap total (labels es v) ∙ sum es (label_of v) ∙ ap (λ x. plus x (total (label_of v))) ok)
+    ∙ cancel es v ks i n b (total (label_of v))
+
+  pub charged : (es : List Event) (t : Priced Value) (ks : Stack) (i n b : ℕ)
+      → total es ≡ some i → run (also es t) ks (i + n) b ≡ run t ks n b
+  charged es t ks i n b ok =
+    see _ ∙ ap (λ x. node (view P x)) (
+      ap (λ v. test P (v, ks, i + n, b)) (root-node (noting es (root t)))
+      ∙ prepaid es (root t) ks i n b ok) ∙ sym (see _)

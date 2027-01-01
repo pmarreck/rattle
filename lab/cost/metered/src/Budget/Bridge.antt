@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Neither the simulation nor its conclusion assumes a successful run.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use Invocation, call, reserve, for_frame
+from RattleDenotation.Program use Program
+from RattleDenotation.Platform use Event
+from RattleMachine.Machine use Steps, running, halted, faulted, schedules, moves, first_step, is_asleep
+from RattleMachine.Thread use Computation, at_node, new_thread, calls, reserves
+from RattleMachine.World use World
+from RattleMetered.Budget.Admission {0} use isolated
+from RattleMetered.Budget.Balance use sound
+from RattleMetered.Budget.Fixed use Bound
+from RattleMetered.Budget.Follow use Holds, Clear
+from RattleMetered.Budget.Labels.Steps use begins
+from RattleMetered.Budget.Simulate use closed
+from RattleMetered.Budget.Watch use next, view
+from RattleTrees.Node use op
+from RattleTrees.Tree use root, pure, node
+from RattleTrees.Proofs.Tree use root-node
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev pub NoFault : Program → Invocation → World → Type 0
+NoFault W i w = (trace : List Event) →
+    Steps W (running [ new_thread i ] w) (halted faulted trace) → ⊥
+
+mod _ (P : Program) where
+  -- The initial synthetic call has an empty list of labels.
+  abbrev pub monitor : Invocation → ℕ → ℕ → Computation
+  monitor inv n b = node (view P (next P (begins inv).now [] n b))
+
+  entered : (t : Computation) (i : Invocation) (w : World) → w.sleepers ≡ [] →
+      NoFault (isolated P t) i w → Clear (isolated P t) w true (root t)
+  entered t (call g args res) w empty safe trace rest =
+      let i = call g args res in
+      let ready : is_asleep w 0 ≡ false =
+          subst (λ s. is_asleep (record w { sleepers = s }) 0 ≡ false) (sym empty) refl in
+      let W = isolated P t in
+      let room = λ (_ : Unit {0}). t in
+      let v = op (inl (reserve for_frame)) room in
+      let after : Steps W (running [ at_node v [ pure ] ] w) (halted faulted trace) =
+            first_step (schedules _ w 0 (at_node v [ pure ]) refl ready
+              (moves (reserves for_frame room [ pure ]))) rest in
+      safe trace (first_step (schedules _ w 0 (new_thread i) refl ready (moves (calls i pure [])))
+        (subst (λ u. Steps W (running [ at_node u [ pure ] ] w) (halted faulted trace))
+          (sym (root-node v)) after))
+
+  pub bridge : (inv : Invocation) (w : World) (n b : ℕ) → w.sleepers ≡ [] →
+      NoFault (isolated P (monitor inv n b)) inv w → Bound P inv w n b
+  bridge inv w n b awake safe =
+      let t = monitor inv n b in
+      let W = isolated P t in
+      let h = entered t inv w awake safe in
+      sound (Holds P W) n P (closed P W refl) b inv w
+        (awake, (true, subst (Clear W w true)
+          (root-node (view P (next P (begins inv).now [] n b))) h))

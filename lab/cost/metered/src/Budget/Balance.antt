@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The invariant describes the work left after arrival. Arrival pays
+-- every event on the node, even a return with no more machine moves.
+from Prim.Native.Nat use ℕ, suc, zero, ◌≤◌, ◌+◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use
+    State, Step, Steps, StepBy, schedules, wakes_up, pauses, running, awaken
+from RattleMachine.Thread use Thread, new_thread
+from RattleMachine.World use World
+from RattleMetered.Budget.Labels.Meaning use Event
+from RattleMetered.Budget.Labels.Threads use Logged, bare_thread, label_of
+from RattleMetered.Budget.Labels.Steps use Then, Adds, begins, takes, goes, goes_beside, ends
+from RattleMetered.Budget.Labels.Runs use
+    Along, Effect, Kept, Saves, bare_state, bare-starts, carries_all, carries_exact, empty, found,
+    going, more, over, starts, logs_of
+from RattleMetered.Budget.Loop.Meter.Count use charge, fee, bytes, Supported, Audited, Covered
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Prefix use Fits, AllCuts, cuts
+from RattleMetered.Budget.Cover use append, raise
+from std.List use List, [], ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use sym, subst, refl, ◌≡◌
+
+abbrev pub Invariant : Type 1
+Invariant = World → Logged → ℕ → ℕ → Type 0
+
+mod _ (I : Invariant) where
+  abbrev pub Due : ℕ → ℕ → ℕ → Then → Type 0
+  Due n b k (goes it w) = (i m d : ℕ) ×
+      ((total (label_of it.now) ≡ some i) × (i + m ≤ n) × (k + d ≤ b) × I w it m d)
+  Due _ _ _ (goes_beside _ _ _) = ⊥
+  Due _ b k (ends _ _) = k ≤ b
+
+  abbrev pub Closed : Program → Type 0
+  Closed P = (w : World) (it : Logged) (n b : ℕ) → I w it n b →
+      ((id : ℕ) → I (awaken id w) it n b) ×
+      ((x : Thread) (a : State) (s : StepBy P [ x ] w 0 (bare_thread it) a) →
+        Supported P s × Due n b (charge P s) (takes P [ x ] w 0 it s).0)
+
+  mod _ (N : ℕ) where
+    abbrev Active : ℕ → World → Logged → Type 0
+    Active b w it = (i m d : ℕ) × ((total it.log ≡ some i) × (i + m ≤ N) × (d ≤ b) × I w it m d)
+
+    abbrev Stable : ℕ → Kept → Type 0
+    Stable b (going (it ∷ []) w) = Active b w it
+    Stable _ (over (it ∷ []) _ _) = Fits it.log N
+    Stable _ _ = ⊥
+
+    abbrev Saved : ℕ → ℕ → Kept → Type 0
+    Saved b k next = (d : ℕ) × ((k + d ≤ b) × Stable d next)
+
+    out : (it old : Logged) → old ≡ it → (t : Then) (next : Kept) (b k i n u : ℕ) →
+        total it.log ≡ some i → i + n ≤ N → u ≤ b →
+        Adds it.log t → Saves [ old ] 0 t next → Due n u k t → Saved b k next
+    out it old eq (goes later w) next b k i n u p h v added same (j, m, d, (q, a, c, live)) =
+        (d, (omega (v, c), subst (Stable d) (sym same)
+          (i + j, m, d, (subst (λ log. total log ≡ some (i + j)) (sym added)
+            (append it.log (label_of later.now) i j p q), omega (h, a), omega, live))))
+    out _ _ _ (goes_beside _ _ _) _ _ _ _ _ _ _ _ _ _ _ q = absurd q
+    out it old eq (ends _ _) next b k i n u p h v _ same q =
+        (0, (omega (v, q), subst (Stable 0) (sym same) (subst (λ (x : Logged). Fits x.log N) (sym eq) (i, (p, omega h)))))
+
+    mod _ (P : Program) (closed : Closed P) where
+      keep : (now : Kept) {a : State} (s : Step P (bare_state now) a) (next : Kept)
+          → Effect P now s next → (b : ℕ) → Stable b now → Audited P s × Saved b (fee P s) next
+      keep (going [] _) _ _ _ _ p = absurd p
+      keep (going (_ ∷ _ ∷ _) _) _ _ _ _ p = absurd p
+      keep (going (it ∷ []) w) (schedules _ _ (suc _) t is _ _) _ _ _ _ =
+          absurd (none-ne-some t is)
+      keep (going (it ∷ []) w) {a} (schedules _ _ zero t is _ s) next h b (i, n, u, (p, r, v, live)) =
+          let ts = [ bare_thread it ] in
+          let located = found [ it ] 0 t is in
+          let path = located.2 in
+          let eq = some-injective it located.0 located.1 in
+          let point = subst (λ (x : Logged). (total x.log ≡ some i) × I w x n u) eq (p, live) in
+          let step = subst (λ x. StepBy P ts w 0 x a) (sym path) s in
+          let law : (Supported P s × Saved b (charge P s) next) ≡ (Supported P step × Saved b (charge P step) next) =
+                λ i. let z = coe 0 i (j. StepBy P ts w 0 (sym path j) a) s in
+                  Supported P z × Saved b (charge P z) next in
+          let paid = (closed w located.0 n u point.1).1 (bare_thread it) a step in
+          subst (λ T. T) (sym law)
+            (paid.0, out located.0 it eq (takes P ts w 0 located.0 step).0 next b (charge P step) i n u point.0 r v h.0 h.1 paid.1)
+      keep (going (it ∷ []) w) (wakes_up _ _ id _) _ h b (i, n, u, (p, r, v, live)) =
+          (tt, (b, (omega, subst (Stable b) (sym h) (i, n, u, (p, r, v, (closed w it n u live).0 id)))))
+      keep (going (_ ∷ []) _) (pauses _) _ h b p = (tt, (b, (omega, subst (Stable b) (sym h) p)))
+      keep (over _ _ _) (pauses _) _ h b p = (tt, (b, (omega, subst (Stable b) (sym h) p)))
+
+      abbrev Result : Kept → Type 0
+      Result last = (es : List Event) × ((logs_of last ≡ [ es ]) × Fits es N × AllCuts es N)
+
+      read : (log : List Event) → Fits log N → AllCuts log N
+      read log h a b split = raise a h.0 N h.1.1 (cuts log h.0 h.1.0 a b split)
+
+      final : (b : ℕ) (last : Kept) → Stable b last → Result last
+      final _ (going (it ∷ []) _) (i, m, _, (p, r, _, _)) =
+          let h : Fits it.log N = (i, (p, omega r)) in (it.log, (refl, h, read it.log h))
+      final _ (over (it ∷ []) _ _) h = (it.log, (refl, h, read it.log h))
+      final _ (going [] _) h = absurd h
+      final _ (going (_ ∷ _ ∷ _) _) h = absurd h
+      final _ (over [] _ _) h = absurd h
+      final _ (over (_ ∷ _ ∷ _) _ _) h = absurd h
+
+      pub keeps : {now last : Kept} {a c : State} {eq : bare_state now ≡ a} {steps : Steps P a c}
+          → Along P now eq steps last → (b : ℕ) → Stable b now →
+          Result last × Covered P steps × (bytes P steps ≤ b)
+      keeps (empty now _) b p = (final b now p, tt, omega)
+      keeps (more {now} {next} {b = b} {eq = eq} {step = step} {rest = tail} _ effect rest) u p =
+          let s = subst (λ x. Step P x b) (sym eq) step in
+          let law : (Audited P step × Saved u (fee P step) next) ≡ (Audited P s × Saved u (fee P s) next) =
+                λ i. let z = coe 0 i (j. Step P (sym eq j) b) step in
+                  Audited P z × Saved u (fee P z) next in
+          let h = subst (λ T. T) (sym law) (keep now s next effect u p) in
+          let q = keeps rest h.1.0 h.1.1.1 in
+          (q.0, (h.0, q.1), omega (h.1.1.0, q.2))
+
+      pub sound : (b : ℕ) (inv : Invocation) (w : World) → I w (begins inv) N b →
+          (end : State) (steps : Steps P (running [ new_thread inv ] w) end) →
+          Result (carries_all P (starts inv w) (bare-starts inv w) steps).0 ×
+          Covered P steps × (bytes P steps ≤ b)
+      sound b inv w p _ steps =
+          keeps (carries_exact P (starts inv w) (bare-starts inv w) steps) b
+            (0, N, b, (refl, omega, omega, p))

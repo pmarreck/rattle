@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Move an enclosing continuation through a labeled sequence.
+from RattleDenotation.Operations use Op, Call
+from RattleMetered.Budget.Labels.Labeled use Marked, also, noting, faults, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Event, Priced
+from RattleTrees.Node use Node, choose, op, fault, ret, graft, ◌⊕◌
+from RattleTrees.Tree use root, node, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, root-bind, node-bind, bind_assoc
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ap, fun_ext, sym, refl, ◌∙◌, ◌≡◌
+
+abbrev Face : Type 0 → Type 0
+Face A = Node (Marked (Op ⊕ Call) Event) (List Event × A) (Priced A)
+
+lists : (x y z : List Event) → (x ++ y) ++ z ≡ x ++ (y ++ z)
+lists [] _ _ = refl
+lists (a ∷ xs) ys zs = ap (λ s. a ∷ s) (lists xs ys zs)
+
+pub twice : {A : Type 0} (x y : List Event) (v : Face A)
+    → noting (x ++ y) v ≡ noting x (noting y v)
+twice x y (ret (z, a)) = ap (λ w. ret (w, a)) (lists x y z)
+twice x y (op (z, t) k) = ap (λ w. op (w, t) k) (lists x y z)
+twice _ _ (choose _ _) = refl
+twice _ _ fault = refl
+
+mod _ {A B : Type 0} (g : A → Priced B) where
+  abbrev after : List Event × A → Priced B
+  after it = also it.0 (g it.1)
+
+  abbrev send : Face A → Face B
+  send = graft (λ x. root (after x)) (λ t. t >>> g)
+
+  commute : (es : List Event) (v : Face A) → send (noting es v) ≡ noting es (send v)
+  commute es (ret (xs, a)) =
+      root-node (noting (es ++ xs) (root (g a))) ∙ twice es xs (root (g a))
+      ∙ ap (noting es) (sym (root-node (noting xs (root (g a)))))
+  commute _ (op _ _) = refl
+  commute _ (choose _ _) = refl
+  commute es fault = ap (λ h. op (es, faults) h) (fun_ext λ no. absurd no)
+
+  pub push : (es : List Event) (t : Priced A) → (also es t >>> g) ≡ also es (t >>> g)
+  push es t =
+      node-bind (noting es (root t)) after
+      ∙ ap node (commute es (root t) ∙ ap (noting es) (sym (root-bind t after)))
+
+  pub group : {X : Type 0} (t : Priced X) (f : X → Priced A)
+      → (t >>> f >>> g) ≡ (t >>> λ x. f x >>> g)
+  group {X} t f =
+    bind_assoc t (λ it. also it.0 (f it.1)) after
+    ∙ ap (λ h. t >>= h) (fun_ext λ (it : List Event × X). push it.0 (f it.1))

@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleDenotation.Operations use Op, Call, reserve
+from RattleDenotation.Program use Program
+from RattleDenotation.Platform use Event
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation, Caller, at_node, chooses, reserves
+from RattleMachine.Machine use running, halted, faulted, Steps, schedules, moves, halts, no_steps, first_step
+from RattleMachine.World use World
+from RattleMetered.Budget.Balance use Due, Invariant
+from RattleMetered.Budget.Labels.Meaning use Priced
+from RattleMetered.Budget.Labels.Threads use Logged, LoggedNode, arrive, label_of, do_enter,
+    LoggedStep, calls_one, returns_one, picks_silently, picks_one, has_room
+from RattleMetered.Budget.Labels.Steps use goes
+from RattleMetered.Budget.Prices use total
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Watch use next, test, watch, pay, node_of, view
+from RattleTrees.Node use Node, op, choose, fin, Arity, Choice, fault, ◌⊕◌
+from RattleTrees.Tree use root, pure
+from RattleTrees.Proofs.Tree use root-generate
+from native.Bool use leb, leb-eq-true_iff
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use none, some, Option
+from std.Path use subst, sym, refl, ◌≡◌
+
+abbrev pub Root : Type 0
+Root = Node (Op ⊕ Call) Value Computation
+abbrev pub tail : Bool → List Caller
+tail true = [ pure ]
+tail false = []
+
+mod _ (W : Program) where
+  abbrev pub Clear : World → Bool → Root → Type 0
+  Clear w e v = (trace : List Event) →
+      Steps W (running [ at_node v (tail e) ] w) (halted faulted trace) → ⊥
+
+  pub impossible : (w : World) → w.sleepers ≡ [] → (e : Bool) → Clear w e fault → ⊥
+  impossible w awake e safe = safe w.trace (first_step
+      (schedules _ w 0 (at_node fault (tail e)) refl (subst (λ sleepers. RattleMachine.Machine.is_asleep (record w { sleepers = sleepers }) 0 ≡ false) (sym awake) refl) (halts _ faulted refl)) (no_steps _))
+
+  pub pick : (w : World) → w.sleepers ≡ [] → (e : Bool) (arity : Arity) (k : Choice arity → Computation)
+      (c : Choice arity) → Clear w e (choose arity k) → Clear w e (root (k c))
+  pick w awake e arity k c safe trace steps =
+      safe trace (first_step (schedules _ w 0 (at_node (choose arity k) (tail e)) refl
+        (subst (λ sleepers. RattleMachine.Machine.is_asleep (record w { sleepers = sleepers }) 0 ≡ false)
+          (sym awake) refl) (moves (chooses arity k (tail e) c))) steps)
+
+mod _ (P W : Program) where
+  abbrev pub Holds : Invariant
+  Holds w it n b = (w.sleepers ≡ []) × ((e : Bool) ×
+      Clear W w e (view P (next P it.now it.callers n b)))
+
+  pub paid : (w : World) → w.sleepers ≡ [] → (e : Bool) (v : LoggedNode) (ks : Stack)
+      (n b : ℕ) (cost : Option ℕ) →
+      Clear W w e (view P (pay P v ks n b cost)) →
+      (i m : ℕ) × ((cost ≡ some i) × (i + m ≤ n) × Clear W w e (view P (next P v ks m b)))
+  paid w awake e _ _ _ _ none h = absurd (impossible W w awake e h)
+  paid w awake e v ks n b (some i) h = by_test (leb i n) refl h
+    where
+      by_test : (ok : Bool) → leb i n ≡ ok →
+          Clear W w e (view P (cond ok (next P v ks (n - i) b)
+            (RattleMetered.Budget.Watch.reject RattleMetered.Budget.Watch.over_steps))) →
+          (a m : ℕ) × ((some i ≡ some a) × (a + m ≤ n) × Clear W w e (view P (next P v ks m b)))
+      by_test true l safe = (i, n - i, (refl, omega ((leb-eq-true_iff i n).0 l), safe))
+      by_test false _ safe = absurd (impossible W w awake e safe)
+
+  pub land : (w : World) → w.sleepers ≡ [] → (e : Bool) (log : List RattleMetered.Budget.Labels.Meaning.Event)
+      (t : Priced Value) (ks : Stack) (n b k d : ℕ) → k + d ≤ b →
+      Clear W w e (root (watch P (root t, ks, n, d))) →
+      Due Holds n b k (goes (arrive log t ks) w)
+  land w awake e log t ks n b k d enough safe =
+      let h = subst (Clear W w e)
+            (root-generate (λ s. node_of (test P s)) (root t, ks, n, d)) safe in
+      let q = paid w awake e (root t) ks n d (total (label_of (root t))) h in
+      (q.0, q.1, d, (q.2.0, q.2.1, enough, (awake, (e, q.2.2))))
+
+  pub advance : {it later : Logged} → LoggedStep P it later → (w : World) (n b : ℕ) →
+      Holds w it n b → Due Holds n b 0 (goes later w)
+  advance (picks_silently ar k ks log c) w n b (a, (e, h)) =
+      land w a e log (k c) ks n b 0 b omega
+        (pick W w a e ar (λ x. watch P (root (k x), ks, n, b)) c h)
+  advance (picks_one _ ar k ks log c) w n b (a, (e, h)) =
+      land w a e log (k c) ks n b 0 b omega
+        (pick W w a e ar (λ x. watch P (root (k x), ks, n, b)) c h)
+  advance (calls_one _ inv k ks log) w n b (a, (e, h)) =
+      land w a e log (do_enter P inv) (k ∷ ks) n b 0 b omega
+        (pick W w a e (fin 0) (λ _. watch P (root (do_enter P inv), k ∷ ks, n, b)) (0, omega) h)
+  advance (returns_one _ v k ks log) w n b (a, (e, h)) =
+      land w a e log (k v) ks n b 0 b omega
+        (pick W w a e (fin 0) (λ _. watch P (root (k v), ks, n, b)) (0, omega) h)
+  advance (has_room _ room k ks log) w n b (a, (e, h)) =
+      let f = λ (u : Unit {0}). watch P (root (k u), ks, n, b) in
+      land w a e log (k tt) ks n b 0 b omega λ trace rest.
+        h trace (first_step (schedules _ w 0 (at_node (op (inl (reserve room)) f) (tail e)) refl
+          (subst (λ sleepers. RattleMachine.Machine.is_asleep (record w { sleepers = sleepers }) 0 ≡ false)
+            (sym a) refl) (moves (reserves room f (tail e)))) rest)

@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Inspect a priced thread in the logic only. One operation is exposed
+-- for each actual choice, request or reservation. An internal call or
+-- return is a silent step with exactly one possible successor.
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleDenotation.Operations use Call, Op, Request, RequestAnswer, abort, on_world, plain, reserve
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use find_static, load, store, free_thread_local
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.Labels.Labeled use asks, picks, faults
+from RattleMetered.Budget.Labels.Meaning use Priced
+from RattleMetered.Budget.Labels.Threads use LoggedNode, do_enter, label_of
+from RattleMetered.Budget.Loop.Meter.Count use amount, Known
+from RattleMetered.Budget.Remainder use Stack
+from RattleMetered.Budget.Prices use total
+from RattleTrees.Node use Node, choose, fin, ret, op, fault, map_children, ◌⊕◌
+from RattleTrees.Tree use root, generate
+from native.Bool use leb
+from std.Bool use Bool, true, false, cond
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, some, none
+from std.Path use ◌≡◌
+
+abbrev pub Seed : Type 0
+Seed = LoggedNode × Stack × ℕ × ℕ
+
+abbrev pub Raw : Type 0
+Raw = Node (Op ⊕ Call) Value Seed
+
+pub data Reason : Type 0 where
+  unpriced : Reason
+  unsupported : Reason
+  over_steps : Reason
+  over_traffic : Reason
+
+pub data Test : Type 0 where
+  reject : Reason → Test
+  expose : Raw → Test
+
+abbrev pub supported : Request → Bool
+supported (plain (load _ _ _)) = true
+supported (plain (store _ _ _ _)) = true
+supported (plain (find_static _)) = true
+supported (plain (free_thread_local _ _)) = true
+supported _ = false
+
+pub known : (r : Request) → supported r ≡ true → Known r
+known (plain (load _ _ _)) _ = tt
+known (plain (store _ _ _ _)) _ = tt
+known (plain (find_static _)) _ = tt
+known (plain (free_thread_local _ _)) _ = tt
+known _ h = absurd cc
+
+abbrev pub access : (r : Request) → (RequestAnswer r → Priced Value) → Stack → ℕ → ℕ → Test
+access r k ks n b = cond (supported r)
+    (cond (leb (amount r) b)
+      (expose (op (inl (on_world r)) λ a. (root (k a), ks, n, b - amount r)))
+      (reject over_traffic))
+    (reject unsupported)
+
+mod _ (P : Program) where
+  abbrev pub next : LoggedNode → Stack → ℕ → ℕ → Test
+  next (ret (_, a)) [] _ _ = expose (ret a)
+  next (ret (_, a)) (k ∷ ks) n b = expose (choose (fin 0) λ _. (root (k a), ks, n, b))
+  next (choose arity k) ks n b = expose (choose arity λ c. (root (k c), ks, n, b))
+  next (op (_, picks arity) k) ks n b = expose (choose arity λ c. (root (k c), ks, n, b))
+  next (op (_, asks (inl (reserve room))) k) ks n b =
+      expose (op (inl (reserve room)) λ u. (root (k u), ks, n, b))
+  next (op (_, asks (inr inv)) k) ks n b =
+      expose (choose (fin 0) λ _. (root (do_enter P inv), k ∷ ks, n, b))
+  next (op (_, asks (inl (on_world r))) k) ks n b = access r k ks n b
+  next (op (_, asks (inl (abort why))) _) _ _ _ =
+      expose (op (inl (abort why)) λ e. absurd e)
+  next (op (_, faults) _) _ _ _ = expose fault
+  next fault _ _ _ = expose fault
+  next _ _ _ _ = reject unsupported
+
+  abbrev pub pay : LoggedNode → Stack → ℕ → ℕ → Option ℕ → Test
+  pay _ _ _ _ none = reject unpriced
+  pay v ks n b (some i) = cond (leb i n) (next v ks (n - i) b) (reject over_steps)
+
+  abbrev pub test : Seed → Test
+  test (v, ks, n, b) = pay v ks n b (total (label_of v))
+
+abbrev pub node_of : Test → Raw
+node_of (expose r) = r
+node_of (reject _) = fault
+
+abbrev pub watch : Program → Seed → Computation
+watch P = generate (λ s. node_of (test P s))
+
+abbrev pub view : Program → Test → Node (Op ⊕ Call) Value Computation
+view P t = map_children (watch P) (node_of t)

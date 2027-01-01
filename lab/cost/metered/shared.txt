@@ -18,3 +18,12 @@ Loop/WithResult/Stack
 Prefix
 Rank
 Traffic
+Plan
+Caller
+Enter
+Compose
+Place
+Address
+Both
+Reuse
+Joint

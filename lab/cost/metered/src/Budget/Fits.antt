@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- One open call in the original proof becomes an entry and a return
+-- in the monitored program. Surplus belongs to the suspended caller.
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Operations use Invocation, Request, RequestAnswer, Room, on_world, abort, reserve
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use AbortKind
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use Computation
+from RattleMetered.Budget.EntryRule use initial
+from RattleMetered.Budget.Labels.Threads use do_enter
+from RattleMetered.Budget.Prepay use run
+from RattleMetered.Budget.Suffix use Rest, resume
+from RattleMetered.Budget.Watch use supported
+from std.Bool use true
+from std.Path use ◌≡◌
+from RattleTrees.Node use Arity, Choice, op, choose, fault
+from RattleTrees.Tree use node, pure, step
+from std.List use ◌∷◌
+from std.Logic use inl, inr
+
+pub record Rate : Type 1 where
+  pub due : Invocation → ℕ → ℕ → Type 0
+  pub gives : {inv : Invocation} {i u : ℕ} → due inv i u → Value → Type 0
+
+mod _ (P : Program) where
+  abbrev pub enter : Invocation → Rest → ℕ → ℕ → Computation
+  enter inv k n b = run P (do_enter P inv) (k ∷ initial) n b
+
+mod _ (P : Program) (rate : Rate) where
+  pub data Fits : Computation → Computation → Type 0 where
+    result : (v : Value) → Fits (pure v) (pure v)
+    failure : Fits (node fault) (node fault)
+    stop : (why : AbortKind) (k g : ⊥ → Computation)
+        → Fits (node (op (inl (abort why)) k)) (node (op (inl (abort why)) g))
+    branch : (a : Arity) (k g : Choice a → Computation)
+        → ((x : Choice a) → Fits (k x) (g x)) → Fits (node (choose a k)) (node (choose a g))
+    world : (r : Request) (k g : RequestAnswer r → Computation)
+        → supported r ≡ true → ((x : RequestAnswer r) → Fits (k x) (g x))
+        → Fits (node (op (inl (on_world r)) k)) (node (op (inl (on_world r)) g))
+    space : (r : Room) (k g : Unit {0} → Computation)
+        → ((x : Unit {0}) → Fits (k x) (g x))
+        → Fits (node (op (inl (reserve r)) k)) (node (op (inl (reserve r)) g))
+    invoke : (inv : Invocation) (k : Value → Computation) (g : Rest) (i u m d : ℕ)
+        → (priced : rate.due inv i u)
+        → ((v : Value) → rate.gives priced v → (n b : ℕ) → Fits (k v) (resume P m d g initial v n b))
+        → Fits (node (op (inr inv) k)) (step (enter P inv g (i + m) (u + d)))
