@@ -1,9 +1,4 @@
 -- SPDX-License-Identifier: MIT
 
 pub mod Bridge
-pub mod Clean
-pub mod Domain
 pub mod Loop
-pub mod Pure
-pub mod Run
-pub mod Stack

@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The automatic rule proves more than the absence of requests up to
+-- return. Count the entire prefix, including thread-local cleanup.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleStatements.Budget.Bundle use Proof
+from RattleStatements.Budget.Loop.Meter.Count use Covered, bytes
+from RattleStatements.Budget.Loop.Meter.Pure use name, no_bytes
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+mod _ (P : Program) (id : ℕ) where
+  abbrev pub Entry : Type 0
+  Entry = (args : List Value) (res : Concrete) (w : World) (a : State) →
+      (s : Steps P (running [ new_thread (call (name P id) args res) ] w) a) →
+      Covered P s × (bytes P s ≡ 0)
+
+  pub real : (r : ℕ) (f : Function) (n : ℕ) → Proof P r id f n → Entry
+  real r f n proof args res w a s =
+      let h = no_bytes P r id f n proof args res w a s in
+      (h.0, omega h.1)

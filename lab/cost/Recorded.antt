@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A two-step identity like recorded in rattle/tests/prover/bounded.sh,
+-- here at a local test ID. Go through the linked proof constructor.
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleLanguage.Syntax use Function, int, u8, u64, non_null, assign, operand, return, copy, skip,
+    load, deref, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleStatements.Budget.Auto use Scope, scope, match_code, empty, pay, accept, deliver
+from RattleStatements.Budget.Loop.Meter.Count use Covered, bytes
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+abbrev recorded : Function
+recorded = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [ int u64 ]; result = int u64; variables = [ int u64 ];
+  body = assign 1 (operand (copy 0)) ⨾ return (copy 1) ⨾ skip;
+}
+
+-- One load, with the same two-step price as the identity. This body
+-- must never get a zero-traffic proof via the automatic rule.
+abbrev reader : Function
+reader = record recorded {
+  parameters = [ non_null ]; result = int u8; variables = [ int u8 ];
+  body = assign 1 (load (deref (copy 0) (int u8))) ⨾ return (copy 1) ⨾ skip;
+}
+
+abbrev code : CrateCode
+code = record {
+  types = []; impls = []; functions = [ (7, recorded), (8, recorded), (9, reader) ];
+  statics = []; thread_locals = [];
+}
+
+abbrev c : Scope
+c = scope code 0
+
+abbrev program : Program
+program = link x86_64 (record { max_type_depth = 1 }) (λ _. none) [ code ]
+
+-- Spell out the result independently of the field's type. Even the same
+-- body at a different ID must not inherit the proof for this invocation.
+pub recorded_traffic : (args : List Value) (res : Concrete) (w : World) (a : State) →
+    (s : Steps program (running [ new_thread (call (record { id = 7; generic_args = [] }) args res) ] w) a) →
+    Covered program s × (bytes program s ≡ 0)
+recorded_traffic =
+    let paid = pay c 7 recorded 2 0 (empty c 0) refl (λ _ _ _ _. refl) (λ _ _. refl) in
+    let required = accept c 7 recorded 2 0 32 refl refl paid in
+    let matches = match_code c program 0 tt tt (refl, (refl, (refl, tt))) refl refl in
+    (deliver c program 0 7 recorded 2 32 matches required).traffic

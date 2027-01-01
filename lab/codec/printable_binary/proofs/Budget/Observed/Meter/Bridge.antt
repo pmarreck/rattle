@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Post
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded
+from RattleStatements.Budget.Loop.Meter.Stack use Look, Post
+from RattleStatements.Budget.Loop.Meter.Run use Bounded
 from RattleStatements.Budget.Labels.Labeled use erase, also, erase-also
 from RattleStatements.Budget.Labels.Meaning use Priced, Event
 from RattleStatements.Budget.Labels.Threads use do_enter, erased-enter

@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
 from native.Nat use mul-le-mul_right
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Post, Look, meets
+from RattleStatements.Budget.Loop.Meter.Stack use Post, Look, meets
 from RattleStatements.Budget.Loop.Meter.Count use Known, amount
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, Fits, widen
 from RattleStatements.Budget.Labels.Labeled use

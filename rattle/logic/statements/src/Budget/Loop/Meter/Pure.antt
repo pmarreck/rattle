@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs, run
+from RattleStatements.Budget.Loop.Meter.Stack use Look
+from RattleStatements.Budget.Loop.Meter.Run use Bounded, Runs, run
 from RattleStatements.Budget.Traffic use Quiet, Plain, pure
 from RattleStatements.Budget.Bundle use Proof
 from RattleDenotation.Operations use call, reserve, system_call, on_world, abort, spawn

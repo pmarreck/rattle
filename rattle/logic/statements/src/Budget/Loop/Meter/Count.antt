@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 from RattleDenotation.Operations use Request, plain, reserve, for_frame, for_scope, for_tables
-from RattleLanguage.MemoryOp use load, store, free_thread_local
+from RattleLanguage.MemoryOp use MemoryOp, load, store, free_thread_local
 from RattleDenotation.Program use Program
 from RattleMachine.Machine use
     State, StepBy, Step, Steps, moves, cleans_up, halts, exhausts, performs, violates, schedules, no_steps, first_step
@@ -23,6 +23,12 @@ Known (plain (load _ _ _)) = Unit {0}
 Known (plain (store _ _ _ _)) = Unit {0}
 Known (plain (free_thread_local _ _)) = Unit {0}
 Known _ = ⊥
+
+-- Even a zero-width load or store would be the wrong cleanup request.
+abbrev pub Release : MemoryOp → Type 0
+Release (free_thread_local _ _) = Unit {0}
+Release _ = ⊥
+
 abbrev pub Reservation : Thread → Type 0
 Reservation (at_node (op (inl (reserve for_frame)) _) _) = Unit {0}
 Reservation (at_node (op (inl (reserve (for_scope _))) _) _) = Unit {0}
@@ -49,7 +55,7 @@ mod _ (P : Program) where
   Supported (performs req _ _ _ _ _ _) = Known req
   Supported (violates req _ _ _ _) = Known req
   Supported (moves _) = Unit {0}
-  Supported (cleans_up _ _ o _) = Known (plain o) × (amount (plain o) ≡ 0)
+  Supported (cleans_up _ _ o _) = Release o × Known (plain o) × (amount (plain o) ≡ 0)
   Supported (halts _ _ _) = Unit {0}
   Supported (exhausts t _) = Reservation t
   Supported _ = ⊥

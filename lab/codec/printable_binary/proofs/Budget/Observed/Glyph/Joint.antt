@@ -5,7 +5,7 @@ from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Adapt use adopt
 from RattleStatements.Budget.Loop.WithResult.Run use Result, Bounded, Runs, run
 from RattleStatements.Budget.Loop.Meter.Count use bytes, Covered
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Exact, all
+from RattleStatements.Budget.Loop.Meter.Domain use Exact, all
 from RattleStatements.Budget.Labels.Runs use carries_all, starts, bare-starts
 from RattleDenotation.Operations use Invocation, call
 from RattleStatements.Budget.Loop.Platform use Platform

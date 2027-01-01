@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from RattleStatements.Budget.Loop.Meter.Stack use Look
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, Fits, extra
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Length use length, failed
 from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Write use no_write

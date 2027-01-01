@@ -3,10 +3,10 @@ from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Turn use all_inputs
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use outer, ts, encoder, P, lookup, ready, same
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Exit use ret
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Length use failed, reserved
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from RattleStatements.Budget.Loop.Meter.Stack use Look
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows, extra, enter
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Every, audited
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded, Runs, run
+from RattleStatements.Budget.Loop.Meter.Domain use Every, audited
+from RattleStatements.Budget.Loop.Meter.Run use Bounded, Runs, run
 from Rattle.pb3b.crate.proofs.Budget.Observed.ReadLength.Stop use early, ended
 from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.Invalid use begins, malformed
 from RattleStatements.Budget.Labels.Labeled use erase, erase-also, erase-then, erase-lift, also, ◌>>>◌

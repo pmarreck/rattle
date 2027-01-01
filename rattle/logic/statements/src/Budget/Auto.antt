@@ -20,6 +20,7 @@ from std.List use List, []
 from std.Option use Option, none, some
 from std.Path use ap, fun_ext, refl, subst, sym, ◌≡◌, ◌∙◌
 from RattleDescriptions.Crate {0} use AreAmong
+from RattleStatements.Budget.Loop.Meter.Zero use Entry as ZeroTraffic
 from RattleStatements.Budget.Before use Entry as BeforeCleanup
 from RattleStatements.Budget.Clock use Entry as Moves
 from RattleStatements.Budget.Finish use Entry as Finite
@@ -136,6 +137,8 @@ mod _ (c : Scope) (P : Program) (j : ℕ) where
       pub moves : Moves P n id
       pub explicit : NoAccess P f
       pub before_cleanup : BeforeCleanup P id
+      -- One thread started alone with no generic arguments or system calls.
+      pub traffic : ZeroTraffic P id
       pub finite : Finite P n id
 
     pub deliver : Matches → Required c id f n b → Linked
@@ -148,6 +151,7 @@ mod _ (c : Scope) (P : Program) (j : ℕ) where
           moves = r.moves;
           explicit = r.explicit;
           before_cleanup = r.before_cleanup;
+          traffic = r.traffic;
           finite = r.finite;
         }
 

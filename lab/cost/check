@@ -22,6 +22,11 @@ while IFS= read -r -d "" file; do
   mkdir -p "${relative%/*}"
   ln -s "$file" "$relative"
 done < <(find -L "$given/src" -type f -name "*.antt" -print0)
+# Add the linked example to the test copy alone. Replace the symlink
+# before editing the list of modules.
+{ cat "$given/src/Budget.antt"; printf '\npub mod Recorded\n'; } >edited
+mv -f edited src/Budget.antt
+ln -s "$root/lab/cost/Recorded.antt" src/Budget/Recorded.antt
 status=0
 antt check -j 2 src >log 2>&1 || status=$?
 tail -2 log
@@ -35,8 +40,10 @@ refused=0
 # A rejection has to reach the intended obligation.
 refuse() {
   local file="src/Budget/$1.antt" edit=$2 target="src/Budget/$3.antt" lemma=$4 status=0
-  sed "$edit" "$given/$file" >edited
-  if cmp -s "$given/$file" edited; then echo "No change in $file" >&2; exit 1; fi
+  local original
+  original=$(readlink "$file")
+  sed "$edit" "$original" >edited
+  if cmp -s "$original" edited; then echo "No change in $file" >&2; exit 1; fi
   mv -f edited "$file"
   antt check -j 2 "$target" >log 2>&1 || status=$?
   if [[ $status != 1 ]] || ! grep -E "^$target:[0-9]+:[0-9]+: (TypeMismatch|TacticRefused):" log |
@@ -45,7 +52,7 @@ refuse() {
     cat log >&2
     exit 1
   fi
-  ln -sf "$given/$file" "$file"
+  ln -sf "$original" "$file"
   refused=$((refused + 1))
   echo "AnTT refused $edit in $3.$lemma"
 }
@@ -62,6 +69,22 @@ refuse Before '/^  Until _ _/i\  Until (spawns _ _ _) _ = Unit {0}' Pins only
 refuse Before '/^  Until _ _/i\  Until (spawn_fails _ _ _) _ = Unit {0}' Pins only
 refuse Before '/^  Until _ _/i\  Until (calls_platform _ _ _ _ _ _ _ _) _ = Unit {0}' Pins only
 refuse Before '/^  Until _ _/i\  Until (misuses_platform _ _ _ _ _ _) _ = Unit {0}' Pins only
+
+# Price each request at its width, including faults and the whole suffix.
+refuse Loop/Meter/Count 's/amount (plain (load _ size _)) = size/amount (plain (load _ size _)) = 0/' Loop/Meter/Domain classify
+refuse Loop/Meter/Count 's/amount (plain (store _ size _ _)) = size/amount (plain (store _ size _ _)) = 0/' Loop/Meter/Domain classify
+refuse Loop/Meter/Count '/charge (performs /s/= amount req/= 0/' Loop/Meter/Domain inspect
+refuse Loop/Meter/Count '/charge (violates /s/= amount req/= 0/' Loop/Meter/Domain inspect
+refuse Loop/Meter/Count '/charge _ = 0/i\  charge (cleans_up _ _ _ _) = 1' Loop/Meter/Domain inspect
+refuse Loop/Meter/Count 's/fee s + bytes rest/fee s/' Loop/Meter/Domain all
+
+# A zero-width store costs as little as a free. Only the latter is cleanup.
+refuse Loop/Meter/Clean 's/use MemoryOp, free_thread_local/use MemoryOp, free_thread_local, store/
+s/use Pointer, BlockId/use Pointer, BlockId, uninit/
+$ a\
+\
+pub fake_cleanup : (p : Pointer) → Free (some (store p 0 1 λ _. uninit))\
+fake_cleanup p = free true p 0' Loop/Meter/Clean fake_cleanup
 
 refuse Prices 's/steps_of (turns _) = some 1/steps_of (turns _) = some 0/' Count one
 refuse Log 's/((m + l ≤ n)/((m ≤ n)/' Log advance
@@ -138,6 +161,9 @@ refuse Auto 's/→ P.declarations.limits.max_type_depth ≡ suc (rank c.extra j)
 refuse Auto 's/pub found : P.functions id/pub found : P.functions 0/' Auto deliver
 refuse Auto 's/pub events : Events P n/pub events : Events P 0/' Auto deliver
 refuse Auto 's/pub before_cleanup : BeforeCleanup P id/pub before_cleanup : BeforeCleanup P 0/' Auto deliver
+refuse Auto 's/pub traffic : ZeroTraffic P id/pub traffic : ZeroTraffic P 0/' Auto deliver
+refuse Recorded 's/id = 7;/id = 8;/' Recorded recorded_traffic
+refuse Recorded '/^pub recorded_traffic/,$ { s/id = 7;/id = 9;/; s/7 recorded/9 reader/g; }' Recorded recorded_traffic
 refuse Auto 's/pub finite : Finite P n id/pub finite : Finite P n 0/' Auto deliver
 
 echo "lab/cost/check passed with $refused expected refusals"

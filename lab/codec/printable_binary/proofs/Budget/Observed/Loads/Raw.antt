@@ -3,7 +3,7 @@ from RattleStatements.Budget.Loop.Meter.Count use Known, amount
 from Rattle.pb3b.crate.proofs.Budget.Observed.LinkedSite.Bound use P
 from Rattle.pb3b.crate.proofs.Budget.Observed.Loads.Spend use Paid, See, free
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Loop use Outcome
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded
+from RattleStatements.Budget.Loop.Meter.Run use Bounded
 from RattleStatements.Budget.Labels.Labeled use also, lift, plain, root-lift, ◌>>>◌
 from RattleStatements.Budget.Labels.Meaning use Priced, quietly
 from RattleStatements.Budget.Labels.Done use lift-pure, done-then

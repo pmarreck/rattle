@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-from RattleStatements.Budget.Loop.Meter.Count use Known, amount
+from RattleStatements.Budget.Loop.Meter.Count use Release, Known, amount
 from RattleDenotation.Operations use plain
 from RattleLanguage.MemoryOp use MemoryOp, free_thread_local
 from RattleLanguage.Options use bind, only_if
@@ -14,11 +14,11 @@ from std.Path use subst, refl, ◌≡◌
 
 abbrev pub Free : Option MemoryOp → Type 0
 Free none = Unit {0}
-Free (some o) = Known (plain o) × (amount (plain o) ≡ 0)
+Free (some o) = Release o × Known (plain o) × (amount (plain o) ≡ 0)
 
 free : (b : Bool) (p : Pointer) (size : ℕ) → Free (only_if b (free_thread_local p size))
 free false _ _ = tt
-free true _ _ = (tt, refl)
+free true _ _ = (tt, tt, refl)
 
 mod _ (me : ThreadId) (id : BlockId) where
   check : (b : Block) (k : BlockKind) → Free (cleanup me id (record b { kind = k }))
@@ -33,5 +33,5 @@ mod _ (me : ThreadId) (id : BlockId) where
   body (some b) = check b b.kind
 
   pub clean : (x : Option Block) (o : MemoryOp) →
-      bind x (cleanup me id) ≡ some o → Known (plain o) × (amount (plain o) ≡ 0)
+      bind x (cleanup me id) ≡ some o → Release o × Known (plain o) × (amount (plain o) ≡ 0)
   clean x o h = subst Free h (body x)

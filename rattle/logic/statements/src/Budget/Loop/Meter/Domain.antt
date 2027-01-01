@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Runs
+from RattleStatements.Budget.Loop.Meter.Run use Runs
 from RattleDenotation.Operations use Invocation
 from RattleMachine.Machine use running
 from RattleMachine.Thread use new_thread

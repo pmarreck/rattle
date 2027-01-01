@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Post
+from RattleStatements.Budget.Loop.Meter.Stack use Look, Post
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P, g, f, c, ty, facts
 from Rattle.pb3b.crate.proofs.Budget.Observed.SavedLength.All use parts

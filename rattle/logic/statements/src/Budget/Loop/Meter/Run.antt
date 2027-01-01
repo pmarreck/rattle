@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look, Stock, advance, pop
+from RattleStatements.Budget.Loop.Meter.Stack use Look, Stock, advance, pop
 from RattleStatements.Budget.Loop.Meter.Count use Reservation, amount, charge, fee, bytes, Supported, Audited, Covered
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Clean use clean
+from RattleStatements.Budget.Loop.Meter.Clean use clean
 from RattleDenotation.Operations use Invocation, on_memory, plain, on_world, reserve, for_frame, for_scope, for_tables, find_thread_local
 from RattleDenotation.Program use Program, enter
 from RattleLanguage.Value use Value
@@ -75,7 +75,7 @@ mod _ (P : Program) where
         ready : Ready n (at_node (op (inl (on_memory o)) λ _. pure v) [])
         ready zero = (0, 0, none, (omega, tt, tt))
         ready (suc j) = let freed = clean 0 id (get_elem? w.memory id) o ok in
-            (0, 0, none, (omega, (0, (freed.0, omega freed.1, λ _. blank v j)), tt))
+            (0, 0, none, (omega, (0, (freed.1, omega freed.2, λ _. blank v j)), tt))
 
   pub keep : (n : ℕ) {a b : State} (s : Step P a b) → Stable n a →
       Audited P s × (fee P s ≤ n) × Stable (left n (fee P s)) b

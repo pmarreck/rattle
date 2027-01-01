@@ -10,9 +10,9 @@ from RattleDenotation.Denotation use Flow, returned_value, returning
 from RattleLanguage.Value use Value
 from RattleTrees.Tree use pure as unit_tree
 from std.Path use refl
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look
+from RattleStatements.Budget.Loop.Meter.Stack use Look
 from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Bridge use Allows
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Pure use quiet
+from RattleStatements.Budget.Loop.Meter.Pure use quiet
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Bound use P
 from Rattle.pb3b.crate.proofs.Budget.Observed.Decode.Exit use end, exits
 from RattleStatements.Budget.Labels.Labeled use root-erase, erase, strip, asks, picks, faults

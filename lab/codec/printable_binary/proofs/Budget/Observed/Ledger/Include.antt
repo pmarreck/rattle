@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: MIT
 from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Price use Weight, combined, movement, openings, price, transfer, split_limit
 mod Include (metric : Weight) where
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Domain use Width, reading, writing, freeing, classify
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Stack use Look as Before
+from RattleStatements.Budget.Loop.Meter.Domain use Width, reading, writing, freeing, classify
+from RattleStatements.Budget.Loop.Meter.Stack use Look as Before
 from RattleStatements.Budget.Loop.Meter.Count use amount as access
-from Rattle.pb3b.crate.proofs.Budget.Observed.Meter.Run use Bounded as Old
+from RattleStatements.Budget.Loop.Meter.Run use Bounded as Old
 from RattleStatements.Budget.Loop.Storage.Count use Known
 from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Stack metric use Look, Post
 from Rattle.pb3b.crate.proofs.Budget.Observed.Ledger.Run metric use Bounded
