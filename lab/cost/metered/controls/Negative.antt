@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Well-typed programs exclude this value. We assume no such typing hypothesis.
+from Prim.Native.Nat use zero
+from RattleGuarantees.Crates use link
+from RattleLanguage.Target use x86_64, bits32, unsigned_word, Target
+from RattleDenotation.Context use Context, as_usize, gives, usize_value
+from RattleDenotation.Expressions use evaluate, Locals
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Value use bool, int
+from RattleLanguage.Syntax use binary, lt, usize, copy
+from std.List use []
+from std.Bool use false
+from std.Option use some, none
+from std.Path use refl, ◌≡◌
+abbrev c : Target → Context
+c t = record { declarations = (link t (record { max_type_depth = 64 }) (λ _. none) []).declarations; environment = [] }
+abbrev x : Target → Locals
+x t zero = some (usize_value (c t) 0)
+x t _ = some (int (unsigned_word t) (negsuc 0))
+abbrev t32 : Target
+t32 = record x86_64 { pointer_size = bits32 }
+pub result64 : evaluate (c x86_64) (x x86_64) (binary lt usize (copy 0) (copy 1)) ≡ gives (bool false)
+result64 = refl
+pub missing64 : as_usize (c x86_64) (int (unsigned_word x86_64) (negsuc 0)) ≡ none
+missing64 = refl
+pub result32 : evaluate (c t32) (x t32) (binary lt usize (copy 0) (copy 1)) ≡ gives (bool false)
+result32 = refl
+pub missing32 : as_usize (c t32) (int (unsigned_word t32) (negsuc 0)) ≡ none
+missing32 = refl

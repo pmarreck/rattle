@@ -1,0 +1,195 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A missing path is neutral at a join. A path leaving the guard on false
+-- may exit, but must never reach a back edge.
+from RattleMetered.Budget.Journey use Rules, Paths, walk, Valid, Ok, follows
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌<◌
+from RattleLanguage.Syntax use Ty, Body, Operand, Rvalue, lt, add, strict, copy, constant, binary, usize
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Value use Value, bool
+from RattleDenotation.Context use Context, as_usize, as_bool
+from RattleDenotation.Expressions use Locals, read, update, evaluate
+from RattleDenotation.Denotation use Flow, normally, exiting, after_iteration, run_rvalue
+from RattleMetered.Budget.Words use at, Less, advanced, compared, kept, returned
+from RattleMetered.Budget.Leaves use Leaf, Out, free
+from RattleMetered.Budget.Outcomes use plain, split
+from RattleMetered.Budget.Labels.Labeled use erase, erase-also, erase-then, erase-lift, ◌>>>◌
+from RattleMetered.Budget.Labels.Meaning use Priced, round, do_body, erased-body
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, some, none, some-injective
+
+pub data Phase : Type 0 where
+  start armed moved away dead bad : Phase
+  seen : ℕ → Phase
+
+abbrev merge : Phase → Phase → Phase
+merge dead q = q
+merge p dead = p
+merge start start = start
+merge armed armed = armed
+merge moved moved = moved
+merge away away = away
+merge (seen t) (seen u) = cond (eqb t u) (seen t) bad
+merge _ _ = bad
+
+abbrev branch : Phase → Operand → Phase × Phase
+branch (seen t) (copy d) = cond (eqb d t) (armed, away) (seen t, seen t)
+branch p _ = (p, p)
+abbrev finished : Phase → Option (Unit {0})
+finished moved = some tt
+finished dead = some tt
+finished _ = none
+
+decide : (b : Bool) (P : Bool → Type 0) → (b ≡ true → P true) → (b ≡ false → P false) → P b
+decide true P y _ = y refl
+decide false P _ n = n refl
+same : {A : Type 0} → A ⊎ A → A
+same (inl a) = a
+same (inr a) = a
+abbrev pub turn : Context → List Ty → Body → Locals → Priced (Locals ⊎ Flow)
+turn c ts b x = do_body c ts b x >>> round b
+abbrev pub gap : Option ℕ → Option ℕ → ℕ
+gap (some a) (some n) = n - a
+gap _ _ = 0
+abbrev pub rank : Context → ℕ → ℕ → Locals → ℕ
+rank c i w x = gap (at c x i) (at c x w)
+mod _ (i w : ℕ) where
+  abbrev clobber : Phase → ℕ → Phase
+  clobber (seen t) d = cond (eqb t d) start (seen t)
+  clobber p _ = p
+
+  abbrev set : Phase → ℕ → Option Rvalue → Phase
+  set start d (some (binary lt usize (copy a) (copy b))) =
+      cond (eqb i a && eqb w b) (seen d) start
+  set p d _ = clobber p d
+
+  abbrev bump : Phase → Option Rvalue → Phase
+  bump armed (some (binary (add strict) usize (copy a) (constant usize (suc zero)))) = cond (eqb i a) moved bad
+  bump _ _ = bad
+
+  abbrev write : Phase → ℕ → Option Rvalue → Phase
+  write p d r = cond (eqb w d) bad (cond (eqb i d) (bump p r) (set p d r))
+
+  abbrev reject : Phase → Bool
+  reject bad = true
+  reject _ = false
+  abbrev rules : Rules Phase
+  rules = record { dead = dead; reject = reject; merge = merge; branch = branch; write = write; on_call = λ p d _ _. write p d none }
+
+  -- No joined guards (&& can merge different phases), fresh lengths or
+  -- constant limits (both require a stable local), or decreasing counters.
+  abbrev pub scan : Body → Option (Unit {0})
+  scan b = cond (eqb i w) none (bind (walk rules start b) λ a. bind (finished a.0) λ _. finished (a.1 0))
+
+  accepted : (b : Bool) (o : Option (Unit {0})) → cond b none o ≡ some tt → o ≡ some tt
+  accepted true _ e = absurd cc
+  accepted false _ e = e
+  mod _ (c : Context) (x : Locals) where
+    abbrev Stable : Locals → Type 0
+    Stable y = (y i ≡ x i) × (y w ≡ x w)
+    abbrev Done : Locals → Type 0
+    Done y = (a n : ℕ) × (at c x i ≡ some a) × (at c x w ≡ some n) × (a < n) × (y w ≡ x w) × (at c y i ≡ some (a + 1))
+    -- dead has no arrivals. bad and away carry no information and must never go round.
+    abbrev Holds : Phase → Locals → Type 0
+    Holds dead _ = ⊥
+    Holds start y = Stable y
+    Holds (seen t) y = Stable y × (bind (y t) as_bool ≡ some true → Less c x i w)
+    Holds armed y = Stable y × Less c x i w
+    Holds moved y = Done y
+    Holds _ _ = Unit
+    join : (p q : Phase) (y : Locals) → Holds p y ⊎ Holds q y → Holds (merge p q) y
+    join dead q y h = elim h [ inl e ↦ absurd e | inr g ↦ g ]
+    join p dead y h = elim h [ inl g ↦ g | inr e ↦ absurd e ]
+    join start start _ h = same h
+    join moved moved _ h = same h
+    join armed armed _ h = same h
+    join (seen t) (seen u) y h = decide (eqb t u) (λ b. Holds (cond b (seen t) bad) y)
+        (λ e. elim h [ inl g ↦ g | inr g ↦ subst (λ j. Holds (seen j) y) (grind_qf) g ]) (λ _. tt)
+    join _ _ _ _ = tt
+    take : (p : Phase) (y : Locals) (v : Operand) (b : Bool) → Holds p y → bind (read c y v) as_bool ≡ some b →
+        Holds (cond b (branch p v).0 (branch p v).1) y
+    take (seen t) y (copy d) true h l = decide (eqb d t) (λ b. Holds (cond {A = Phase × Phase} b (armed, away) (seen t, seen t)).0 y)
+        (λ e. (h.0, h.1 (subst (λ j. bind (y j) as_bool ≡ some true) (grind_qf) l))) (λ _. h)
+    take (seen t) y (copy d) false h l = decide (eqb d t) (λ b. Holds (cond {A = Phase × Phase} b (armed, away) (seen t, seen t)).1 y) (λ _. tt) (λ _. h)
+    take _ _ _ true h _ = h
+    take _ _ _ false h _ = h
+    abbrev R : Locals → Option Rvalue → Value → Type 0
+    R y o v = elim o [ none ↦ Unit | some a ↦ Leaf (run_rvalue c.declarations.target a (evaluate c y a)) v ]
+    get : {a b : Option Value} → a ≡ b → bind a (as_usize c) ≡ bind b (as_usize c)
+    get = ap (λ o. bind o (as_usize c))
+    yes : (d : ℕ) (y : Locals) (v : Value) → update y d v d ≡ some v
+    yes d y v = let h : eqb d d ≡ true = grind_qf in λ k. cond (h k) (some v) (y d)
+    truth : (v : Value) → as_bool v ≡ some true → v ≡ bool true
+    truth (bool b) h = cc
+    truth _ h = absurd cc
+    mod _ (y : Locals) (d : ℕ) (v : Value) (ew : eqb w d ≡ false) (ei : eqb i d ≡ false) where
+      abbrev z : Locals
+      z = update y d v
+      keep : Stable y → Stable z
+      keep h = (kept y d i v ei ∙ h.0, kept y d w v ew ∙ h.1)
+      other : (p : Phase) → Holds p y → Holds (clobber p d) z
+      other start h = keep h
+      other (seen t) h = decide (eqb t d) (λ b. Holds (cond b start (seen t)) z) (λ _. keep h.0)
+          (λ e. (keep h.0, λ u. h.1 (sym (ap (λ o. bind o as_bool) (kept y d t v e)) ∙ u)))
+      other armed h = (keep h.0, h.1)
+      other moved (a, n, e, f, g, k, l) = (a, n, e, f, g, kept y d w v ew ∙ k, get (kept y d i v ei) ∙ l)
+      other dead h = absurd h
+      other _ _ = tt
+      store : (p : Phase) (r : Option Rvalue) → Holds p y → R y r v → Holds (set p d r) z
+      store start (some (binary lt usize (copy a) (copy b))) h l = decide (eqb i a && eqb w b)
+          (λ ok. Holds (cond ok (seen d) start) z) (λ ok. (keep h, λ t.
+            let val = truth v (sym (ap (λ o. bind o as_bool) (yes d y v)) ∙ t) in
+            let u = subst (R y (some (binary lt usize (copy a) (copy b)))) val l in
+            let ia : i ≡ a = grind_qf in let wb : w ≡ b = grind_qf in
+            let (j, k, e, f, g) = subst (λ (q : ℕ × ℕ). Less c y q.0 q.1) (sym (λ t. (ia t, wb t))) (compared c y a b u) in
+            (j, k, sym (get h.0) ∙ e, sym (get h.1) ∙ f, g))) (λ _. keep h)
+      store p _ h _ = other p h
+    advance : (p : Phase) (y : Locals) (v : Value) (r : Option Rvalue) → Holds p y → R y r v →
+        eqb w i ≡ false → Holds (bump p r) (update y i v)
+    advance armed y v (some (binary (add strict) usize (copy a) (constant usize (suc zero)))) h l e =
+        decide (eqb i a) (λ b. Holds (cond b moved bad) (update y i v)) (λ ok.
+          let (j, n, xj, xn, less) = h.1 in
+          let (k, yk, vk) = advanced c y a l in
+          let eq : a ≡ i = grind_qf in
+          let ej = some-injective k j (sym yk ∙ ap (at c y) eq ∙ get h.0.0 ∙ xj) in
+          (j, n, xj, xn, less, kept y i w v e ∙ h.0.1, get (yes i y v) ∙ vk ∙ ap (λ m. some (m + 1)) ej)) (λ _. tt)
+    advance _ _ _ _ _ _ _ = tt
+    put : (p : Phase) (y : Locals) (d : ℕ) (v : Value) (o : Option Rvalue) → Holds p y → R y o v → Holds (write p d o) (update y d v)
+    put p y d v o h l = decide (eqb w d) (λ b. Holds (cond b bad (cond (eqb i d) (bump p o) (set p d o))) (update y d v))
+        (λ _. tt) (λ ew. decide (eqb i d) (λ b. Holds (cond b (bump p o) (set p d o)) (update y d v))
+          (λ ei. subst (λ j. Holds (bump p o) (update y j v)) (grind_qf) (advance p y v o h l (grind_qf)))
+          (λ ei. store y d v ew ei p o h l))
+    valid : Valid rules c Holds
+    valid = record { join = join; take = take; put = put; rule = free;
+      called = λ p y d _ _ _ _ _ v _ h _ _ _ _. put p y d v none h tt }
+    done : (p : Phase) (y : Locals) → finished p ≡ some tt → Holds p y → Done y
+    done moved y _ h = h
+    done dead y _ h = absurd h
+    done _ _ e _ = absurd cc
+    back : (ts : List Ty) (z : Paths Phase) (y : Locals) (f : Flow) → finished z.0 ≡ some tt → finished (z.1 0) ≡ some tt →
+        Ok rules c ts Holds valid z f → after_iteration f ≡ inl y → Done y
+    back ts z y (normally u) e _ h l = subst Done {x = u} {y = y} cc (done z.0 u e h)
+    back ts z y (exiting zero u) _ e h l = subst Done {x = u} {y = y} cc (done (z.1 0) u e h)
+    back _ _ _ _ _ _ _ l = absurd cc
+  pub sound : (b : Body) → scan b ≡ some tt → (c : Context) (ts : List Ty) (x y : Locals) → Out (turn c ts b x) (inl y) →
+      (a n : ℕ) × (at c x i ≡ some a) × (at c x w ≡ some n) × (a < n) × (y w ≡ x w) ×
+      (at c y i ≡ some (a + 1)) × (rank c i w y < rank c i w x)
+  unfolding valid
+  sound b ok c ts x y h =
+      let k = λ (z : Paths Phase). bind (finished z.0) λ _. finished (z.1 0) in
+      let (z, e, p) = bind_found (walk rules start b) k (accepted (eqb i w) _ ok) in
+      let (_, a, r) = bind_found (finished z.0) (λ _. finished (z.1 0)) p in
+      let t = do_body c ts b x in
+      let l = subst (λ u. Leaf u (inl y)) (erase-then t (round b)) (plain (turn c ts b x) (inl y) h) in
+      let (f, (g, j)) = split (inl y) (erase t) (λ f. erase (round b f)) l in
+      let path = subst (λ u. Leaf u f) (erased-body c ts b x) g in
+      let q = follows rules c ts (Holds c x) (valid c x) start b x f (refl, refl) path z e in
+      let hit = returned (after_iteration f) (subst (λ u. Leaf u (inl y)) (erase-also _ _ ∙ erase-lift _) j) in
+      let (u, n, s, o, below, keep, step) = back c x ts z y f a r q hit in
+      let left : rank c i w y ≡ n - (u + 1) = λ t. gap (step t) ((get c x keep ∙ o) t) in
+      let right : rank c i w x ≡ n - u = λ t. gap (s t) (o t) in
+      (u, n, s, o, below, keep, step, omega)

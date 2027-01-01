@@ -65,3 +65,9 @@ reject Bridge 's/NoFault (isolated P (monitor inv n b))/NoFault (isolated P (mon
 
 # Using only the left branch's price cannot pay for both branches.
 reject Reflect 's/let n = max x.0 y.0 in/let n = x.0 in/' check TacticRefused
+
+# A successful back edge must strictly decrease the remaining work.
+reject Progress 's/rank c i w y < rank c i w x/rank c i w y < rank c i w y/' sound TacticRefused
+
+# Omitting the last test of the condition undercharges even an empty loop.
+reject Turns 's/s.0 + (1 + p.0 + e.0), s.1/s.0 + e.0, s.1/' priced

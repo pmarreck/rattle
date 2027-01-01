@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ◌<◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty
+from RattleMetered.Controls.Examples use body3
+from RattleMetered.Budget.Leaves use Out
+from RattleMetered.Budget.Progress use sound, turn, rank
+from std.List use List
+from std.Logic use inl
+from std.Path use refl
+pub rows : (c : Context) (ts : List Ty) (x y : Locals) →
+    Out (turn c ts body3 x) (inl y) → rank c 6 1 y < rank c 6 1 x
+rows c ts x y h = let (_, _, _, _, _, _, _, less) = sound 6 1 body3 refl c ts x y h in less

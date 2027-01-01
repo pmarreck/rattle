@@ -1,0 +1,207 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A fact for normal continuation and one for each exit depth, with local laws for each transfer.
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Context use Context, concrete, as_bool, as_bits
+from RattleDenotation.Denotation use Flow, aborting, normally, exiting, returning, run_body, run_statement, run_arms, run_rvalue,
+    reserving, and_then, after_block, or_fault, finish_with
+from RattleDenotation.Expressions use Locals, update, read, evaluate, read_callee
+from RattleDenotation.Operations use Op, Call, reserve, for_tables, abort, call as invoke
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Syntax use FunctionRef, type_overflow, Body, Statement, Arms, Operand, Rvalue, Ty, skip, seq, arm, otherwise,
+    assign, store, call, block, switch, exit, return
+from RattleLanguage.Options use bind, traverse, is_some, find
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Value use Value, Callee
+from RattleLanguage.Types use Concrete
+from native.List use get_elem?
+from RattleMetered.Budget.Leaves use Rule, Reaches, Ends, raw, forget, At, Leaf, replied
+from RattleMetered.Budget.Outcomes use split
+from RattleMetered.Budget.Slice use Code
+from RattleMetered.Budget.Words use returned, got, finished
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Tree use pure
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some, none, some-injective
+from std.Path use subst, sym, ◌≡◌
+
+pub record Rules (F : Type 0) : Type 0 where
+  pub dead : F
+  pub reject : F → Bool
+  pub merge : F → F → F
+  pub branch : F → Operand → F × F
+  pub on_call : F → ℕ → FunctionRef → List Operand → F
+  pub write : F → ℕ → Option Rvalue → F
+
+abbrev pub Paths : Type 0 → Type 0
+Paths F = F × (ℕ → F)
+mod _ {F : Type 0} (r : Rules F) where
+  pub record Valid (c : Context) (H : F → Locals → Type 0) : Type 1 where
+    pub rule : Rule
+    pub called : (p : F) (x : Locals) (d : ℕ) (name : FunctionRef) (args : List Operand)
+        (who : Callee) (vs : List Value) (res : Concrete) (v : Value) (ts : List Ty) → H p x →
+        read_callee c x name ≡ some who → traverse (read c x) args ≡ some vs →
+        bind (get_elem? ts d) (concrete c) ≡ some res → raw rule (inr (invoke who vs res)) v →
+        H (r.on_call p d name args) (update x d v)
+    pub join : (p q : F) (x : Locals) → H p x ⊎ H q x → H (r.merge p q) x
+    pub take : (p : F) (x : Locals) (v : Operand) (b : Bool) → H p x → bind (read c x v) as_bool ≡ some b →
+        H (cond b (r.branch p v).0 (r.branch p v).1) x
+    pub put : (p : F) (x : Locals) (d : ℕ) (v : Value) (o : Option Rvalue) → H p x →
+        (elim o [ none ↦ Unit | some a ↦ Leaf (run_rvalue c.declarations.target a (evaluate c x a)) v ]) →
+        H (r.write p d o) (update x d v)
+
+mod _ {F : Type 0} (r : Rules F) (may : Bool) where
+  abbrev pass : F → Paths F
+  pass p = (p, λ _. r.dead)
+  abbrev fork : Paths F → Paths F → Paths F
+  fork a b = (r.merge a.0 b.0, λ d. r.merge (a.1 d) (b.1 d))
+  abbrev following : Paths F → Paths F → Paths F
+  following a b = (b.0, λ d. r.merge (a.1 d) (b.1 d))
+  abbrev gate : F → Option (Paths F) → Option (Paths F)
+  gate p result = cond (r.reject p) none result
+  abbrev mutual
+    pub walk_with : F → Body → Option (Paths F)
+    walk_with p skip = gate p (some (pass p))
+    walk_with p (seq s b) = gate p (bind (step p s) λ a. bind (walk_with a.0 b) λ z. some (following a z))
+    step : F → Statement → Option (Paths F)
+    step p (assign d v) = some (pass (r.write p d (some v)))
+    step p (call d name args) = some (pass (r.on_call p d name args))
+    step p (store _ _) = some (pass p)
+    step p (Statement.cond v a b) = bind (walk_with (r.branch p v).0 a) λ x.
+        bind (walk_with (r.branch p v).1 b) λ y. some (fork x y)
+    step p (switch _ arms) = cases p arms
+    step p (block b) = bind (walk_with p b) λ a. some (r.merge a.0 (a.1 0), λ d. a.1 (suc d))
+    step p (exit d) = some (r.dead, λ j. cond (eqb j d) p r.dead)
+    step _ (return _) = cond may (some (pass r.dead)) none
+    step _ _ = none
+    cases : F → Arms → Option (Paths F)
+    cases p (otherwise b) = walk_with p b
+    cases p (arm _ b rest) = bind (walk_with p b) λ x. bind (cases p rest) λ y. some (fork x y)
+
+  permitted : (b : Bool) (z : Paths F) → cond b (some (pass r.dead)) none ≡ some z → cond b (Unit {0}) ⊥
+  permitted true _ _ = tt
+  permitted false _ e = absurd cc
+  opened : (b : Bool) (o : Option (Paths F)) {z : Paths F} → cond b none o ≡ some z → o ≡ some z
+  opened true _ h = absurd cc
+  opened false _ h = h
+  resolved : (b : Bool) (o : Option Callee) {a : Callee} →
+      Leaf (cond b (aborting type_overflow) (or_fault o)) a → o ≡ some a
+  resolved false o h = got o h
+  resolved true _ {a} h = elim (subst (At a) (root-node (op (inl (abort type_overflow)) absurd)) h) [
+    | replied _ _ bad _ _ ↦ absurd bad ]
+
+  unreserve : {rule : Rule} (b : Bool) (t : Code Flow) {f : Flow} → Ends (raw rule) (reserving b for_tables t) f → Ends (raw rule) t f
+  unreserve false t h = h
+  unreserve {rule} true t {f} h = elim (subst (Reaches (raw rule) f) (root-node (op (inl (reserve for_tables)) (λ _. t))) h) [
+    | replied _ _ _ _ p ↦ p
+  ]
+  mod _ (c : Context) (ts : List Ty) (H : F → Locals → Type 0) (law : Valid r c H) where
+    abbrev pub Under : Paths F → Flow → Type 0
+    Under a (normally x) = H a.0 x
+    Under a (exiting d x) = H (a.1 d) x
+    Under a (returning _) = cond may (Unit {0}) ⊥
+    lift : (a b : Paths F) (f : Flow) → Under a f ⊎ Under b f → Under (fork a b) f
+    lift a b (normally x) = law.join a.0 b.0 x
+    lift a b (exiting d x) = law.join (a.1 d) (b.1 d) x
+    lift a b (returning _) = elim [ inl h ↦ h | inr h ↦ h ]
+    later : (a b : Paths F) (f : Flow) → Under b f → Under (following a b) f
+    later a b (normally _) h = h
+    later a b (exiting d x) h = law.join (a.1 d) (b.1 d) x (inr h)
+    later a b (returning _) h = h
+    exit_block : (a : Paths F) (f : Flow) → Under a f → Under (r.merge a.0 (a.1 0), λ d. a.1 (suc d)) (after_block f)
+    exit_block a (normally x) h = law.join _ _ x (inl h)
+    exit_block a (exiting zero x) h = law.join _ _ x (inr h)
+    exit_block a (exiting (suc d) x) h = h
+    exit_block a (returning _) h = h
+    abbrev Result : Option (Paths F) → Flow → Type 0
+    Result o f = (z : Paths F) → o ≡ some z → Under z f
+    give : {a : Paths F} {f : Flow} → Under a f → Result (some a) f
+    give {a} {f} h _ e = subst (λ z. Under z f) (some-injective _ _ e) h
+    mutual
+      pub follows_with : (p : F) (b : Body) (x : Locals) (f : Flow) → H p x → Ends (raw law.rule) (run_body c ts b x) f → Result (walk_with p b) f
+      follows_with p skip x f h l z e = give {a = pass p} {f = f} (subst (Under (pass p)) (returned (normally x) (forget l)) h)
+          z (opened (r.reject p) _ e)
+      follows_with p (seq s b) x f h l end e =
+          let (a, ha, next) = bind_found (step p s) (λ a. bind (walk_with a.0 b) λ z. some (following a z)) (opened (r.reject p) _ e) in
+          let (z, hz, same) = bind_found (walk_with a.0 b) (λ z. some (following a z)) next in
+          let t = run_statement c ts s x in
+          let k = and_then (run_body c ts b) in
+          let (g, (first, rest)) = split f (reserving (is_some (late_method s)) for_tables t) k l in
+          let good = statement p s x g h (unreserve {rule = law.rule} (is_some (late_method s)) t first) a ha in
+          give {a = following a z} {f = f} (elim g as (λ g. Under a g → Ends (raw law.rule) (k g) f → Under (following a z) f) [
+            | normally y ↦ λ u v. later a z f (follows_with a.0 b y f u v z hz)
+            | exiting d y ↦ λ u v. subst (Under (following a z)) (returned (exiting d y) (forget v)) (law.join _ _ y (inl u))
+            | returning w ↦ λ h v. subst (Under (following a z)) (returned (returning w) (forget v)) h
+          ] good rest) end same
+      statement : (p : F) (s : Statement) (x : Locals) (f : Flow) → H p x → Ends (raw law.rule) (run_statement c ts s x) f → Result (step p s) f
+      statement p (assign d v) x f h l =
+          let (a, (g, j)) = split f (run_rvalue c.declarations.target v (evaluate c x v)) (finish_with c ts x d) l in
+          let z = pass (r.write p d (some v)) in
+          give {a = z} {f = f} (subst (Under z) (finished c x ts d a (forget j)) (law.put p x d a (some v) h (forget g)))
+      statement p (call d name args) x f h l =
+          let (who, (read_name, l1)) = split f _ _ l in
+          let (vs, (values, l2)) = split f _ _ l1 in
+          let (res, (ty, l3)) = split f _ _ l2 in
+          let (v, (hit, l4)) = split f _ (finish_with c ts x d) l3 in
+          let z = pass (r.on_call p d name args) in
+          let o : (Op ⊕ Call).Operation = inr (invoke who vs res) in
+          let fact : raw law.rule o v = elim (subst (Reaches (raw law.rule) v) (root-node (op o pure)) hit) [
+            | replied _ _ y g q ↦ subst (raw law.rule o) (returned y (forget q)) g ] in
+          give {a = z} {f = f} (subst (Under z) (finished c x ts d v (forget l4))
+            (law.called p x d name args who vs res v ts h (resolved _ _ (forget read_name))
+              (got _ (forget values)) (got _ (forget ty)) fact))
+      statement p (store a b) x f h l =
+          let (_, (_, q)) = split f _ _ l in
+          let (_, (_, j)) = split f _ _ q in
+          give {a = pass p} {f = f} (subst (Under (pass p)) (returned (normally x) (forget j)) h)
+      statement p (exit d) x f h l =
+          let z : Paths F = (r.dead, λ (j : ℕ). cond (eqb j d) p r.dead) in
+          let yes : eqb d d ≡ true = grind_qf in
+          give {a = z} {f = f} (subst (Under z) (returned (exiting d x) (forget l)) (subst (λ b. H (cond b p r.dead) x) (sym yes) h))
+      statement p (return v) x f h l = λ z ok.
+          let k = λ (a : Value). some (returning a) in
+          let (a, _, e) = bind_found (read c x v) k (got (bind (read c x v) k) (forget l)) in
+          subst (Under z) (some-injective _ _ e) (permitted may z ok)
+      statement p (block b) x f h l = λ z e.
+          let (a, g, j) = bind_found (walk_with p b) (λ a. some (r.merge a.0 (a.1 0), λ d. a.1 (suc d))) e in
+          let (u, (m, n)) = split f (run_body c ts b x) (λ u. pure (after_block u)) l in
+          let y : Paths F = (r.merge a.0 (a.1 0), λ (d : ℕ). a.1 (suc d)) in
+          give {a = y} {f = f} (subst (Under y) (returned (after_block u) (forget n)) (exit_block a u (follows_with p b x u h m a g))) z j
+      statement p (switch v a) x f h l =
+          let (bits, (_, j)) = split f (or_fault (bind (read c x v) as_bits)) (λ n. run_arms c ts a n x) l in
+          arms p a x f h bits j
+      statement p (Statement.cond v a b) x f h l = λ z e.
+          let (u, w) = r.branch p v in
+          let (i, g, j) = bind_found (walk_with u a) (λ i. bind (walk_with w b) λ j. some (fork i j)) e in
+          let (k, m, n) = bind_found (walk_with w b) (λ k. some (fork i k)) j in
+          let t = bind (read c x v) as_bool in
+          let next = λ (d : Bool). cond d (run_body c ts a x) (run_body c ts b x) in
+          let (d, (test, rest)) = split f (or_fault t) next l in
+          give {a = fork i k} {f = f} (lift i k f (elim d as (λ d. H (cond d u w) x → Ends (raw law.rule) (next d) f → Under i f ⊎ Under k f) [
+            | true ↦ λ yes q. inl (follows_with u a x f yes q i g)
+            | false ↦ λ no q. inr (follows_with w b x f no q k m)
+          ] (law.take p x v d h (got t (forget test))) rest)) z n
+      statement _ _ _ _ _ _ = λ _ e. absurd cc
+      arms : (p : F) (a : Arms) (x : Locals) (f : Flow) → H p x → (n : ℕ) → Ends (raw law.rule) (run_arms c ts a n x) f → Result (cases p a) f
+      arms p (otherwise b) x f h _ l = follows_with p b x f h l
+      arms p (arm ks b rest) x f h n l = λ z e.
+          let (i, g, j) = bind_found (walk_with p b) (λ i. bind (cases p rest) λ j. some (fork i j)) e in
+          let (k, m, q) = bind_found (cases p rest) (λ k. some (fork i k)) j in
+          let t = λ (d : Bool). cond d (run_body c ts b x) (run_arms c ts rest n x) in
+          give {a = fork i k} {f = f} (lift i k f (elim (is_some (find (eqb n) ks)) as (λ d. Ends (raw law.rule) (t d) f → Under i f ⊎ Under k f) [
+            | true ↦ λ y. inl (follows_with p b x f h y i g)
+            | false ↦ λ y. inr (arms p rest x f h n y k m)
+          ] l)) z q
+
+mod _ {F : Type 0} (r : Rules F) where
+  abbrev pub walk : F → Body → Option (Paths F)
+  walk = walk_with r true
+  mod _ (c : Context) (ts : List Ty) (H : F → Locals → Type 0) (law : Valid r c H) where
+    abbrev pub Ok : Paths F → Flow → Type 0
+    Ok = Under r true c ts H law
+    pub follows : (p : F) (b : Body) (x : Locals) (f : Flow) → H p x → Ends (raw law.rule) (run_body c ts b x) f →
+        (z : Paths F) → walk p b ≡ some z → Ok z f
+    follows = follows_with r true c ts H law

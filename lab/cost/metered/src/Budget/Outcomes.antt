@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A finite return through a bind traverses a finite prefix of its left side.
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleMetered.Budget.Leaves use Policy, Rule, Out, Leaf, free, raw, Reaches, Ends, marked, Outcome, here, chose, replied
+from RattleMetered.Budget.Labels.Meaning use Priced, Event
+from RattleMetered.Budget.Labels.Labeled use Marked, erase, root-erase, strip, asks, picks, faults
+from RattleDenotation.Operations use Op, Call
+from RattleTrees.Node use Node, ret, choose, op, fault, graft, Signature, Choice, ◌⊕◌
+from RattleTrees.Tree use Tree, root, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-bind
+from std.List use List
+from std.Path use refl, sym, subst, ◌≡◌
+
+mod _ {E : Signature} {ok : Policy E} {B : Type 0} (y : B) where
+  abbrev View : Type 0
+  View = Node E B (Tree E B)
+  abbrev Hit : ℕ → View → Type 0
+  Hit zero _ = ⊥
+  Hit (suc _) (ret b) = b ≡ y
+  Hit (suc n) (op o k) = (v : E.Answer o) × ok o v × Hit n (root (k v))
+  Hit (suc n) (choose a k) = (v : Choice a) × Hit n (root (k v))
+  Hit (suc _) fault = ⊥
+  depth : {v : View} → Reaches ok y v → (n : ℕ) × Hit n v
+  depth here = (1, refl)
+  depth (chose a k c h) = let p = depth h in (suc p.0, (c, p.1))
+  depth (replied o k c fact h) = let p = depth h in (suc p.0, (c, fact, p.1))
+  path : (n : ℕ) (v : View) → Hit n v → Reaches ok y v
+  path zero _ h = absurd h
+  path (suc _) (ret b) h = subst (λ a. Reaches ok y (ret a)) (sym h) here
+  path (suc n) (op o k) (c, fact, h) = replied o k c fact (path n _ h)
+  path (suc n) (choose a k) (c, h) = chose a k c (path n _ h)
+  path (suc _) fault h = absurd h
+
+  pub split : {A : Type 0} (t : Tree E A) (k : A → Tree E B) → Ends ok (t >>= k) y →
+      (x : A) × (Ends ok t x × Ends ok (k x) y)
+  split {A} t k h = let p = depth h in walk p.0 (root t) (subst (Hit p.0) (root-bind t k) p.1)
+    where
+      walk : (n : ℕ) (v : Node E A (Tree E A)) → Hit n (graft (λ a. root (k a)) (λ s. s >>= k) v)
+          → (x : A) × (Reaches ok x v × Ends ok (k x) y)
+      walk zero _ bad = absurd bad
+      walk (suc n) (ret x) p = (x, (here, path (suc n) _ p))
+      walk (suc n) (op o f) (c, fact, p) =
+          let z = walk n (root (f c)) (subst (Hit n) (root-bind (f c) k) p) in (z.0, (replied o f c fact z.1.0, z.1.1))
+      walk (suc n) (choose a f) (c, p) =
+          let z = walk n (root (f c)) (subst (Hit n) (root-bind (f c) k) p) in (z.0, (chose a f c z.1.0, z.1.1))
+      walk (suc _) fault bad = absurd bad
+
+pub plain_with : (ok : Rule) {A : Type 0} (t : Priced A) (x : A) → Outcome ok t x → Ends (raw ok) (erase t) x
+plain_with ok {A} t x (es, h) = subst (Reaches (raw ok) x) (sym (root-erase t)) (walk h)
+  where
+    walk : {v : Node (Marked (Op ⊕ Call) Event) (List Event × A) (Priced A)} → Reaches (marked ok) (es, x) v → Reaches (raw ok) x (strip erase v)
+    walk here = here
+    walk (chose a k c p) = chose a _ c (subst (Reaches (raw ok) x) (sym (root-erase (k c))) (walk p))
+    walk (replied (_, asks o) k c fact p) = replied o _ c fact (subst (Reaches (raw ok) x) (sym (root-erase (k c))) (walk p))
+    walk (replied (_, picks a) k c _ p) = chose a _ c (subst (Reaches (raw ok) x) (sym (root-erase (k c))) (walk p))
+    walk (replied (_, faults) _ c _ _) = absurd c
+
+pub plain : {A : Type 0} (t : Priced A) (x : A) → Out t x → Leaf (erase t) x
+plain {A} = plain_with free

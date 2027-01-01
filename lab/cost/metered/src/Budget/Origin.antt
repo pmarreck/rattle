@@ -1,0 +1,226 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Facts are expressions over the entry arguments. A missing fact never supplies a bound.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from RattleDenotation.Context use Context, concrete, gives
+from RattleDenotation.Denotation use run_action, run_rvalue, or_fault
+from RattleDenotation.Expressions use Locals, read, evaluate, update, read_callee
+from RattleDenotation.Operations use call
+from RattleLanguage.Syntax use FunctionRef, function, Operand, copy, constant, Rvalue, operand, construct, extract
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Value, aggregate, from_values, to_values
+from RattleLanguage.Options use bind, only_if, traverse, ◌>>=◌
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleMetered.Budget.Leaves use Leaf, Rule, raw
+from RattleMetered.Budget.Journey use Rules, Valid
+from std.Logic use inr
+from RattleMetered.Budget.Words use got, returned
+from native.List use get_elem?
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none, some-injective
+from std.Path use refl, subst, sym, ap, ◌∙◌, ◌≡◌
+
+mutual
+  pub data Expr : Type 0 where
+    arg : ℕ → Expr
+    literal : Value → Expr
+    field : ℕ → ℕ → Expr → Expr
+    pack : Concrete → ℕ → Exprs → Expr
+  pub data Exprs : Type 0 where
+    empty : Exprs
+    more : Expr → Exprs → Exprs
+
+abbrev part : ℕ → ℕ → Option Value → Option Value
+part i j (some (aggregate _ tag fs)) = cond (eqb tag i) (get_elem? (from_values fs) j) none
+part _ _ _ = none
+
+abbrev mutual
+  pub den : Expr → List Value → Option Value
+  den (arg j) vs = get_elem? vs j
+  den (literal v) _ = some v
+  den (field i j e) vs = part i j (den e vs)
+  den (pack t i es) vs = values es vs >>= λ fs. some (aggregate t i (to_values fs))
+  pub values : Exprs → List Value → Option (List Value)
+  values empty _ = some []
+  values (more e es) vs = den e vs >>= λ x. values es vs >>= λ xs. some (x ∷ xs)
+
+abbrev mutual
+  nodes : Expr → ℕ
+  nodes (field _ _ e) = 1 + nodes e
+  nodes (pack _ _ es) = 1 + total es
+  nodes _ = 1
+  total : Exprs → ℕ
+  total empty = 0
+  total (more e es) = nodes e + total es
+abbrev pub limit : Expr → Option Expr
+limit e = only_if (leb (nodes e) 32) e
+
+abbrev pub State : Type 0
+State = ℕ → Option Expr
+abbrev pub initial : State
+initial j = some (arg j)
+abbrev pub set : State → ℕ → Option Expr → State
+set p d o j = cond (eqb j d) o (p j)
+abbrev pub Holds : List Value → State → Locals → Type 0
+Holds vs p x = (j : ℕ) (e : Expr) → p j ≡ some e → den e vs ≡ x j
+pub start : (vs : List Value) → Holds vs initial (get_elem? vs)
+start vs j e h = ap (λ a. den a vs) (sym (some-injective _ _ h))
+
+mod _ (c : Context) (p : State) where
+  abbrev pub source : Operand → Option Expr
+  source (copy j) = p j
+  source (constant t b) = read c (λ _. none) (constant t b) >>= λ v. some (literal v)
+  -- A single unknown child loses the whole pack for now. Partial packs would keep
+  -- the other fields of a tuple that includes a load.
+  abbrev pub collect : List Operand → Option Exprs
+  collect [] = some empty
+  collect (a ∷ rest) = source a >>= λ e. collect rest >>= λ es. some (more e es)
+  abbrev pub build : Rvalue → Option Expr
+  build (operand a) = source a
+  build (extract a i j) = source a >>= λ e. limit (field i j e)
+  build (construct t i args) = concrete c t >>= λ ty. collect args >>= λ es. limit (pack ty i es)
+  build _ = none
+
+  mod _ (vs : List Value) where
+    within : (u e : Expr) → limit u ≡ some e → den e vs ≡ den u vs
+    within u e g = ap (λ a. den a vs) (sym (only_if_found _ _ g).1)
+  action : (o : Option Value) (v : Value) → Leaf (run_action (o >>= gives)) v → o ≡ some v
+  action none v l = got none l
+  action (some a) v l = ap some (returned a l)
+  made : (t : Concrete) (i : ℕ) (o : Option (List Value)) (v : Value) →
+      Leaf (run_action (o >>= λ fs. gives (aggregate t i (to_values fs)))) v →
+      (o >>= λ fs. some (aggregate t i (to_values fs))) ≡ some v
+  made _ _ none v l = got none l
+  made t i (some fs) v l = ap some (returned (aggregate t i (to_values fs)) l)
+  project : (i j : ℕ) (a : Option Value) → run_action (bind a (elim [
+      aggregate _ tag fs ↦ cond (eqb tag i) (bind (get_elem? (from_values fs) j) gives) none | _ ↦ none ])) ≡ or_fault (part i j a)
+  project i j (some (aggregate _ tag fs)) = selected (eqb tag i) (get_elem? (from_values fs) j)
+    where
+      selected : (b : Bool) (o : Option Value) → run_action (cond b (bind o gives) none) ≡ or_fault (cond b o none)
+      selected false _ = refl
+      selected true none = refl
+      selected true (some _) = refl
+  project _ _ none = refl
+  project _ _ (some _) = refl
+
+  mod _ (vs : List Value) (x : Locals) (h : Holds vs p x) where
+    pub read_one : (a : Operand) (e : Expr) → source a ≡ some e → den e vs ≡ read c x a
+    read_one (copy j) e g = h j e g
+    read_one (constant t b) e g =
+        let (v, found, same) = bind_found (read c x (constant t b)) (λ a. some (literal a)) g in
+        ap (λ a. den a vs) (sym (some-injective _ _ same)) ∙ sym found
+    pub read_all : (args : List Operand) (es : Exprs) → collect args ≡ some es → values es vs ≡ traverse (read c x) args
+    read_all [] es g = ap (λ a. values a vs) (sym (some-injective _ _ g))
+    read_all (a ∷ rest) es g =
+        let (v, e, u) = bind_found (source a) (λ v. collect rest >>= λ r. some (more v r)) g in
+        let (w, f, z) = bind_found (collect rest) (λ r. some (more v r)) u in
+        ap (λ b. values b vs) (sym (some-injective _ _ z))
+          ∙ ap (λ o. o >>= λ b. values w vs >>= λ bs. some (b ∷ bs)) (read_one a v e)
+          ∙ ap (λ o. read c x a >>= λ b. o >>= λ bs. some (b ∷ bs)) (read_all rest w f)
+
+    pub holds_after : (d : ℕ) (v : Value) (o : Option Expr) →
+        ((e : Expr) → o ≡ some e → den e vs ≡ some v) → Holds vs (set p d o) (update x d v)
+    holds_after d v o proof j e = elim (eqb j d) as (λ b. cond b o (p j) ≡ some e → den e vs ≡ cond b (some v) (x j)) [
+      | true ↦ proof e
+      | false ↦ h j e ]
+
+    pub computes : (r : Rvalue) (v : Value) → Leaf (run_rvalue c.declarations.target r (evaluate c x r)) v →
+        (e : Expr) → build r ≡ some e → den e vs ≡ some v
+    computes (operand a) v l e g = read_one a e g ∙ action (read c x a) v l
+    computes (extract a i j) v l e g =
+        let (u, f, z) = bind_found (source a) (λ b. limit (field i j b)) g in
+        within vs (field i j u) e z ∙ ap (part i j) (read_one a u f)
+          ∙ got _ (subst (λ t. Leaf t v) (project i j (read c x a)) l)
+    computes (construct t i args) v l e g =
+        let (ty, f, z) = bind_found (concrete c t) (λ k. collect args >>= λ es. limit (pack k i es)) g in
+        let (es, u, y) = bind_found (collect args) (λ a. limit (pack ty i a)) z in
+        let fields = traverse (read c x) args in
+        let done = subst (λ o. Leaf (run_action (o >>= λ k. fields >>= λ fs. gives (aggregate k i (to_values fs)))) v) f l in
+        within vs (pack ty i es) e y ∙ ap (λ o. o >>= λ fs. some (aggregate ty i (to_values fs))) (read_all args es u)
+          ∙ made ty i fields v done
+    computes _ _ _ _ g = absurd cc
+
+abbrev nth : Exprs → ℕ → Option Expr
+nth empty _ = none
+nth (more e _) zero = some e
+nth (more _ es) (suc j) = nth es j
+
+mod _ (args : Exprs) where
+  abbrev mutual
+    pub substitute : Expr → Option Expr
+    substitute (arg j) = nth args j
+    substitute (literal v) = some (literal v)
+    substitute (field i j e) = substitute e >>= λ u. limit (field i j u)
+    substitute (pack t i es) = many es >>= λ us. limit (pack t i us)
+    many : Exprs → Option Exprs
+    many empty = some empty
+    many (more e es) = substitute e >>= λ u. many es >>= λ us. some (more u us)
+
+mod _ (vs : List Value) where
+  found : (es : Exprs) (xs : List Value) → values es vs ≡ some xs →
+      (j : ℕ) (e : Expr) → nth es j ≡ some e → den e vs ≡ get_elem? xs j
+  found empty _ _ _ _ g = absurd cc
+  found (more a tail) xs h j e g =
+      let (v, f, u) = bind_found (den a vs) (λ v. values tail vs >>= λ bs. some (v ∷ bs)) h in
+      let (bs, b, z) = bind_found (values tail vs) (λ bs. some (v ∷ bs)) u in
+      let h = elim j as (λ i. nth (more a tail) i ≡ some e → den e vs ≡ get_elem? (v ∷ bs) i) [
+        | zero ↦ λ p. ap (λ q. den q vs) (sym (some-injective a e p)) ∙ f
+        | suc k ↦ found tail bs b k e ] in
+      h g ∙ ap (λ u. get_elem? u j) (some-injective _ _ z)
+  mod _ (args : Exprs) (xs : List Value) (actual : values args vs ≡ some xs) where
+    mutual
+      pub applied : (e u : Expr) → substitute args e ≡ some u → den u vs ≡ den e xs
+      applied (arg j) u h = found args xs actual j u h
+      applied (literal v) u h = ap (λ a. den a vs) (sym (some-injective _ _ h))
+      applied (field i j e) u h =
+          let (w, f, g) = bind_found (substitute args e) (λ a. limit (field i j a)) h in
+          ap (λ a. den a vs) (sym (only_if_found _ (field i j w) g).1) ∙ ap (part i j) (applied e w f)
+      applied (pack t i es) u h =
+          let (ws, f, g) = bind_found (many args es) (λ a. limit (pack t i a)) h in
+          ap (λ a. den a vs) (sym (only_if_found _ (pack t i ws) g).1)
+            ∙ ap (λ o. o >>= λ fs. some (aggregate t i (to_values fs))) (all es ws f)
+      all : (es us : Exprs) → many args es ≡ some us → values us vs ≡ values es xs
+      all empty us h = ap (λ a. values a vs) (sym (some-injective _ _ h))
+      all (more e es) us h =
+          let (w, f, g) = bind_found (substitute args e) (λ a. many args es >>= λ b. some (more a b)) h in
+          let (ws, j, z) = bind_found (many args es) (λ b. some (more w b)) g in
+          ap (λ a. values a vs) (sym (some-injective _ _ z))
+            ∙ ap (λ o. o >>= λ b. values ws vs >>= λ bs. some (b ∷ bs)) (applied e w f)
+            ∙ ap (λ o. den e xs >>= λ b. o >>= λ bs. some (b ∷ bs)) (all es ws j)
+
+abbrev pub Sound : (Callee → Option Expr) → Rule → Type 0
+Sound book rule = (a : Callee) (xs : List Value) (t : Concrete) (v : Value) →
+    raw rule (inr (call a xs t)) v → (e : Expr) → book a ≡ some e → den e xs ≡ some v
+
+mod _ (c : Context) (book : Callee → Option Expr) where
+  abbrev direct : FunctionRef → Option Expr
+  direct (function id gs) = read_callee c (λ _. none) (function id gs) >>= book
+  direct _ = none
+  abbrev pub rules : Rules State
+  rules = record {
+    dead = λ _. none; reject = λ _. false; merge = λ _ _ _. none; branch = λ p _. (p, p);
+    write = λ p d o. set p d (o >>= build c p);
+    on_call = λ p d name args. set p d (direct name >>= λ e. collect c p args >>= λ es. substitute es e >>= limit);
+  }
+  pub resolved : (name : FunctionRef) (x : Locals) (a : Callee) → read_callee c x name ≡ some a →
+      (e : Expr) → direct name ≡ some e → book a ≡ some e
+  resolved (function id gs) x a h e g = sym (ap (λ o. o >>= book) h) ∙ g
+  resolved _ _ _ _ _ g = absurd cc
+  abbrev pub valid : (rule : Rule) → Sound book rule → (vs : List Value) → Valid rules c (Holds vs)
+  valid rule sound vs = record {
+    rule = rule; join = λ _ _ _ _ _ _ g. absurd cc;
+    take = λ p x _ b h _. elim b as (λ t. Holds vs (cond t p p) x) [ true ↦ h | false ↦ h ];
+    put = λ p x d v o h. elim o as (λ a.
+        (elim a [ none ↦ Unit | some r ↦ Leaf (run_rvalue c.declarations.target r (evaluate c x r)) v ]) →
+        Holds vs (set p d (a >>= build c p)) (update x d v)) [
+          | none ↦ λ _. holds_after c p vs x h d v none (λ _ g. absurd cc)
+          | some r ↦ λ l. holds_after c p vs x h d v _ (computes c p vs x h r v l) ];
+    called = λ p x d name args who xs t v _ h n a _ fact. holds_after c p vs x h d v _ λ u g.
+      let (e, b, j) = bind_found (direct name) (λ e. collect c p args >>= λ es. substitute es e >>= limit) g in
+      let (es, f, z) = bind_found (collect c p args) (λ es. substitute es e >>= limit) j in
+      let (w, y, k) = bind_found (substitute es e) limit z in
+      ap (λ q. den q vs) (sym (only_if_found _ w k).1)
+        ∙ applied vs es xs (read_all c p vs x h args es f ∙ a) e w y
+        ∙ sound who xs t v fact e (resolved name x who n e b)
+  }

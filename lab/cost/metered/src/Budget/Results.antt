@@ -1,0 +1,109 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleMetered.Budget.Leaves use At, Leaf, replied
+from RattleTrees.Node use op
+from RattleTrees.Tree use ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, pure-bind, bind_assoc
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Denotation use reserving, aborting, run_statement, Flow, normally, exiting, returning, returned_value, and_then, run_body, context_of
+from RattleDenotation.Operations use reserve, for_frame, for_tables, abort, Room
+from RattleDenotation.Program use enter, Program, tree_for
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Syntax use Function, Body, Operand, Ty, seq, return, skip, type_overflow, local_types
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Proofs.Options use only_if_found, bind_found
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Outcomes use split
+from RattleMetered.Budget.Slice use Code
+from RattleMetered.Budget.Words use returned, got
+from RattleMetered.Budget.Journey use walk_with, follows_with, Under
+from RattleMetered.Budget.Origin use Expr, den, source, rules, valid, Holds, initial, start, read_one
+from RattleMetered.Budget.Leaves use free
+from native.List use get_elem?
+from std.Bool use Bool, cond, true, false
+from std.List use List
+from std.Logic use inl
+from std.Option use Option, some, none, some-injective
+from std.Path use ap, fun_ext, subst, refl, sym, ◌≡◌, ◌∙◌
+
+unreserve : (b : Bool) (r : Room) (t : Code Value) {v : Value} → Leaf (reserving b r t) v → Leaf t v
+unreserve false _ _ l = l
+unreserve true r t {v} l = elim (subst (At v) (root-node (op (inl (reserve r)) λ _. t)) l) [ replied _ _ _ _ p ↦ p ]
+passed : (b : Bool) (t : Code Value) {v : Value} → Leaf (cond b t (aborting type_overflow)) v → Leaf t v
+passed true _ l = l
+passed false _ {v} l = elim (subst (At v) (root-node (op (inl (abort type_overflow)) absurd)) l) [ replied _ _ bad _ _ ↦ absurd bad ]
+
+after : {A B : Type 0} {y : B} (t : Code A) (k : A → Code B) (a : A) → Leaf (t >>= k) y →
+    ((x : A) → Leaf t x → a ≡ x) → Leaf (k a) y
+after {y = y} t k a l eq = let (x, (p, h)) = split y t k l in subst (λ z. Leaf (k z) y) (sym (eq x p)) h
+
+pub entered : (P : Program) (id : ℕ) (ps : List Concrete) (vs : List Value) (res : Concrete) (f : Function) (v : Value) →
+    P.functions id ≡ some f → Leaf (enter P (invoke id ps vs res)) v →
+    (c : Context) × (context_of P.declarations f ps ≡ some c) × (g : Flow) ×
+    Leaf (run_body c (local_types f) f.body (get_elem? vs)) g × (returned_value c f.result g ≡ some v)
+entered P id ps vs res f v found l =
+    let h = subst (λ o. Leaf (tree_for P o (invoke id ps vs res)) v) found l in
+    let (c, (ctx, u)) = split v _ _ (unreserve (builds_tables f) for_tables _ (unreserve true for_frame _ h)) in
+    let (_, (_, w)) = split v _ _ (passed _ _ u) in
+    let run = after _ _ (get_elem? vs) w (λ _ p. (only_if_found _ _ (got _ p)).1) in
+    let (g, (path, end)) = split v _ _ run in (c, got _ ctx, g, path, got _ end)
+
+-- Summarize a terminal return only when no path through its prefix can return early.
+abbrev finish : Operand → Body
+finish a = seq (return a) skip
+abbrev append : Body → Body → Body
+append skip r = r
+append (seq s p) r = seq s (append p r)
+abbrev cut : (b : Body) → Option ((p : Body) × (a : Operand) × (b ≡ append p (finish a)))
+cut skip = none
+cut (seq (return a) skip) = some (skip, a, refl)
+cut (seq s b) = bind (cut b) λ z. some (seq s z.0, z.1, ap (seq s) z.2)
+
+abbrev blank : Callee → Option Expr
+blank _ = none
+mod _ (c : Context) where
+  abbrev scan : Body → Operand → Option Expr
+  scan p a = bind (walk_with (rules c blank) false initial p) λ z. source c z.0 a
+  abbrev pub summary : Body → Option Expr
+  summary b = bind (cut b) λ z. scan z.0 z.1
+
+  mod _ (ts : List Ty) (r : Body) where
+    abbrev k : Flow → Code Flow
+    k = and_then (run_body c ts r)
+    compose : (p : Body) (x : Locals) → (run_body c ts p x >>= k) ≡ run_body c ts (append p r) x
+    compose skip x = pure-bind (normally x) k
+    compose (seq s p) x =
+        let t = reserving (is_some (late_method s)) for_tables (run_statement c ts s x) in
+        bind_assoc t (and_then (run_body c ts p)) k ∙ ap (λ g. t >>= g)
+          (fun_ext λ f. elim f as (λ f. (and_then (run_body c ts p) f >>= k) ≡ and_then (run_body c ts (append p r)) f) [
+            | normally y ↦ compose p y
+            | exiting d y ↦ pure-bind (exiting d y) k
+            | returning v ↦ pure-bind (returning v) k ])
+
+  pub sound : (f : Function) (vs : List Value) (g : Flow) (v : Value) (e : Expr) → summary f.body ≡ some e →
+      Leaf (run_body c (local_types f) f.body (get_elem? vs)) g → returned_value c f.result g ≡ some v → den e vs ≡ some v
+  sound f vs g v e checked path end =
+      let (parts, _, seen) = bind_found (cut f.body) (λ z. scan z.0 z.1) checked in
+      let (p, a, shape) = parts in
+      let ts = local_types f in
+      let x = get_elem? vs in
+      let R = rules c blank in
+      let w = valid c blank free (λ _ _ _ _ _ _ bad. absurd cc) vs in
+      let (z, ok, expr) = bind_found (walk_with R false initial p) (λ z. source c z.0 a) seen in
+      let (u, (h, tail)) = split g _ _ (subst (λ t. Leaf t g)
+            (ap (λ b. run_body c ts b x) shape ∙ sym (compose ts (finish a) p x)) path) in
+      let law = follows_with R false c ts (Holds vs) w initial p x u (start vs) h z ok in
+      elim u as (λ b. Under R false c ts (Holds vs) w z b → Leaf (k ts (finish a) b) g → den e vs ≡ some v) [
+        | returning _ ↦ λ bad _. absurd bad
+        | exiting d y ↦ λ _ l. absurd (let clash = ap (returned_value c f.result) (returned (exiting d y) l) ∙ end in cc only clash)
+        | normally y ↦ λ holds l.
+            let value = λ (q : Value). some (returning q) in
+            let (b, (read_it, last)) = split g _ _ l in
+            let (q, found, result) = bind_found (read c y a) value (got _ read_it) in
+            let final = subst (λ j. Leaf (and_then (run_body c ts skip) j) g) (sym (some-injective _ _ result)) last in
+            let good = ap (returned_value c f.result) (returned (returning q) final) ∙ end in
+            read_one c z.0 vs y holds a e expr ∙ found ∙ ap some (only_if_found _ q good).1
+      ] law tail
