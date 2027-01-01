@@ -1,0 +1,130 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The witness methods come from the same program and are used at
+-- their proved rank. The next call takes the raised measure as input.
+mod Supplied {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleContracts.Forms.Facts use by_fact
+from RattleDescriptions.Calls use Floor, alive_floor
+from RattleDescriptions.Function {𝓁} use Constraint, permissions_if, part_is
+from RattleDescriptions.Mode {𝓁} use ranked_floor
+from RattleDescriptions.Use {𝓁} use Basics, UseHolds
+from RattleLanguage.Types use Declarations
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_machine, the_declarations
+from RattleOwnership.Stage use everything
+from RattleSep.Statements.Known use Known
+from RattleSpecs.Spec {𝓁} use AreGranted
+from RattleMetered.Budget.Basis {𝓁} use one as simple, Need, meaning, identify
+from RattleMetered.Budget.Bundle {𝓁} use
+    BundleOf, Slot, Inst, Located, at_slot, signature, names, needs, Kind, basic, associated,
+    direct, lasting, request, shape, described
+from RattleStatements.Goal {𝓁} use AreMet, IsMet
+from RattleStatements.Mode {𝓁} use deepened
+from RattleStatements.Proofs.Calls {𝓁} use IsCallable, called, by_impl
+from RattleStatements.Use {𝓁} use calls_function
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+abbrev pub initial : Floor
+initial = alive_floor everything
+
+abbrev pub at_rank : ℕ → Floor → Floor
+at_rank h prior = record (deepened initial) {
+  rank = h; measure = prior.measure; generic = prior.generic; is_deep = λ _ _. tt;
+}
+
+abbrev pub next : ℕ → Floor → Floor
+next h prior = ranked_floor h (at_rank h prior)
+
+abbrev full : ⦃D : Declarations⦄ → Known
+full ⦃D⦄ = record {
+  types = D.types; impls = D.impls;
+  has_types = λ _ _ eq. eq;
+  has_impls = λ _ _ eq. eq;
+  depth = D.limits.max_type_depth;
+  has_depth = omega;
+}
+
+-- A default method can require the implementing type without
+-- presupposing any other method on it.
+pub data Ground : Type 0 where
+  self_type : Ground
+  fact : Need → Ground
+
+abbrev classify : Constraint → Ground
+classify (part_is _ _ _) = self_type
+classify c = fact (identify [] c)
+
+abbrev interpret : BundleOf → Declarations → Ground → Constraint
+interpret b _ self_type = part_is b.witness 0 b.part
+interpret _ D (fact k) = meaning D k
+
+abbrev ground : BundleOf → Declarations → List Constraint → List Constraint
+ground _ _ [] = []
+ground b D (c ∷ cs) = interpret b D (classify c) ∷ ground b D cs
+
+abbrev pub Elementary : BundleOf → Inst → Type (𝓁 + 1)
+Elementary b x =
+    ◌≡◌ {A = Declarations → List Constraint} (λ D. needs D x)
+      (λ D. ground b D (needs D x))
+
+abbrev pub Derived : BundleOf → Inst → Type (𝓁 + 1)
+Derived b x =
+    ◌≡◌ {A = Declarations → List Constraint} (λ D. needs D x)
+      (λ D. described b D (needs D x))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics) (h : ℕ) (total : Bool) where
+  abbrev D : Declarations
+  D = S.declarations
+
+  abbrev pub Can : Floor → Inst → Type (𝓁 + 1)
+  Can prior x = IsCallable total (next h prior) (names D x) (signature D x)
+
+  pub grant : (prior : Floor) (x : Inst) → UseHolds G h (calls_function x.spec)
+      → x.spec.is_confined ≡ true
+      → AreMet G total (at_rank h prior) (needs D x)
+      → Can prior x
+  grant prior x live confined =
+      called G x.spec (x.args D) (at_rank h prior) live
+        (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt)
+
+  mod _ (b : BundleOf) (loc : Located b D) where
+    start : (k : Ground) → IsMet G total (at_rank h initial) (interpret b D k)
+    start self_type = record { satisfied = by_fact (16, λ i. (loc i).0) }
+    start (fact k) = simple G total (at_rank h initial) refl D k
+
+    first_calls : (cs : List Constraint) → AreMet G total (at_rank h initial) (ground b D cs)
+    first_calls [] = tt
+    first_calls (c ∷ cs) = (start (classify c), first_calls cs)
+
+    pub base : (x : Inst) → UseHolds G h (calls_function x.spec)
+        → x.spec.is_confined ≡ true → Elementary b x → Can initial x
+    base x live confined safe =
+        grant initial x live confined
+          (subst (AreMet G total (at_rank h initial)) (sym (λ i. safe i D)) (first_calls (needs D x)))
+
+  mod _ (b : BundleOf) (prior : Floor) (loc : Located b D)
+      (can : (i : Slot) → Can prior (b.entry i)) where
+    abbrev floor : Floor
+    floor = at_rank h (next h prior)
+
+    one : (k : Kind) → IsMet G total floor (shape b D k)
+    one (basic k) = simple G total floor refl D k
+    one associated = record { satisfied = by_fact (16, λ i. (loc i).0) }
+    one (direct i) =
+        by_impl G total {floor = floor} {f = names D (b.entry i)} {c = signature D (b.entry i)} full b.witness b.trait (b.index i) (can i) (at_slot b D loc i)
+    one (lasting i) = record {
+      satisfied = (by_impl G total {floor = floor} {f = names D (b.entry i)} {c = signature D (b.entry i)} full b.witness b.trait (b.index i)
+        (can i) (at_slot b D loc i)).satisfied;
+    }
+
+    pub each : (cs : List Constraint) → AreMet G total floor (described b D cs)
+    each [] = tt
+    each (c ∷ cs) = (one (request c), each cs)
+
+    pub via : (x : Inst) → UseHolds G h (calls_function x.spec)
+        → x.spec.is_confined ≡ true → Derived b x → Can (next h prior) x
+    via x live confined ok =
+        grant (next h prior) x live confined
+          (subst (AreMet G total floor) (sym (λ i. ok i D)) (each (needs D x)))

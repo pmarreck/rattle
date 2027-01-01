@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Transport a private use only along the selected proof's actual link.
+mod Roster {𝓁} where
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from RattleDescriptions.Crate {𝓁} use Every, HoldFrom
+from RattleDescriptions.Function {𝓁} use FunctionContract, Offer
+from RattleDescriptions.Use {𝓁} use Use
+from RattleGenerated.Tables {𝓁} use entries
+from RattleStatements.Linking.Crates {𝓁} use WithLocals, Internal, Requests
+from RattleStatements.Linking.Finding {𝓁} use IsIn, holds_if_in
+from RattleStatements.Linking.Programs {𝓁} use
+    all_together, all_imports, AreExported, as_linked, lower, higher
+from RattleStatements.Linking.Staged {𝓁} use StagedCrate, all_linked
+from RattleStatements.Use {𝓁} use calls_function
+from std.List use List, [], ◌∷◌
+from std.Logic use Lift
+from std.Path use subst, ◌≡◌
+
+abbrev pub Pair : StagedCrate → Requests → Type (𝓁 + 3)
+Pair c asks = WithLocals c.contents c.imports (entries c.exports) asks
+
+mod _ (asks : Requests) where
+  abbrev pub Pick : List StagedCrate → ℕ → Type (𝓁 + 3)
+  Pick [] _ = Lift {0, 𝓁 + 3} ⊥
+  Pick (c ∷ _) zero = Pair c asks
+  Pick (_ ∷ cs) (suc i) = Pick cs i
+
+  abbrev pub Matches : (cs : List StagedCrate) (i : ℕ) → Pick cs i → Type (𝓁 + 3)
+  Matches [] _ _ = Lift {0, 𝓁 + 3} ⊥
+  Matches (c ∷ _) zero p = p.0 ≡ c.theorem
+  Matches (_ ∷ cs) (suc i) p = Matches cs i p
+
+  mod _ (s : FunctionContract) (height : ℕ) (member : IsIn asks (height, calls_function s))
+      (facts : List Use) where
+    narrow : (specs : Offer) → Internal specs asks → Internal specs [ (height, calls_function s) ]
+    narrow specs h = record {
+      provide = λ runtime markers base declared.
+        (holds_if_in (λ (ask : ℕ × Use). HoldFrom runtime markers (base + ask.0) [ ask.1 ])
+          asks (h.provide runtime markers base declared) (height, calls_function s) member, tt);
+    }
+
+    pub selected : (cs : List StagedCrate) (i : ℕ) (p : Pick cs i) → Matches cs i p
+        → (each : Every AreExported (all_imports facts (all_linked cs)))
+        → (r : ℕ) × Internal (all_together facts (all_linked cs) each).specs [ (r, calls_function s) ]
+    selected [] _ p _ _ = absurd p.lower
+    selected (c ∷ cs) zero p eq each =
+        let rank = (all_together facts (all_linked cs) each.1).height + height in
+        (rank, higher facts (as_linked c.theorem) (all_linked cs) each height (calls_function s)
+          (narrow c.theorem.specs (subst (λ proof. Internal proof.specs asks) eq p.1)))
+    selected (c ∷ cs) (suc i) p eq each =
+        let h = selected cs i p eq each.1 in
+        (h.0, lower facts (as_linked c.theorem) (all_linked cs) each [ (h.0, calls_function s) ] h.1)

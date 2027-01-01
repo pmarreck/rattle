@@ -28,6 +28,35 @@ through the type declarations. If the analysis can't resolve the place,
 it declines to give a price. The test swaps the variant and field indices
 and checks that the proof fails.
 
+A loop needs more than a price for its body. Each trip back to the
+top must reduce the work left. [Progress](metered/src/Budget/Progress.antt)
+checks that property. [Turns](metered/src/Budget/Turns.antt) charges
+for the prefix, the loop and the code that follows. It includes a
+full extra turn to cover the final test. That can overestimate traffic
+even on empty input. In a private experiment we also tried this code
+unchanged on a loop from a second program, without a linked proof.
+
+Run `bash lab/cost/metered/check` with the project's AnTT on PATH.
+On x86-64 Linux, `./test` includes it. The check assembles the proof
+library in a fresh directory. The [linker patch](metered/linking/locals.patch)
+lets the proof inspect local calls at their declared ranks while keeping
+those functions out of the exports available to other crates.
+
+The [fixture](metered/fixture/rows.tsv) supplies candidates for testing
+the interface. Each row lists a position, function ID, type arguments,
+steps, bytes and the kind of evidence to request. An `export` needs a
+position in the table. A `fixed` plan uses that position for a local
+call. For `linear` and `derived` plans the two prices are intercepts.
+The next four fields identify the counter and limit locals and give
+the two slopes. A derived plan also names a helper's slot and supplies
+a proposed expression and a test for its meaning.
+
+[The generator](metered/fixture/render.awk) writes the table and its
+position proofs. The check compares both files with saved hashes, then
+AnTT checks the proofs. This checks how an entry is selected. To prove
+the candidate prices, a client must also supply the linked program
+and show that the calculations on its bodies agree with the candidates.
+
 ## What to read
 
 Start with [Result.antt](../../rattle/logic/statements/src/Budget/Result.antt). Given the proof for a

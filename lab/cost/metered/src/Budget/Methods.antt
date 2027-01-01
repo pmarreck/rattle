@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A chain ends with methods whose obligations can all be discharged
+-- directly. Each higher level uses only the one below.
+mod Methods {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleDescriptions.Calls use Floor
+from RattleDescriptions.Use {𝓁} use Basics, UseHolds
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleMetered.Budget.Bundle {𝓁} use BundleOf, Inst, Slot, first, second, third, fourth, Located
+from RattleMetered.Budget.Supplied {𝓁} use Elementary, Derived, initial, next, Can, base, via
+from RattleStatements.Use {𝓁} use calls_function
+from std.Bool use Bool, true
+from std.Path use ◌≡◌
+
+pub data Chain : Type (𝓁 + 2) where
+  bottom : BundleOf → Chain
+  above : BundleOf → Chain → Chain
+
+abbrev pub top : Chain → BundleOf
+top (bottom b) = b
+top (above b _) = b
+
+abbrev pub prior : ℕ → Chain → Floor
+prior _ (bottom _) = initial
+prior h (above _ tail) = next h (prior h tail)
+
+abbrev pub rule : Chain → Inst → Type (𝓁 + 1)
+rule (bottom b) = Elementary b
+rule (above _ tail) = Derived (top tail)
+
+abbrev pub EverySlot {κ} : (Slot → Type κ) → Type κ
+EverySlot T = T first × (T second × (T third × T fourth))
+
+pub select {κ} : (T : Slot → Type κ) → EverySlot T → (i : Slot) → T i
+select _ h first = h.0
+select _ h second = h.1.0
+select _ h third = h.1.1.0
+select _ h fourth = h.1.1.1
+
+abbrev pub Certified : Chain → Type (𝓁 + 1)
+Certified chain =
+    EverySlot λ i. let x = (top chain).entry i in (x.spec.is_confined ≡ true) × rule chain x
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics) (h : ℕ) (total : Bool) where
+  abbrev pub Verified : Chain → Type (𝓁 + 1)
+  Verified chain = (i : Slot) → Can G h total (prior h chain) ((top chain).entry i)
+
+  abbrev pub Offered : BundleOf → Type (𝓁 + 1)
+  Offered b = (i : Slot) → UseHolds G h (calls_function (b.entry i).spec)
+
+  pub alone : (b : BundleOf) → Offered b → Certified (bottom b) → Located b S.declarations → Verified (bottom b)
+  alone b holds ok loc i =
+      let proof = select (λ j. let x = b.entry j in (x.spec.is_confined ≡ true) × Elementary b x) ok i in
+      base G h total b loc (b.entry i) (holds i) proof.0 proof.1
+
+  pub more : (b : BundleOf) (tail : Chain) → Offered b → Certified (above b tail)
+      → Located (top tail) S.declarations → Verified tail → Verified (above b tail)
+  more b tail holds ok loc checked i =
+      let proof = select (λ j. let x = b.entry j in (x.spec.is_confined ≡ true) × Derived (top tail) x) ok i in
+      via G h total (top tail) (prior h tail) loc checked (b.entry i) (holds i) proof.0 proof.1

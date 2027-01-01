@@ -1,0 +1,159 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+mod MethodRows {κ μ (𝓁 ≥ κ ⊔ μ)} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleDenotation.Program use Program
+from RattleDescriptions.Calls use Wanted
+from RattleDescriptions.Function {𝓁} use FunctionContract
+from RattleDescriptions.Program use MainContract
+from RattleDescriptions.Use {𝓁} use Use, Host, Basics
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Verified use StartsWith, with_statics
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value, Callee
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleDescriptions.Callable {𝓁} use row_at
+
+from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_for, actual, offered
+from RattleMetered.Budget.LiftRow {𝓁} use Watched
+from RattleStatements.Linking.Closing {κ, μ, 𝓁} use correct_with
+from RattleStatements.Linking.Launching {𝓁} use LoadsWithInputs
+from RattleStatements.Linking.Library {𝓁} use Library
+from RattleStatements.Linking.Programs {𝓁} use KnownHost, all_exports, every_import, given_by
+from RattleStatements.Linking.Staged {𝓁} use
+    AllImportsFound, AreExportedBy, IdsAreApart, StagedCrate, all_linked, are_exported
+from RattleStatements.Linking.Staged.Program {κ, μ, 𝓁} use
+    HaveTheCode, HasMain, RulesAgree, staged_links
+from RattleStatements.Use {𝓁} use calls_function
+from RattleTriples.Fold use Fold
+from std.Bool use true, Bool
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use subst, sym, ◌≡◌
+from RattleOwnership.Stored.Setting {𝓁} use Declared
+from RattleMetered.Budget.Tariff use Checked, Entry, target, At
+from RattleMetered.Budget.Offer use rows
+from RattleMetered.Budget.Entire {𝓁} use all
+from RattleMetered.Budget.Methods {𝓁} use
+    Chain, bottom, above, top, prior, Certified, Verified, Offered, alone, more
+from RattleMetered.Budget.Bundle {𝓁} use
+    Inst, BundleOf, uses, Located, first, second, third, fourth, signature, names
+from RattleMetered.Budget.Supplied {𝓁} use Derived, next, via
+from RattleStatements.Proofs.Calls {𝓁} use declared_at
+
+
+mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
+    (main : MainContract {κ, μ}) (code : List CrateCode) (lock : ℕ) where
+  abbrev linked : Program
+  linked = link host.target host.limits host.system_calls code
+
+  abbrev exports : List Use
+  exports = all_exports (given_by host known (every_import (all_linked crates))) (all_linked crates)
+
+  abbrev Layer : Chain → Type (𝓁 + 3)
+  Layer chain = AreExportedBy host known crates (uses (top chain)) ×
+      (Certified chain × Located (top chain) linked.declarations)
+
+  abbrev pub Passed : Chain → Type (𝓁 + 3)
+  Passed (bottom b) = Layer (bottom b)
+  Passed (above b tail) = Layer (above b tail) × Passed tail
+
+  upper : (chain : Chain) → Passed chain → Layer chain
+  upper (bottom _) p = p
+  upper (above _ _) p = p.0
+
+  mod _ (same : HaveTheCode host known crates main code)
+      (has : HasMain host known crates main lock) (imports : AllImportsFound host known crates)
+      (apart : IdsAreApart crates) (loads : LoadsWithInputs known.loading.launcher.loader linked)
+      (agree : RulesAgree host known crates main)
+      (e : Entry) (at : At e rows)
+      (f : FunctionContract) (g : Declarations → f.Generics) (chain : Chain) where
+    abbrev x : Inst
+    x = record { spec = f; args = g }
+    mod _ (input : known.loading.launcher.Input)
+        (it : StartsWith known.loading.launcher.loader linked main.id input) where
+      abbrev P : Program
+      P = with_statics (known.loading.launcher.loader.statics input) linked
+
+      pub lib : Library exports P
+      lib =
+        let links = staged_links host known crates main code lock same has imports apart loads agree in
+        (correct_with host known code (all_linked crates) main lock links input it.is_given
+          (loads.given main.id input it)).1
+
+      instance abbrev resources : Resources
+      resources = resources_for exports P lib
+      instance abbrev setting : Setting
+      setting = setting_for exports P lib
+
+
+      abbrev G : Basics
+      G = (actual exports P lib).basics
+      abbrev height : ℕ
+      height = (actual exports P lib).height
+      abbrev D : Declarations
+      D = setting.declarations
+
+      locate : (c : Chain) → Passed c → Located (top c) D
+      locate c p =
+          let eq : D ≡ linked.declarations = λ i. (lib.program i).declarations in
+          subst (Located (top c)) (sym eq) (upper c p).1.1
+
+      offers : (total : Bool) (b : BundleOf) → AreExportedBy host known crates (uses b)
+          → Offered G height total b
+      offers total b found first =
+          offered exports P lib (calls_function (b.entry first).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).0
+      offers total b found second =
+          offered exports P lib (calls_function (b.entry second).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.0
+      offers total b found third =
+          offered exports P lib (calls_function (b.entry third).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.0
+      offers total b found fourth =
+          offered exports P lib (calls_function (b.entry fourth).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.1.0
+
+      check_methods : (total : Bool) (c : Chain) → Passed c → Verified G height total c
+      check_methods total (bottom b) p =
+          alone G height total b (offers total b p.0) p.1.0 (locate (bottom b) p)
+      check_methods total (above b tail) p =
+          more G height total b tail (offers total b p.0.0) p.0.1.0
+            (locate tail p.1) (check_methods total tail p.1)
+
+      abbrev pub Result : Type (𝓁 + 2)
+      Result = (wanted : Wanted) (limit : Fold) (pre : ThreadId → Assertion)
+          (post : ThreadId → Value → Assertion)
+          → (mir : Function) × ((P.functions e.id ≡ some mir) ×
+              Watched P e.id e.params mir e.steps e.bytes (row_at (signature D x) wanted
+                (next height (next height (prior height chain)))) limit pre post)
+
+      prove : Checked linked rows → AreExportedBy host known crates [ calls_function f ]
+          → f.is_confined ≡ true → Derived (top chain) x
+          → ◌≡◌ {A = Declarations → Callee} (λ d. names d x) (λ _. target e)
+          → Passed chain → Result
+      prove paid visible confined ok plain good wanted limit pre post =
+        let s = row_at (signature D x) wanted (next height (next height (prior height chain))) in
+        let found = (are_exported host known (every_import (all_linked crates)) crates
+            [ calls_function f ] tt visible).0 in
+        let live = offered exports P lib (calls_function f) found in
+        let can = via G height wanted.is_total (top chain) (prior height chain)
+            (locate chain good) (check_methods wanted.is_total chain good) x live confined ok in
+        let claim = declared_at wanted can in
+        let priced = all exports P lib limit pre post rows paid e at in
+        (priced.0, (priced.1.0, priced.1.1 s
+          (subst (λ who. Declared who s) (λ i. plain i D) claim)))
+
+    abbrev pub All : Type (𝓁 + 2)
+    All = (input : known.loading.launcher.Input)
+        (it : StartsWith known.loading.launcher.loader linked main.id input) → Result input it
+
+    pub check : Checked linked rows
+        → AreExportedBy host known crates [ calls_function f ]
+        → f.is_confined ≡ true → Derived (top chain) x
+        → ◌≡◌ {A = Declarations → Callee} (λ d. names d x) (λ _. target e)
+        → Passed chain → All
+    check paid visible confined ok plain good input it =
+      prove input it paid visible confined ok plain good

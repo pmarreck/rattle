@@ -1,0 +1,232 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Read an exported contract at the final link rank. No separate row or
+-- assumption about the meaning of the body is supplied by the client.
+mod Exported {𝓁} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleDenotation.Program use Program
+from RattleDescriptions.Callable {𝓁} use row_at
+from RattleDescriptions.Calls use Floor, Wanted, alive_floor
+from RattleDescriptions.Function {𝓁} use FunctionContract, callee_at, permissions_if
+from RattleDescriptions.Mode {𝓁} use ranked_floor
+from RattleDescriptions.Use {𝓁} use Use, Basics, UseHolds
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Callee, Value
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleOwnership.Stage use everything
+from RattleOwnership.Stored.Setting {𝓁} use Declared
+from RattleSpecs.Spec {𝓁} use AreGranted
+from RattleMetered.Budget.Labels.Meaning use do_call
+from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_for, actual, offered, at_link
+from RattleMetered.Budget.LiftRow {𝓁} use Watched
+from RattleMetered.Budget.Within use Within
+from RattleStatements.Goal {𝓁} use AreMet
+from RattleStatements.Linking.Finding {𝓁} use IsIn, holds_if_in
+from RattleStatements.Linking.Library {𝓁} use Library, LocalLibrary, public_only
+from RattleStatements.Linking.Crates {𝓁} use Requests
+from RattleMetered.Budget.Library {𝓁} use inside, local_rows
+from RattleStatements.Mode {𝓁} use deepened
+from RattleStatements.Proofs.Calls {𝓁} use called, declared_at
+from RattleStatements.Use {𝓁} use calls_function
+from RattleTriples.Fold use Fold
+from std.Bool use true
+from std.List use List, []
+from std.Option use some
+from std.Path use subst, sym, refl, ◌≡◌
+from RattleMetered.Budget.Basis {𝓁} use projected as allowed, discharge
+from RattleContracts.Forms.Facts use by_fact
+from RattleDescriptions.Function {𝓁} use Constraint, is_copy
+from RattleDescriptions.Use {𝓁} use copy_impl
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Types use Concrete, Declarations, scalar
+from RattleMetered.Budget.Basis {𝓁} use Need, one, identify, meaning
+from RattleOwnership.Builtin {𝓁} use Scalar
+from RattleOwnership.Name {𝓁} use concrete_of
+from RattleSpecs.Markers {𝓁} use IsCopy, IsScalar, Preserves, by_listed, or_no_impl, unconditional
+from RattleStatements.Goal {𝓁} use IsMet
+from std.Bool use Bool
+from std.List use ◌∷◌
+
+abbrev pub scalars : Use
+scalars = copy_impl 0 (λ _. unconditional IsScalar)
+abbrev pub primitive : Concrete → Ty
+primitive (scalar t) = t
+primitive _ = Ty.unit
+pub data Requirement : Type 0 where
+  ordinary : Need → Requirement
+  copying : Ty → Requirement
+abbrev pub classify : List Concrete → Constraint → Requirement
+classify _ (is_copy t) = copying (primitive (concrete_of t))
+classify ts c = ordinary (identify ts c)
+abbrev pub restore : Declarations → Requirement → Constraint
+restore _ (copying t) = is_copy (Scalar t)
+restore D (ordinary n) = meaning D n
+-- A non-scalar Copy bound cannot equal the reconstructed constraint.
+abbrev pub reconstructed : Declarations → List Concrete → List Constraint → List Constraint
+reconstructed _ _ [] = []
+reconstructed D ts (c ∷ cs) = restore D (classify ts c) ∷ reconstructed D ts cs
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics) (h : ℕ)
+    (used : UseHolds G h scalars) (total : Bool) (floor : Floor) (live : floor.alive ≡ everything) where
+  solve : (D : Declarations) (n : Requirement) → IsMet G total floor (restore D n)
+  solve D (ordinary n) = one G total floor live D n
+  solve _ (copying t) =
+    let promote : Preserves (IsCopy G.markers) (unconditional IsScalar) =
+      subst (λ i. Preserves (IsCopy G.markers) (or_no_impl i)) used.found
+        λ _ covers parts. record {
+          steps = by_listed 0 λ i. (parts i).steps;
+          derives = (covers, λ i. (parts i).derives)
+        } in
+    record { satisfied = by_fact (promote (Scalar t) (record { lower = (refl, refl) }) λ i. absurd i) }
+  solve_all : (D : Declarations) (ts : List Concrete) (cs : List Constraint)
+      → AreMet G total floor (reconstructed D ts cs)
+  solve_all _ _ [] = tt
+  solve_all D ts (c ∷ cs) = (solve D (classify ts c), solve_all D ts cs)
+
+mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
+  instance abbrev resources : Resources
+  resources = resources_for exports P lib
+  instance abbrev setting : Setting
+  setting = setting_for exports P lib
+
+  mod _ (height : ℕ) (G : Basics) where
+    abbrev floor : Floor
+    floor = record (deepened (alive_floor everything)) {
+      rank = height; is_deep = λ _ _. tt;
+    }
+
+    mod _ (f : FunctionContract) (g : f.Generics) (wanted : Wanted) where
+      abbrev pub target_at : Callee
+      target_at = callee_at f setting.declarations g
+      abbrev pub at_height : Row
+      at_height = row_at (f.at_generics setting.declarations g).callable wanted (ranked_floor floor.rank floor)
+
+      pub from_row : UseHolds G height (calls_function f)
+          → f.is_confined ≡ true
+          → (f.at_generics setting.declarations g).constraints ≡ []
+          → Declared target_at at_height
+      from_row found confined empty =
+          declared_at wanted (called G f g floor found
+            (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt)
+            (subst (AreMet G wanted.is_total floor) (sym empty) tt))
+
+      pub confirmed : UseHolds G height (calls_function f)
+          → f.is_confined ≡ true
+          → (f.at_generics setting.declarations g).constraints ≡
+              allowed setting.declarations (f.at_generics setting.declarations g).generic_args (f.at_generics setting.declarations g).constraints
+          → Declared target_at at_height
+      confirmed found confined empty =
+          declared_at wanted (called G f g floor found
+            (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt)
+            (discharge G wanted.is_total floor refl setting.declarations
+              (f.at_generics setting.declarations g).generic_args (f.at_generics setting.declarations g).constraints empty))
+
+      pub from_offer : (mir : Function) (n b : ℕ)
+          (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+          → UseHolds G height (calls_function f)
+          → f.is_confined ≡ true
+          → (f.at_generics setting.declarations g).constraints ≡ []
+          → P.functions f.id ≡ some mir
+          → ((args : List Value) → Within (do_call P.declarations mir target_at.generic_args args at_height.result) n b)
+          → Watched P f.id target_at.generic_args mir n b at_height limit pre post
+      from_offer mir n b limit pre post found confined empty named priced =
+          at_link exports P lib target_at at_height mir n b limit pre post named (from_row found confined empty)
+            λ args _. priced args
+
+  mod _ (f : FunctionContract) (g : f.Generics) (wanted : Wanted) where
+    abbrev pub target : Callee
+    target = target_at (actual exports P lib).height (actual exports P lib).basics f g wanted
+    abbrev pub row : Row
+    row = at_height (actual exports P lib).height (actual exports P lib).basics f g wanted
+
+    pub declared : IsIn exports (calls_function f)
+        → f.is_confined ≡ true
+        → (f.at_generics setting.declarations g).constraints ≡ []
+        → Declared target row
+    declared found =
+        from_row (actual exports P lib).height (actual exports P lib).basics f g wanted
+          (offered exports P lib (calls_function f) found)
+
+    pub confirmed_public : IsIn exports (calls_function f)
+        → IsIn exports scalars
+        → f.is_confined ≡ true
+        → (f.at_generics setting.declarations g).constraints ≡
+              reconstructed setting.declarations (f.at_generics setting.declarations g).generic_args (f.at_generics setting.declarations g).constraints
+        → Declared target row
+    confirmed_public found visible confined eq =
+        let o = actual exports P lib in
+        let base = floor o.height o.basics in
+        let need = f.at_generics setting.declarations g in
+        let met = solve_all o.basics o.height (offered exports P lib scalars visible) wanted.is_total base refl
+              setting.declarations need.generic_args need.constraints in
+        declared_at wanted (called o.basics f g base (offered exports P lib (calls_function f) found)
+          (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt)
+          (subst (AreMet o.basics wanted.is_total base) (sym eq) met))
+
+    pub watched : (mir : Function) (n b : ℕ)
+        (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+        → IsIn exports (calls_function f)
+        → f.is_confined ≡ true
+        → (f.at_generics setting.declarations g).constraints ≡ []
+        → P.functions f.id ≡ some mir
+        → ((args : List Value) → Within (do_call P.declarations mir target.generic_args args row.result) n b)
+        → Watched P f.id target.generic_args mir n b row limit pre post
+    watched mir n b limit pre post found =
+        from_offer (actual exports P lib).height (actual exports P lib).basics f g wanted
+          mir n b limit pre post (offered exports P lib (calls_function f) found)
+
+-- A local row can be used only at a rank proved for that request.
+mod _ (exports : List Use) (requests : Requests) (P : Program)
+    (local_lib : LocalLibrary exports requests P) where
+  abbrev projected : Library exports P
+  projected = public_only exports requests P local_lib
+  instance abbrev local_resources : Resources
+  local_resources = resources_for exports P projected
+  instance abbrev local_setting : Setting
+  local_setting = setting_for exports P projected
+  abbrev G : Basics
+  G = (local_rows exports requests P local_lib).basics
+
+  mod _ (rank : ℕ) (f : FunctionContract) (g : f.Generics) (wanted : Wanted) where
+    abbrev pub private_row : Row
+    private_row = at_height exports P projected rank G f g wanted
+    abbrev who : Callee
+    who = target_at exports P projected rank G f g wanted
+
+    pub local_declaration : IsIn requests (rank, calls_function f)
+        → f.is_confined ≡ true
+        → (f.at_generics local_setting.declarations g).constraints ≡ []
+        → Declared who private_row
+    local_declaration found =
+        from_row exports P projected rank G f g wanted
+          (inside exports requests P local_lib rank (calls_function f) found)
+
+    pub confirmed_local : IsIn requests (rank, calls_function f)
+        → IsIn exports scalars
+        → f.is_confined ≡ true
+        → (f.at_generics local_setting.declarations g).constraints ≡
+              reconstructed local_setting.declarations (f.at_generics local_setting.declarations g).generic_args (f.at_generics local_setting.declarations g).constraints
+        → Declared who private_row
+    confirmed_local found visible confined eq =
+        let o = local_rows exports requests P local_lib in
+        let base = floor exports P projected rank G in
+        let need = f.at_generics local_setting.declarations g in
+        let met = solve_all G o.height (holds_if_in (UseHolds G o.height) exports o.each scalars visible) wanted.is_total base refl
+            local_setting.declarations need.generic_args need.constraints in
+        declared_at wanted (called G f g base (inside exports requests P local_lib rank (calls_function f) found)
+          (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt)
+          (subst (AreMet G wanted.is_total base) (sym eq) met))
+
+    pub local_watch : (mir : Function) (n b : ℕ)
+        (limit : Fold) (pre : ThreadId → Assertion) (post : ThreadId → Value → Assertion)
+        → IsIn requests (rank, calls_function f)
+        → f.is_confined ≡ true
+        → (f.at_generics local_setting.declarations g).constraints ≡ []
+        → P.functions f.id ≡ some mir
+        → ((args : List Value) → Within (do_call P.declarations mir who.generic_args args private_row.result) n b)
+        → Watched P f.id who.generic_args mir n b private_row limit pre post
+    local_watch mir n b limit pre post found =
+        from_offer exports P projected rank G f g wanted mir n b limit pre post
+          (inside exports requests P local_lib rank (calls_function f) found)

@@ -41,6 +41,15 @@ while read -r module; do
   sed 's/RattleStatements\.Budget\./RattleMetered.Budget./g' "../statements/$file" >"$file"
 done <"$given/shared.txt"
 
+# Build the example table and witnesses from the same candidate list.
+(
+  cd src/Budget
+  test ! -e Offer.antt && test ! -e Slots.antt || exit 1
+  install -m600 "$given/fixture/slots.in" Slots.antt
+  awk -v slots=Slots.antt -f "$given/fixture/render.awk" "$given/fixture/rows.tsv" >Offer.antt
+  sha256sum -c --quiet "$given/fixture/generated.sha256"
+)
+
 # Discover the module tree, including new files in nested directories.
 find src -type d | sort | while read -r dir; do
   index=$dir.antt

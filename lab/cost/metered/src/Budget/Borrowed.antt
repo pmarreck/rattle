@@ -1,0 +1,257 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+mod Borrowed {κ μ (𝓁 ≥ κ ⊔ μ)} where
+from Prim.Native.Nat use ℕ
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources
+from RattleDenotation.Program use Program
+from RattleDescriptions.Calls use Wanted, Floor
+from RattleDescriptions.Function {𝓁} use FunctionContract, Constraint, other_bound, outlived_by, lasts_the_call, permissions_if
+from RattleDescriptions.Program use MainContract
+from RattleDescriptions.Use {𝓁} use Use, Host, Basics
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Verified use StartsWith, with_statics
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Value, Callee
+from RattleMemory.Memory use ThreadId
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleDescriptions.Callable {𝓁} use row_at
+
+from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_for, actual, offered
+from RattleMetered.Budget.LiftRow {𝓁} use Watched
+from RattleStatements.Linking.Closing {κ, μ, 𝓁} use correct_with
+from RattleStatements.Linking.Launching {𝓁} use LoadsWithInputs
+from RattleStatements.Linking.Library {𝓁} use Library
+from RattleStatements.Linking.Programs {𝓁} use KnownHost, all_exports, every_import, given_by
+from RattleStatements.Linking.Staged {𝓁} use
+    AllImportsFound, AreExportedBy, IdsAreApart, StagedCrate, all_linked, are_exported
+from RattleStatements.Linking.Staged.Program {κ, μ, 𝓁} use
+    HaveTheCode, HasMain, RulesAgree, staged_links
+from RattleStatements.Use {𝓁} use calls_function
+from RattleTriples.Fold use Fold
+from std.Bool use true, Bool
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use subst, sym, refl, ◌≡◌
+from RattleOwnership.Stored.Setting {𝓁} use Declared
+from RattleMetered.Budget.Tariff use Checked, Entry, target, At
+from RattleMetered.Budget.Offer use rows
+from RattleMetered.Budget.Entire {𝓁} use all
+from RattleMetered.Budget.Methods {𝓁} use
+    Chain, bottom, above, top, prior, Certified, Verified, Offered, alone, more
+from RattleMetered.Budget.Bundle {𝓁} use
+    Inst, BundleOf, uses, Located, first, second, third, fourth, signature, names, described, needs
+from RattleMetered.Budget.Supplied {𝓁} use initial, at_rank, next, each as table_facts
+from RattleStatements.Proofs.Calls {𝓁} use declared_at, called, all_met_above
+
+
+from RattleContracts.Forms.Facts use by_fact
+from RattleDescriptions.Mode {𝓁} use ranked_floor, IsBelow
+from RattleOwnership.Lifetime use Lifetime, ◌⊑◌
+from RattleSpecs.Spec {𝓁} use AreGranted
+from RattleStatements.Goal {𝓁} use IsMet, AreMet
+from RattleStatements.Proofs.Floors {𝓁} use same_floor
+from RattleMetered.Budget.Basis {𝓁} use identify, meaning, one as automatic
+
+pub data Route : Type (𝓁 + 2) where
+  simple : Route
+  methods : Chain → Route
+
+abbrev before : ℕ → Route → Floor
+before _ simple = initial
+before h (methods c) = next h (prior h c)
+
+-- The only nonempty lifetime is the borrow. RangeFrom also needs
+-- its element type to outlive the borrow. These elements own no borrows.
+abbrev plain : Lifetime → Declarations → Constraint → Constraint
+plain a _ (other_bound _) = outlived_by a []
+plain _ D c = meaning D (identify [] c)
+
+abbrev plain_tail : Lifetime → Declarations → List Constraint → List Constraint
+plain_tail _ _ [] = []
+plain_tail a D (c ∷ cs) = plain a D c ∷ plain_tail a D cs
+
+abbrev rest : Route → Lifetime → Declarations → List Constraint → List Constraint
+rest simple a D cs = plain_tail a D cs
+rest (methods c) _ D cs = described (top c) D cs
+
+abbrev after_first : List Constraint → List Constraint
+after_first [] = []
+after_first (_ ∷ cs) = cs
+
+abbrev pub sample : Lifetime
+sample = [ 1 ]
+abbrev pub duration : Lifetime
+duration = [ 1 ]
+
+mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
+    (main : MainContract {κ, μ}) (code : List CrateCode) (lock : ℕ) where
+  abbrev linked : Program
+  linked = link host.target host.limits host.system_calls code
+
+  abbrev exports : List Use
+  exports = all_exports (given_by host known (every_import (all_linked crates))) (all_linked crates)
+
+  abbrev Layer : Chain → Type (𝓁 + 3)
+  Layer chain = AreExportedBy host known crates (uses (top chain)) ×
+      (Certified chain × Located (top chain) linked.declarations)
+
+  abbrev pub Passed : Chain → Type (𝓁 + 3)
+  Passed (bottom b) = Layer (bottom b)
+  Passed (above b tail) = Layer (above b tail) × Passed tail
+
+  abbrev Support : Route → Type (𝓁 + 3)
+  Support simple = Unit {𝓁 + 3}
+  Support (methods c) = Passed c
+
+  upper : (chain : Chain) → Passed chain → Layer chain
+  upper (bottom _) p = p
+  upper (above _ _) p = p.0
+
+  mod _ (same : HaveTheCode host known crates main code)
+      (has : HasMain host known crates main lock) (imports : AllImportsFound host known crates)
+      (apart : IdsAreApart crates) (loads : LoadsWithInputs known.loading.launcher.loader linked)
+      (agree : RulesAgree host known crates main)
+      (e : Entry) (at : At e rows)
+      (f : FunctionContract) (g : Lifetime → Declarations → f.Generics)
+      (borrow : f.Generics → Lifetime) (route : Route) where
+    abbrev x : Lifetime → Inst
+    x a = record { spec = f; args = g a }
+
+    abbrev Tail : Lifetime → Declarations → List Constraint
+    Tail a E = after_first (needs E (x a))
+
+    abbrev Complete : Type (𝓁 + 1)
+    Complete = ◌≡◌ {A = Lifetime → Declarations → List Constraint}
+      (λ a E. needs E (x a))
+      (λ a E. lasts_the_call a ∷ rest route a E (Tail a E))
+
+    abbrev Same : Type 0
+    Same = ◌≡◌ {A = Lifetime → Declarations → Callee} (λ a E. names E (x a)) (λ _ _. target e)
+
+    abbrev Reads : Type 0
+    Reads = ◌≡◌ {A = Lifetime → Declarations → Lifetime} (λ a E. borrow (g a E)) (λ a _. a)
+
+    mod _ (input : known.loading.launcher.Input)
+        (it : StartsWith known.loading.launcher.loader linked main.id input) where
+      abbrev P : Program
+      P = with_statics (known.loading.launcher.loader.statics input) linked
+
+      pub lib : Library exports P
+      lib =
+        let links = staged_links host known crates main code lock same has imports apart loads agree in
+        (correct_with host known code (all_linked crates) main lock links input it.is_given
+          (loads.given main.id input it)).1
+
+      instance abbrev resources : Resources
+      resources = resources_for exports P lib
+      instance abbrev setting : Setting
+      setting = setting_for exports P lib
+
+
+      abbrev G : Basics
+      G = (actual exports P lib).basics
+      abbrev height : ℕ
+      height = (actual exports P lib).height
+      abbrev D : Declarations
+      D = setting.declarations
+
+      locate : (c : Chain) → Passed c → Located (top c) D
+      locate c p =
+          let eq : D ≡ linked.declarations = λ i. (lib.program i).declarations in
+          subst (Located (top c)) (sym eq) (upper c p).1.1
+
+      offers : (total : Bool) (b : BundleOf) → AreExportedBy host known crates (uses b)
+          → Offered G height total b
+      offers total b found first =
+          offered exports P lib (calls_function (b.entry first).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).0
+      offers total b found second =
+          offered exports P lib (calls_function (b.entry second).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.0
+      offers total b found third =
+          offered exports P lib (calls_function (b.entry third).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.0
+      offers total b found fourth =
+          offered exports P lib (calls_function (b.entry fourth).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.1.0
+
+      check_methods : (total : Bool) (c : Chain) → Passed c → Verified G height total c
+      check_methods total (bottom b) p =
+          alone G height total b (offers total b p.0) p.1.0 (locate (bottom b) p)
+      check_methods total (above b tail) p =
+          more G height total b tail (offers total b p.0.0) p.0.1.0
+            (locate tail p.1) (check_methods total tail p.1)
+
+      abbrev low : Route → Floor
+      low r = at_rank height (before height r)
+
+      abbrev start : Lifetime → Floor
+      start d = record (low route) { during = d }
+
+      shortens : (d : Lifetime) → IsBelow (low route) (start d)
+      shortens d =
+          let q = same_floor (low route) in
+          record { measure = q.measure; generic = q.generic; alive = q.alive; depth = q.depth;
+                   during = record { atoms = λ _ bad. absurd bad }; }
+
+      ordinary : (total : Bool) (a : Lifetime) (c : Constraint)
+          → IsMet G total (low simple) (plain a D c)
+      ordinary _ _ (other_bound _) = record { satisfied = by_fact (record { atoms = λ _ bad. absurd bad }) }
+      ordinary total _ c = automatic G total (low simple) refl D (identify [] c)
+
+      ordinary_list : (total : Bool) (a : Lifetime) (cs : List Constraint)
+          → AreMet G total (low simple) (plain_tail a D cs)
+      ordinary_list _ _ [] = tt
+      ordinary_list total a (c ∷ cs) = (ordinary total a c, ordinary_list total a cs)
+
+      discharge : (total : Bool) (a : Lifetime) (r : Route) → Support r →
+          AreMet G total (low r) (rest r a D (Tail a D))
+      discharge total a simple _ = ordinary_list total a (Tail a D)
+      discharge total a (methods c) passed =
+          table_facts G height total (top c) (prior height c) (locate c passed)
+            (check_methods total c passed) (Tail a D)
+
+      held : (total : Bool) (a d : Lifetime) → d ⊑ a → Support route → Complete →
+          AreMet G total (start d) (needs D (x a))
+      held total a d covers passed ok =
+          subst (AreMet G total (start d)) (sym (λ i. ok i a D))
+            (record { satisfied = by_fact covers },
+             all_met_above G total {low = low route} {high = start d} (rest route a D (Tail a D))
+               (shortens d) (discharge total a route passed))
+
+      abbrev pub Result : Lifetime → Lifetime → Type (𝓁 + 2)
+      Result a d = (wanted : Wanted) (limit : Fold) (pre : ThreadId → Assertion)
+          (post : ThreadId → Value → Assertion)
+          → (mir : Function) × ((P.functions e.id ≡ some mir) ×
+              Watched P e.id e.params mir e.steps e.bytes (row_at (signature D (x a)) wanted
+                (ranked_floor height (start d))) limit pre post)
+
+      abbrev pub Every : Type (𝓁 + 2)
+      Every = (a d : Lifetime) → d ⊑ a → Result a d
+
+      prove : Checked linked rows → AreExportedBy host known crates [ calls_function f ]
+          → f.is_confined ≡ true → Complete → Same → Support route → Every
+      prove paid visible confined ok same passed a d covers wanted limit pre post =
+        let s = row_at (signature D (x a)) wanted (ranked_floor height (start d)) in
+        let found = (are_exported host known (every_import (all_linked crates)) crates
+            [ calls_function f ] tt visible).0 in
+        let live = offered exports P lib (calls_function f) found in
+        let can = called {is_total = wanted.is_total} G f (g a D) (start d) live
+            (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt)
+            (held wanted.is_total a d covers passed ok) in
+        let claim = declared_at wanted can in
+        let priced = all exports P lib limit pre post rows paid e at in
+        (priced.0, (priced.1.0, priced.1.1 s
+          (subst (λ who. Declared who s) (λ i. same i a D) claim)))
+
+    abbrev pub All : Type (𝓁 + 2)
+    All = (input : known.loading.launcher.Input)
+        (it : StartsWith known.loading.launcher.loader linked main.id input) →
+          Every input it × (Result input it [] [] × Result input it sample duration)
+
+    pub check : Checked linked rows → AreExportedBy host known crates [ calls_function f ]
+        → f.is_confined ≡ true → Complete → Same → Reads → Support route
+        → duration ⊑ sample → All
+    check paid visible confined ok same _ passed example input it =
+      let all_lives = prove input it paid visible confined ok same passed in
+      (all_lives, (all_lives [] [] (record { atoms = λ _ p. p }), all_lives sample duration example))

@@ -89,3 +89,9 @@ reject Turns 's/s.0 + (1 + p.0 + e.0), s.1/s.0 + e.0, s.1/' priced
 
 # A callee result alone cannot stand in for the caller's loop limit.
 reject Entire 's/observe ask z.1/observe ask x/' watch
+
+# A slot's proof must refer to that entry at that position in the list.
+reject Slots 's/^at0 = (choose rows 0 tt)/at0 = (choose rows 1 tt)/' at0
+
+# A local request must identify the exact rank as well as the function.
+reject LocalRows 's/→ Position asks offset (height, calls_function f)$/→ Position asks offset (0, calls_function f)/' check

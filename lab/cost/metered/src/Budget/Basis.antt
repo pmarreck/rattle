@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Project to a list of constraints that holds for a fresh call. The
+-- compiler must prove the projection equals the *whole* original list.
+mod Basis {𝓁} where
+from Prim.Native.Nat use ℕ, min, ◌<◌
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleContracts.Forms.Facts use by_fact
+from RattleDescriptions.Calls use Floor, alive_for
+from RattleDescriptions.Function {𝓁} use
+    Constraint, lasts_the_call, finds_alive, relaxed, other_bound, is_usize, outlived_by
+from RattleDescriptions.Mode {𝓁} use Relaxation
+from RattleDescriptions.Use {𝓁} use Basics
+from RattleLanguage.Target use Target, PointerSize, bits32, bits64, address_space
+from RattleLanguage.Types use Concrete, a_const, Declarations
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
+from RattleOwnership.Stage use IsAlive, everything
+from RattleStatements.Goal {𝓁} use IsMet, AreMet
+from RattleStatements.Proofs.Calls {𝓁} use met_alive
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, subst, sym
+
+-- An oversized constant cannot pass the equality test against its projection.
+small : (t : Target) (s : PointerSize) (n : ℕ) →
+    min n 0xffffffff < address_space (record t { pointer_size = s })
+small _ bits32 _ = grind_qf
+small _ bits64 _ = grind_qf
+
+awake : (stage : ℕ) (total : Bool) (floor : Floor) → floor.alive ≡ everything →
+    IsAlive stage (alive_for total floor)
+awake stage false _ _ = tt
+awake stage true _ eq = subst (IsAlive stage) (sym eq) tt
+
+pub data Need : Type 0 where
+  static_life : Need
+  contained : Need
+  throughout : Relaxation → Need
+  living : ℕ → Need
+  index : ℕ → Need
+
+abbrev other : List Concrete → Need
+other (_ ∷ a_const n ∷ []) = index n
+other _ = contained
+
+abbrev pub identify : List Concrete → Constraint → Need
+identify _ (finds_alive stage) = living stage
+identify _ (relaxed how _) = throughout how
+identify ts (other_bound _) = other ts
+identify _ _ = static_life
+
+abbrev pub meaning : Declarations → Need → Constraint
+meaning _ static_life = lasts_the_call []
+meaning _ contained = outlived_by [] []
+meaning _ (throughout how) = relaxed how (lasts_the_call [])
+meaning _ (living stage) = finds_alive stage
+meaning D (index n) = is_usize D (min n 0xffffffff)
+
+abbrev pub projected : Declarations → List Concrete → List Constraint → List Constraint
+projected _ _ [] = []
+projected D ts (c ∷ cs) = meaning D (identify ts c) ∷ projected D ts cs
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics) (total : Bool) (floor : Floor)
+    (ok : floor.alive ≡ everything) where
+  pub one : (D : Declarations) (k : Need) → IsMet G total floor (meaning D k)
+  one _ static_life = record { satisfied = by_fact (record { atoms = λ _ bad. absurd bad }) }
+  one _ contained = record { satisfied = by_fact (record { atoms = λ _ bad. absurd bad }) }
+  one _ (throughout _) = record { satisfied = by_fact (record { atoms = λ _ bad. absurd bad }) }
+  one _ (living stage) = met_alive (awake stage total floor ok)
+  one D (index n) = record { satisfied = by_fact (small D.target D.target.pointer_size n) }
+
+  each : (D : Declarations) (ts : List Concrete) (cs : List Constraint)
+      → AreMet G total floor (projected D ts cs)
+  each _ _ [] = tt
+  each D ts (c ∷ cs) = (one D (identify ts c), each D ts cs)
+
+  pub discharge : (D : Declarations) (ts : List Concrete) (cs : List Constraint)
+      → cs ≡ projected D ts cs → AreMet G total floor cs
+  discharge D ts cs eq = subst (AreMet G total floor) (sym eq) (each D ts cs)

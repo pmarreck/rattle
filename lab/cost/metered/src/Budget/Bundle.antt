@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The same four checks cover two- and four-method tables. For two
+-- methods the last two positions repeat the first two checks.
+mod Bundle {𝓁} where
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Expressions use method_of
+from RattleDescriptions.Callable {𝓁} use Callable
+from RattleDescriptions.Function {𝓁} use
+    Constraint, FunctionContract, callee_at, method_is, part_is, relaxed
+from RattleDescriptions.Mode {𝓁} use throughout
+from RattleDescriptions.Use {𝓁} use Use
+from RattleLanguage.Types use Concrete, Declarations, part_of
+from RattleLanguage.Value use Callee
+from RattleStatements.Use {𝓁} use calls_function
+from RattleMetered.Budget.Basis {𝓁} use identify, meaning, Need
+from std.List use List, [], ◌∷◌
+from std.Option use some, Option
+from std.Path use ◌≡◌
+
+pub record Inst : Type (𝓁 + 2) where
+  pub spec : FunctionContract
+  pub args : Declarations → spec.Generics
+
+abbrev pub names : Declarations → Inst → Callee
+names D x = callee_at x.spec D (x.args D)
+abbrev pub signature : Declarations → Inst → Callable
+signature D x = (x.spec.at_generics D (x.args D)).callable
+abbrev pub needs : Declarations → Inst → List Constraint
+needs D x = (x.spec.at_generics D (x.args D)).constraints
+
+pub data Slot : Type 0 where
+  first : Slot
+  second : Slot
+  third : Slot
+  fourth : Slot
+
+abbrev pub slot : ℕ → Slot
+slot zero = first
+slot (suc zero) = second
+slot (suc (suc zero)) = third
+slot _ = fourth
+
+pub record BundleOf : Type (𝓁 + 2) where
+  pub witness : Concrete
+  pub trait : ℕ
+  pub part : Concrete
+  pub index : Slot → ℕ
+  pub entry : Slot → Inst
+
+abbrev pick : {A : Type (𝓁 + 2)} → A → A → A → A → Slot → A
+pick x _ _ _ first = x
+pick _ x _ _ second = x
+pick _ _ x _ third = x
+pick _ _ _ x fourth = x
+
+abbrev pair_index : Slot → ℕ
+pair_index first = 0
+pair_index second = 1
+pair_index third = 0
+pair_index fourth = 1
+
+abbrev full_index : Slot → ℕ
+full_index first = 0
+full_index second = 1
+full_index third = 2
+full_index fourth = 3
+
+abbrev pub two : Concrete → ℕ → Concrete → Inst → Inst → BundleOf
+two w t p x y = record {
+  witness = w; trait = t; part = p; index = pair_index; entry = pick x y x y;
+}
+
+abbrev pub four : Concrete → ℕ → Concrete → Inst → Inst → Inst → Inst → BundleOf
+four w t p x y z u = record {
+  witness = w; trait = t; part = p; index = full_index; entry = pick x y z u;
+}
+
+pub data Kind : Type 0 where
+  basic : Need → Kind
+  associated : Kind
+  direct : Slot → Kind
+  lasting : Slot → Kind
+
+abbrev pub request : Constraint → Kind
+request (part_is _ _ _) = associated
+request (method_is _ _ i _) = direct (slot i)
+request (relaxed _ (method_is _ _ i _)) = lasting (slot i)
+request c = basic (identify [] c)
+
+mod _ (b : BundleOf) where
+  abbrev pub uses : List Use
+  uses = [ calls_function (b.entry first).spec, calls_function (b.entry second).spec,
+            calls_function (b.entry third).spec, calls_function (b.entry fourth).spec ]
+
+  abbrev pub action : Declarations → Slot → Constraint
+  action D i = method_is b.witness b.trait (b.index i) (signature D (b.entry i))
+
+  abbrev pub shape : Declarations → Kind → Constraint
+  shape D (basic k) = meaning D k
+  shape _ associated = part_is b.witness 0 b.part
+  shape D (direct i) = action D i
+  shape D (lasting i) = relaxed (throughout []) (action D i)
+
+  abbrev pub described : Declarations → List Constraint → List Constraint
+  described _ [] = []
+  described D (c ∷ rest) = shape D (request c) ∷ described D rest
+
+  -- One comparison of actual declarations and all required callees.
+  abbrev pub read : Declarations → Option Concrete × (Option Callee × (Option Callee × (Option Callee × Option Callee)))
+  read D =
+      let get = λ (i : Slot). method_of D b.witness b.trait (b.index i) [] in
+      (part_of D 16 b.witness 0, (get first, (get second, (get third, get fourth))))
+
+  abbrev pub expected : Declarations → Option Concrete × (Option Callee × (Option Callee × (Option Callee × Option Callee)))
+  expected D =
+      let get = λ (i : Slot). some (names D (b.entry i)) in
+      (some b.part, (get first, (get second, (get third, get fourth))))
+
+  abbrev pub Located : Declarations → Type 0
+  Located D = read D ≡ expected D
+
+  pub at_slot : (D : Declarations) → Located D → (i : Slot) →
+      method_of D b.witness b.trait (b.index i) [] ≡ some (names D (b.entry i))
+  at_slot _ eq first = λ j. (eq j).1.0
+  at_slot _ eq second = λ j. (eq j).1.1.0
+  at_slot _ eq third = λ j. (eq j).1.1.1.0
+  at_slot _ eq fourth = λ j. (eq j).1.1.1.1
