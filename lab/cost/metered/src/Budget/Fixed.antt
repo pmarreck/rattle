@@ -22,11 +22,16 @@ from std.List use List, [], ◌∷◌
 from std.Option use some
 from std.Path use subst, sym, refl, ◌≡◌
 
-abbrev pub Bound : Program → Invocation → World → ℕ → ℕ → Type 0
-Bound P inv w n b = (end : State) (steps : Steps P (running [ new_thread inv ] w) end) →
+abbrev pub Charges : (P : Program) (inv : Invocation) (w : World) (n b : ℕ) (end : State) →
+    Steps P (running [ new_thread inv ] w) end → Type 0
+Charges P inv w n b end steps =
     let last = (carries_all P (starts inv w) (bare-starts inv w) steps).0 in
     ((es : List Event) × ((logs_of last ≡ [ es ]) × Fits es n × AllCuts es n)) ×
     Covered P steps × (bytes P steps ≤ b)
+
+abbrev pub Bound : Program → Invocation → World → ℕ → ℕ → Type 0
+Bound P inv w n b = (end : State) (steps : Steps P (running [ new_thread inv ] w) end) →
+    Charges P inv w n b end steps
 
 mod _ (G : Type 0) (post : G → World → Value → Type 0) (P : Program)
     (top : G) (finished : (w : World) (v : Value) → post top w v) where

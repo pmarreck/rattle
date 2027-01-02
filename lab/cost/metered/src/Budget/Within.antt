@@ -16,7 +16,7 @@ from RattleStatements.Budget.Labels.Meaning use Priced, Event, quietly, reservin
 from RattleMetered.Budget.LocalTree use LocalTree, result, space, local, append
 from RattleMetered.Budget.Prepay use run, see, charged
 from RattleMetered.Budget.Prices use total
-from RattleMetered.Budget.Slice use Cost, Code, expand
+from RattleMetered.Budget.Slice use Cost, Charge, widen, Code, expand
 from RattleMetered.Budget.Watch use next, view, test, reject, over_steps
 from RattleTrees.Node use op
 from RattleTrees.Tree use node, pure, step, ◌>>=◌
@@ -34,14 +34,19 @@ pub data Billing : Rate → Priced Value → ℕ → ℕ → Type 1 where
       → total es ≡ some i → Billing rate t n b → Billing rate (also es t) (i + n) b
   room : {rate : Rate} → (r : Room) {n b : ℕ} {t : Priced Value} → Billing rate t n b
       → Billing rate (reserving_too true r t) n b
-  before : {rate : Rate} → {A : Type 0} {t : Code A} (k : A → Priced Value) {u n b : ℕ}
-      → Cost t u → ((x : A) → Billing rate (k x) n b)
+  charge : {rate : Rate} → {A : Type 0} {t : Code A} (k : A → Priced Value) {u n b : ℕ}
+      → Charge t u → ((x : A) → Billing rate (k x) n b)
       → Billing rate (quietly t >>> k) n (u + b)
 
   send : {rate : Rate} (inv : Invocation) (fin : Value → Code Flow) (k : Flow → Priced Value)
       (i u m d : ℕ) → (priced : rate.due inv i u)
       → ((v : Value) → rate.gives priced v → Billing rate (quietly (fin v) >>> k) m d)
       → Billing rate (quietly (RattleTrees.Tree.node (op (inr inv) fin)) >>> k) (i + m) (u + d)
+
+pub before : {rate : Rate} → {A : Type 0} {t : Code A} (k : A → Priced Value) {u n b : ℕ}
+    → Cost t u → ((x : A) → Billing rate (k x) n b)
+    → Billing rate (quietly t >>> k) n (u + b)
+before k h = charge k (widen h)
 
 abbrev pub absent : Rate
 absent = record { due = λ _ _ _. ⊥; gives = λ _ _. Unit {0}; }
@@ -58,7 +63,7 @@ closed (finish x _ _) = subst LocalTree (sym (erase-lift (pure x))) (result x)
 closed (mark es _ h) = subst LocalTree (sym (erase-also es _)) (closed h)
 closed (room r {t} h) = subst LocalTree (sym (erased-reserving true r t))
     (space r (λ _. erase t) λ _. closed h)
-closed (before {t} k h d) = subst LocalTree (sym (splice t k))
+closed (charge {t} k h d) = subst LocalTree (sym (splice t k))
     (append (λ x. erase (k x)) (λ x. closed (d x)) (local h))
 
 closed (send _ _ _ _ _ _ _ h _) = absurd h
@@ -94,7 +99,7 @@ mod _ (P : Program) where
       reserve_here r t n b ∙ ap (pass r) (agrees h)
       ∙ sym (node-bind (op (inl (reserve r)) λ _. erase t) leave)
       ∙ ap (λ u. u >>= leave) (sym (erased-reserving true r t))
-  agrees (before {t} k {u} {n} {b} h d) =
+  agrees (charge {t} k {u} {n} {b} h d) =
       expand P initial n k b h
       ∙ ap (λ f. t >>= f) (fun_ext λ x. agrees (d x))
       ∙ sym (bind_assoc t (λ x. erase (k x)) leave)
@@ -108,9 +113,9 @@ extra {rate} m d (room r h) = room r (extra m d h)
 extra {rate} m d (mark es {i} {n} {b} {t} e h) =
     let eq : i + (n + m) ≡ (i + n) + m = omega in
     subst (λ j. Billing rate (also es t) j (b + d)) eq (mark es e (extra m d h))
-extra {rate} m d (before {t} k {u} {n} {b} h branches) =
+extra {rate} m d (charge {t} k {u} {n} {b} h branches) =
     let eq : u + (b + d) ≡ (u + b) + d = omega in
-    subst (Billing rate (quietly t >>> k) (n + m)) eq (before k h λ a. extra m d (branches a))
+    subst (Billing rate (quietly t >>> k) (n + m)) eq (charge k h λ a. extra m d (branches a))
 
 extra {rate} m d (send inv f k i u n b price h) =
     let a : i + (n + m) ≡ i + n + m = omega in

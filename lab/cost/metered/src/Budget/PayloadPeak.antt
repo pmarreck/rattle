@@ -12,11 +12,10 @@ from RattleMachine.Machine use State, StepBy, Step, Steps, performs, violates, e
     schedules, no_steps, first_step
 from RattleMachine.Thread use Thread, at_node
 from RattleMachine.World use World
-from RattleMetered.Budget.Loop.Meter.Count use Supported, Audited, Covered
 from RattleTrees.Node use op
 from std.List use List
 from std.Logic use inl
-from std.Path use ◌≡◌, refl, subst, sym
+from std.Path use ◌≡◌
 
 pub data Change : Type 0 where
   same : Change
@@ -112,25 +111,3 @@ mod _ (P : Program) where
       let u = h.0.0 in
       let v = bounded rest cap (live d x) (left d b) (conserve cap d x b e h.0) h.1 in
       omega
-
-  quiet : {ts : List Thread} {w : World} {i : ℕ} {t : Thread} {a : State} →
-      (s : StepBy P ts w i t a) → Supported P s → change s ≡ same
-  quiet (performs (plain (allocate_stack _ _)) _ _ _ _ _ _) h = absurd h
-  quiet (performs (plain (free_stack _ _)) _ _ _ _ _ _) h = absurd h
-  quiet (violates (plain (allocate_stack _ _)) _ _ _ _) h = absurd h
-  quiet (exhausts (at_node (op (inl (on_world _)) _) _) _) h = absurd h
-  quiet _ _ = refl
-
-  zero_step : {a b : State} (s : Step P a b) → Audited P s → effect s ≡ same
-  zero_step (schedules _ _ _ _ _ _ s) h = quiet s h
-  zero_step _ _ = refl
-
-  -- No default field. The previous receipt excludes every operation
-  -- which could change this component, including a failed attempt.
-  pub previous : {a b : State} (trace : Steps P a b) → Covered P trace → peak trace 0 ≡ 0
-  previous (no_steps _) _ = refl
-  previous (first_step s rest) h =
-      let z = zero_step s h.0 in
-      let back = previous rest h.1 in
-      subst (λ d. max (0 + need d) (peak rest (live d 0)) ≡ 0)
-          (sym z) (subst (λ n. max 0 n ≡ 0) (sym back) refl)

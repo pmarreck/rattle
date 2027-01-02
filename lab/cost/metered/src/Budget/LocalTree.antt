@@ -3,7 +3,7 @@
 from Prim.Native.Nat use ℕ
 from RattleDenotation.Operations use Request, RequestAnswer, Room, on_world, abort, reserve
 from RattleLanguage.Syntax use AbortKind
-from RattleMetered.Budget.Slice use Code, Cost, done, failed, stopped, pick, request
+from RattleMetered.Budget.Slice use Code, Charge, done, failed, stopped, pick, request
 from RattleTrees.Node use Arity, Choice, op, choose, fault
 from RattleTrees.Proofs.Tree use pure-bind, node-bind
 from RattleTrees.Tree use node, pure, ◌>>=◌
@@ -21,7 +21,7 @@ pub data LocalTree {A : Type 0} : Code A → Type 0 where
   space : (r : Room) (k : Unit {0} → Code A)
       → ((x : Unit {0}) → LocalTree (k x)) → LocalTree (node (op (inl (reserve r)) k))
 
-pub local : {A : Type 0} {t : Code A} {u : ℕ} → Cost t u → LocalTree t
+pub local : {A : Type 0} {t : Code A} {u : ℕ} → Charge t u → LocalTree t
 local (done x) = result x
 local (failed _) = failure
 local (stopped why h _) = stop why h

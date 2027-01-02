@@ -4,15 +4,82 @@ from RattleDenotation.Program use Program
 from RattleDescriptions.Use use Host
 from RattleGuarantees.Crates use CrateCode, link
 from RattleMetered.Budget.Accept use certify, status, recover
-from RattleMetered.Budget.Tariff use Checked, Entry
+from RattleMetered.Budget.ScopeTable use Row, find, Checked as Payload, certify as inspect, bound
+from RattleLanguage.Options use bind
+from RattleMetered.Budget.Tariff use Checked, Entry, At, here, later, Plan
 from RattleStatements.Linking.Launching use LoadsWithInputs
 from RattleStatements.Linking.Programs use KnownHost
 from std.List use List, [], ◌∷◌
-from std.Option use Option, some, none, none-ne-some
-from std.Path use ◌≡◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
 
-pub data Receipt (P : Program) : List Entry → Type 0 where
-  paid : {e : Entry} {es : List Entry} → Checked P (e ∷ es) → Receipt P (e ∷ es)
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleMetered.Budget.PayloadPeak use peak
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.Fixed use Charges
+from RattleMetered.Budget.Bridge use bridge, NoFault, monitor
+from RattleMetered.Budget.Admission {0} use isolated
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev Has : Option ℕ → Type 0
+Has x = (m : ℕ) × (x ≡ some m)
+abbrev present : (x : Option ℕ) → Option (Has x)
+present none = none
+present (some m) = some (m, refl)
+
+mod _ (table : List Row) where
+  abbrev pub Covers : List Entry → Type 0
+  Covers [] = Unit {0}
+  Covers (e ∷ es) = Has (find table e.id e.params) × Covers es
+  abbrev cover : (es : List Entry) → Option (Covers es)
+  cover [] = some tt
+  cover (e ∷ es) = bind (present (find table e.id e.params)) λ x.
+      bind (cover es) λ xs. some (x, xs)
+  named : {e : Entry} {es : List Entry} → At e es → Covers es → Has (find table e.id e.params)
+  named here h = h.0
+  named (later at) h = named at h.1
+
+pub record Request : Type 0 where
+  pub fixed : List Entry
+  pub varying : List Entry
+  pub scopes : List Row
+
+abbrev pub Listed : Entry → Request → Type 0
+Listed e r = At e r.fixed ⊎ At e r.varying
+abbrev pub Assigned : Request → Entry → Type 0
+Assigned r e = Plan r.fixed e × Listed e r
+abbrev pub Evidence : Program → Request → Type 0
+Evidence P r = Checked P r.fixed × Payload P (find r.scopes) r.scopes × Covers r.scopes r.fixed × Covers r.scopes r.varying
+
+abbrev Nonempty : List Entry → Type 0
+Nonempty [] = ⊥
+Nonempty (_ ∷ _) = Unit {0}
+abbrev require : (es : List Entry) → Option (Nonempty es)
+require [] = none
+require (_ ∷ _) = some tt
+
+pub data Receipt (P : Program) (r : Request) : Type 0 where
+  paid : Nonempty r.fixed → Evidence P r → Receipt P r
+
+-- Only the event and traffic limits need safety of the monitor.
+mod _ (P : Program) (e : Entry) (r : Request) where
+  abbrev pub Joint : Type 0
+  Joint = (key : Has (find r.scopes e.id e.params)) × ((vs : List Value) (res : Concrete) (w : World) (a : State) →
+      let inv = invoke e.id e.params vs res in
+      (trace : Steps P (running [ new_thread inv ] w) a) → (peak P trace 0 ≤ key.0) ×
+        ((n b : ℕ) → w.sleepers ≡ [] → NoFault (isolated P (monitor P inv n b)) inv w → Charges P inv w n b a trace))
+
+  pub joint : Listed e r → Evidence P r → Joint
+  joint where_at h =
+      let key : Has (find r.scopes e.id e.params) = elim where_at [ inl at ↦ named r.scopes at h.2 | inr at ↦ named r.scopes at h.3 ] in
+      (key, λ vs res w a trace.
+        (bound P r.scopes h.1 e.id e.params key.0 key.1 vs res w a trace,
+         λ n b awake safe. bridge P (invoke e.id e.params vs res) w n b awake safe a trace))
 
 mod _ {𝓁} where
   abbrev pub Loaded : (host : Host {𝓁}) → KnownHost host → List CrateCode → Type 0
@@ -22,17 +89,16 @@ mod _ {𝓁} (host : Host {𝓁}) (code : List CrateCode) where
   abbrev linked : Program
   linked = link host.target host.limits host.system_calls code
 
-  abbrev pub Claim : List Entry → Type 0
+  abbrev pub Claim : Request → Type 0
   Claim = Receipt linked
 
-  abbrev result : List Entry → Option (Unit {0})
-  result [] = none
-  result (e ∷ es) = status (certify linked (e ∷ es))
+  abbrev combined : (r : Request) → Option (Nonempty r.fixed × Evidence linked r)
+  combined r = bind (require r.fixed) λ ok. bind (certify linked r.fixed) λ old.
+      bind (inspect linked (find r.scopes) r.scopes) λ extra.
+      bind (cover r.scopes r.fixed) λ f. bind (cover r.scopes r.varying) λ v. some (ok, (old, extra, f, v))
 
-  pub check : (es : List Entry) → result es ≡ some tt → Claim es
-  check [] impossible = absurd (none-ne-some tt impossible)
-  check (e ∷ es) ok = paid (recover (certify linked (e ∷ es)) ok)
+  pub check : (r : Request) → status (combined r) ≡ some tt → Claim r
+  check r ok = let h = recover (combined r) ok in paid h.0 h.1
 
-  pub evidence : (es : List Entry) → Claim es → Checked linked es
-  evidence [] bad = elim bad [ ]
-  evidence (_ ∷ _) (paid checked) = checked
+  pub evidence : (r : Request) → Claim r → Evidence linked r
+  evidence _ (paid _ h) = h

@@ -5,7 +5,7 @@
 from Prim.Native.Nat use ℕ, ◌-◌
 from RattleDenotation.Operations use Call, Op, Request, RequestAnswer, abort, on_world, plain, reserve
 from RattleDenotation.Program use Program
-from RattleLanguage.MemoryOp use find_static, load, store, free_thread_local
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, find_static, load, store, free_thread_local
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
 from RattleStatements.Budget.Labels.Labeled use asks, picks, faults
@@ -39,18 +39,30 @@ pub data Test : Type 0 where
   reject : Reason → Test
   expose : Raw → Test
 
+abbrev pub ordinary : Request → Bool
+ordinary (plain (load _ _ _)) = true
+ordinary (plain (store _ _ _ _)) = true
+ordinary (plain (find_static _)) = true
+ordinary (plain (free_thread_local _ _)) = true
+ordinary _ = false
+
 abbrev pub supported : Request → Bool
-supported (plain (load _ _ _)) = true
-supported (plain (store _ _ _ _)) = true
-supported (plain (find_static _)) = true
-supported (plain (free_thread_local _ _)) = true
-supported _ = false
+supported (plain (allocate_stack _ _)) = true
+supported (plain (free_stack _ _)) = true
+supported r = ordinary r
+
+pub admits : (r : Request) → ordinary r ≡ true → supported r ≡ true
+admits (plain (allocate_stack _ _)) bad = absurd cc
+admits (plain (free_stack _ _)) bad = absurd cc
+admits _ ok = ok
 
 pub known : (r : Request) → supported r ≡ true → Known r
 known (plain (load _ _ _)) _ = tt
 known (plain (store _ _ _ _)) _ = tt
 known (plain (find_static _)) _ = tt
 known (plain (free_thread_local _ _)) _ = tt
+known (plain (allocate_stack _ _)) _ = tt
+known (plain (free_stack _ _)) _ = tt
 known _ h = absurd cc
 
 abbrev pub access : (r : Request) → (RequestAnswer r → Priced Value) → Stack → ℕ → ℕ → Test

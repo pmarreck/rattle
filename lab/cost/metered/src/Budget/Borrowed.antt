@@ -34,7 +34,9 @@ from std.Option use some
 from std.Path use subst, sym, refl, ◌≡◌
 from RattleOwnership.Stored.Setting {𝓁} use Declared
 from RattleMetered.Budget.Tariff use Checked, Entry, target, At
-from RattleMetered.Budget.Offer use rows
+from RattleMetered.Budget.Offer use prices as rows, rows as request
+from RattleMetered.Budget.Receipt use Evidence, Joint, joint
+from std.Logic use inl
 from RattleMetered.Budget.Entire {𝓁} use all
 from RattleMetered.Budget.Methods {𝓁} use
     Chain, bottom, above, top, prior, Certified, Verified, Offered, alone, more
@@ -247,11 +249,11 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
     abbrev pub All : Type (𝓁 + 2)
     All = (input : known.loading.launcher.Input)
         (it : StartsWith known.loading.launcher.loader linked main.id input) →
-          Every input it × (Result input it [] [] × Result input it sample duration)
+          Joint (with_statics (known.loading.launcher.loader.statics input) linked) e request × (Every input it × (Result input it [] [] × Result input it sample duration))
 
-    pub check : Checked linked rows → AreExportedBy host known crates [ calls_function f ]
+    pub check : Evidence linked request → AreExportedBy host known crates [ calls_function f ]
         → f.is_confined ≡ true → Complete → Same → Reads → Support route
         → duration ⊑ sample → All
     check paid visible confined ok same _ passed example input it =
-      let all_lives = prove input it paid visible confined ok same passed in
-      (all_lives, (all_lives [] [] (record { atoms = λ _ p. p }), all_lives sample duration example))
+      let all_lives = prove input it paid.0 visible confined ok same passed in
+      (joint (with_statics (known.loading.launcher.loader.statics input) linked) e request (inl at) paid, (all_lives, (all_lives [] [] (record { atoms = λ _ p. p }), all_lives sample duration example)))

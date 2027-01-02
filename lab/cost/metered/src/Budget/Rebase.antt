@@ -8,7 +8,7 @@ from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, along, comm, first, itsel
 from RattleSpecs.Proofs.SepLeads {𝓁} use image, implies, leads_from, leads_to, translate
 from RattleSpecs.Proofs.SepQuantifiers use choosing, for_all, for_each, for_each_beside, give, picking
 from RattleSpecs.Proofs.SepRule {𝓁} use operation_beside
-from RattleMetered.Budget.Slice use Cost, Head
+from RattleMetered.Budget.Slice use widen, Cost, Head
 from RattleMetered.Budget.LocalTree use LocalTree, local, result, failure, stop, branch, world, space
 from RattleTrees.Node use choose, op, fault, ret
 from RattleTrees.Tree use root
@@ -107,4 +107,4 @@ mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ (base : Logic
         → Cost t n
         → Triple ⦃L = base⦄ c P t Q
         → Triple ⦃L = new⦄ c P t Q
-    rebase bill = transfer (local bill)
+    rebase bill = transfer (local (widen bill))

@@ -13,7 +13,7 @@ from RattleMetered.Budget.Follow use Clear, Holds, tail, land, impossible as den
 from RattleTrees.Tree use root
 from native.Bool use leb, leb-eq-true_iff
 from RattleDenotation.Operations use Request, RequestAnswer, plain, on_world
-from RattleLanguage.MemoryOp use MemoryOp, MemoryAnswer, find_static, load, store, free_thread_local
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, MemoryOp, MemoryAnswer, find_static, load, store, free_thread_local
 from RattleMachine.History use History, record_access
 from RattleMachine.Machine use is_asleep, schedules, first_step, performs
 from RattleMachine.Thread use at_node
@@ -61,6 +61,8 @@ mod _ (P : Program) (w : World) where
   kept (plain (store x n a bytes)) choice _ = plain_stays (store x n a bytes) choice
   kept (plain (find_static id)) choice _ = plain_stays (find_static id) choice
   kept (plain (free_thread_local x n)) choice _ = plain_stays (free_thread_local x n) choice
+  kept (plain (allocate_stack x n)) choice _ = plain_stays (allocate_stack x n) choice
+  kept (plain (free_stack x n)) choice _ = plain_stays (free_stack x n) choice
   kept _ _ h = absurd h
 
   pub awake : (r : Request) (choice : RequestChoice r) (answer : RequestAnswer r) (u : World) →

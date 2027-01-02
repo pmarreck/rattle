@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-from RattleDenotation.Operations use Request, plain, reserve, for_frame, for_scope, for_tables
-from RattleLanguage.MemoryOp use MemoryOp, find_static, load, store, free_thread_local
+from RattleDenotation.Operations use Request, plain, on_world, reserve, for_frame, for_scope, for_tables
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, MemoryOp, find_static, load, store, free_thread_local
 from RattleDenotation.Program use Program
 from RattleMachine.Machine use
     State, StepBy, Step, Steps, moves, cleans_up, halts, exhausts, performs, violates, schedules, no_steps, first_step
@@ -23,6 +23,8 @@ Known (plain (load _ _ _)) = Unit {0}
 Known (plain (store _ _ _ _)) = Unit {0}
 Known (plain (find_static _)) = Unit {0}
 Known (plain (free_thread_local _ _)) = Unit {0}
+Known (plain (allocate_stack _ _)) = Unit {0}
+Known (plain (free_stack _ _)) = Unit {0}
 Known _ = ⊥
 
 -- Even a zero-width load or store would be the wrong cleanup request.
@@ -34,6 +36,7 @@ abbrev pub Reservation : Thread → Type 0
 Reservation (at_node (op (inl (reserve for_frame)) _) _) = Unit {0}
 Reservation (at_node (op (inl (reserve (for_scope _))) _) _) = Unit {0}
 Reservation (at_node (op (inl (reserve for_tables)) _) _) = Unit {0}
+Reservation (at_node (op (inl (on_world (plain (allocate_stack _ _)))) _) _) = Unit {0}
 Reservation _ = ⊥
 
 mod _ (P : Program) where
@@ -65,6 +68,8 @@ mod _ (P : Program) where
   Audited (schedules _ _ _ _ _ _ s) = Supported s
   Audited _ = Unit {0}
 
+  -- Coverage includes stack requests. Each paid row also needs its checked
+  -- payload bound on this trace. Report both together or neither.
   abbrev pub Covered : {a b : State} → Steps P a b → Type 0
   Covered (no_steps _) = Unit {0}
   Covered (first_step s rest) = Audited s × Covered rest

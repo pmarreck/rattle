@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- A bad position cannot supply the proof required by a client.
 from Prim.Native.Nat use ℕ, suc, zero
-from RattleLanguage.Types use scalar
 from RattleLanguage.Value use aggregate, to_values
-from RattleLanguage.Syntax use int, u8
 from RattleMetered.Budget.Origin use arg, field
-from RattleMetered.Budget.Tariff use Entry, Plan, fixed, linear, derived, target, At, here, later
-from RattleMetered.Budget.Offer use rows
+from RattleMetered.Budget.Tariff use Entry, fixed, linear, derived, target, At, here, later
+from RattleMetered.Budget.Offer use prices as rows, rows as request
+from RattleMetered.Budget.Receipt use Assigned
+from std.Logic use inl, inr
 from std.List use List, [], ◌∷◌
 
 abbrev exists : List Entry → ℕ → Type 0

@@ -31,8 +31,9 @@ from std.List use List, [], ◌∷◌
 from std.Option use some
 from std.Path use subst, refl, ◌≡◌
 from RattleOwnership.Stored.Setting {𝓁} use Declared
-from RattleMetered.Budget.Tariff use Checked, Entry, target, Plan
-from RattleMetered.Budget.Offer use rows
+from RattleMetered.Budget.Tariff use Checked, Entry, target
+from RattleMetered.Budget.Offer use prices as rows, rows as request
+from RattleMetered.Budget.Receipt use Evidence, Joint, joint, Assigned
 from RattleMetered.Budget.Entire {𝓁} use Watch, watch, fee, want, Quote
 from RattleMetered.Budget.Roster {𝓁} use Pick, Matches, selected
 from RattleStatements.Linking.Crates {𝓁} use Requests
@@ -62,7 +63,7 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       (has : HasMain host known crates main lock) (imports : AllImportsFound host known crates)
       (apart : IdsAreApart crates) (loads : LoadsWithInputs known.loading.launcher.loader linked)
       (agree : RulesAgree host known crates main)
-      (e : Entry) (plan : Plan rows e)
+      (e : Entry) (plan : Assigned request e)
       (asks : Requests) (index : ℕ) (pair : Pick asks crates index) (height offset : ℕ)
       (f : FunctionContract) (g : Declarations → f.Generics) where
     mod _ (eq : Matches asks crates index pair) (p : Position asks offset (height, calls_function f))
@@ -90,11 +91,12 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       instance abbrev setting : Setting
       setting = setting_for exports P (public_only exports requests P lib)
 
+
       abbrev pub Result : Type (𝓁 + 2)
       Result = (wanted : Wanted) (limit : Fold) (pre : ThreadId → Assertion)
           (post : ThreadId → Value → Assertion)
           → (mir : Function) × ((P.functions e.id ≡ some mir) ×
-              Watch exports P (public_only exports requests P lib) limit pre post rows e plan mir (private_row exports requests P lib rank f (g setting.declarations) wanted))
+              Watch exports P (public_only exports requests P lib) limit pre post rows e plan.0 mir (private_row exports requests P lib rank f (g setting.declarations) wanted))
 
       prove : Checked linked rows
           → AreExportedBy host known crates [ scalars ] → f.is_confined ≡ true
@@ -102,22 +104,22 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
             (λ D. (f.at_generics D (g D)).constraints)
             (λ D. projected D (f.at_generics D (g D)).generic_args (f.at_generics D (g D)).constraints)
           → ◌≡◌ {A = Declarations → Callee} (λ D. callee_at f D (g D)) (λ _. target e)
-          → fee e linked plan ≡ want e plan → Result
+          → fee e linked plan.0 ≡ want e plan.0 → Result
       prove paid visible confined clear plain ok wanted limit pre post =
         let s = private_row exports requests P lib rank f (g setting.declarations) wanted in
         let claim = local_declaration exports requests P lib rank f (g setting.declarations) wanted (inl refl)
             (are_exported host known (every_import (all_linked crates)) crates [ scalars ] tt visible).0 confined
             (λ i. clear i setting.declarations) in
-        let priced = watch exports P (public_only exports requests P lib) limit pre post rows e plan paid ok in
+        let priced = watch exports P (public_only exports requests P lib) limit pre post rows e plan.0 paid ok in
         (priced.0, (priced.1.0, priced.1.1 s
           (subst (λ who. Declared who s) (λ i. plain i setting.declarations) claim)))
 
     abbrev pub All : Type (𝓁 + 3)
     All = (eq : Matches asks crates index pair) × ((p : Position asks offset (height, calls_function f)) × (
         (input : known.loading.launcher.Input)
-        (it : StartsWith known.loading.launcher.loader linked main.id input) → Result eq p input it))
+        (it : StartsWith known.loading.launcher.loader linked main.id input) → Joint (with_statics (known.loading.launcher.loader.statics input) linked) e request × Result eq p input it))
 
-    pub check : Checked linked rows
+    pub check : Evidence linked request
         → Matches asks crates index pair
         → Position asks offset (height, calls_function f)
         → AreExportedBy host known crates [ scalars ] → f.is_confined ≡ true
@@ -125,7 +127,7 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
             (λ D. (f.at_generics D (g D)).constraints)
             (λ D. projected D (f.at_generics D (g D)).generic_args (f.at_generics D (g D)).constraints)
         → ◌≡◌ {A = (Declarations → Callee) × Quote}
-            ((λ D. callee_at f D (g D)), fee e linked plan) ((λ _. target e), want e plan)
+            ((λ D. callee_at f D (g D)), fee e linked plan.0) ((λ _. target e), want e plan.0)
         → All
     check paid eq p visible confined clear plain =
-      (eq, (p, λ input it. prove eq p input it paid visible confined clear (λ i. (plain i).0) (λ i. (plain i).1)))
+      (eq, (p, λ input it. (joint (with_statics (known.loading.launcher.loader.statics input) linked) e request plan.1 paid, prove eq p input it paid.0 visible confined clear (λ i. (plain i).0) (λ i. (plain i).1))))

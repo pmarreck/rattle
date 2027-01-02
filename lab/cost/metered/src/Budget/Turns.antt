@@ -11,7 +11,7 @@ from RattleLanguage.Value use Value, unit, Callee
 from RattleMetered.Budget.Fits use Rate
 from RattleStatements.Budget.Labels.Labeled use also, noting, Marked, picks, looping, turn, root-looping, grow_loop, ◌>>>◌
 from RattleStatements.Budget.Labels.Meaning use Priced, Event, turning, round, turns, do_body, go_on, runs, quietly, do_call
-from RattleMetered.Budget.Within use Billing, finish, before, mark, send, room
+from RattleMetered.Budget.Within use Billing, finish, charge as prefix_charge, mark, send, room
 from RattleTrees.Node use Node, ret, op, fin, fault, choose, graft, map_children, ◌⊕◌
 from RattleTrees.Tree use pure, node, generate, root, ◌>>=◌
 from RattleTrees.Proofs.Tree use bind_assoc, pure-bind, node-bind, root_injective, follows_unique, root-bind, root-generate, root-node
@@ -109,7 +109,7 @@ mod _ {r : Rate} where
   neutral (room u t) = ap (λ v. node (noting [] v)) (root-node _)
   neutral (mark es {t = t} _ _) = ap (λ v. node (noting [] v)) (root-node (noting es (root t)))
       ∙ ap node (sym (twice [] es (root t)))
-  neutral (before {t = t} k _ _) = root_injective (root-node _ ∙ ap (noting []) (bare k t)
+  neutral (prefix_charge {t = t} k _ _) = root_injective (root-node _ ∙ ap (noting []) (bare k t)
       ∙ sym (twice [] [] (joined k (root t))) ∙ sym (bare k t))
   neutral (send inv f k _ _ _ _ _ _) = root_injective (root-node _ ∙ ap (noting []) (bare k _)
       ∙ sym (twice [] [] (joined k (root _))) ∙ sym (bare k _))

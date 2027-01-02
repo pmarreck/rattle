@@ -34,7 +34,9 @@ from std.Option use some
 from std.Path use subst, sym, ◌≡◌
 from RattleOwnership.Stored.Setting {𝓁} use Declared
 from RattleMetered.Budget.Tariff use Checked, Entry, target, At
-from RattleMetered.Budget.Offer use rows
+from RattleMetered.Budget.Offer use prices as rows, rows as request
+from RattleMetered.Budget.Receipt use Evidence, Joint, joint
+from std.Logic use inl
 from RattleMetered.Budget.Entire {𝓁} use all
 from RattleMetered.Budget.Methods {𝓁} use
     Chain, bottom, above, top, prior, Certified, Verified, Offered, alone, more
@@ -148,12 +150,12 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
 
     abbrev pub All : Type (𝓁 + 2)
     All = (input : known.loading.launcher.Input)
-        (it : StartsWith known.loading.launcher.loader linked main.id input) → Result input it
+        (it : StartsWith known.loading.launcher.loader linked main.id input) → Joint (with_statics (known.loading.launcher.loader.statics input) linked) e request × Result input it
 
-    pub check : Checked linked rows
+    pub check : Evidence linked request
         → AreExportedBy host known crates [ calls_function f ]
         → f.is_confined ≡ true → Derived (top chain) x
         → ◌≡◌ {A = Declarations → Callee} (λ d. names d x) (λ _. target e)
         → Passed chain → All
     check paid visible confined ok plain good input it =
-      prove input it paid visible confined ok plain good
+      (joint (with_statics (known.loading.launcher.loader.statics input) linked) e request (inl at) paid, prove input it paid.0 visible confined ok plain good)

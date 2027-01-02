@@ -40,6 +40,7 @@ while read -r module; do
   test ! -e "$file"
   sed -E 's/RattleStatements\.Budget\./RattleMetered.Budget./g;s/RattleMetered\.Budget\.(Frame|Labels)([. ]|$)/RattleStatements.Budget.\1\2/g' "../statements/$file" >"$file"
 done <"$given/shared.txt"
+(cd src/Budget && git apply -p0 --no-index "$given/linking/storage.patch")
 
 # Build the example table and witnesses from the same candidate list.
 (

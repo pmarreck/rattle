@@ -55,7 +55,7 @@ mod _ (P W : Program) (same : W.declarations.target ≡ P.declarations.target) w
     allowed (op (_, asks (inl (reserve for_frame))) _) _ _ _ _ = tt
     allowed (op (_, asks (inl (reserve (for_scope _)))) _) _ _ _ _ = tt
     allowed (op (_, asks (inl (reserve for_tables))) _) _ _ _ _ = tt
-    allowed (op (_, asks (inl (on_world (plain (allocate_stack _ _))))) _) _ _ _ h = absurd (impossible W w h.0 h.1.0 h.1.1)
+    allowed (op (_, asks (inl (on_world (plain (allocate_stack _ _))))) _) _ _ _ _ = tt
     allowed (op (_, asks (inl (on_world (find_thread_local _ _ _)))) _) _ _ _ h = absurd (impossible W w h.0 h.1.0 h.1.1)
     allowed {kind} _ _ _ eq _ = absurd (none-ne-some kind eq)
     moving : (it : Logged) {after : Thread} (m : ThreadStep P (bare_thread it) after) →

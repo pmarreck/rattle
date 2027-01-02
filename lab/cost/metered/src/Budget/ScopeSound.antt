@@ -22,7 +22,7 @@ from RattleMetered.Budget.ScopeExit use optional, scoped
 from RattleMetered.Budget.ScopeQuote use Directory, larger, width, quote, statement, arms
 from RattleMetered.Budget.Slice use Code, Cost, failed, stopped, pick, request
 from RattleMetered.Budget.TurnsRoom use looping
-from RattleMetered.Budget.Watch use supported
+from RattleMetered.Budget.Watch use ordinary
 from RattleDenotation.Program use Program, tree_for
 from RattleMetered.Budget.Walk use Honest
 from RattleStatements.Budget.Labels.Meaning use erased-body, erased-statement
@@ -53,8 +53,8 @@ open_fee : {A : Type 0} (o : Option A) (f : A → Option ℕ) (b : ℕ) →
 open_fee none _ _ h = absurd h
 open_fee (some x) _ _ h = (x, (refl, h))
 
--- The payload witness from atom can only request operations admitted by supported.
-quiet : (q : Request) → supported q ≡ true → answered q ≡ same
+-- The payload witness from atom can only request operations admitted by ordinary.
+quiet : (q : Request) → ordinary q ≡ true → answered q ≡ same
 quiet (plain (allocate_stack _ _)) bad = absurd cc
 quiet (plain (free_stack _ _)) bad = absurd cc
 quiet _ _ = refl

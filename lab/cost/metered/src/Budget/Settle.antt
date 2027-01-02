@@ -13,8 +13,8 @@ from RattleStatements.Budget.Labels.Done use lift-pure
 from RattleStatements.Budget.Labels.Labeled use also, erase, erase-also, erase-lift, ◌>>>◌
 from RattleStatements.Budget.Labels.Meaning use Priced, quietly, erased-reserving
 from RattleMetered.Budget.Prepay use run, charged
-from RattleMetered.Budget.Slice use Code, expand, Cost, done, failed, stopped, pick, request
-from RattleMetered.Budget.Within use Billing, finish, mark, before, room, send, leave, splice, reserve_here
+from RattleMetered.Budget.Slice use Code, expand, Charge, done, failed, stopped, pick, request
+from RattleMetered.Budget.Within use Billing, finish, mark, charge, room, send, leave, splice, reserve_here
 from RattleTrees.Node use op, fault, choose, fin
 from RattleTrees.Tree use pure, node, ◌>>=◌
 from RattleTrees.Proofs.Tree use pure-bind, node-bind, bind_assoc
@@ -27,7 +27,7 @@ mod _ (P : Program) (rate : Rate) where
   adjust e d h = subst (λ j. Fits P rate _ j) (sym d) (subst (λ i. Fits P rate i _) (sym e) h)
 
   mod _ {A : Type 0} (k g : A → Computation) (next : (x : A) → Fits P rate (k x) (g x)) where
-    keep : {t : Code A} {u : ℕ} → Cost t u → Fits P rate (t >>= k) (t >>= g)
+    keep : {t : Code A} {u : ℕ} → Charge t u → Fits P rate (t >>= k) (t >>= g)
     keep (done x) = adjust (pure-bind x k) (pure-bind x g) (next x)
     keep (failed _) = adjust (node-bind fault k) (node-bind fault g) failure
     keep (stopped why h _) =
@@ -61,7 +61,7 @@ mod _ (P : Program) (rate : Rate) where
       adjust (ap (λ a. a >>= leave) (erased-reserving true r t)
                 ∙ node-bind (op (inl (reserve r)) λ _. erase t) leave)
         (reserve_here P r t (n + x) (b + y)) (space r _ _ λ _. settle h x y)
-  settle (before {t} k {u} {n} {b} h d) x y =
+  settle (charge {t} k {u} {n} {b} h d) x y =
       let eq : u + b + y ≡ u + (b + y) = omega in
       adjust (splice_old t k)
         (ap (λ a. run P (quietly t >>> k) initial (n + x) a) eq ∙ expand P initial (n + x) k (b + y) h)

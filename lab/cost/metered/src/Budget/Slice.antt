@@ -14,12 +14,12 @@ from RattleMetered.Budget.Loop.Meter.Count use amount
 from RattleMetered.Budget.Prepay use run, see, prepaid
 from RattleMetered.Budget.Prices use total
 from RattleMetered.Budget.Remainder use Stack
-from RattleMetered.Budget.Watch use supported, test, view, pay, next, expose, reject, over_steps, over_traffic, unsupported, access
+from RattleMetered.Budget.Watch use ordinary, admits, supported, test, view, pay, next, expose, reject, over_steps, over_traffic, unsupported, access
 from RattleTrees.Node use Node, Arity, Choice, choose, op, fault, ret, graft, ◌⊕◌
 from RattleTrees.Tree use Tree, node, root, ◌>>=◌
 from RattleTrees.Proofs.Tree use root-node, root-bind, node-bind
 from native.Bool use leb
-from std.Bool use true, cond
+from std.Bool use Bool, true, cond
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use inl
 from std.Option use some
@@ -32,16 +32,29 @@ abbrev pub Head : Type 0 → Type 0
 Head A = Node (Op ⊕ Call) A (Code A)
 
 -- Exactly u bytes on return. No extra charge after a fault.
-pub data Cost {A : Type 0} : Code A → ℕ → Type 0 where
-  done : (x : A) → Cost (node (ret x)) 0
-  failed : (u : ℕ) → Cost (node fault) u
+pub data Portion (allow : Request → Bool) {A : Type 0} : Code A → ℕ → Type 0 where
+  done : (x : A) → Portion allow (node (ret x)) 0
+  failed : (u : ℕ) → Portion allow (node fault) u
   stopped : (why : AbortKind) (h : ⊥ → Code A) (u : ℕ)
-      → Cost (node (op (inl (abort why)) h)) u
+      → Portion allow (node (op (inl (abort why)) h)) u
   pick : (a : Arity) (k : Choice a → Code A) (u : ℕ)
-      → ((c : Choice a) → Cost (k c) u) → Cost (node (choose a k)) u
+      → ((c : Choice a) → Portion allow (k c) u) → Portion allow (node (choose a k)) u
   request : (r : Request) (k : RequestAnswer r → Code A) (u : ℕ)
-      → supported r ≡ true → ((a : RequestAnswer r) → Cost (k a) u)
-      → Cost (node (op (inl (on_world r)) k)) (amount r + u)
+      → allow r ≡ true → ((a : RequestAnswer r) → Portion allow (k a) u)
+      → Portion allow (node (op (inl (on_world r)) k)) (amount r + u)
+
+abbrev pub Cost : {A : Type 0} → Code A → ℕ → Type 0
+Cost = Portion ordinary
+
+abbrev pub Charge : {A : Type 0} → Code A → ℕ → Type 0
+Charge = Portion supported
+
+pub widen : {A : Type 0} {t : Code A} {u : ℕ} → Cost t u → Charge t u
+widen (done x) = done x
+widen (failed u) = failed u
+widen (stopped why h u) = stopped why h u
+widen (pick a k u h) = pick a k u λ i. widen (h i)
+widen (request r k u ok h) = request r k u (admits r ok) λ i. widen (h i)
 
 unit : (es : List Event) → es ++ [] ≡ es
 unit [] = refl
@@ -127,7 +140,7 @@ mod _ (P : Program) (ks : Stack) (n : ℕ) where
       abbrev cont : A → Computation
       cont a = run P (k a) ks n b
 
-      pub expand : {t : Code A} {u : ℕ} → Cost t u →
+      pub expand : {t : Code A} {u : ℕ} → Charge t u →
           run P (quietly t >>> k) ks n (u + b) ≡ (t >>= cont)
       expand (done x) =
           let zero : 0 + b ≡ b = omega in
@@ -164,4 +177,4 @@ mod _ (P : Program) (ks : Stack) (n : ℕ) where
           see P _ ∙ ap (λ x. node (view P x)) (
               ap (λ v. test P (v, ks, i + n, u + b)) (marked k t es)
               ∙ prepaid P es (joined k (root t)) ks i n (u + b) price)
-          ∙ sym (strip_first t (u + b)) ∙ expand h
+          ∙ sym (strip_first t (u + b)) ∙ expand (widen h)

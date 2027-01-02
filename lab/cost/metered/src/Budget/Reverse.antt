@@ -5,7 +5,8 @@ from RattleLanguage.Syntax use Function
 from RattleLanguage.Types use Declarations, Concrete
 from std.List use List
 from RattleMetered.Budget.Fits use Rate
-from RattleMetered.Budget.Reflect use Directory, Measures, amount, computed
+from RattleMetered.Budget.Reflect use Directory, Measures
+from RattleMetered.Budget.ScopeBilling use amount, computed
 from RattleMetered.Budget.Within use absent
 from std.Option use Option, none, some, none-ne-some
 from std.Path use refl, ◌≡◌

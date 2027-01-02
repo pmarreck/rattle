@@ -2,7 +2,7 @@
 -- Translate the existing derivation, including its call frames and ghosts.
 mod Relay {𝓁} where
 from RattleDenotation.Operations use on_world, reserve, abort, plain, Request, RequestAnswer
-from RattleLanguage.MemoryOp use load, store, find_static, free_thread_local
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, load, store, find_static, free_thread_local
 from RattleMetered.Budget.Watch use supported
 from std.Bool use true
 from RattleSpecs.Proofs.SepFold use allowed_within, may_abort_within
@@ -70,6 +70,10 @@ mod _ ⦃R : Resources⦄ ⦃D : Declarations⦄ ⦃M : Machine⦄ (base : Logic
         operation_beside c (inl (on_world (plain (find_static id)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
     access (plain (free_thread_local p n)) k g _ h =
         operation_beside c (inl (on_world (plain (free_thread_local p n)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
+    access (plain (allocate_stack p n)) k g _ h =
+        operation_beside c (inl (on_world (plain (allocate_stack p n)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
+    access (plain (free_stack p n)) k g _ h =
+        operation_beside c (inl (on_world (plain (free_stack p n)))) (λ x. K (k x)) (λ x. target (g x)) emp λ x. into (h x)
     access _ _ _ bad _ = absurd cc
 
     step : {t u : Computation} → Fits P rate t u → ok (root t) (root u)
