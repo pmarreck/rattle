@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Quotation tests only. The stub represents a body before linking.
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use Body, Function, with_storage, skip, block, loop, switch, arm, otherwise,
+    cond, copy, bool, non_null, unit, generic, return, exit, assign, operand, usize, constant, ◌⨾◌
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Declarations
+from RattleMetered.Budget.Reverse use empty, bill
+from RattleMetered.Budget.Within use absent
+from std.Option use Option, none, some
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev D : Declarations
+D = record { target = x86_64; limits = record { max_type_depth = 128 }; types = λ _. none;
+    impls = λ _. none; any_trait = 0; thread_locals = λ _. none }
+abbrev fn : Body → Function
+fn b = record { generics = record { parameter_count = 0; terms = [] }; parameters = [];
+    result = unit; variables = non_null ∷ bool ∷ usize ∷ unit ∷ []; body = b }
+abbrev price : Body → Option (ℕ × ℕ)
+price b = bill absent empty D [] (some (fn b))
+abbrev one : Body
+one = with_storage 0 usize skip ⨾ skip
+abbrev two : Body
+two = with_storage 0 usize skip ⨾ one
+abbrev miss : Body
+miss = with_storage 0 (generic 0) skip ⨾ skip
+
+pub after : price (assign 2 (operand (constant usize 1)) ⨾ one) ≡ some (2, 0)
+after = refl
+pub nested : price (block (with_storage 0 usize (exit 0 ⨾ skip) ⨾ skip) ⨾ one) ≡ some (3, 0)
+nested = refl
+pub arms : price (switch (copy 2) (arm (1 ∷ []) two (otherwise one)) ⨾ one) ≡ some (4, 0)
+arms = refl
+pub branch : price (cond (copy 1) one two ⨾ one) ≡ some (4, 0)
+branch = refl
+pub early : price (block (with_storage 0 usize (return (copy 3) ⨾ skip) ⨾ skip) ⨾ one) ≡ some (3, 0)
+early = refl
+pub bad_case : price (switch (copy 2) (arm (1 ∷ []) one (otherwise miss)) ⨾ skip) ≡ none
+bad_case = refl
+pub bad_branch : price (cond (copy 1) miss two ⨾ skip) ≡ none
+bad_branch = refl
+pub bad_suffix : price (assign 2 (operand (constant usize 1)) ⨾ miss) ≡ none
+bad_suffix = refl
+pub repeating : price (loop one ⨾ skip) ≡ none
+repeating = refl

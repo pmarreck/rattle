@@ -1,18 +1,23 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Tables use late_method
+from RattleDenotation.Operations use for_tables
+from RattleMetered.Budget.Switch use Covers, choose, dispatch
+from RattleStatements.Budget.Labels.Done use also-done, lift-pure
+from native.Bool use eqb
+from Prim.Native.Nat use ℕ, max, ◌+◌
 from RattleDenotation.Context use Context, concrete, as_pointer, type_layout, with_layout, performs
-from RattleDenotation.Denotation use Flow, returning, normally, exiting, write, run_action, or_fault, context_of
+from RattleDenotation.Denotation use after_block, Flow, returning, normally, exiting, write, run_action, or_fault, context_of
 from RattleDenotation.Expressions use Locals, begin_storage, end_storage
 from RattleDenotation.Operations use plain, on_memory, abort
 from RattleLanguage.Layout use Layout
 from RattleLanguage.MemoryOp use allocate_stack, free_stack
-from RattleLanguage.Options use bind as chain
+from RattleLanguage.Options use find, is_some, bind as chain
 from RattleLanguage.Proofs.Options use bind_found
-from RattleLanguage.Syntax use Body, Ty, Function, with_storage, type_overflow, local_types, ◌⨾◌
+from RattleLanguage.Syntax use Arms, arm, otherwise, Statement, switch, skip, block, Body, Ty, Function, with_storage, type_overflow, local_types, ◌⨾◌
 from RattleLanguage.Value use Value, Pointer, unit, ptr
 from RattleLanguage.Types use Concrete, Declarations
 from RattleMetered.Budget.Fits use Rate
-from RattleMetered.Budget.Fork use Next, pass, follow, at_head
+from RattleMetered.Budget.Fork use Next, Needs, inside, fork, outward, pass, follow, at_head
 from RattleMetered.Budget.Linear use exit, leaves_now, at_context
 from RattleMetered.Budget.Plan use known
 from RattleMetered.Budget.Post use Ticket, bind, raise
@@ -21,15 +26,15 @@ from RattleMetered.Budget.Regroup use group
 from RattleMetered.Budget.Slice use Charge, Code, done, failed, request, widen
 from RattleMetered.Budget.Widths use maybe
 from RattleMetered.Budget.Within use Billing, charge
-from RattleStatements.Budget.Labels.Meaning use do_body, quietly, Priced
-from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, do_statement, do_arms, go_on, runs, reserving_too, do_body, quietly, Priced
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
 from RattleTrees.Node use fault, op
 from RattleTrees.Tree use pure, ◌>>=◌
-from RattleTrees.Proofs.Tree use node-bind, pure-bind
-from std.List use List
+from RattleTrees.Proofs.Tree use bind-pure, node-bind, pure-bind
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use inl
 from std.Option use Option, some, none, some-injective, none-ne-some
-from std.Path use ◌≡◌, ap, subst, sym, ◌∙◌, refl
+from std.Path use ◌≡◌, ap, fun_ext, subst, sym, ◌∙◌, refl
 
 mod _ (c : Context) (t : Ty) (l : Layout) (layout : type_layout c t ≡ some l) where
   opening : Charge (run_action (begin_storage c t)) 0
@@ -113,10 +118,73 @@ mod _ (rate : Rate) where
     layout t dst body rest (some (l, ok)) x y = bind x λ a. bind y λ b.
         some (1 + (a.0 + b.0), a.1 + b.1, scope dst t l ok body rest a.0 a.1 b.0 b.1 a.2 b.2)
 
-    abbrev scan : (body : Body) → Option (Ticket (Flat body))
-    scan (with_storage dst t body ⨾ rest) =
-        layout t dst body rest (known (type_layout c t)) (scan body) (scan rest)
-    scan body = ordinary body
+    -- Every branch returns to the same continuation. A return or jump can
+    -- bypass the rest, so the allowance for the rest is an upper bound.
+    abbrev Any : Flow → Type 0
+    Any _ = Unit {0}
+    abbrev Cases : Arms → ℕ → ℕ → Type 1
+    Cases arms i u = (k : Next) (N : Needs) (m d : ℕ) → ((x : Flow) → Billing rate (k x) m d) →
+        Covers rate (replies rate lookup) c ts k N arms (i + m) (u + d)
+
+    mod _ (r : Body) (p : Ticket (Flat r)) (k : Next) (m d : ℕ)
+        (h : (x : Flow) → Billing rate (k x) m d) where
+      pub resume : (x : Flow) → Billing rate (follow c ts k r x) (p.0 + m) (p.1 + d)
+      resume (normally a) = p.2 k m d h a
+      resume (returning x) = pass k (returning x) (raise rate {n = m} {b = d} omega omega (h _))
+      resume (exiting z a) = pass k (exiting z a) (raise rate {n = m} {b = d} omega omega (h _))
+
+    -- Erase only the trailing skip used to quote a single ordinary statement.
+    empty : (x : Flow) → go_on (do_body c ts skip) x ≡ quietly (pure x)
+    empty (normally _) = refl
+    empty (returning _) = refl
+    empty (exiting _ _) = refl
+    right : (es : List Event) → es ++ [] ≡ es
+    right [] = refl
+    right (v ∷ vs) = ap (λ xs. v ∷ xs) (right vs)
+    pub trim : (t : Priced Flow) → (t >>> go_on (do_body c ts skip)) ≡ t
+    trim t = ap (λ f. t >>= f) (fun_ext λ x.
+        ap (also x.0) (empty x.1 ∙ lift-pure x.1) ∙ also-done x.0 [] x.1
+        ∙ ap (λ e. pure (e, x.1)) (right x.0)) ∙ bind-pure t
+
+    abbrev mutual
+      scan : (body : Body) → Option (Ticket (Flat body))
+      scan skip = ordinary skip
+      scan (with_storage dst t body ⨾ r) =
+          layout t dst body r (known (type_layout c t)) (scan body) (scan r)
+      scan (block body ⨾ r) = bind (scan r) λ p. bind (scan body) λ a.
+          some (a.0 + p.0, a.1 + p.1, λ k m d h ls.
+            let g = follow c ts k r in
+            raise rate omega omega (inside {rate = rate} (replies rate lookup) c ts k Any r body
+              (a.0 + (p.0 + m)) (a.1 + (p.1 + d)) (λ l _. a.2 (outward c ts k r) _ _
+                (λ x. pass g (after_block x) (resume r p k m d h _)) l) ls (λ _ _. tt)))
+      scan (Statement.cond src left other ⨾ r) = bind (scan r) λ p. bind (scan left) λ a. bind (scan other) λ b.
+          let n = max a.0 b.0 in let v = max a.1 b.1 in
+          some (1 + (n + p.0), v + p.1, λ k m d h ls.
+            let g = follow c ts k r in let next = resume r p k m d h in
+            raise rate omega omega (fork {rate = rate} (replies rate lookup) c ts k Any r src left other
+              (n + (p.0 + m)) (v + (p.1 + d))
+              (λ l _. raise rate omega omega (a.2 g _ _ next l))
+              (λ l _. raise rate omega omega (b.2 g _ _ next l)) ls (λ _ _. tt)))
+      scan (switch src arms ⨾ r) = bind (scan r) λ p. bind (cases arms) λ a.
+          some (1 + (a.0 + p.0), a.1 + p.1, λ k m d h ls.
+            raise rate omega omega (dispatch rate (replies rate lookup) c ts k Any r src arms
+              (a.0 + (p.0 + m)) (a.1 + (p.1 + d))
+              (a.2 (follow c ts k r) _ _ _ (resume r p k m d h)) ls (λ _ _. tt)))
+      scan (s ⨾ r) = bind (scan r) λ p. bind (ordinary (s ⨾ skip)) λ a.
+          some (a.0 + p.0, a.1 + p.1, λ k m d h ls.
+            let g = follow c ts k r in
+            let t = also [ runs c ts s ls ] (reserving_too (is_some (late_method s)) for_tables (do_statement c ts s ls)) in
+            let eq = ap (λ z. z >>> g) (trim t) ∙ sym (group k t (go_on (do_body c ts r))) in
+            subst (λ z. Billing rate z (a.0 + p.0 + m) (a.1 + p.1 + d)) eq
+              (raise rate omega omega (a.2 g _ _ (resume r p k m d h) ls)))
+      cases : (arms : Arms) → Option (Ticket (Cases arms))
+      cases (otherwise body) = bind (scan body) λ p. some (p.0, p.1, λ k _ m d h _ l _. p.2 k m d h l)
+      cases (arm keys body rest) = bind (scan body) λ a. bind (cases rest) λ b.
+          some (max a.0 b.0, max a.1 b.1, λ k N m d h v ls ok.
+            raise rate omega omega (choose rate (replies rate lookup) c ts k N (do_body c ts body ls)
+              (do_arms c ts rest v ls) (a.0 + m) (a.1 + d) (b.0 + m) (b.1 + d)
+              (λ _. a.2 k m d h ls) (b.2 k N m d h v ls) (is_some (find (eqb v) keys)) ok))
+
 
   mod _ (lookup : Directory rate) (D : Declarations) (f : Function) (params : List Concrete) where
     abbrev resolved : Option ((c : Context) × (context_of D f params ≡ some c)) →
@@ -127,17 +195,17 @@ mod _ (rate : Rate) where
         some (p.0, p.1, λ args res. at_context f params D args res p.0 p.1 c ctx λ ls.
           raise rate omega omega (p.2 k 0 0 (leaves_now f params c 0 0) ls))
 
-    abbrev select : Body → Option (Ticket (Measures rate lookup D f params))
-    select (with_storage _ _ _ ⨾ _) = resolved (known (context_of D f params))
-    select _ = certify rate lookup D f params
+    abbrev select : Option (Ticket (Measures rate lookup D f params)) → Option (Ticket (Measures rate lookup D f params))
+    select none = resolved (known (context_of D f params))
+    select (some p) = some p
 
     abbrev pair : Option (Ticket (Measures rate lookup D f params)) → Option (ℕ × ℕ)
     pair none = none
     pair (some p) = some (p.0, p.1)
     abbrev pub amount : Option (ℕ × ℕ)
-    amount = pair (select f.body)
+    amount = pair (select (certify rate lookup D f params))
     pub computed : (n b : ℕ) → amount ≡ some (n, b) → Measures rate lookup D f params n b
-    computed n b = recover (select f.body)
+    computed n b = recover (select (certify rate lookup D f params))
       where
         recover : (o : Option (Ticket (Measures rate lookup D f params))) →
             pair o ≡ some (n, b) → Measures rate lookup D f params n b

@@ -123,3 +123,7 @@ reject Receipt 's/cover r.scopes r.varying/cover r.scopes r.fixed/' combined
 
 # Replacing a proposed peak by the old implicit zero needs a fresh proof.
 reject ScopeKeys 's/find table 3 \[\] ≡ some 8/find table 3 [] ≡ some 0/' later TypeMismatch Controls
+
+# The more expensive switch arm and the suffix both have to be included.
+reject ScopePaths '/^pub arms :/s/some (4, 0)/some (3, 0)/' arms TypeMismatch Controls
+reject ScopePaths '/^pub branch :/s/some (4, 0)/some (3, 0)/' branch TypeMismatch Controls
