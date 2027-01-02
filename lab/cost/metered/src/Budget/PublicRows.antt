@@ -16,7 +16,6 @@ from RattleMemory.Memory use ThreadId
 from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_machine
 from RattleMetered.Budget.Exported {𝓁} use row, confirmed_public as declared, scalars, reconstructed as projected
 from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_for
-from RattleMetered.Budget.LiftRow {𝓁} use Watched
 from RattleStatements.Linking.Closing {κ, μ, 𝓁} use correct_with
 from RattleStatements.Linking.Launching {𝓁} use LoadsWithInputs
 from RattleStatements.Linking.Library {𝓁} use Library
@@ -32,9 +31,9 @@ from std.List use List, [], ◌∷◌
 from std.Option use some
 from std.Path use subst, ◌≡◌
 from RattleOwnership.Stored.Setting {𝓁} use Declared
-from RattleMetered.Budget.Tariff use Checked, Entry, target, At
+from RattleMetered.Budget.Tariff use Checked, Entry, target, Plan
 from RattleMetered.Budget.Offer use rows
-from RattleMetered.Budget.Entire {𝓁} use all
+from RattleMetered.Budget.Entire {𝓁} use Watch, watch, fee, want, Quote
 
 
 mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
@@ -49,7 +48,7 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       (has : HasMain host known crates main lock) (imports : AllImportsFound host known crates)
       (apart : IdsAreApart crates) (loads : LoadsWithInputs known.loading.launcher.loader linked)
       (agree : RulesAgree host known crates main)
-      (e : Entry) (at : At e rows)
+      (e : Entry) (plan : Plan rows e)
       (f : FunctionContract) (g : Declarations → f.Generics) where
     mod _ (input : known.loading.launcher.Input)
         (it : StartsWith known.loading.launcher.loader linked main.id input) where
@@ -71,7 +70,7 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       Result = (wanted : Wanted) (limit : Fold) (pre : ThreadId → Assertion)
           (post : ThreadId → Value → Assertion)
           → (mir : Function) × ((P.functions e.id ≡ some mir) ×
-              Watched P e.id e.params mir e.steps e.bytes (row exports P lib f (g setting.declarations) wanted) limit pre post)
+              Watch exports P lib limit pre post rows e plan mir (row exports P lib f (g setting.declarations) wanted))
 
       prove : Checked linked rows → AreExportedBy host known crates [ calls_function f, scalars ]
           → f.is_confined ≡ true
@@ -79,14 +78,14 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
             (λ D. (f.at_generics D (g D)).constraints)
             (λ D. projected D (f.at_generics D (g D)).generic_args (f.at_generics D (g D)).constraints)
           → ◌≡◌ {A = Declarations → Callee} (λ D. callee_at f D (g D)) (λ _. target e)
-          → Result
-      prove paid visible confined clear plain wanted limit pre post =
+          → fee e linked plan ≡ want e plan → Result
+      prove paid visible confined clear plain ok wanted limit pre post =
         let s = row exports P lib f (g setting.declarations) wanted in
         let found = (are_exported host known (every_import (all_linked crates)) crates
             [ calls_function f, scalars ] tt visible) in
         let claim = declared exports P lib f (g setting.declarations) wanted found.0 found.1.0 confined
             (λ i. clear i setting.declarations) in
-        let priced = all exports P lib limit pre post rows paid e at in
+        let priced = watch exports P lib limit pre post rows e plan paid ok in
         (priced.0, (priced.1.0, priced.1.1 s
           (subst (λ who. Declared who s) (λ i. plain i setting.declarations) claim)))
 
@@ -100,7 +99,8 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
         → ◌≡◌ {A = Declarations → List Constraint}
             (λ D. (f.at_generics D (g D)).constraints)
             (λ D. projected D (f.at_generics D (g D)).generic_args (f.at_generics D (g D)).constraints)
-        → ◌≡◌ {A = Declarations → Callee} (λ D. callee_at f D (g D)) (λ _. target e)
+        → ◌≡◌ {A = (Declarations → Callee) × Quote}
+            ((λ D. callee_at f D (g D)), fee e linked plan) ((λ _. target e), want e plan)
         → All
     check paid visible confined clear plain input it =
-      prove input it paid visible confined clear plain
+      prove input it paid visible confined clear (λ i. (plain i).0) (λ i. (plain i).1)

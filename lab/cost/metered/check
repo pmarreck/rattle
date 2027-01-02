@@ -91,7 +91,7 @@ reject Turns 's/s.0 + (1 + p.0 + e.0), s.1/s.0 + e.0, s.1/' priced
 reject Entire 's/observe ask z.1/observe ask x/' watch
 
 # A slot's proof must refer to that entry at that position in the list.
-reject Slots 's/^at0 = (choose rows 0 tt)/at0 = (choose rows 1 tt)/' at0
+reject Slots 's/^at0 = fixed (choose rows 0 tt)/at0 = fixed (choose rows 1 tt)/' at0
 
 # A local request must identify the exact rank as well as the function.
 reject LocalRows 's/→ Position asks offset (height, calls_function f)$/→ Position asks offset (0, calls_function f)/' check
@@ -102,3 +102,8 @@ reject Origins 's/≡ some n$/≡ some p/' closed TypeMismatch Controls
 
 # Without a matching helper, the caller cannot recover the limit.
 reject Origins 's/book a = insert absent empty slot32.id/book a = insert absent empty 0/' closed TypeMismatch Controls
+
+# A proof of the tail alone cannot certify the first entry.
+reject Accept 's/some (unique, (correct, prior))/some (unique, (correct, tt))/' certify
+# A successful status must refer to a nonempty list of checked entries.
+reject Receipt 's/result \[\] = none/result [] = some tt/;s/Option, some, none, none-ne-some/Option, some, none-ne-some/' check

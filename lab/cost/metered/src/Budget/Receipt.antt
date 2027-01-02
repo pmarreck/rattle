@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- The program and its entire nonempty table stay in the type.
+from RattleDenotation.Program use Program
+from RattleDescriptions.Use use Host
+from RattleGuarantees.Crates use CrateCode, link
+from RattleMetered.Budget.Accept use certify, status, recover
+from RattleMetered.Budget.Tariff use Checked, Entry
+from RattleStatements.Linking.Launching use LoadsWithInputs
+from RattleStatements.Linking.Programs use KnownHost
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none, none-ne-some
+from std.Path use ◌≡◌
+
+pub data Receipt (P : Program) : List Entry → Type 0 where
+  paid : {e : Entry} {es : List Entry} → Checked P (e ∷ es) → Receipt P (e ∷ es)
+
+mod _ {𝓁} where
+  abbrev pub Loaded : (host : Host {𝓁}) → KnownHost host → List CrateCode → Type 0
+  Loaded host known code = LoadsWithInputs {𝓁} known.loading.launcher.loader (link host.target host.limits host.system_calls code)
+
+mod _ {𝓁} (host : Host {𝓁}) (code : List CrateCode) where
+  abbrev linked : Program
+  linked = link host.target host.limits host.system_calls code
+
+  abbrev pub Claim : List Entry → Type 0
+  Claim = Receipt linked
+
+  abbrev result : List Entry → Option (Unit {0})
+  result [] = none
+  result (e ∷ es) = status (certify linked (e ∷ es))
+
+  pub check : (es : List Entry) → result es ≡ some tt → Claim es
+  check [] impossible = absurd (none-ne-some tt impossible)
+  check (e ∷ es) ok = paid (recover (certify linked (e ∷ es)) ok)
+
+  pub evidence : (es : List Entry) → Claim es → Checked linked es
+  evidence [] bad = elim bad [ ]
+  evidence (_ ∷ _) (paid checked) = checked

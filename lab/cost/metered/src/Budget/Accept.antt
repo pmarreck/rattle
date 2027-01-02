@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A single equality at the link establishes every row and distinct key.
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind
+from RattleLanguage.Types use compare_numbers
+from RattleMetered.Budget.Reverse use bill
+from RattleMetered.Budget.Tariff use Entry, rate, table, Checked
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none, none-ne-some
+from std.Path use ◌≡◌, refl
+
+mod _ {A : Type 0} where
+  abbrev fresh : (x : Option A) → Option (x ≡ none)
+  fresh none = some refl
+  fresh (some _) = none
+
+  abbrev pub status : Option A → Option (Unit {0})
+  status none = none
+  status (some _) = some tt
+
+  pub recover : (x : Option A) → status x ≡ some tt → A
+  recover none impossible = absurd (none-ne-some tt impossible)
+  recover (some a) _ = a
+
+abbrev fits : (x : Option (ℕ × ℕ)) (n b : ℕ) → Option (x ≡ some (n, b))
+fits none _ _ = none
+fits (some (s, v)) n b =
+    elim (compare_numbers s n) [
+      | no _ ↦ none
+      | yes step ↦ elim (compare_numbers v b) [
+        | no _ ↦ none
+        | yes traffic ↦ some (λ i. some (step i, traffic i))
+      ]
+    ]
+
+abbrev pub certify : (P : Program) (es : List Entry) → Option (Checked P es)
+certify _ [] = some tt
+certify P (e ∷ es) =
+    bind (fresh (table es e.id e.params)) λ unique.
+    bind (fits (bill (rate es) (table es) P.declarations e.params (P.functions e.id)) e.steps e.bytes) λ correct.
+    bind (certify P es) λ prior. some (unique, (correct, prior))
