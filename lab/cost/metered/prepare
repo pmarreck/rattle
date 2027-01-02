@@ -38,7 +38,7 @@ while read -r module; do
   file="src/Budget/$module.antt"
   mkdir -p "${file%/*}"
   test ! -e "$file"
-  sed 's/RattleStatements\.Budget\./RattleMetered.Budget./g' "../statements/$file" >"$file"
+  sed -E 's/RattleStatements\.Budget\./RattleMetered.Budget./g;s/RattleMetered\.Budget\.(Frame|Labels)([. ]|$)/RattleStatements.Budget.\1\2/g' "../statements/$file" >"$file"
 done <"$given/shared.txt"
 
 # Build the example table and witnesses from the same candidate list.

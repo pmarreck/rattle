@@ -3,9 +3,9 @@
 -- and history, but cannot put the executing thread to sleep.
 from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
 from RattleLanguage.Value use Value
-from RattleMetered.Budget.Labels.Meaning use Priced, Event
-from RattleMetered.Budget.Labels.Steps use goes
-from RattleMetered.Budget.Labels.Threads use arrive
+from RattleStatements.Budget.Labels.Meaning use Priced, Event
+from RattleStatements.Budget.Labels.Steps use goes
+from RattleStatements.Budget.Labels.Threads use arrive
 from RattleMetered.Budget.Remainder use Stack
 from RattleMetered.Budget.Balance use Due
 from RattleMetered.Budget.Watch use watch, access, view, supported, known, reject, over_traffic

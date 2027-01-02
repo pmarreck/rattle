@@ -10,8 +10,8 @@ from RattleDenotation.Expressions use Locals, evaluate, update
 from RattleDenotation.Denotation use Flow, exiting, run_action, finish_with, or_fault, run_statement
 from RattleMetered.Budget.Fits use Rate
 from RattleMetered.Budget.Within use Billing
-from RattleMetered.Budget.Labels.Meaning use do_body, quietly
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use do_body, quietly
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
 from RattleMetered.Budget.Assignments {0} use cost
 from RattleMetered.Budget.Fork use first, at_head, Next, follow, pass, jump
 from RattleMetered.Budget.Leaves use Calls, Leaf, any

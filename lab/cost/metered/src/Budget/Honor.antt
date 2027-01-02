@@ -21,7 +21,7 @@ from RattleMetered.Budget.Bridge use monitor
 from RattleMetered.Budget.EntryRule use initial
 from RattleMetered.Budget.Fits use Rate, Fits
 from RattleMetered.Budget.Interruption {𝓁} use Ready, Allows, same
-from RattleMetered.Budget.Labels.Threads use do_enter, erased-enter
+from RattleStatements.Budget.Labels.Threads use do_enter, erased-enter
 from RattleMetered.Budget.Prepay use run
 from RattleMetered.Budget.Relay {𝓁} use relay
 from RattleMetered.Budget.Settle use settle

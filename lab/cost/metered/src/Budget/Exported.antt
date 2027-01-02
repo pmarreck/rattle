@@ -18,7 +18,7 @@ from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the
 from RattleOwnership.Stage use everything
 from RattleOwnership.Stored.Setting {𝓁} use Declared
 from RattleSpecs.Spec {𝓁} use AreGranted
-from RattleMetered.Budget.Labels.Meaning use do_call
+from RattleStatements.Budget.Labels.Meaning use do_call
 from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_for, actual, offered, at_link
 from RattleMetered.Budget.LiftRow {𝓁} use Watched
 from RattleMetered.Budget.Within use Within

@@ -12,8 +12,8 @@ from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Value, Callee
 from RattleMetered.Budget.Joint use closed
 from RattleMetered.Budget.Fits use Rate
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, runs, quietly
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, runs, quietly
 from RattleMetered.Budget.Leaves use Calls, permits, raw, Reaches, Ends as Hit, allowed, bind_leaf, pure_leaf, silent_with, At, replied, along
 from RattleMetered.Budget.Fork use Next, Fits, follow, sequence, first, Then, Needs
 from RattleMetered.Budget.Routes use restrict, possible, forward, locals, select, Ends

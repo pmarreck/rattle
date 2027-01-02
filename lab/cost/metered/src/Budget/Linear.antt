@@ -16,8 +16,8 @@ from RattleLanguage.Options use only_if, is_some
 from RattleLanguage.Syntax use Function, Body, Ty, Statement, skip, type_overflow, local_types, ◌⨾◌
 from RattleLanguage.Types use Concrete, Declarations
 from RattleLanguage.Value use Value
-from RattleMetered.Budget.Labels.Labeled use asks, also, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use
+from RattleStatements.Budget.Labels.Labeled use asks, also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use
     Priced, enters, leaves, reserving_too, quietly, go_on, do_body, do_statement, do_function, do_call, runs
 from RattleMetered.Budget.Prices use total
 from RattleMetered.Budget.Regroup use group, push
@@ -27,7 +27,7 @@ from RattleMetered.Budget.Within use Billing, absent, finish, room, mark, before
 from RattleTrees.Proofs.Tree use node-bind
 from RattleTrees.Node use op
 from RattleTrees.Tree use pure
-from RattleMetered.Budget.Labels.Done use lift-pure, done-then
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
 from native.List use get_elem?
 from std.Bool use Bool, true, false, cond
 from std.List use List, [], ◌∷◌

@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Move an enclosing continuation through a labeled sequence.
 from RattleDenotation.Operations use Op, Call
-from RattleMetered.Budget.Labels.Labeled use Marked, also, noting, faults, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Labeled use Marked, also, noting, faults, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
 from RattleTrees.Node use Node, choose, op, fault, ret, graft, ◌⊕◌
 from RattleTrees.Tree use root, node, ◌>>=◌
 from RattleTrees.Proofs.Tree use root-node, root-bind, node-bind, bind_assoc

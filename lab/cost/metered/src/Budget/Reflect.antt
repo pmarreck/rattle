@@ -11,9 +11,9 @@ from RattleLanguage.Value use Value, unit
 from RattleMetered.Budget.Atom use Atom, atom, event
 from RattleMetered.Budget.Linear use exit as finish
 from RattleMetered.Budget.Fork use Needs, Then, Fits, pass, inside, fork, jump, sequence
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
 from RattleTrees.Tree use pure
-from RattleMetered.Budget.Labels.Meaning use quietly, do_call
+from RattleStatements.Budget.Labels.Meaning use quietly, do_call
 from RattleMetered.Budget.Routes use Route, select, forward, back, restrict, value, locals
 from RattleMetered.Budget.Linear use leaves_now, at_context
 from RattleMetered.Budget.Post use

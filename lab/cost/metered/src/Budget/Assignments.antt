@@ -14,7 +14,7 @@ from RattleLanguage.Syntax use Ty, Body, Local, Rvalue, StaticId, static_pointer
 from RattleLanguage.Types use Declarations
 from RattleLanguage.Value use Value
 from RattleMetered.Budget.ComputeCost use local, quiet
-from RattleMetered.Budget.Labels.Meaning use Priced, runs, reserving_too, do_statement
+from RattleStatements.Budget.Labels.Meaning use Priced, runs, reserving_too, do_statement
 from RattleMetered.Budget.Ordinary {𝓁} use Takes, sequence
 from RattleMetered.Budget.Prices use total
 from RattleMetered.Budget.Remainder use Stack

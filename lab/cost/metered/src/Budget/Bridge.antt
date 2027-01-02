@@ -11,7 +11,7 @@ from RattleMetered.Budget.Admission {0} use isolated
 from RattleMetered.Budget.Balance use sound
 from RattleMetered.Budget.Fixed use Bound
 from RattleMetered.Budget.Follow use Holds, Clear
-from RattleMetered.Budget.Labels.Steps use begins
+from RattleStatements.Budget.Labels.Steps use begins
 from RattleMetered.Budget.Simulate use closed
 from RattleMetered.Budget.Watch use next, view
 from RattleTrees.Node use op

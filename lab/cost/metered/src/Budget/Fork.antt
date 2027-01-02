@@ -10,9 +10,9 @@ from RattleDenotation.Tables use late_method
 from RattleLanguage.Options use bind, is_some
 from RattleLanguage.Syntax use Statement, Ty, Body, Operand, block, exit, skip, ◌⨾◌
 from RattleLanguage.Value use Value
-from RattleMetered.Budget.Labels.Done use lift-pure, done-then
-from RattleMetered.Budget.Labels.Labeled use also, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use
     Priced, runs, do_body, do_statement, quietly, reserving_too, go_on
 from RattleMetered.Budget.Leaves use Calls, Outcome, permits, join_with, one_with, tagged_with, silent_with, allowed, along, Leaf
 from RattleMetered.Budget.Slice use Code

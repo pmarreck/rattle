@@ -24,7 +24,7 @@ from RattleSep.Proofs.Wanted {𝓁} use Available
 from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
 from RattleSpecs.Proofs.SepQuantifiers use give
 from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
-from RattleMetered.Budget.Labels.Meaning use do_call
+from RattleStatements.Budget.Labels.Meaning use do_call
 from RattleMetered.Budget.LiftRow {𝓁} use Watched, lift_row
 from RattleMetered.Budget.Within use Within
 from RattleTriples.Fold use Fold

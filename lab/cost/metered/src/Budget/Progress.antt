@@ -13,8 +13,8 @@ from RattleDenotation.Denotation use Flow, normally, exiting, after_iteration, r
 from RattleMetered.Budget.Words use at, Less, advanced, compared, kept, returned
 from RattleMetered.Budget.Leaves use Leaf, Out, free
 from RattleMetered.Budget.Outcomes use plain, split
-from RattleMetered.Budget.Labels.Labeled use erase, erase-also, erase-then, erase-lift, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, round, do_body, erased-body
+from RattleStatements.Budget.Labels.Labeled use erase, erase-also, erase-then, erase-lift, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, round, do_body, erased-body
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌

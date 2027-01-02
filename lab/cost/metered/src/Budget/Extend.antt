@@ -4,9 +4,9 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from RattleDenotation.Operations use Request, RequestAnswer, reserve, abort, on_world
 from RattleDenotation.Program use Program
 from RattleLanguage.Value use Value
-from RattleMetered.Budget.Labels.Labeled use asks, picks
-from RattleMetered.Budget.Labels.Meaning use Priced
-from RattleMetered.Budget.Labels.Threads use LoggedNode, label_of, do_enter
+from RattleStatements.Budget.Labels.Labeled use asks, picks
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode, label_of, do_enter
 from RattleMetered.Budget.Loop.Meter.Count use amount
 from RattleMetered.Budget.Passage use Out, Advances, Step, impossible, finish, select, perform
 from RattleMetered.Budget.Prices use total

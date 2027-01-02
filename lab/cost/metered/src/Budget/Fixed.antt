@@ -7,10 +7,10 @@ from RattleMachine.Machine use State, Steps, running
 from RattleMachine.Thread use new_thread
 from RattleMachine.World use World
 from RattleMetered.Budget.Balance use sound
-from RattleMetered.Budget.Labels.Meaning use Event
-from RattleMetered.Budget.Labels.Done use done
-from RattleMetered.Budget.Labels.Runs use logs_of, carries_all, starts, bare-starts
-from RattleMetered.Budget.Labels.Threads use do_enter, label_of
+from RattleStatements.Budget.Labels.Meaning use Event
+from RattleStatements.Budget.Labels.Done use done
+from RattleStatements.Budget.Labels.Runs use logs_of, carries_all, starts, bare-starts
+from RattleStatements.Budget.Labels.Threads use do_enter, label_of
 from RattleMetered.Budget.Loop.Meter.Count use bytes, Covered
 from RattleMetered.Budget.Prefix use Fits, AllCuts
 from RattleMetered.Budget.Prices use total

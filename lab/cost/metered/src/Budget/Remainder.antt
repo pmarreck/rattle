@@ -8,11 +8,11 @@ from RattleLanguage.Value use Value
 from RattleLanguage.Syntax use type_overflow
 from RattleMachine.World use World, RequestChoice, perform
 from RattleMemory.Result use done
-from RattleMetered.Budget.Labels.Labeled use asks, faults
-from RattleMetered.Budget.Labels.Meaning use Priced, Event
-from RattleMetered.Budget.Labels.Threads use LoggedNode, Logged, label_of, do_enter, arrive,
+from RattleStatements.Budget.Labels.Labeled use asks, faults
+from RattleStatements.Budget.Labels.Meaning use Priced, Event
+from RattleStatements.Budget.Labels.Threads use LoggedNode, Logged, label_of, do_enter, arrive,
     LoggedStep, calls_one, has_room, picks_one, picks_silently, returns_one
-from RattleMetered.Budget.Labels.Steps use goes
+from RattleStatements.Budget.Labels.Steps use goes
 from RattleMetered.Budget.Balance use Invariant, Due
 from RattleMetered.Budget.Prices use total
 from RattleMetered.Budget.Loop.Meter.Count use Known, amount

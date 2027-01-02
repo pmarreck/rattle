@@ -136,7 +136,22 @@ viewHighlight item =
                 ]
             , dd [] [ text item.controlNote ]
             ]
-        , if item.commit == "slice-costs" then
+        , if item.commit == "loop-exit" then
+            Html.table [ Attr.class "exit-costs" ]
+                [ Html.caption [] [ text "Last check of the example loop" ]
+                , Html.thead []
+                    [ Html.tr []
+                        [ Html.th [] [ text "Estimate" ]
+                        , Html.th [] [ text "Bytes moved" ]
+                        ]
+                    ]
+                , Html.tbody []
+                    [ Html.tr [] [ Html.th [] [ text "Full iteration" ], Html.td [] [ text "4" ] ]
+                    , Html.tr [] [ Html.th [] [ text "Proved exit" ], Html.td [] [ text "0" ] ]
+                    ]
+                ]
+
+          else if item.commit == "slice-costs" then
             details [ Attr.class "tcb-disclosure" ]
                 [ summary [ Attr.class "tcb-summary" ] [ text "How to check this yourself" ]
                 , p [ Attr.class "prose-compact" ]

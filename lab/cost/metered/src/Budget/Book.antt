@@ -23,8 +23,8 @@ from RattleMetered.Budget.Fits use Rate
 from RattleMetered.Budget.Honor {𝓁} use Contracts, monitored
 from RattleMetered.Budget.Interruption {𝓁} use Ready
 from RattleMetered.Budget.Joint use invoke
-from RattleMetered.Budget.Labels.Meaning use do_call
-from RattleMetered.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Labels.Meaning use do_call
+from RattleStatements.Budget.Labels.Threads use body_for
 from RattleMetered.Budget.Library {𝓁} use R, S
 from RattleMetered.Budget.LiftRow {𝓁} use Watched, WatchedBy
 from RattleMetered.Budget.Within use Billing

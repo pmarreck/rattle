@@ -15,8 +15,8 @@ from RattleLanguage.Types use Declarations
 from RattleLanguage.Value use Value
 from RattleSep.Triple {𝓁} use bind_rule
 from RattleMetered.Budget.AccessCost use width, load_cost, store_cost
-from RattleMetered.Budget.Labels.Labeled use also, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use
     Priced, Event, quietly, runs, do_body, do_statement, reserving_too, go_on
 from RattleMetered.Budget.Prepay use run
 from RattleMetered.Budget.Prices use total

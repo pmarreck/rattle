@@ -8,7 +8,7 @@ from RattleLanguage.Syntax use AbortKind
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
 from RattleMetered.Budget.EntryRule use initial
-from RattleMetered.Budget.Labels.Threads use do_enter
+from RattleStatements.Budget.Labels.Threads use do_enter
 from RattleMetered.Budget.Prepay use run
 from RattleMetered.Budget.Suffix use Rest, resume
 from RattleMetered.Budget.Watch use supported

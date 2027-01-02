@@ -15,10 +15,10 @@ from RattleMachine.Thread use Computation
 from RattleMetered.Budget.Bridge use monitor
 from RattleMetered.Budget.Enter use end, checked
 from RattleMetered.Budget.Joint use invoke
-from RattleMetered.Budget.Labels.Done use done, lift-pure, done-then
-from RattleMetered.Budget.Labels.Labeled use asks, also, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, Event, quietly, enters, leaves, reserving_too, do_body, do_function
-from RattleMetered.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Labels.Done use done, lift-pure, done-then
+from RattleStatements.Budget.Labels.Labeled use asks, also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, Event, quietly, enters, leaves, reserving_too, do_body, do_function
+from RattleStatements.Budget.Labels.Threads use body_for
 from RattleMetered.Budget.Prepay use run, see, charged
 from RattleMetered.Budget.Regroup use group, push
 from RattleMetered.Budget.Remainder use Stack

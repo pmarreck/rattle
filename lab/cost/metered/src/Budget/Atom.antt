@@ -13,7 +13,7 @@ from RattleLanguage.Syntax use Ty, Local, Statement, Rvalue, assign, store, retu
     bit_cast, extract, construct, intrinsic, repeat, transmute, wide, load, addr, with_addr, variant_of, const_value, size_of, align_of
 from RattleMetered.Budget.Assignments {0} use cost
 from RattleMetered.Budget.ComputeCost use local
-from RattleMetered.Budget.Labels.Meaning use reserving_too, do_statement, quietly, runs
+from RattleStatements.Budget.Labels.Meaning use reserving_too, do_statement, quietly, runs
 from RattleMetered.Budget.Payload use measure, read_cost, write_cost
 from RattleMetered.Budget.Prices use type_of, total, steps_of, copied
 from RattleMetered.Budget.Routes use Route, forward, back, Ends, assigned, stored, returned

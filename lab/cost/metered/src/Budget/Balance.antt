@@ -8,10 +8,10 @@ from RattleMachine.Machine use
     State, Step, Steps, StepBy, schedules, wakes_up, pauses, running, awaken
 from RattleMachine.Thread use Thread, new_thread
 from RattleMachine.World use World
-from RattleMetered.Budget.Labels.Meaning use Event
-from RattleMetered.Budget.Labels.Threads use Logged, bare_thread, label_of
-from RattleMetered.Budget.Labels.Steps use Then, Adds, begins, takes, goes, goes_beside, ends
-from RattleMetered.Budget.Labels.Runs use
+from RattleStatements.Budget.Labels.Meaning use Event
+from RattleStatements.Budget.Labels.Threads use Logged, bare_thread, label_of
+from RattleStatements.Budget.Labels.Steps use Then, Adds, begins, takes, goes, goes_beside, ends
+from RattleStatements.Budget.Labels.Runs use
     Along, Effect, Kept, Saves, bare_state, bare-starts, carries_all, carries_exact, empty, found,
     going, more, over, starts, logs_of
 from RattleMetered.Budget.Loop.Meter.Count use charge, fee, bytes, Supported, Audited, Covered

@@ -1,14 +1,6 @@
 Account
 Calls
 Cover
-Frame
-Labels/Done
-Labels/Exact
-Labels/Labeled
-Labels/Meaning
-Labels/Runs
-Labels/Steps
-Labels/Threads
 Loop/Meter/Clean
 Loop/Meter/Run
 Loop/Meter/Stack

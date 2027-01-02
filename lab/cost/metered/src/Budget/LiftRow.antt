@@ -20,9 +20,9 @@ from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
 from RattleMetered.Budget.Admission {𝓁} use table
 from RattleMetered.Budget.Bridge use monitor
 from RattleMetered.Budget.Joint use invoke
-from RattleMetered.Budget.Labels.Labeled use erase
-from RattleMetered.Budget.Labels.Meaning use do_call, erased-call
-from RattleMetered.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Labels.Labeled use erase
+from RattleStatements.Budget.Labels.Meaning use do_call, erased-call
+from RattleStatements.Budget.Labels.Threads use body_for
 from RattleMetered.Budget.Prepay use run
 from RattleMetered.Budget.EntryRule use initial
 from RattleMetered.Budget.Rebase {𝓁} use transfer

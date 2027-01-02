@@ -11,9 +11,9 @@ from RattleLanguage.Syntax use Ty, Operand, Statement, function, GenericArg
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Callee, Value
 from RattleMetered.Budget.Joint use invoke, closed
-from RattleMetered.Budget.Labels.Labeled use also, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, Event, quietly
-from RattleMetered.Budget.Labels.Threads use do_enter
+from RattleStatements.Budget.Labels.Labeled use also, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, Event, quietly
+from RattleStatements.Budget.Labels.Threads use do_enter
 from RattleMetered.Budget.Prepay use run, charged
 from RattleMetered.Budget.Prices use total
 from RattleMetered.Budget.Regroup use push

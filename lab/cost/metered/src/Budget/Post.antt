@@ -7,8 +7,8 @@ from RattleDenotation.Expressions use Locals
 from RattleLanguage.Syntax use Body, Ty
 from RattleMetered.Budget.Fork use Needs, Then, Next, Fits, pass, follow, extra
 from RattleMetered.Budget.Leaves use Calls, permits, one_with
-from RattleMetered.Budget.Labels.Meaning use Priced, quietly
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
 from RattleTrees.Tree use pure
 from RattleMetered.Budget.Fits use Rate
 from RattleMetered.Budget.Within use Billing

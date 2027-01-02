@@ -12,13 +12,13 @@ from RattleMachine.Machine use
     State, StepBy, Outcome, halted, running, moves, halts, ending, runs_out, exhausts, spawn_fails,
     spawns, cleans_up, calls_platform, misuses_platform, performs, violates
 from RattleMachine.World use World
-from RattleMetered.Budget.Labels.Labeled use asks, picks, faults, strip, erase
-from RattleMetered.Budget.Labels.Meaning use Event
-from RattleMetered.Budget.Labels.Threads use Logged, LoggedNode, bare_thread, bare_caller, label_of
-from RattleMetered.Budget.Labels.Steps use
+from RattleStatements.Budget.Labels.Labeled use asks, picks, faults, strip, erase
+from RattleStatements.Budget.Labels.Meaning use Event
+from RattleStatements.Budget.Labels.Threads use Logged, LoggedNode, bare_thread, bare_caller, label_of
+from RattleStatements.Budget.Labels.Steps use
     Then, goes, goes_beside, ends, bare_then, takes, moves_exact, cleanup_exact, performs_exact
-from RattleMetered.Budget.Labels.Exact use follows_exact
-from RattleMetered.Budget.Labels.Done use done
+from RattleStatements.Budget.Labels.Exact use follows_exact
+from RattleStatements.Budget.Labels.Done use done
 from RattleMetered.Budget.Loop.Meter.Count use Reservation, Supported, amount, charge
 from RattleMetered.Budget.Loop.Meter.Clean use clean
 from RattleMetered.Budget.Balance use Closed, Due

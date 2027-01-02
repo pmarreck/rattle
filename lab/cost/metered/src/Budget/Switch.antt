@@ -8,8 +8,8 @@ from RattleLanguage.Options use bind, find, is_some
 from RattleLanguage.Syntax use Arms, arm, switch, Operand, Body, Ty, ◌⨾◌
 from RattleMetered.Budget.Fits use Rate
 from RattleMetered.Budget.Fork use Next, Fits, follow, sequence, Needs, Gives, Then, first
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, do_arms, do_body, quietly
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, do_arms, do_body, quietly
 from RattleMetered.Budget.Leaves use Calls, permits, join_with, silent_with, allowed
 from RattleMetered.Budget.Post use Ticket, Proof, raise
 from RattleMetered.Budget.Regroup use group

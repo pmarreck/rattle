@@ -14,6 +14,7 @@ import Model exposing (DayEntry, ProofLayer, ProofLayerId(..))
 allDays : List DayEntry
 allDays =
     [ latestDay
+    , dayNine
     , dayEight
     , daySeven
     , daySix
@@ -35,6 +36,38 @@ findDay num =
 
 latestDay : DayEntry
 latestDay =
+    { dayNumber = 10
+    , dateLabel = "2027-01-01"
+    , headline = "What happens when the input is empty?"
+    , intro = "Imagine a loop that reads one byte and writes three. Give it an empty input. It still has to check whether there’s a byte to read. Our first estimate set aside four bytes of traffic for that last check, enough for an entire trip through the loop."
+    , highlights =
+        [ { commit = "loop-exit"
+          , badge = "Experiment"
+          , title = "Pay for the exit"
+          , summary = "For a loop that checks the index at the top, the proof follows the path taken when the index reaches the limit. The loop exits before the read."
+          , proofDetail = "In the interpreter, comparing the index, choosing a branch and exiting take three steps together. The test moves no bytes. If the checker cannot prove that path, it keeps the larger allowance."
+          , controlNote = "We tried allowing only two steps. The proof failed. We also changed the test from less than to less than or equal. The checker declined to apply the cheaper exit rule."
+          }
+        , { commit = "shared-proof"
+          , badge = "Linking"
+          , title = "One proof for the table"
+          , summary = "Each caller can point to the same proof that the proposed prices agree with the functions in the linked program."
+          , proofDetail = "We used one experimental compiler and one proof library for zlib and PrintableBinary. Each program supplied its own table. The private experiment covers selected functions. The full decompressor still needs a bound."
+          , controlNote = "Giving one program the other program's table made the proof fail. The released compiler does not automatically derive these limits for arbitrary programs."
+          }
+        , { commit = "assembly-costs"
+          , badge = "Machine code"
+          , title = "Which code will run?"
+          , summary = "A function can have an ordinary body and an assembly version selected by the processor. Counting the steps of the ordinary body tells us nothing about the cost of the assembly."
+          , proofDetail = "We checked the cost report for both processor settings. In each report the assembly function has no cost limit."
+          , controlNote = "We also tried giving that function a cost directly and using it from a caller with a limit. The compiler rejected both attempts."
+          }
+        ]
+    }
+
+
+dayNine : DayEntry
+dayNine =
     { dayNumber = 9
     , dateLabel = "2027-01-01"
     , headline = "Can the encoder afford one more read?"

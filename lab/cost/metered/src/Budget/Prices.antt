@@ -7,7 +7,7 @@
 -- the price of the callee and the rest of the calling function.
 
 from RattleMetered.Budget.Location use work
-from RattleMetered.Budget.Labels.Meaning use Event, enters, leaves, runs, turns
+from RattleStatements.Budget.Labels.Meaning use Event, enters, leaves, runs, turns
 from Prim.Native.Nat use ℕ, max, ◌+◌
 from RattleDenotation.Context use Context, type_layout
 from RattleLanguage.Options use bind

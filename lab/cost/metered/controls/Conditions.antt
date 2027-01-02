@@ -5,9 +5,9 @@ from RattleDenotation.Expressions use Locals
 from RattleDenotation.Denotation use Flow, normally
 from RattleLanguage.Syntax use skip
 from RattleMetered.Budget.Fork use Next
-from RattleMetered.Budget.Labels.Done use lift-pure
-from RattleMetered.Budget.Labels.Meaning use do_body
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleStatements.Budget.Labels.Done use lift-pure
+from RattleStatements.Budget.Labels.Meaning use do_body
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌
 from RattleMetered.Budget.Leaves use At, only, forget
 from RattleMetered.Budget.Post use Post, Proof
 from RattleMetered.Budget.Reflect use check, replies

@@ -314,6 +314,26 @@ input:focus-visible {
   flex-wrap: wrap;
 }
 
+.exit-costs {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.exit-costs caption, .exit-costs th, .exit-costs td {
+  padding: 0.4rem 0;
+  text-align: left;
+}
+
+.exit-costs th:last-child, .exit-costs td {
+  text-align: right;
+}
+
+.exit-costs tbody tr {
+  border-top: 1px solid currentColor;
+}
+
 .meta-dl {
   margin: 0.75rem 0 0;
   padding-top: 0.7rem;

@@ -5,9 +5,9 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
 from RattleMetered.Budget.EntryRule use initial
-from RattleMetered.Budget.Labels.Done use done
-from RattleMetered.Budget.Labels.Meaning use Event, Priced
-from RattleMetered.Budget.Labels.Threads use LoggedNode
+from RattleStatements.Budget.Labels.Done use done
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode
 from RattleMetered.Budget.Passage use Out, Step, finish, select
 from RattleMetered.Budget.Prepay use run, see
 from RattleMetered.Budget.Remainder use Stack

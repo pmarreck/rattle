@@ -24,7 +24,7 @@ from RattleMetered.Budget.Carry {𝓁} use to_states
 from RattleMetered.Budget.EntryRule use initial
 from RattleMetered.Budget.Extend use advances
 from RattleMetered.Budget.Fits use Fits, Rate, enter
-from RattleMetered.Budget.Labels.Threads use do_enter
+from RattleStatements.Budget.Labels.Threads use do_enter
 from RattleMetered.Budget.Prepay use run
 from RattleMetered.Budget.Suffix use Rest, resume, Related, at, caller
 from RattleTrees.Tree use root

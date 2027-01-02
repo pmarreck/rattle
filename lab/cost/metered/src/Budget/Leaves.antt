@@ -7,8 +7,8 @@ from RattleDenotation.Operations use abort, on_world, plain, RequestAnswer, Op, 
 from RattleLanguage.MemoryOp use load
 from RattleLanguage.Value use Value, Pointer, unit
 from RattleMetered.Budget.Fits use Rate
-from RattleMetered.Budget.Labels.Labeled use Marked, Act, Reply, also, lift, plain as lifted, root-lift, noting, asks, picks, faults, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Event, Priced, quietly
+from RattleStatements.Budget.Labels.Labeled use Marked, Act, Reply, also, lift, plain as lifted, root-lift, noting, asks, picks, faults, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly
 from RattleMetered.Budget.Slice use Head, Code, Cost, done, failed, stopped, pick, request, joined, bare
 from RattleMetered.Budget.Within use Billing, before, finish
 from RattleTrees.Node use Signature, graft, Node, Arity, Choice, ret, choose, op, fault, ◌⊕◌
@@ -142,7 +142,7 @@ mod _ (ok : Rule) {A : Type 0} where
   pub tagged_with : (es : List Event) (t : Priced A) {x : A} → Outcome ok t x → Outcome ok (also es t) x
   tagged_with es t {x} (ls, h) = walk h
     where
-      walk : {v : Node (RattleMetered.Budget.Labels.Labeled.Marked (Op ⊕ Call) Event) (List Event × A) (Priced A)}
+      walk : {v : Node (RattleStatements.Budget.Labels.Labeled.Marked (Op ⊕ Call) Event) (List Event × A) (Priced A)}
           → Reaches (marked ok) (ls, x) v → Outcome ok (node (noting es v)) x
       walk here = (es ++ ls, into here)
       walk (chose a k c p) = (ls, into (replied (es, picks a) k c (ok.pick a c) p))

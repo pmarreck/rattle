@@ -9,8 +9,8 @@ from RattleDenotation.Operations use abort, on_world
 from RattleLanguage.Options use bind
 from RattleLanguage.Syntax use Ty, Local, Operand, Rvalue, Place, assign, store, return
 from RattleLanguage.Value use Value, unit
-from RattleMetered.Budget.Labels.Labeled use noting, asks, picks, faults, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, quietly
+from RattleStatements.Budget.Labels.Labeled use noting, asks, picks, faults, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly
 from RattleMetered.Budget.Slice use Head, Code, Cost, done, failed, stopped, pick, request, joined, bare
 from RattleTrees.Node use fault, ret, op, choose
 from RattleTrees.Tree use node, pure, root, ◌>>=◌

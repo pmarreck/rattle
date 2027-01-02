@@ -15,7 +15,7 @@ from RattleMetered.Budget.Book {𝓁} use contracts
 from RattleMetered.Budget.Honor {𝓁} use honor_with
 from RattleMetered.Budget.Interruption {𝓁} use Ready
 from RattleMetered.Budget.Joint use invoke
-from RattleMetered.Budget.Labels.Threads use body_for
+from RattleStatements.Budget.Labels.Threads use body_for
 from RattleMetered.Budget.Library {𝓁} use R, S
 from RattleMetered.Budget.Within use Billing
 from RattleMetered.Budget.Reverse use extract, bill

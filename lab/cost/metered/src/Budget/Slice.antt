@@ -7,9 +7,9 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Syntax use AbortKind
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
-from RattleMetered.Budget.Labels.Labeled use also, asks, faults, picks, noting, lift, root-lift, plain, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Event, Priced, quietly
-from RattleMetered.Budget.Labels.Threads use LoggedNode, label_of
+from RattleStatements.Budget.Labels.Labeled use also, asks, faults, picks, noting, lift, root-lift, plain, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Event, Priced, quietly
+from RattleStatements.Budget.Labels.Threads use LoggedNode, label_of
 from RattleMetered.Budget.Loop.Meter.Count use amount
 from RattleMetered.Budget.Prepay use run, see, prepaid
 from RattleMetered.Budget.Prices use total

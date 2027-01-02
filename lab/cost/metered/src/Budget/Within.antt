@@ -10,9 +10,9 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
 from RattleMetered.Budget.EntryRule use initial, last
-from RattleMetered.Budget.Labels.Done use lift-pure
-from RattleMetered.Budget.Labels.Labeled use also, asks, erase, erase-also, erase-lift, erase-then, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, Event, quietly, reserving_too, erased-reserving
+from RattleStatements.Budget.Labels.Done use lift-pure
+from RattleStatements.Budget.Labels.Labeled use also, asks, erase, erase-also, erase-lift, erase-then, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, Event, quietly, reserving_too, erased-reserving
 from RattleMetered.Budget.LocalTree use LocalTree, result, space, local, append
 from RattleMetered.Budget.Prepay use run, see, charged
 from RattleMetered.Budget.Prices use total

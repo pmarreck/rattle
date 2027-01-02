@@ -9,13 +9,13 @@ from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use Op, Call
 from RattleLanguage.Value use Value, unit, Callee
 from RattleMetered.Budget.Fits use Rate
-from RattleMetered.Budget.Labels.Labeled use also, noting, Marked, picks, looping, turn, root-looping, grow_loop, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, Event, turning, round, turns, do_body, go_on, runs, quietly, do_call
+from RattleStatements.Budget.Labels.Labeled use also, noting, Marked, picks, looping, turn, root-looping, grow_loop, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, Event, turning, round, turns, do_body, go_on, runs, quietly, do_call
 from RattleMetered.Budget.Within use Billing, finish, before, mark, send, room
 from RattleTrees.Node use Node, ret, op, fin, fault, choose, graft, map_children, ◌⊕◌
 from RattleTrees.Tree use pure, node, generate, root, ◌>>=◌
 from RattleTrees.Proofs.Tree use bind_assoc, pure-bind, node-bind, root_injective, follows_unique, root-bind, root-generate, root-node
-from RattleMetered.Budget.Labels.Done use lift-pure, done-then, also-done
+from RattleStatements.Budget.Labels.Done use lift-pure, done-then, also-done
 from RattleMetered.Budget.Regroup use group, push, twice
 from RattleMetered.Budget.Slice use bare, joined, pick, done
 from RattleMetered.Budget.Fork use first, at_head, Next, follow, outward, pass
@@ -30,7 +30,7 @@ from RattleMetered.Budget.Journey use walk_with, follows_with
 from RattleMetered.Budget.Origin use Expr, den, rules, valid, Holds, start, initial as args, Sound
 from RattleMetered.Budget.Words use at
 from RattleMetered.Budget.Outcomes use plain_with
-from RattleMetered.Budget.Labels.Meaning use erased-body
+from RattleStatements.Budget.Labels.Meaning use erased-body
 from RattleLanguage.Options use bind
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Types use Declarations, Concrete

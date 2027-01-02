@@ -10,9 +10,9 @@ from RattleMachine.Thread use at_node, returns
 from RattleMachine.World use World
 from RattleMemory.ThreadLocals use cleanup
 from RattleMetered.Budget.Follow use Clear
-from RattleMetered.Budget.Labels.Done use done
-from RattleMetered.Budget.Labels.Labeled use asks
-from RattleMetered.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Done use done
+from RattleStatements.Budget.Labels.Labeled use asks
+from RattleStatements.Budget.Labels.Meaning use Priced
 from RattleMetered.Budget.Loop.Meter.Count use Release
 from RattleMetered.Budget.Watch use expose, reject, over_traffic, watch, view, next, node_of, test
 from RattleTrees.Node use ret, op

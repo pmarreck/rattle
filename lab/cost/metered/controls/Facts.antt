@@ -13,13 +13,13 @@ from std.Bool use false, true, cond
 from RattleMetered.Budget.Directory use MoreWith, More, first, add
 from RattleMetered.Budget.Fits use Rate
 from RattleMetered.Budget.Joint use invoke
-from RattleMetered.Budget.Labels.Labeled use ◌>>>◌, erase-then, erase-lift
+from RattleStatements.Budget.Labels.Labeled use ◌>>>◌, erase-then, erase-lift
 from RattleDenotation.Operations use Invocation
 from RattleMetered.Budget.Leaves use Rule, permits, Reaches, Ends, Outcome, raw, replied, pure_leaf, forget, one_with, join_with, silent_with
 from RattleMetered.Budget.Outcomes use split, plain_with
 from RattleMetered.Budget.Words use returned, finished
 from RattleTrees.Proofs.Tree use root-node
-from RattleMetered.Budget.Labels.Meaning use Priced, quietly, do_body, erased-body
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly, do_body, erased-body
 from RattleMetered.Budget.Reflect use Directory, replies, uniform, quote_body
 from RattleMetered.Budget.Reverse use empty
 from RattleMetered.Budget.Slice use Code

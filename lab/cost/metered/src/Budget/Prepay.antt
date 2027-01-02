@@ -6,9 +6,9 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Options use bind
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
-from RattleMetered.Budget.Labels.Labeled use also, noting, asks, picks, faults
-from RattleMetered.Budget.Labels.Meaning use Event, Priced
-from RattleMetered.Budget.Labels.Threads use LoggedNode, label_of
+from RattleStatements.Budget.Labels.Labeled use also, noting, asks, picks, faults
+from RattleStatements.Budget.Labels.Meaning use Event, Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode, label_of
 from RattleMetered.Budget.Prices use total, steps_of
 from RattleMetered.Budget.Remainder use Stack
 from RattleMetered.Budget.Watch use Seed, watch, test, pay, view, next, node_of

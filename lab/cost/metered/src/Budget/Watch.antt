@@ -8,9 +8,9 @@ from RattleDenotation.Program use Program
 from RattleLanguage.MemoryOp use find_static, load, store, free_thread_local
 from RattleLanguage.Value use Value
 from RattleMachine.Thread use Computation
-from RattleMetered.Budget.Labels.Labeled use asks, picks, faults
-from RattleMetered.Budget.Labels.Meaning use Priced
-from RattleMetered.Budget.Labels.Threads use LoggedNode, do_enter, label_of
+from RattleStatements.Budget.Labels.Labeled use asks, picks, faults
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Threads use LoggedNode, do_enter, label_of
 from RattleMetered.Budget.Loop.Meter.Count use amount, Known
 from RattleMetered.Budget.Remainder use Stack
 from RattleMetered.Budget.Prices use total

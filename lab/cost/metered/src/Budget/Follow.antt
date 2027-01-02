@@ -8,10 +8,10 @@ from RattleMachine.Thread use Computation, Caller, at_node, chooses, reserves
 from RattleMachine.Machine use running, halted, faulted, Steps, schedules, moves, halts, no_steps, first_step
 from RattleMachine.World use World
 from RattleMetered.Budget.Balance use Due, Invariant
-from RattleMetered.Budget.Labels.Meaning use Priced
-from RattleMetered.Budget.Labels.Threads use Logged, LoggedNode, arrive, label_of, do_enter,
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Threads use Logged, LoggedNode, arrive, label_of, do_enter,
     LoggedStep, calls_one, returns_one, picks_silently, picks_one, has_room
-from RattleMetered.Budget.Labels.Steps use goes
+from RattleStatements.Budget.Labels.Steps use goes
 from RattleMetered.Budget.Prices use total
 from RattleMetered.Budget.Remainder use Stack
 from RattleMetered.Budget.Watch use next, test, watch, pay, node_of, view
@@ -66,7 +66,7 @@ mod _ (P W : Program) where
       by_test true l safe = (i, n - i, (refl, omega ((leb-eq-true_iff i n).0 l), safe))
       by_test false _ safe = absurd (impossible W w awake e safe)
 
-  pub land : (w : World) → w.sleepers ≡ [] → (e : Bool) (log : List RattleMetered.Budget.Labels.Meaning.Event)
+  pub land : (w : World) → w.sleepers ≡ [] → (e : Bool) (log : List RattleStatements.Budget.Labels.Meaning.Event)
       (t : Priced Value) (ks : Stack) (n b k d : ℕ) → k + d ≤ b →
       Clear W w e (root (watch P (root t, ks, n, d))) →
       Due Holds n b k (goes (arrive log t ks) w)

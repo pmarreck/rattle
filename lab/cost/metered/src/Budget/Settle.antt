@@ -9,9 +9,9 @@ from RattleMachine.Thread use Computation
 from RattleMetered.Budget.Dispatch use raw
 from RattleMetered.Budget.EntryRule use initial, last
 from RattleMetered.Budget.Fits use Rate, Fits, result, failure, stop, branch, world, space, invoke
-from RattleMetered.Budget.Labels.Done use lift-pure
-from RattleMetered.Budget.Labels.Labeled use also, erase, erase-also, erase-lift, ◌>>>◌
-from RattleMetered.Budget.Labels.Meaning use Priced, quietly, erased-reserving
+from RattleStatements.Budget.Labels.Done use lift-pure
+from RattleStatements.Budget.Labels.Labeled use also, erase, erase-also, erase-lift, ◌>>>◌
+from RattleStatements.Budget.Labels.Meaning use Priced, quietly, erased-reserving
 from RattleMetered.Budget.Prepay use run, charged
 from RattleMetered.Budget.Slice use Code, expand, Cost, done, failed, stopped, pick, request
 from RattleMetered.Budget.Within use Billing, finish, mark, before, room, send, leave, splice, reserve_here

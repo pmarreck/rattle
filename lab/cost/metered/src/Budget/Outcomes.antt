@@ -2,8 +2,8 @@
 -- A finite return through a bind traverses a finite prefix of its left side.
 from Prim.Native.Nat use ℕ, zero, suc
 from RattleMetered.Budget.Leaves use Policy, Rule, Out, Leaf, free, raw, Reaches, Ends, marked, Outcome, here, chose, replied
-from RattleMetered.Budget.Labels.Meaning use Priced, Event
-from RattleMetered.Budget.Labels.Labeled use Marked, erase, root-erase, strip, asks, picks, faults
+from RattleStatements.Budget.Labels.Meaning use Priced, Event
+from RattleStatements.Budget.Labels.Labeled use Marked, erase, root-erase, strip, asks, picks, faults
 from RattleDenotation.Operations use Op, Call
 from RattleTrees.Node use Node, ret, choose, op, fault, graft, Signature, Choice, ◌⊕◌
 from RattleTrees.Tree use Tree, root, ◌>>=◌
