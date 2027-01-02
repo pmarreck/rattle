@@ -44,13 +44,32 @@ lets the proof inspect local calls at their declared ranks while keeping
 those functions out of the exports available to other crates.
 
 The [fixture](metered/fixture/rows.tsv) supplies candidates for testing
-the interface. Each row lists a position, function ID, type arguments,
+the interface. Each row lists a slot number, function ID, type arguments,
 steps, bytes and the kind of evidence to request. An `export` needs a
 position in the table. A `fixed` plan can use that position for a
 local or exported call. For `linear` and `derived` plans the two prices are intercepts.
 The next four fields identify the counter and limit locals and give
 the two slopes. A derived plan also names a helper's slot and supplies
 a proposed expression and a test for its meaning.
+
+Every row ends with the proposed peak in bytes of explicit stack
+storage. A caller that keeps five bytes live while a callee uses eight
+needs thirteen bytes. If the first scope ends before the second starts,
+eight suffice. [PayloadPeak](metered/src/Budget/PayloadPeak.antt)
+counts the live payload on one thread, including failed attempts to
+reserve storage. The peak holds for every argument, while the step and
+traffic limits require a call within its contract and no sleeping threads
+at entry. The count excludes padding, native call frames and the heap.
+[ScopeKeys](metered/controls/ScopeKeys.antt) checks that different type
+arguments can select different prices for the same function.
+
+Slot numbers identify entries across changes to the order of the fixture.
+The fixed table lists callers before the functions they use. The checker
+can then price a caller from the checked tail of the table. A separate
+list holds varying plans. Both lists require a matching storage proposal.
+The [storage patch](metered/linking/storage.patch) lets the event proof
+handle explicit stack allocation in the assembled library. The proof
+of the peak is a separate obligation on the same trace.
 
 [The generator](metered/fixture/render.awk) writes the table and its
 position proofs. The check compares both files with saved hashes, then

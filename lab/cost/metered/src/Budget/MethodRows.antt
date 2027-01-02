@@ -6,7 +6,7 @@ from RattleDenotation.Program use Program
 from RattleDescriptions.Calls use Wanted
 from RattleDescriptions.Function {𝓁} use FunctionContract
 from RattleDescriptions.Program use MainContract
-from RattleDescriptions.Use {𝓁} use Use, Host, Basics
+from RattleDescriptions.Use {𝓁} use Use, Host, Basics, UseHolds
 from RattleGuarantees.Crates use CrateCode, link
 from RattleGuarantees.Verified use StartsWith, with_statics
 from RattleLanguage.Syntax use Function
@@ -20,7 +20,9 @@ from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_fo
 from RattleMetered.Budget.LiftRow {𝓁} use Watched
 from RattleStatements.Linking.Closing {κ, μ, 𝓁} use correct_with
 from RattleStatements.Linking.Launching {𝓁} use LoadsWithInputs
-from RattleStatements.Linking.Library {𝓁} use Library
+from RattleStatements.Linking.Library {𝓁} use Library, LocalOffer
+from RattleStatements.Linking.Crates {𝓁} use Requests
+from RattleStatements.Linking.Finding {𝓁} use holds_if_in
 from RattleStatements.Linking.Programs {𝓁} use KnownHost, all_exports, every_import, given_by
 from RattleStatements.Linking.Staged {𝓁} use
     AllImportsFound, AreExportedBy, IdsAreApart, StagedCrate, all_linked, are_exported
@@ -45,7 +47,6 @@ from RattleMetered.Budget.Bundle {𝓁} use
 from RattleMetered.Budget.Supplied {𝓁} use Derived, next, via
 from RattleStatements.Proofs.Calls {𝓁} use declared_at
 
-
 mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
     (main : MainContract {κ, μ}) (code : List CrateCode) (lock : ℕ) where
   abbrev linked : Program
@@ -65,6 +66,45 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
   upper : (chain : Chain) → Passed chain → Layer chain
   upper (bottom _) p = p
   upper (above _ _) p = p.0
+
+  mod _ (input : known.loading.launcher.Input) (lib : Library exports (with_statics (known.loading.launcher.loader.statics input) linked)) where
+    abbrev state : Program
+    state = with_statics (known.loading.launcher.loader.statics input) linked
+    instance abbrev resources_at : Resources
+    resources_at = resources_for exports state lib
+    instance abbrev setting_at : Setting
+    setting_at = setting_for exports state lib
+
+    abbrev declarations : Declarations
+    declarations = setting_at.declarations
+
+    pub locate : (c : Chain) → Passed c → Located (top c) declarations
+    locate c p =
+        let eq : declarations ≡ linked.declarations = λ i. (lib.program i).declarations in
+        subst (Located (top c)) (sym eq) (upper c p).1.1
+
+    mod _ (asks : Requests) (book : LocalOffer exports asks) where
+      offers : (total : Bool) (b : BundleOf) → AreExportedBy host known crates (uses b)
+          → Offered book.basics book.height total b
+      offers total b found first =
+          holds_if_in (UseHolds book.basics book.height) exports book.each (calls_function (b.entry first).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).0
+      offers total b found second =
+          holds_if_in (UseHolds book.basics book.height) exports book.each (calls_function (b.entry second).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.0
+      offers total b found third =
+          holds_if_in (UseHolds book.basics book.height) exports book.each (calls_function (b.entry third).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.0
+      offers total b found fourth =
+          holds_if_in (UseHolds book.basics book.height) exports book.each (calls_function (b.entry fourth).spec)
+            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.1.0
+
+      pub check_methods : (total : Bool) (c : Chain) → Passed c → Verified book.basics book.height total c
+      check_methods total (bottom b) p =
+          alone book.basics book.height total b (offers total b p.0) p.1.0 (locate (bottom b) p)
+      check_methods total (above b tail) p =
+          more book.basics book.height total b tail (offers total b p.0.0) p.0.1.0
+            (locate tail p.1) (check_methods total tail p.1)
 
   mod _ (same : HaveTheCode host known crates main code)
       (has : HasMain host known crates main lock) (imports : AllImportsFound host known crates)
@@ -90,40 +130,12 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       instance abbrev setting : Setting
       setting = setting_for exports P lib
 
-
       abbrev G : Basics
       G = (actual exports P lib).basics
       abbrev height : ℕ
       height = (actual exports P lib).height
       abbrev D : Declarations
       D = setting.declarations
-
-      locate : (c : Chain) → Passed c → Located (top c) D
-      locate c p =
-          let eq : D ≡ linked.declarations = λ i. (lib.program i).declarations in
-          subst (Located (top c)) (sym eq) (upper c p).1.1
-
-      offers : (total : Bool) (b : BundleOf) → AreExportedBy host known crates (uses b)
-          → Offered G height total b
-      offers total b found first =
-          offered exports P lib (calls_function (b.entry first).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).0
-      offers total b found second =
-          offered exports P lib (calls_function (b.entry second).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.0
-      offers total b found third =
-          offered exports P lib (calls_function (b.entry third).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.0
-      offers total b found fourth =
-          offered exports P lib (calls_function (b.entry fourth).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.1.0
-
-      check_methods : (total : Bool) (c : Chain) → Passed c → Verified G height total c
-      check_methods total (bottom b) p =
-          alone G height total b (offers total b p.0) p.1.0 (locate (bottom b) p)
-      check_methods total (above b tail) p =
-          more G height total b tail (offers total b p.0.0) p.0.1.0
-            (locate tail p.1) (check_methods total tail p.1)
 
       abbrev pub Result : Type (𝓁 + 2)
       Result = (wanted : Wanted) (limit : Fold) (pre : ThreadId → Assertion)
@@ -142,7 +154,7 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
             [ calls_function f ] tt visible).0 in
         let live = offered exports P lib (calls_function f) found in
         let can = via G height wanted.is_total (top chain) (prior height chain)
-            (locate chain good) (check_methods wanted.is_total chain good) x live confined ok in
+            (locate input lib chain good) (check_methods input lib [] (actual exports P lib) wanted.is_total chain good) x live confined ok in
         let claim = declared_at wanted can in
         let priced = all exports P lib limit pre post rows paid e at in
         (priced.0, (priced.1.0, priced.1.1 s

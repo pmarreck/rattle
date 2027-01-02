@@ -22,8 +22,10 @@ function bad() {
 }
 function nat(x) { return x ~ /^(0|[1-9][0-9]*)$/ }
 {
-    i = NR - 1
-    if (!nat($1) || $1 != i || !$3 || seen["f" $2 FS $3]++) bad()
+    # Fixed entries are checked against the tail, so list callers first.
+    # Stable slot numbers keep other proofs independent of this order.
+    i = $1
+    if (!nat(i) || assigned[i]++ || !$3 || seen["f" $2 FS $3]++) bad()
     if (!nat($2) || !nat($4) || !nat($5) || !nat($NF)) bad()
     key = "  record { id = " $2 "; params = " $3
     scope[i] = key "; payload = " $NF " } ∷"
@@ -32,6 +34,7 @@ function nat(x) { return x ~ /^(0|[1-9][0-9]*)$/ }
     if ($6 == "fixed" || $6 == "export") {
         if (NF != 7) bad()
         print entry
+        available[i] = 1
         choice = "(choose rows " fixed_count++ " tt)"
         print "slot" i " = " choice ".0" >> slots
         if ($6 == "export") {
@@ -43,7 +46,7 @@ function nat(x) { return x ~ /^(0|[1-9][0-9]*)$/ }
     } else {
         for (j = 7; j <= 10; j++) if (!nat($j)) bad()
         if ($6 == "linear" && NF == 11) plan = "linear"
-        else if ($6 == "derived" && NF == 14 && nat($11) && $11 < i && $12 && $13)
+        else if ($6 == "derived" && NF == 14 && nat($11) && ($11 in available) && $12 && $13)
             plan = "derived (target slot" $11 ") (" $12 ") (" $13 ")"
         else bad()
         varying[variable_count + 0] = entry
@@ -56,6 +59,7 @@ function nat(x) { return x ~ /^(0|[1-9][0-9]*)$/ }
 }
 END {
     if (failed || !fixed_count) exit 1
+    for (i = 0; i < NR; i++) if (!(i in assigned)) bad()
     print "  []\n\nabbrev pub varying : List Entry\nvarying ="
     for (i = 0; i < variable_count; i++) print varying[i]
     print "  []\n\nabbrev pub scopes : List Row\nscopes ="

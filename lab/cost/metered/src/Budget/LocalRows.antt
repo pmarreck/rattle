@@ -3,7 +3,7 @@ mod LocalRows {κ μ (𝓁 ≥ κ ⊔ μ)} where
 from Prim.Native.Nat use ℕ, zero, suc
 from RattleAssertions.Assertion {𝓁} use Assertion, Resources
 from RattleDenotation.Program use Program
-from RattleDescriptions.Calls use Wanted
+from RattleDescriptions.Calls use Wanted, Floor
 from RattleDescriptions.Function {𝓁} use FunctionContract, Constraint, callee_at
 from RattleDescriptions.Program use MainContract
 from RattleDescriptions.Use {𝓁} use Use, Host
@@ -18,7 +18,7 @@ from RattleMetered.Budget.Exported {𝓁} use private_row, confirmed_local as lo
 from RattleMetered.Budget.Library {𝓁} use R as resources_for, S as setting_for
 from RattleStatements.Linking.Closing {κ, μ, 𝓁} use correct_local
 from RattleStatements.Linking.Launching {𝓁} use LoadsWithInputs
-from RattleStatements.Linking.Library {𝓁} use LocalLibrary, public_only
+from RattleStatements.Linking.Library {𝓁} use Library, LocalLibrary, public_only
 from RattleStatements.Linking.Programs {𝓁} use KnownHost, all_exports, every_import, given_by
 from RattleStatements.Linking.Staged {𝓁} use
     AllImportsFound, IdsAreApart, StagedCrate, all_linked, AreExportedBy, are_exported
@@ -39,6 +39,19 @@ from RattleMetered.Budget.Roster {𝓁} use Pick, Matches, selected
 from RattleStatements.Linking.Crates {𝓁} use Requests
 from RattleStatements.Linking.Finding {𝓁} use IsIn
 from std.Logic use Lift, inl, inr
+
+from RattleDescriptions.Callable {𝓁} use row_at
+from RattleDescriptions.Function {𝓁} use permissions_if
+from RattleMetered.Budget.Library {𝓁} use local_rows, inside
+from RattleMetered.Budget.Methods {𝓁} use Chain, top, prior
+from RattleMetered.Budget.Bundle {𝓁} use Inst, signature, needs
+from RattleMetered.Budget.MethodRows {κ, μ, 𝓁} use Passed, locate, check_methods
+from RattleMetered.Budget.Supplied {𝓁} use at_rank, next, Derived, each as table_facts
+from RattleSpecs.Spec {𝓁} use AreGranted
+from RattleStatements.Goal {𝓁} use AreMet
+from RattleStatements.Proofs.Calls {𝓁} use declared_at, called, all_met_above
+from RattleStatements.Proofs.Floors {𝓁} use same_floor
+from std.Path use sym
 
 abbrev Position : Requests → ℕ → (ℕ × Use) → Type (𝓁 + 3)
 Position [] _ _ = Lift {0, 𝓁 + 3} ⊥
@@ -66,6 +79,8 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       (e : Entry) (plan : Assigned request e)
       (asks : Requests) (index : ℕ) (pair : Pick asks crates index) (height offset : ℕ)
       (f : FunctionContract) (g : Declarations → f.Generics) where
+    abbrev x : Inst
+    x = record { spec = f; args = g }
     mod _ (eq : Matches asks crates index pair) (p : Position asks offset (height, calls_function f))
         (input : known.loading.launcher.Input)
         (it : StartsWith known.loading.launcher.loader linked main.id input) where
@@ -113,6 +128,62 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
         let priced = watch exports P (public_only exports requests P lib) limit pre post rows e plan.0 paid ok in
         (priced.0, (priced.1.0, priced.1.1 s
           (subst (λ who. Declared who s) (λ i. plain i setting.declarations) claim)))
+
+      -- The witnesses use the exported rank. The private call uses its own
+      -- proved rank above their measure, with all other floor fields unchanged.
+      abbrev projected_lib : Library exports P
+      projected_lib = public_only exports requests P lib
+      abbrev public_height : ℕ
+      public_height = (local_rows exports requests P lib).height
+      abbrev prior_calls : Chain → Floor
+      prior_calls c = next public_height (prior public_height c)
+      abbrev D : Declarations
+      D = setting.declarations
+      abbrev pub Supported : Chain → Type (𝓁 + 2)
+      Supported c = (wanted : Wanted) (limit : Fold) (pre : ThreadId → Assertion)
+          (post : ThreadId → Value → Assertion)
+          → (mir : Function) × ((P.functions e.id ≡ some mir) ×
+              Watch exports P projected_lib limit pre post rows e plan.0 mir
+                (row_at (signature D x) wanted (next rank (prior_calls c))))
+
+      support : (c : Chain) → Checked linked rows → f.is_confined ≡ true
+          → Derived (top c) x → ◌≡◌ {A = Declarations → Callee} (λ d. callee_at f d (g d)) (λ _. target e)
+          → fee e linked plan.0 ≡ want e plan.0 → Passed host known crates main code lock c → Supported c
+      support c paid confined ok plain cost good wanted limit pre post =
+        let G = (local_rows exports requests P lib).basics in
+        let low = at_rank public_height (prior_calls c) in
+        let high = at_rank rank (prior_calls c) in
+        let checked = check_methods host known crates main code lock input projected_lib requests (local_rows exports requests P lib) wanted.is_total c good in
+        let given = table_facts G public_height wanted.is_total (top c) (prior public_height c)
+              (locate host known crates main code lock input projected_lib c good) checked (needs D x) in
+        let same = same_floor low in
+        let met = all_met_above G wanted.is_total {low = low} {high = high} (needs D x)
+              (record { measure = same.measure; generic = same.generic; during = same.during;
+                        alive = same.alive; depth = same.depth; }) (subst (AreMet G wanted.is_total low) (sym (λ i. ok i D)) given) in
+        let live = inside exports requests P lib rank (calls_function f) (inl refl) in
+        let claim = declared_at wanted (called G f (g D) high live
+            (subst (λ b. AreGranted (permissions_if b)) (sym confined) tt) met) in
+        let s = row_at (signature D x) wanted (next rank (prior_calls c)) in
+        let priced = watch exports P projected_lib limit pre post rows e plan.0 paid cost in
+        (priced.0, (priced.1.0, priced.1.1 s
+          (subst (λ who. Declared who s) (λ i. plain i D) claim)))
+
+    mod _ (c : Chain) where
+      abbrev pub WithMethods : Type (𝓁 + 3)
+      WithMethods = (eq : Matches asks crates index pair) × ((p : Position asks offset (height, calls_function f)) × (
+          (input : known.loading.launcher.Input)
+          (it : StartsWith known.loading.launcher.loader linked main.id input) →
+          Joint (with_statics (known.loading.launcher.loader.statics input) linked) e request × Supported eq p input it c))
+
+      pub check_methods_at : Evidence linked request
+          → Matches asks crates index pair → Position asks offset (height, calls_function f)
+          → f.is_confined ≡ true → Derived (top c) x
+          → ◌≡◌ {A = (Declarations → Callee) × Quote}
+              ((λ d. callee_at f d (g d)), fee e linked plan.0) ((λ _. target e), want e plan.0)
+          → Passed host known crates main code lock c → WithMethods
+      check_methods_at paid eq p confined ok plain good =
+        (eq, (p, λ input it. (joint (with_statics (known.loading.launcher.loader.statics input) linked) e request plan.1 paid,
+          support eq p input it c paid.0 confined ok (λ i. (plain i).0) (λ i. (plain i).1) good)))
 
     abbrev pub All : Type (𝓁 + 3)
     All = (eq : Matches asks crates index pair) × ((p : Position asks offset (height, calls_function f)) × (

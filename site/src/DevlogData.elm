@@ -48,6 +48,13 @@ latestDay =
           , proofDetail = "In the interpreter, comparing the index, choosing a branch and exiting take three steps together. The test moves no bytes. If the checker cannot prove that path, it keeps the larger allowance."
           , controlNote = "We tried allowing only two steps. The proof failed. We also changed the test from less than to less than or equal. The checker declined to apply the cheaper exit rule."
           }
+        , { commit = "stack-peak"
+          , badge = "Resource limits"
+          , title = "When do five and eight add up to eight?"
+          , summary = "A caller holds five bytes while a helper uses eight. Together they need thirteen. If the caller releases its five bytes first, eight suffice."
+          , proofDetail = "A loop can borrow eight bytes a thousand times and still need only eight if it releases them on every turn. We count the most explicit stack storage in use at once on one thread. The heap, padding and native call frames are outside that count."
+          , controlNote = "We changed the expected peak from thirteen to eight while the caller still held its five bytes. The proof failed."
+          }
         , { commit = "shared-proof"
           , badge = "Linking"
           , title = "One proof for the table"

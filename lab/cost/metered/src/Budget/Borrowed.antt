@@ -39,9 +39,10 @@ from RattleMetered.Budget.Receipt use Evidence, Joint, joint
 from std.Logic use inl
 from RattleMetered.Budget.Entire {𝓁} use all
 from RattleMetered.Budget.Methods {𝓁} use
-    Chain, bottom, above, top, prior, Certified, Verified, Offered, alone, more
+    Chain, top, prior
+from RattleMetered.Budget.MethodRows {κ, μ, 𝓁} use Passed, locate, check_methods
 from RattleMetered.Budget.Bundle {𝓁} use
-    Inst, BundleOf, uses, Located, first, second, third, fourth, signature, names, described, needs
+    Inst, signature, names, described, needs
 from RattleMetered.Budget.Supplied {𝓁} use initial, at_rank, next, each as table_facts
 from RattleStatements.Proofs.Calls {𝓁} use declared_at, called, all_met_above
 
@@ -93,21 +94,9 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
   abbrev exports : List Use
   exports = all_exports (given_by host known (every_import (all_linked crates))) (all_linked crates)
 
-  abbrev Layer : Chain → Type (𝓁 + 3)
-  Layer chain = AreExportedBy host known crates (uses (top chain)) ×
-      (Certified chain × Located (top chain) linked.declarations)
-
-  abbrev pub Passed : Chain → Type (𝓁 + 3)
-  Passed (bottom b) = Layer (bottom b)
-  Passed (above b tail) = Layer (above b tail) × Passed tail
-
   abbrev Support : Route → Type (𝓁 + 3)
   Support simple = Unit {𝓁 + 3}
-  Support (methods c) = Passed c
-
-  upper : (chain : Chain) → Passed chain → Layer chain
-  upper (bottom _) p = p
-  upper (above _ _) p = p.0
+  Support (methods c) = Passed host known crates main code lock c
 
   mod _ (same : HaveTheCode host known crates main code)
       (has : HasMain host known crates main lock) (imports : AllImportsFound host known crates)
@@ -157,33 +146,6 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
       abbrev D : Declarations
       D = setting.declarations
 
-      locate : (c : Chain) → Passed c → Located (top c) D
-      locate c p =
-          let eq : D ≡ linked.declarations = λ i. (lib.program i).declarations in
-          subst (Located (top c)) (sym eq) (upper c p).1.1
-
-      offers : (total : Bool) (b : BundleOf) → AreExportedBy host known crates (uses b)
-          → Offered G height total b
-      offers total b found first =
-          offered exports P lib (calls_function (b.entry first).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).0
-      offers total b found second =
-          offered exports P lib (calls_function (b.entry second).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.0
-      offers total b found third =
-          offered exports P lib (calls_function (b.entry third).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.0
-      offers total b found fourth =
-          offered exports P lib (calls_function (b.entry fourth).spec)
-            (are_exported host known (every_import (all_linked crates)) crates (uses b) tt found).1.1.1.0
-
-      check_methods : (total : Bool) (c : Chain) → Passed c → Verified G height total c
-      check_methods total (bottom b) p =
-          alone G height total b (offers total b p.0) p.1.0 (locate (bottom b) p)
-      check_methods total (above b tail) p =
-          more G height total b tail (offers total b p.0.0) p.0.1.0
-            (locate tail p.1) (check_methods total tail p.1)
-
       abbrev low : Route → Floor
       low r = at_rank height (before height r)
 
@@ -210,8 +172,8 @@ mod _ (host : Host) (known : KnownHost host) (crates : List StagedCrate)
           AreMet G total (low r) (rest r a D (Tail a D))
       discharge total a simple _ = ordinary_list total a (Tail a D)
       discharge total a (methods c) passed =
-          table_facts G height total (top c) (prior height c) (locate c passed)
-            (check_methods total c passed) (Tail a D)
+          table_facts G height total (top c) (prior height c) (locate host known crates main code lock input lib c passed)
+            (check_methods host known crates main code lock input lib [] (actual exports P lib) total c passed) (Tail a D)
 
       held : (total : Bool) (a d : Lifetime) → d ⊑ a → Support route → Complete →
           AreMet G total (start d) (needs D (x a))
