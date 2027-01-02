@@ -193,3 +193,23 @@ mod _ (i w : ℕ) where
       let left : rank c i w y ≡ n - (u + 1) = λ t. gap (step t) ((get c x keep ∙ o) t) in
       let right : rank c i w x ≡ n - u = λ t. gap (s t) (o t) in
       (u, n, s, o, below, keep, step, omega)
+
+-- A proposal names the locals to inspect. Only a checked proposal can
+-- discharge the decrease obligation on an actual return to this head.
+pub data Measure : Type 0 where
+  index_gap : ℕ → ℕ → Measure
+
+abbrev pub remaining : Context → Measure → Locals → ℕ
+remaining c (index_gap i w) = rank c i w
+
+abbrev pub limit_slot : Measure → ℕ
+limit_slot (index_gap _ w) = w
+
+abbrev pub validate : Measure → Body → Option (Unit {0})
+validate (index_gap i w) = scan i w
+
+pub smaller : (m : Measure) (b : Body) → validate m b ≡ some tt →
+    (c : Context) (ts : List Ty) (x y : Locals) → Out (turn c ts b x) (inl y) →
+    remaining c m y < remaining c m x
+smaller (index_gap i w) b ok c ts x y l =
+    let (_, _, _, _, _, _, _, g) = sound i w b ok c ts x y l in g

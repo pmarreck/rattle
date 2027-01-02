@@ -37,6 +37,7 @@ from RattleDenotation.Context use Context, as_usize
 from RattleDenotation.Denotation use context_of
 from RattleLanguage.Options use bind
 from RattleLanguage.Proofs.Options use bind_found
+from RattleMetered.Budget.Progress use Measure, index_gap
 from RattleMetered.Budget.Turns use amount, priced, tariff, Coefficients, value
 from RattleMetered.Budget.Origin use Expr, arg, den
 from RattleMetered.Budget.Within use absent
@@ -63,7 +64,7 @@ mod _ (es : List Entry) (a : Callee) where
     dir = lookup (rate es) (table es) a.id a.generic_args t.0 t.1 x
     abbrev facts : Callee → Option Expr
     facts = book (rate es) (table es) a.id a.generic_args t.0 t.1 x
-    abbrev price : Context → Function → ℕ → ℕ → Option (Coefficients × Expr)
+    abbrev price : Context → Function → Measure → Option (Coefficients × Expr)
     price = tariff r dir facts
 
 abbrev Answer : Type 0
@@ -85,12 +86,12 @@ mod _ {es : List Entry} (e : Entry) where
   abbrev pub fee : Program → Plan es e → Quote
   fee P (fixed _) = none
   fee P (linear i j _ _) = bind (P.functions e.id) λ f. bind (context_of P.declarations f e.params) λ c.
-      bind (tariff absent empty (λ _. none) c f i j) λ z. some (z.0, z.1, λ _ _ _ _. none)
+      bind (tariff absent empty (λ _. none) c f (index_gap i j)) λ z. some (z.0, z.1, λ _ _ _ _. none)
 
   fee P (derived a _ ask i j _ _) =
       bind (P.functions e.id) λ f. bind (context_of P.declarations f e.params) λ c.
       bind (cost es a P) λ t. bind (read P a) λ x.
-      bind (price es a t x c f i j) λ z. some (z.0, x, observe ask z.1)
+      bind (price es a t x c f (index_gap i j)) λ z. some (z.0, x, observe ask z.1)
 
 mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
   instance abbrev resources : Resources
@@ -127,7 +128,7 @@ mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
 
       Watch (derived a x ask i j p q) f s = (c : Context) × (context_of P.declarations f e.params ≡ some c) ×
           (t : ℕ × ℕ) × (cost es a P ≡ some t) × (read P a ≡ some x) ×
-          (u : Expr) × (price es a t x c f i j ≡ some ((p, q, e.steps, e.bytes), u)) ×
+          (u : Expr) × (price es a t x c f (index_gap i j) ≡ some ((p, q, e.steps, e.bytes), u)) ×
           Meaning c ask u × WatchedBy P e.id e.params f (λ vs. amount c u vs * p + e.steps)
             (λ vs. amount c u vs * q + e.bytes) s limit pre post
 
@@ -137,22 +138,22 @@ mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
       watch (linear i j p q) _ eq =
           let (f, found, h) = bind_found (P.functions e.id) _ eq in
           let (c, ctx, k) = bind_found (context_of P.declarations f e.params) _ h in
-          let (z, hit, result) = bind_found (tariff absent empty (λ _. none) c f i j) _ k in
+          let (z, hit, result) = bind_found (tariff absent empty (λ _. none) c f (index_gap i j)) _ k in
           let ok = hit ∙ ap (λ w. some (w.0, w.1)) (some-injective _ _ result) in
           (f, (found, λ s declared. (c, ctx, varying exports P lib limit pre post (target e) f absent
             (λ vs. amount c (arg j) vs * p + e.steps) (λ vs. amount c (arg j) vs * q + e.bytes) s found declared
-            (λ vs. priced absent empty (λ _. none) c f i j P.declarations e.params ctx (λ _ _ _ _ _ _ bad. absurd cc) (p, q, e.steps, e.bytes) (arg j) ok vs s.result)
+            (λ vs. priced absent empty (λ _. none) c f (index_gap i j) P.declarations e.params ctx (λ _ _ _ _ _ _ bad. absurd cc) (p, q, e.steps, e.bytes) (arg j) ok vs s.result)
             (ready [] tt))))
       watch (derived a x ask i j p q) paid eq =
           let (f, found, h) = bind_found (P.functions e.id) _ eq in
           let (c, ctx, k) = bind_found (context_of P.declarations f e.params) _ h in
           let (t, amount_ok, l) = bind_found (cost es a P) _ k in
           let (v, seen, m) = bind_found (read P a) _ l in
-          let (z, hit, final) = bind_found (price es a t v c f i j) _ m in
+          let (z, hit, final) = bind_found (price es a t v c f (index_gap i j)) _ m in
           let rates : Coefficients = (p, q, e.steps, e.bytes) in
           let same = some-injective _ _ final in
           let good = seen ∙ ap (λ w. some w.1) same in
-          let ok = subst (λ w. price es a t w.1 c f i j ≡ some (w.0, z.1)) same hit in
+          let ok = subst (λ w. price es a t w.1 c f (index_gap i j) ≡ some (w.0, z.1)) same hit in
           let meaning : Meaning c ask z.1 = λ ty a b xs.
               ap (λ w. value (bind (w.2 ty a b xs) (as_usize c))) same in
           let prior = extend_with exports P lib limit pre post (rate es) (table es)
@@ -161,5 +162,5 @@ mod _ (exports : List Use) (P : Program) (lib : Library exports P) where
           let exact = checked (rate es) (table es) a.id a.generic_args t.0 t.1 x in
           (f, (found, λ s declared. (c, ctx, t, amount_ok, good, z.1, ok, meaning, varying exports P lib limit pre post (target e) f (r es a t x)
             (λ vs. amount c z.1 vs * p + e.steps) (λ vs. amount c z.1 vs * q + e.bytes) s found declared
-            (λ vs. priced (r es a t x) (dir es a t x) (facts es a t x) c f i j P.declarations e.params ctx exact rates z.1 ok vs s.result)
+            (λ vs. priced (r es a t x) (dir es a t x) (facts es a t x) c f (index_gap i j) P.declarations e.params ctx exact rates z.1 ok vs s.result)
             prior)))

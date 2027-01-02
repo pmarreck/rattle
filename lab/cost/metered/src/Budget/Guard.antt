@@ -16,7 +16,7 @@ from RattleMetered.Budget.Assignments {0} use cost
 from RattleMetered.Budget.Fork use first, at_head, Next, follow, pass, jump
 from RattleMetered.Budget.Leaves use Calls, Leaf, any
 from RattleMetered.Budget.Outcomes use split
-from RattleMetered.Budget.Progress use rank, gap
+from RattleMetered.Budget.Progress use rank, gap, Measure, index_gap, remaining
 from RattleMetered.Budget.Regroup use group
 from RattleMetered.Budget.Widths use maybe
 from RattleMetered.Budget.Words use got, finished, compared
@@ -76,3 +76,20 @@ mod _ (r : Rate) (rel : Calls) (c : Context) (ts : List Ty) (i j d : ℕ) (a : B
               subst (λ z. Billing r (g z) (1 + (1 + n)) b) (finished c x ts d v q) (branch v p) in
       at_head rel c ts k (test d a) (check i j d) x 1 (1 + (1 + n)) b refl
         (first g _ b (cost c ts x d (binary lt usize (copy i) (copy j)) refl) step)
+
+-- A decrease alone does not make the last visit cheap. A discount
+-- carries the additional evidence for this measure and this very body.
+abbrev pub Shortcut : Measure → Body → Type 0
+Shortcut (index_gap i j) b = Found i j b
+
+abbrev pub detect : (m : Measure) (b : Body) → Option (Shortcut m b)
+detect (index_gap i j) b = find i j b
+
+pub discount : (r : Rate) (rel : Calls) (c : Context) (ts : List Ty)
+    (m : Measure) (z : Body) → Shortcut m z → (k : Next) (n b : ℕ) →
+    ((y : Locals) → Billing r (k (exiting 1 y)) n b) →
+    (x : Locals) → remaining c m x ≡ 0 →
+    Billing r (do_body c ts z x >>> k) (1 + (1 + (1 + n))) b
+discount r rel c ts (index_gap i j) z (d, arm, found) k n b out x hit =
+    subst (λ a. Billing r (do_body c ts a x >>> k) (1 + (1 + (1 + n))) b)
+      (sym found) (last r rel c ts i j d arm k n b out x hit)
