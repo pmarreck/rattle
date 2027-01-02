@@ -38,6 +38,15 @@ For each variant, recompute the denominator from its own linked bodies,
 including cleanup, before reporting any count. Keep allocator and library
 rows separate from zlib rows.
 
+**Open requirement for processor selection.** Record the processor target
+and the implementation selected for every priced call. For example, the
+experimental bound for `checksum::block` covers the Rattle body selected
+for `x86-64-v3`. The build for `x86-64-v4+vbmi2+vnni+vpopcntdq` selects
+assembly. Its cost remains unproved. Before reporting a program bound,
+check that the certificate covers every selected implementation. Refuse
+the certificate if any implementation lacks a matching proof. Test both
+processor selections with the same source and request.
+
 ## How to choose the next task
 
 Run `plans` from the repository root. Work on the first unmet requirement in
