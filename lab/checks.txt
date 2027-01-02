@@ -19,6 +19,7 @@ lab/codec/check.lua	by lab/codec/check
 lab/codec/growth	by flake.nix
 lab/codec/printable_binary/check.sh	by lab/separate
 lab/codec/check-costs	by lab/separate
+lab/codec/check-assembly.sh	by lab/codec/check-costs
 lab/codec/check-layouts.sh	by lab/codec/check-costs
 lab/codec/check-names	by test
 lab/cost/check	by lab/check

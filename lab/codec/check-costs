@@ -58,3 +58,5 @@ echo "Matched every row for pb3b"
 bash "$here/printable_binary/check.sh" --cost-controls
 # shellcheck source=lab/codec/check-layouts.sh
 source "$root/lab/codec/check-layouts.sh"
+# shellcheck source=lab/codec/check-assembly.sh
+source "$root/lab/codec/check-assembly.sh"
