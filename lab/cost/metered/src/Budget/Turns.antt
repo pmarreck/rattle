@@ -22,7 +22,7 @@ from RattleMetered.Budget.Fork use first, at_head, Next, follow, outward, pass
 from RattleMetered.Budget.Post use raise
 from RattleMetered.Budget.Reflect use Directory, replies, uniform, quote_body
 from RattleMetered.Budget.Leaves use Outcome as Trace, Ends, permits, raw, Out, forget, join, tagged, one
-from RattleMetered.Budget.Progress use turn as cycle, Measure, index_gap, remaining, validate, smaller, limit_slot, gap as difference
+from RattleMetered.Budget.Progress use turn as cycle, Measure, index_gap, countdown, number, remaining, validate, smaller, limit_slot, gap as difference
 from RattleLanguage.Syntax use Body, Ty, Function, local_types, skip, seq, block, loop
 from RattleDenotation.Context use Context, as_usize
 from RattleMetered.Budget.Linear use initial, exit, leaves_now
@@ -35,7 +35,7 @@ from RattleLanguage.Options use bind
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Types use Declarations, Concrete
 from native.List use get_elem?
-from std.Bool use false
+from std.Bool use true
 from RattleMetered.Budget.Guard use Shortcut, detect, discount
 from native.Nat use mul-le-mul_right, suc-mul
 from std.Option use Option, some, none, some-injective
@@ -244,8 +244,7 @@ split_at skip = none
 split_at (seq (block (seq (loop b) skip)) a) = some (skip, b, a, refl)
 split_at (seq s r) = bind (split_at r) λ z. some (seq s z.0, z.1, z.2, ap (seq s) z.3)
 abbrev pub value : Option ℕ → ℕ
-value none = 0
-value (some a) = a
+value = number
 upper : (a b : Option ℕ) → difference a b ≤ value b
 upper (some _) (some _) = omega
 upper _ _ = omega
@@ -254,11 +253,12 @@ upper _ _ = omega
 initial_bound : (c : Context) (m : Measure) (x : Locals) →
     remaining c m x ≤ value (at c x (limit_slot m))
 initial_bound c (index_gap i j) x = upper (at c x i) (at c x j)
+initial_bound c (countdown i) x = omega
 
 abbrev pub amount : Context → Expr → List Value → ℕ
 amount c e vs = value (bind (den e vs) (as_usize c))
 abbrev source : Context → (Callee → Option Expr) → Body → ℕ → Option Expr
-source c book p j = bind (walk_with (rules c book) false args p) λ z. z.0 j
+source c book p j = bind (walk_with (rules c book) true args p) λ z. z.0 j
 mod _ (r : Rate) (table : Directory r) (c : Context) (ts : List Ty) (end : Next)
     (free : (n u : ℕ) (f : Flow) → Billing r (end f) n u)
     (a : Body) (e h : ℕ) (ea : quote_body r table c ts a ≡ some (e, h)) where
@@ -296,10 +296,10 @@ mod _ (r : Rate) (table : Directory r) (c : Context) (ts : List Ty) (end : Next)
       due (normally y) out =
           let rule = permits (replies r table) in
           let R = rules c book in
-          let (z, seen, got) = bind_found (walk_with R false args prefix) (λ u. u.0 (limit_slot measure)) safe in
+          let (z, seen, got) = bind_found (walk_with R true args prefix) (λ u. u.0 (limit_slot measure)) safe in
           let l = subst (λ t. Ends (raw rule) t (normally y)) (erased-body c ts prefix x) (plain_with rule _ _ out) in
           let w = valid c book rule sound vs in
-          let h = follows_with R false c ts (Holds vs) w args prefix x (normally y) (start vs) l z seen in
+          let h = follows_with R true c ts (Holds vs) w args prefix x (normally y) (start vs) l z seen in
           let eq = ap (λ o. value (bind o (as_usize c))) (sym (h (limit_slot measure) bound got)) in
           let le : remaining c measure y ≤ amount c bound vs = subst (λ z. remaining c measure y ≤ z) eq (initial_bound c measure y) in
           raise r (omega only (mul-le-mul_right (1 + p) le)) (omega only (mul-le-mul_right q le)) (loop_bill y)

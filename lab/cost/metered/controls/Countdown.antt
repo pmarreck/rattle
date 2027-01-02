@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Each continuing path must contain the same strict update. An exit
+-- can leave the counter untouched. An earlier fault never comes back.
+from RattleLanguage.Syntax use Body, Statement, copy, constant, assign, binary, sub, strict, wrapping, usize, function, skip, exit, ◌⨾◌
+from RattleMetered.Budget.Progress use validate, countdown
+from std.List use []
+from std.Option use some, none
+from std.Path use refl, ◌≡◌
+
+abbrev decrement : Statement
+decrement = assign 0 (binary (sub strict) usize (copy 0) (constant usize 1))
+
+abbrev both : Body → Body
+both b = Statement.cond (copy 1) (decrement ⨾ skip) b ⨾ skip
+
+pub two_paths : validate (countdown 0) (both (decrement ⨾ skip)) ≡ some tt
+two_paths = refl
+
+pub may_leave : validate (countdown 0) (both (exit 1 ⨾ skip)) ≡ some tt
+may_leave = refl
+
+pub missing : validate (countdown 0) (both skip) ≡ none
+missing = refl
+
+pub continue_without_change : validate (countdown 0) (both (exit 0 ⨾ skip)) ≡ none
+continue_without_change = refl
+
+pub wrong_local : validate (countdown 1) (decrement ⨾ skip) ≡ none
+wrong_local = refl
+
+pub wraps : validate (countdown 0)
+    (assign 0 (binary (sub wrapping) usize (copy 0) (constant usize 1)) ⨾ skip) ≡ none
+wraps = refl
+
+pub unchanged : validate (countdown 0)
+    (assign 0 (binary (sub strict) usize (copy 0) (constant usize 0)) ⨾ skip) ≡ none
+unchanged = refl
+
+pub overwritten : validate (countdown 0)
+    (decrement ⨾ Statement.call 0 (function 1 []) [] ⨾ skip) ≡ none
+overwritten = refl
+
+pub unrelated : validate (countdown 0)
+    (decrement ⨾ Statement.call 2 (function 1 []) [] ⨾ skip) ≡ some tt
+unrelated = refl

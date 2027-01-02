@@ -1,25 +1,59 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- A successful comparison supplies both the exact linked body and its proof.
-from Prim.Native.Nat use ℕ
-from RattleLanguage.Syntax use Function
+from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌+◌
+from RattleLanguage.Syntax use Ty, Function, local_types
+from RattleDenotation.Denotation use context_of
+from RattleDenotation.Context use Context
+from RattleMetered.Budget.Turns use tariff, priced, amount as evaluate, Coefficients
+from RattleMetered.Budget.Progress use countdown
+from RattleMetered.Budget.Origin use Expr, literal
+from RattleMetered.Budget.Post use Ticket
+from RattleMetered.Budget.Plan use known
 from RattleLanguage.Types use Declarations, Concrete
-from std.List use List
+from std.List use List, [], ◌∷◌
 from RattleMetered.Budget.Fits use Rate
 from RattleMetered.Budget.Reflect use Directory, Measures
 from RattleMetered.Budget.ScopeBilling use amount, computed
 from RattleMetered.Budget.Within use absent
-from std.Option use Option, none, some, none-ne-some
-from std.Path use refl, ◌≡◌
+from std.Option use Option, none, some, none-ne-some, some-injective
+from std.Path use refl, ◌≡◌, subst
 
 abbrev pub empty : Directory absent
 empty _ _ = none
 
 mod _ (r : Rate) (table : Directory r) (D : Declarations) (ps : List Concrete) where
+  mod _ (f : Function) where
+    abbrev M : ℕ → ℕ → Type 1
+    M = Measures r table D f ps
+    mod _ (c : Context) (ctx : context_of D f ps ≡ some c) where
+      abbrev closed : (i : ℕ) (a : Coefficients) (e : Expr) →
+          tariff r table (λ _. none) c f (countdown i) ≡ some (a, e) → Option (Ticket M)
+      closed i a (literal v) ok =
+          let n = evaluate c (literal v) [] in
+          some (n * a.0 + a.2, n * a.1 + a.3, priced r table (λ _. none) c f (countdown i) D ps ctx
+            (λ _ _ _ _ _ _ bad. absurd cc) a (literal v) ok)
+      closed _ _ _ _ = none
+      -- First validated local in declaration order. Never assume a candidate decreases.
+      abbrev seek : List Ty → ℕ → Option (Ticket M)
+      seek [] _ = none
+      seek (_ ∷ ts) i = elim (known (tariff r table (λ _. none) c f (countdown i))) [
+        | none ↦ seek ts (suc i)
+        | some z ↦ elim (closed i z.0.0 z.0.1 z.1) [ none ↦ seek ts (suc i) | some t ↦ some t ] ]
+    abbrev proposal : Option (Ticket M)
+    proposal = elim (known (amount r table D f ps)) [
+      | some z ↦ some (z.0.0, z.0.1, computed r table D f ps z.0.0 z.0.1 z.1)
+      | none ↦ elim (known (context_of D f ps)) [ none ↦ none | some s ↦ seek s.0 s.1 (local_types f) 0 ] ]
+    abbrev cost : Option (Ticket M) → Option (ℕ × ℕ)
+    cost none = none
+    cost (some p) = some (p.0, p.1)
+    take : (p : Option (Ticket M)) (n b : ℕ) → cost p ≡ some (n, b) → M n b
+    take none n b bad = absurd (none-ne-some _ bad)
+    take (some p) n b h = subst (λ z. M z.0 z.1) (some-injective _ _ h) p.2
   abbrev pub bill : Option Function → Option (ℕ × ℕ)
   bill none = none
-  bill (some f) = amount r table D f ps
+  bill (some f) = cost f (proposal f)
 
   pub extract : (n b : ℕ) (o : Option Function) → bill o ≡ some (n, b)
       → (f : Function) × ((o ≡ some f) × Measures r table D f ps n b)
   extract n b none bad = absurd (none-ne-some (n, b) bad)
-  extract n b (some f) eq = (f, (refl, computed r table D f ps n b eq))
+  extract n b (some f) eq = (f, (refl, take f (proposal f) n b eq))

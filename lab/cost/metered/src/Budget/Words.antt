@@ -1,16 +1,16 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Successful increments and true comparisons reveal local values without assuming a well-typed program.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌-◌, ◌+◌, ◌<◌
 from RattleDenotation.Context use Action, Context, as_usize, gives, has_type, usize_value
 from RattleDenotation.Denotation use or_fault, run_action, finish_with, write, Flow, normally
 from RattleDenotation.Expressions use Locals, update, read_as, read, evaluate
 from RattleDenotation.Operations use Op, Call
-from RattleIntegers.Integer use negsuc, pos, ltb_ℤ
-from RattleLanguage.Operators use binary_value, constant_value
+from RattleIntegers.Integer use ℤ, difference, negsuc, pos, ltb_ℤ
+from RattleLanguage.Operators use exact, binary_value, constant_value
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Proofs.Value use eqb_IntTy_refl, eq_of_eqb_IntTy
-from RattleLanguage.Syntax use BinaryOp, Operand, lt, add, strict, usize, copy, binary, constant, Ty
+from RattleLanguage.Syntax use BinaryOp, Operand, lt, add, sub, strict, usize, copy, binary, constant, Ty
 from RattleLanguage.Target use unsigned_word, Target, PointerSize, bits32, bits64
 from RattleLanguage.Value use Value, bool, int, eqb_IntTy, fits
 from RattleMetered.Budget.Leaves use At, Leaf, only
@@ -20,11 +20,11 @@ from RattleSep.Statements.Scalars use typed_usize, usize_type
 from RattleTrees.Node use ret, fault, ◌⊕◌
 from RattleTrees.Tree use pure
 from RattleTrees.Proofs.Tree use root-node
-from native.Bool use eqb
+from native.Bool use eqb, leb
 from native.List use get_elem?
 from std.Bool use Bool, true, false, cond
 from std.List use List
-from std.Option use Option, some, none, some-injective
+from std.Option use Option, some, none, none-ne-some, some-injective
 from std.Path use refl, sym, subst, ap, ◌≡◌, ◌∙◌
 
 mod _ {A : Type 0} where
@@ -116,3 +116,34 @@ mod _ (c : Context) (x : Locals) where
       let actual = sym (ap when (eqb_IntTy_refl u)) ∙ ap (binary_value (add strict) (usize_value c a)) eq ∙ g in
       let match = (only_if_found (fits u (pos n)) val actual).1 in
       (a, e, sym (ap (as_usize c) match) ∙ ap (λ z. only_if z n) (eqb_IntTy_refl u))
+
+  -- A strict subtraction of one can return only from a positive word.
+  -- In particular the zero case cannot be a back edge on either target.
+  pub decreased : (i : ℕ) {v : Value} → Leaf (run_action (evaluate c x (binary (sub strict) usize (copy i) (constant usize 1)))) v →
+      (a : ℕ) × (at i ≡ some (suc a)) × (as_usize c v ≡ some a)
+  decreased i {v} h =
+      let (a, b, e, f, g) = pair (sub strict) i (constant usize 1) h in
+      let t = c.declarations.target in
+      let check = λ (v : Value). only_if (has_type c v usize) v in
+      let one = usize_value c 1 in
+      let eq = (only_if_found (has_type c one usize) one (sym (ap (λ o. bind o check) (literal t t.pointer_size)) ∙ f)).1 in
+      result a e (ap (binary_value (sub strict) (usize_value c a)) eq ∙ g)
+    where
+      under : (t : Target) (s : PointerSize) →
+          let u = unsigned_word (record t { pointer_size = s }) in
+          binary_value (sub strict) (int u (pos 0)) (int u (pos 1)) ≡ none
+      under t bits32 = refl
+      under t bits64 = refl
+      result : (a : ℕ) → at i ≡ some a → binary_value (sub strict) (usize_value c a) (usize_value c 1) ≡ some v →
+          (m : ℕ) × (at i ≡ some (suc m)) × (as_usize c v ≡ some m)
+      result zero _ g = absurd (none-ne-some v (sym (under c.declarations.target c.declarations.target.pointer_size) ∙ g))
+      result (suc n) e g =
+          let u = unsigned_word c.declarations.target in
+          let val = usize_value c n in
+          let when = λ (ok : Bool). cond ok (only_if (fits u (pos n)) val) none in
+          let yes : leb 1 (suc n) ≡ true = grind_qf in
+          let sub1 : difference (suc n) 1 ≡ pos n =
+              ap (λ b. cond b (pos (suc n - 1)) (negsuc (1 - suc (suc n)))) yes ∙ ap pos (omega) in
+          let reduce = λ (a : ℤ). cond (eqb_IntTy u u) (exact u a) none in
+          let match = (only_if_found (fits u (pos n)) val (sym (ap reduce sub1 ∙ ap when (eqb_IntTy_refl u)) ∙ g)).1 in
+          (n, e, sym (ap (as_usize c) match) ∙ ap (λ z. only_if z n) (eqb_IntTy_refl u))

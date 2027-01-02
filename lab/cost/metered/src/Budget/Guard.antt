@@ -16,7 +16,7 @@ from RattleMetered.Budget.Assignments {0} use cost
 from RattleMetered.Budget.Fork use first, at_head, Next, follow, pass, jump
 from RattleMetered.Budget.Leaves use Calls, Leaf, any
 from RattleMetered.Budget.Outcomes use split
-from RattleMetered.Budget.Progress use rank, gap, Measure, index_gap, remaining
+from RattleMetered.Budget.Progress use rank, gap, Measure, index_gap, countdown, remaining
 from RattleMetered.Budget.Regroup use group
 from RattleMetered.Budget.Widths use maybe
 from RattleMetered.Budget.Words use got, finished, compared
@@ -81,9 +81,11 @@ mod _ (r : Rate) (rel : Calls) (c : Context) (ts : List Ty) (i j d : ℕ) (a : B
 -- carries the additional evidence for this measure and this very body.
 abbrev pub Shortcut : Measure → Body → Type 0
 Shortcut (index_gap i j) b = Found i j b
+Shortcut (countdown _) _ = ⊥
 
 abbrev pub detect : (m : Measure) (b : Body) → Option (Shortcut m b)
 detect (index_gap i j) b = find i j b
+detect (countdown _) _ = none
 
 pub discount : (r : Rate) (rel : Calls) (c : Context) (ts : List Ty)
     (m : Measure) (z : Body) → Shortcut m z → (k : Next) (n b : ℕ) →
@@ -93,3 +95,4 @@ pub discount : (r : Rate) (rel : Calls) (c : Context) (ts : List Ty)
 discount r rel c ts (index_gap i j) z (d, arm, found) k n b out x hit =
     subst (λ a. Billing r (do_body c ts a x >>> k) (1 + (1 + (1 + n))) b)
       (sym found) (last r rel c ts i j d arm k n b out x hit)
+discount _ _ _ _ (countdown _) _ bad _ _ _ _ _ _ = absurd bad

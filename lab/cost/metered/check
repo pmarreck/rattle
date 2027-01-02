@@ -149,3 +149,8 @@ reject ScopePaths '/^pub branch :/s/some (4, 0)/some (3, 0)/' branch TypeMismatc
 
 # A local method must be justified at the private call rank.
 reject LocalRows 's/let high = at_rank rank/let high = at_rank public_height/' support
+
+# A branch that skips the decrement cannot justify another iteration.
+reject Countdown '/^pub missing :/s/≡ none/≡ some tt/' missing TypeMismatch Controls
+# The postcondition needs the new value strictly below the old value.
+reject Progress 's/remaining c m y < remaining c m x/remaining c m y < remaining c m y/' smaller
