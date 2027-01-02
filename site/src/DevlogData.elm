@@ -55,6 +55,13 @@ latestDay =
           , proofDetail = "A loop can borrow eight bytes a thousand times and still need only eight if it releases them on every turn. We count the most explicit stack storage in use at once on one thread. The heap, padding and native call frames are outside that count."
           , controlNote = "We changed the expected peak from thirteen to eight while the caller still held its five bytes. The proof failed."
           }
+        , { commit = "countdown"
+          , badge = "Experiment"
+          , title = "What if one path skips the subtraction?"
+          , summary = "Start a counter at 15. If every path back to the top takes one away, the loop can return to the top at most 15 times. A path that leaves the loop can skip the subtraction."
+          , proofDetail = "The checker follows each branch and checks that nothing overwrites the smaller value before the next turn. So far we’ve applied this rule to just one loop, in zlib."
+          , controlNote = "We added a way back that skips the subtraction. The checker refused the bound. It also refused a subtraction that can wrap from zero to a huge number."
+          }
         , { commit = "shared-proof"
           , badge = "Linking"
           , title = "One proof for the table"

@@ -37,6 +37,15 @@ three steps to pay for at the loop head. The program compares the index
 with the limit, takes the branch and exits. Those steps move no bytes.
 If the checker cannot establish that exit, it reserves a full turn.
 
+A countdown can start at a literal and subtract one on each trip back.
+The checker tries the locals in declaration order. It accepts a counter
+only if every path back makes the same strict subtraction and leaves
+the result intact. A path that exits the loop need not subtract. If
+the subtraction faults at zero, execution cannot take that back edge.
+Wrapping subtraction can turn zero into a large value, so it fails the
+check. The [examples](metered/controls/Countdown.antt) also cover an
+early continue and a call that overwrites the counter.
+
 Run `bash lab/cost/metered/check` with the project's AnTT on PATH.
 On x86-64 Linux, `./test` includes it. The check assembles the proof
 library in a fresh directory. The [linker patch](metered/linking/locals.patch)
