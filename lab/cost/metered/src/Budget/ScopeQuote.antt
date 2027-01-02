@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Quote only explicit stack payload. Unsupported alternatives poison
+-- the whole quote, even behind a branch that might never be taken.
+from Prim.Native.Nat use ℕ, max, ◌+◌
+from RattleDenotation.Context use Context, type_layout
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Statement, Body, Arms, Ty, GenericArg, function,
+    assign, store, return, exit, block, loop, with_storage, switch, arm, otherwise, skip, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleMetered.Budget.Atom use atom
+from RattleMetered.Budget.Joint use closed
+from native.Bool use leb
+from std.Bool use cond
+from std.List use List
+from std.Option use Option, some, none
+
+abbrev pub Directory : Type 0
+Directory = ℕ → List Concrete → Option ℕ
+
+abbrev pub larger : Option ℕ → Option ℕ → Option ℕ
+larger a b = bind a λ x. bind b λ y. some (max x y)
+
+abbrev pub allows : ℕ → Option ℕ → Option (Unit {0})
+allows limit quote = bind quote λ n. cond (leb n limit) (some tt) none
+
+mod _ (width : Ty → Option ℕ) (lookup : ℕ → List GenericArg → Option ℕ)
+    (flat : Statement → Option ℕ) where
+  abbrev mutual
+    pub body : Body → Option ℕ
+    body skip = some 0
+    body (s ⨾ rest) = larger (statement s) (body rest)
+
+    pub statement : Statement → Option ℕ
+    statement (with_storage _ t b) = bind (width t) λ n. bind (body b) λ i. some (n + i)
+    statement (Statement.call _ (function id gs) _) = lookup id gs
+    statement (Statement.cond _ x y) = larger (body x) (body y)
+    statement (switch _ xs) = arms xs
+    statement (block b) = body b
+    statement (loop b) = body b
+    statement (exit _) = some 0
+    statement (assign d r) = flat (assign d r)
+    statement (store p v) = flat (store p v)
+    statement (return x) = flat (return x)
+    statement _ = none
+
+    pub arms : Arms → Option ℕ
+    arms (otherwise b) = body b
+    arms (arm _ b bs) = larger (body b) (arms bs)
+
+mod _ (c : Context) (ts : List Ty) (book : Directory) where
+  abbrev pub width : Ty → Option ℕ
+  width t = bind (type_layout c t) λ layout. some layout.size
+  abbrev pub quote : Body → Option ℕ
+  quote = body width (λ id gs. bind (closed c gs) (book id)) (λ s. bind (atom c ts s) λ _. some 0)

@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A back edge contributes a silent step. The induction is on the depth
+-- observed, independent of whether the source loop terminates.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from RattleMetered.Budget.Room use Calls, Safe, see, join, done, Restores, sequence
+from RattleMetered.Budget.Slice use Code
+from RattleTrees.Node use choose, fin
+from RattleTrees.Tree use iterate, root, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use again, iterate_unfold, root-node
+from std.Logic use inl, inr, ◌⊎◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, after_iteration, run_body
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Syntax use Ty, Body, loop
+from RattleStatements.Budget.Labels.Meaning use do_statement, do_body, erased-body, erased-statement
+from std.List use List
+from std.Path use subst, sym
+
+mod _ {A B : Type 0} (calls : Calls) (cap b : ℕ) (turn : A → Code (A ⊎ B))
+    (restores : (x : A) → Safe calls cap (turn x) b b) where
+  reach : (d j : ℕ) → j ≤ d → (x : A) → see calls cap j b b (root (iterate turn x))
+  reach _ zero _ _ = tt
+  reach (suc d) (suc j) h x =
+      subst (λ u. see calls cap (suc j) b b (root u)) (sym (iterate_unfold turn x))
+        (join calls cap (again turn) b b (suc j) (turn x) b (restores x (suc j))
+          λ z i le. resume d (λ k small y. reach d k small y) z i omega)
+    where
+      resume : (n : ℕ) → ((k : ℕ) → k ≤ n → (y : A) → see calls cap k b b (root (iterate turn y))) →
+          (z : A ⊎ B) (i : ℕ) → i ≤ suc n → see calls cap i b b (root (again turn z))
+      resume _ _ _ zero _ = tt
+      resume _ _ (inr v) (suc i) _ = done calls cap v b (suc i)
+      resume n rec (inl y) (suc i) le =
+          subst (see calls cap (suc i) b b)
+            (sym (root-node (choose (fin 0) λ _. iterate turn y))) (λ _. rec i omega y)
+  reach zero (suc _) bad _ = absurd omega
+
+  pub repeat : (x : A) → Safe calls cap (iterate turn x) b b
+  repeat x d = reach d d omega x
+
+pub looping : (r : Calls) (cap b : ℕ) (c : Context) (ts : List Ty) (body : Body) (x : Locals) →
+    ((y : Locals) → Restores r cap (do_body c ts body y) b) →
+    Restores r cap (do_statement c ts (loop body) x) b
+looping r cap b c ts body x h =
+    let turn : Locals → Code (Locals ⊎ Flow) = λ y. run_body c ts body y >>= λ f. pure (after_iteration f) in
+    subst (λ u. Safe r cap u b b) (sym (erased-statement c ts (loop body) x))
+      (repeat r cap b turn (λ y. sequence r cap _ b b _ b
+        (subst (λ u. Safe r cap u b b) (erased-body c ts body y) (h y))
+        λ f. done r cap (after_iteration f) b) x)

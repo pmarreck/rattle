@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Syntax use Body, Ty, array, int, u8, skip, generic, with_storage,
+    loop, block, call, function, exit, ◌⨾◌
+from RattleMetered.Budget.ScopeQuote use body, allows
+from std.List use []
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+-- Only byte arrays have a size in this test layout.
+abbrev width : Ty → Option ℕ
+width (array (int u8) n) = some n
+width _ = none
+
+abbrev scope : ℕ → Body → Body
+scope n b = with_storage 0 (array (int u8) n) b ⨾ skip
+abbrev turn : Body
+turn = scope 8 skip
+abbrev caller : Body
+caller = scope 5 (call 1 (function 3 []) [] ⨾ skip)
+abbrev plain : Body → Option ℕ
+plain = body width (λ _ _. none) (λ _. none)
+abbrev linked : Body → Option ℕ
+linked = body width (λ _ _. plain turn) (λ _. none)
+
+pub two_turns : plain (with_storage 0 (array (int u8) 8) skip ⨾ turn) ≡ some 8
+two_turns = refl
+pub repeating : plain (loop turn ⨾ skip) ≡ some 8
+repeating = refl
+pub escaped : plain (block (scope 8 (exit 0 ⨾ skip)) ⨾ turn) ≡ some 8
+escaped = refl
+pub nested : linked caller ≡ some 13
+nested = refl
+pub short : allows 12 (linked caller) ≡ none
+short = refl
+pub absent : plain caller ≡ none
+absent = refl
+pub unresolved : plain (with_storage 0 (generic 0) skip ⨾ skip) ≡ none
+unresolved = refl

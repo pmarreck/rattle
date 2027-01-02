@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Every entry is checked against the same complete directory. A caller
+-- can use only the exact function and the exact instantiation found here.
+from Prim.Native.Nat use ℕ, ◌≤◌
+from RattleDenotation.Denotation use context_of
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use local_types
+from RattleLanguage.Types use Concrete, compare_concrete, compare_numbers
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Steps, running
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from RattleMetered.Budget.Joint use invoke
+from RattleMetered.Budget.PayloadPeak use peak
+from RattleMetered.Budget.ScopeQuote use Directory, quote
+from RattleMetered.Budget.ScopeSound use Enough, Verified, honest, ask
+from RattleMetered.Budget.Walk use run
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none, none-ne-some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+pub record Row : Type 0 where
+  pub id : ℕ
+  pub params : List Concrete
+  pub payload : ℕ
+
+abbrev args : Discrete (List Concrete)
+args = hlevel compare_concrete
+
+abbrev pub find : List Row → Directory
+find [] _ _ = none
+find (e ∷ es) i ps = elim (compare_numbers e.id i) [
+  | no _ ↦ find es i ps
+  | yes _ ↦ elim (args e.params ps) [ no _ ↦ find es i ps | yes _ ↦ some e.payload ]
+]
+
+mod _ (P : Program) (book : Directory) where
+  abbrev price : ℕ → List Concrete → Option ℕ
+  price i ps = bind (P.functions i) λ f. bind (context_of P.declarations f ps) λ c.
+      quote c (local_types f) book f.body
+
+  abbrev pub Checked : List Row → Type 0
+  Checked [] = Unit {0}
+  Checked (e ∷ es) = (find es e.id e.params ≡ none) ×
+      (price e.id e.params ≡ some e.payload) × Checked es
+
+  abbrev fresh : (o : Option ℕ) → Option (o ≡ none)
+  fresh none = some refl
+  fresh (some _) = none
+
+  abbrev exact : (x : Option ℕ) (m : ℕ) → Option (x ≡ some m)
+  exact none _ = none
+  exact (some n) m = elim (compare_numbers n m) [ no _ ↦ none | yes eq ↦ some (ap some eq) ]
+
+  abbrev pub certify : (es : List Row) → Option (Checked es)
+  certify [] = some tt
+  certify (e ∷ es) = bind (fresh (find es e.id e.params)) λ unique.
+      bind (exact (price e.id e.params) e.payload) λ eq.
+      bind (certify es) λ tail. some (unique, eq, tail)
+
+  located : (es : List Row) → Checked es → (i : ℕ) (ps : List Concrete) (m : ℕ) →
+      find es i ps ≡ some m → price i ps ≡ some m
+  located [] _ _ _ m = λ bad. absurd (none-ne-some m bad)
+  located (e ∷ es) (_, eq, tail) i ps m =
+      elim (compare_numbers e.id i) as (λ decision. (elim decision [
+        | no _ ↦ find es i ps
+        | yes _ ↦ elim (args e.params ps) [ no _ ↦ find es i ps | yes _ ↦ some e.payload ]
+      ]) ≡ some m → price i ps ≡ some m) [
+        | no _ ↦ located es tail i ps m
+        | yes hit ↦ elim (args e.params ps) as (λ comparison.
+            (elim comparison [ no _ ↦ find es i ps | yes _ ↦ some e.payload ]) ≡ some m → price i ps ≡ some m) [
+            | no _ ↦ located es tail i ps m
+            | yes same ↦ λ key. sym (λ j. price (hit j) (same j)) ∙ eq ∙ key ] ]
+
+mod _ (P : Program) (rows : List Row) (receipt : Checked P (find rows) rows) where
+  pub verified : (cap : ℕ) → Verified P (find rows) cap
+  verified cap i ps b grant =
+      let (m, (key, ok)) = get (find rows i ps) grant in
+      let priced = located P (find rows) rows receipt i ps m key in
+      let (f, named, ready) = bind_found (P.functions i) _ priced in
+      let (c, ctx, amount) = bind_found (context_of P.declarations f ps) _ ready in
+      (f, c, (named, ctx, subst (λ o. Enough o b) (sym amount) ok))
+    where
+      get : (o : Option ℕ) → Enough o b → (m : ℕ) × ((o ≡ some m) × (m ≤ b))
+      get none bad = absurd bad
+      get (some n) le = (n, (refl, le))
+
+  pub bound : (i : ℕ) (ps : List Concrete) (m : ℕ) → find rows i ps ≡ some m →
+      (vs : List Value) (res : Concrete) (w : World) (a : State)
+      (trace : Steps P (running [ new_thread (invoke i ps vs res) ] w) a) → peak P trace 0 ≤ m
+  bound i ps m key vs res = run P (ask (find rows)) m
+      (honest P (find rows) m (verified m)) (invoke i ps vs res)
+      (subst (λ o. Enough o m) (sym key) omega)

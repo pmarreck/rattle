@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Recursion without retained storage is handled by the same walk.
+-- Retaining a positive size would require a strictly larger quotation.
+from Prim.Native.Nat use ℕ, max, ◌+◌, ◌≤◌
+from RattleLanguage.Syntax use Body, array, int, u8, skip, call, function, with_storage, ◌⨾◌
+from RattleMetered.Budget.ScopeQuote use body, allows
+from std.List use []
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+abbrev frame : Body
+frame = call 0 (function 3 []) [] ⨾ skip
+abbrev around : Body
+around = with_storage 1 (array (int u8) 1) frame ⨾ skip
+abbrev quote : ℕ → Body → Option ℕ
+quote n = body (λ _. some 1) (λ _ _. some n) (λ _. none)
+pub plain : allows 8 (quote 8 frame) ≡ some tt
+plain = refl
+pub retained : allows 8 (quote 8 around) ≡ none
+retained = refl
+pub larger : (n : ℕ) → max (1 + max n 0) 0 ≤ n → ⊥
+larger n bad = absurd omega

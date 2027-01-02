@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Operations use plain, on_world
+from RattleLanguage.MemoryOp use allocate_stack, free_stack
+from RattleLanguage.Syntax use stack_overflow
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Pointer, no_provenance
+from RattleMachine.Machine use runs_out, StepBy, halted, aborted, faulted, violates, exhausts
+from RattleDenotation.Program use Program
+from RattleMachine.World use World
+from RattleMachine.Thread use Computation, Thread, at_node
+from RattleMemory.Memory use perform_memory
+from RattleMemory.Result use undefined
+from RattleMetered.Budget.PayloadPeak use
+    Fits, change, live, left, answered, failed, exhausted, acquired, attempted, released, same
+from RattleTrees.Node use op
+from std.List use [], ◌∷◌
+from std.Logic use inl
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub no_block : (t : Target) →
+    perform_memory t (free_stack (record { address = 8; provenance = no_provenance }) 8) tt [] ≡ undefined
+no_block _ = refl
+
+pub no_refund : (p : Pointer) (n b : ℕ) → left (failed (plain (free_stack p n))) b ≡ b
+no_refund _ _ _ = refl
+
+mod _ (k : Pointer → Computation) where
+  abbrev pending : Thread
+  pending = at_node (op (inl (on_world (plain (allocate_stack 8 8)))) k) []
+  mod _ (P : Program) (w : World) where
+    abbrev halt : StepBy P [ pending ] w 0 pending (halted (aborted stack_overflow) w.trace)
+    halt = exhausts pending refl
+    pub attempted_on_exhaustion : change P halt ≡ attempted 8
+    attempted_on_exhaustion = refl
+
+  pub overflow : runs_out pending ≡ some stack_overflow
+  overflow = refl
+  pub charged : exhausted pending ≡ attempted 8
+  charged = refl
+  pub no_answer : live (exhausted pending) 5 ≡ 5
+  no_answer = refl
+  pub short : Fits 12 (exhausted pending) 7 → ⊥
+  short h = let bad : 8 ≤ 7 = h.0 in absurd omega
+
+-- The same credit is available again on the next iteration.
+pub restored : (p : Pointer) (n a b : ℕ) →
+    left (answered (plain (free_stack p n))) (left (answered (plain (allocate_stack n a))) (b + n)) ≡ b + n
+restored _ _ _ _ = omega
+
+-- A nested call requesting eight while the caller holds five.
+pub exact : Fits 13 (acquired 8) (left (acquired 5) 13)
+exact = (omega, omega)
+pub one_short : Fits 12 (acquired 8) (left (acquired 5) 12) → ⊥
+one_short h = let bad : 8 ≤ 7 = h.0 in absurd omega
+
+pub excess : Fits 8 (released 8) 1 → ⊥
+excess h = let bad : 9 ≤ 8 = h.1 in absurd omega
+
+mod _ (P : Program) (w : World) (k : Unit {0} → Computation) where
+  abbrev wrong : Thread
+  wrong = at_node (op (inl (on_world (plain (free_stack (record { address = 8; provenance = no_provenance }) 8)))) k) []
+  abbrev fault : StepBy P [ wrong ] w 0 wrong (halted faulted w.trace)
+  fault = violates _ k [] tt refl
+  pub unchanged : change P fault ≡ same
+  unchanged = refl

@@ -1,0 +1,113 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A frame saves the credit at its call. Every continuation resumes
+-- with that amount. The induction is on actual machine steps.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from RattleDenotation.Operations use Invocation, Request, on_world, on_memory, plain
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.MemoryOp use MemoryOp, allocate_stack, free_thread_local
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, StepBy, Step, Steps, running, halted, moves, performs,
+    violates, exhausts, halts, cleans_up, calls_platform, misuses_platform, spawns, spawn_fails,
+    schedules, wakes_up, pauses, no_steps, first_step
+from RattleMachine.Thread use Thread, ThreadStep, Caller, at_node, new_thread, chooses, reserves,
+    calls, returns
+from RattleMachine.World use World
+from RattleMetered.Budget.Loop.Meter.Clean use clean
+from RattleMetered.Budget.Loop.Meter.Count use Release
+from RattleMetered.Budget.PayloadPeak use change, effect, answered, failed, exhausted,
+    left, Fits, Paid, bounded, peak
+from RattleMetered.Budget.Room use Calls, Safe, see, done
+from RattleTrees.Node use op
+from RattleTrees.Tree use pure
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use none-ne-some, some-injective
+from std.Path use subst, sym
+
+mod _ (P : Program) (ask : Calls) (cap : ℕ) where
+  abbrev pub Honest : Type 0
+  Honest = (inv : Invocation) (b : ℕ) → ask inv b → b ≤ cap → Safe ask cap (enter P inv) b b
+
+  abbrev Kept : List Caller → ℕ → Type 0
+  Kept [] _ = Unit {0}
+  Kept (k ∷ ks) b = (e : ℕ) × (((v : Value) → Safe ask cap (k v) b e) × Kept ks e)
+
+  abbrev Ready : ℕ → Thread → Type 0
+  Ready b (at_node v ks) = (e : ℕ) × (((d : ℕ) → see ask cap d b e v) × Kept ks e)
+
+  abbrev single : ℕ → List Thread → Type 0
+  single b (x ∷ []) = Ready b x
+  single _ _ = ⊥
+
+  abbrev Stable : ℕ → State → Type 0
+  Stable b (running ts _) = single b ts
+  Stable _ (halted _ _) = Unit {0}
+
+  mod _ (honest : Honest) (b : ℕ) (room : b ≤ cap) where
+    move : {t u : Thread} → ThreadStep P t u → Ready b t → Ready b u
+    move (chooses _ _ _ i) (e, (h, ks)) = (e, (λ d. h (suc d) i, ks))
+    move (reserves _ _ _) (e, (h, ks)) = (e, (λ d. h (suc d), ks))
+    move (calls inv _ _) (e, (h, ks)) =
+        (b, (honest inv b (h 1).0 room, (e, (λ x d. (h (suc d)).1 x, ks))))
+    move (returns v k _) (e, (h, (z, (next, ks)))) =
+        (z, (subst (λ n. Safe ask cap (k v) n z) (sym (h 1)) (next v), ks))
+
+    denied : (r : Request) → Fits cap (answered r) b → Fits cap (failed r) b
+    denied (plain (allocate_stack _ _)) h = (h.0, room)
+    denied _ _ = (omega, room)
+
+    overflow : (t : Thread) → Ready b t → Fits cap (exhausted t) b
+    overflow (at_node (op (inl (on_world r)) _) _) (_, (h, _)) = denied r (h 1).0
+    overflow _ _ = (omega, room)
+
+    cleanup : (v : Value) (o : MemoryOp) → Release o →
+        Ready b (at_node (op (inl (on_memory o)) λ _. pure v) [])
+    cleanup v (free_thread_local p n) _ = (b, (ok, tt))
+      where
+        ok : (d : ℕ) → see ask cap d b b (op (inl (on_memory (free_thread_local p n))) λ _. pure v)
+        ok zero = tt
+        ok (suc j) = ((omega, room), λ _. done ask cap v b j)
+    cleanup _ _ bad = absurd bad
+
+    mod _ (x : Thread) (w : World) where
+      advance : {t : Thread} {a : State} (s : StepBy P [ x ] w 0 t a) →
+          Ready b t → Fits cap (change P s) b × Stable (left (change P s) b) a
+      advance (moves s) h = ((omega, room), move s h)
+      advance (performs r _ _ _ answer _ _) (e, (h, ks)) =
+          ((h 1).0, (e, (λ j. (h (suc j)).1 answer, ks)))
+      advance (violates r _ _ _ _) (_, (h, _)) = (denied r (h 1).0, tt)
+      advance (exhausts t _) h = (overflow t h, tt)
+      advance (halts _ _ _) _ = ((omega, room), tt)
+      advance (calls_platform _ _ _ _ _ _ _ _) (_, (h, _)) = absurd (h 1)
+      advance (misuses_platform _ _ _ _ _ _) (_, (h, _)) = absurd (h 1)
+      advance (spawns _ _ _) (_, (h, _)) = absurd (h 1)
+      advance (spawn_fails _ _ _) (_, (h, _)) = absurd (h 1)
+      advance (cleans_up v id o ok) _ =
+          ((omega, room), cleanup v o (clean 0 id (get_elem? w.memory id) o ok).0)
+
+    keep : {a z : State} (s : Step P a z) → Stable b a →
+        Fits cap (effect P s) b × Stable (left (effect P s) b) z
+    keep (schedules [] _ _ _ _ _ _) h = absurd h
+    keep (schedules (_ ∷ _ ∷ _) _ _ _ _ _ _) h = absurd h
+    keep (schedules (_ ∷ []) _ (suc _) t is _ _) _ = absurd (none-ne-some t is)
+    keep (schedules (x ∷ []) w zero t is _ s) h =
+        advance x w s (subst (Ready b) (some-injective x t is) h)
+    keep (wakes_up _ _ _ _) h = ((omega, room), h)
+    keep (pauses _) h = ((omega, room), h)
+
+  pub walk : Honest → {a z : State} (trace : Steps P a z) (b : ℕ) →
+      b ≤ cap → Stable b a → Paid P trace cap b
+  walk _ (no_steps _) _ room _ = room
+  walk honest (first_step s rest) b room ready =
+      let p = keep honest b room s ready in
+      (p.0, walk honest rest (left (effect P s) b) p.0.1 p.1)
+
+  pub run : Honest → (inv : Invocation) → ask inv cap → (w : World) (a : State)
+      (trace : Steps P (running [ new_thread inv ] w) a) → peak P trace 0 ≤ cap
+  run honest inv ok w a trace =
+      bounded P trace cap 0 cap omega (walk honest trace cap omega (cap, (ready, tt)))
+    where
+      ready : (d : ℕ) → see ask cap d cap cap (op (std.Logic.inr inv) pure)
+      ready zero = tt
+      ready (suc d) = (ok, λ v. done ask cap v cap d)

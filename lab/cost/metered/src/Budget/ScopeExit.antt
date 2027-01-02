@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌-◌, ◌+◌
+from RattleDenotation.Context use Context, concrete, as_pointer, type_layout, with_layout, performs
+from RattleDenotation.Denotation use write, run_action, or_fault
+from RattleDenotation.Expressions use Locals, begin_storage, end_storage
+from RattleDenotation.Operations use on_memory, abort
+from RattleLanguage.Layout use Layout
+from RattleLanguage.MemoryOp use allocate_stack, free_stack
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Ty, with_storage, type_overflow
+from RattleLanguage.Value use Value, Pointer, unit, ptr
+from RattleMetered.Budget.Room use Calls, Safe, Restores, see, done, sequence
+from RattleStatements.Budget.Labels.Meaning use do_statement, do_body, erased-body, erased-statement
+from RattleTrees.Node use fault, op
+from RattleTrees.Tree use root, pure
+from RattleTrees.Proofs.Tree use root-node
+from std.List use List
+from std.Logic use inl
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, ap, subst, sym, ◌∙◌
+
+mod _ (calls : Calls) (cap : ℕ) where
+  pub optional : {A : Type 0} (o : Option A) (b : ℕ) → Safe calls cap (or_fault o) b b
+  optional (some x) b d = done calls cap x b d
+  optional none _ zero = tt
+  optional none b (suc d) = subst (see calls cap (suc d) b b) (sym (root-node fault)) tt
+
+  mod _ (c : Context) (t : Ty) (l : Layout) (layout : type_layout c t ≡ some l)
+      (b : ℕ) (fits : l.size ≤ b) (enough : b ≤ cap) where
+    abbrev held : ℕ
+    held = b - l.size
+
+    opening : Safe calls cap (run_action (begin_storage c t)) b held
+    opening =
+        let (ty, found, ok) = bind_found (concrete c t) _ layout in
+        let cont = λ (w : Layout). performs (on_memory (allocate_stack w.size w.align)) λ p. some (ptr p) in
+        let eq = ap (λ u. bind u λ x. with_layout c x cont) found
+            ∙ ap (λ u. elim u [ some w ↦ cont w | none ↦ performs (abort type_overflow) absurd ]) ok in
+        subst (λ v. Safe calls cap (run_action v) b held) (sym eq) paid
+      where
+        paid : Safe calls cap (run_action (performs (on_memory (allocate_stack l.size l.align))
+            λ p. some (ptr p))) b held
+        paid zero = tt
+        paid (suc d) = subst (see calls cap (suc d) b held)
+            (sym (root-node (op (inl (on_memory (allocate_stack l.size l.align))) (λ p. pure (ptr p)))))
+            ((fits, omega), λ p. done calls cap (ptr p) held d)
+
+    closing : (v : Value) → Safe calls cap (run_action (end_storage c t v)) held b
+    closing v = subst (λ u. Safe calls cap (run_action (bind u λ w.
+        bind (as_pointer v) λ p. performs (on_memory (free_stack p w.size)) λ _. some unit)) held b)
+        (sym layout) (paid (as_pointer v))
+      where
+        paid : (o : Option Pointer) → Safe calls cap (run_action (bind o λ p.
+            performs (on_memory (free_stack p l.size)) λ _. some unit)) held b
+        paid none zero = tt
+        paid none (suc d) = subst (see calls cap (suc d) held b) (sym (root-node fault)) tt
+        paid (some _) zero = tt
+        paid (some p) (suc d) =
+            let eq : held + l.size ≡ b = omega in
+            subst (see calls cap (suc d) held b)
+              (sym (root-node (op (inl (on_memory (free_stack p l.size))) (λ _. pure unit))))
+              ((omega, omega), λ _. subst (λ i. see calls cap d i b (root (pure unit))) (sym eq)
+                (done calls cap unit b d))
+
+    pub scoped : (ts : List Ty) (dst : ℕ) (body : Body) (ls : Locals) →
+        ((inner : Locals) → Restores calls cap (do_body c ts body inner) held) →
+        Restores calls cap (do_statement c ts (with_storage dst t body) ls) b
+    scoped ts dst body ls inside =
+        subst (λ u. Safe calls cap u b b) (sym (erased-statement c ts (with_storage dst t body) ls))
+          (sequence calls cap _ held b _ b opening λ p.
+            sequence calls cap _ held b _ held (optional (write c ts ls dst p) held) λ inner.
+            sequence calls cap _ held b _ held
+              (subst (λ u. Safe calls cap u held held) (erased-body c ts body inner) (inside inner)) λ flow.
+              sequence calls cap _ b b _ held (closing p) λ _. done calls cap flow b)

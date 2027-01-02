@@ -110,3 +110,9 @@ reject Receipt 's/result \[\] = none/result [] = some tt/;s/Option, some, none, 
 
 # The comparison, branch and exit still cost three steps at zero.
 reject Turns 's/reserve (some _) _ _ = (3, 0)/reserve (some _) _ _ = (2, 0)/' pay TacticRefused
+
+# The caller's five bytes remain live while the callee uses eight.
+reject ScopeQuoteTests 's/linked caller ≡ some 13/linked caller ≡ some 8/' nested TypeMismatch Controls
+
+# Looking up a function with no type arguments must pass its other instances.
+reject ScopeKeys 's/find table 3 \[\] ≡ some 8/find table 3 [] ≡ some 5/' later TypeMismatch Controls

@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleLanguage.Syntax use int, u8, u16
+from RattleLanguage.Types use scalar
+from RattleMetered.Budget.ScopeTable use Row, find
+from std.List use List, [], ◌∷◌
+from std.Option use some, none
+from std.Path use refl, ◌≡◌
+
+abbrev table : List Row
+table =
+    record { id = 3; params = scalar (int u8) ∷ []; payload = 5 } ∷
+    record { id = 3; params = []; payload = 8 } ∷ []
+
+pub same : find table 3 (scalar (int u8) ∷ []) ≡ some 5
+same = refl
+pub later : find table 3 [] ≡ some 8
+later = refl
+pub other_type : find table 3 (scalar (int u16) ∷ []) ≡ none
+other_type = refl
+pub other_id : find table 4 [] ≡ none
+other_id = refl

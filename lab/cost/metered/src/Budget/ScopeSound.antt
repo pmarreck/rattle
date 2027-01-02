@@ -1,0 +1,211 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete, type_layout, have_types, as_bits, as_bool
+from RattleDenotation.Denotation use Flow, normally, returning, exiting, and_then, after_block,
+    run_body, run_arms, run_statement, write, finish_with, or_fault, reserving, goes_on,
+    check_result, run_function, returned_value, context_of, aborting
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Operations use Invocation, call, reserve, for_frame, for_tables, Request, RequestAnswer, plain, on_world, abort
+from RattleDenotation.Tables use late_method, builds_tables
+from RattleLanguage.MemoryOp use allocate_stack, free_stack
+from RattleLanguage.Options use bind, only_if, is_some, traverse, find
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Function, local_types, type_overflow, Body, Ty, Statement, Arms, arm, otherwise, Operand, GenericArg, function,
+    assign, store, return, block, exit, loop, with_storage, switch, skip, ◌⨾◌
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Callee
+from RattleMetered.Budget.Atom use atom
+from RattleMetered.Budget.Joint use closed
+from RattleMetered.Budget.PayloadPeak use same, answered, Fits, left
+from RattleMetered.Budget.Room use Calls, Safe, see, done, sequence
+from RattleMetered.Budget.ScopeExit use optional, scoped
+from RattleMetered.Budget.ScopeQuote use Directory, larger, width, quote, statement, arms
+from RattleMetered.Budget.Slice use Code, Cost, failed, stopped, pick, request
+from RattleMetered.Budget.TurnsRoom use looping
+from RattleMetered.Budget.Watch use supported
+from RattleDenotation.Program use Program, tree_for
+from RattleMetered.Budget.Walk use Honest
+from RattleStatements.Budget.Labels.Meaning use erased-body, erased-statement
+from RattleTrees.Node use op, fault, choose
+from RattleTrees.Tree use root, pure, trigger, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, pure-bind
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond, true, false
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use Option, some, none, some-injective
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev pub Enough : Option ℕ → ℕ → Type 0
+Enough none _ = ⊥
+Enough (some n) b = n ≤ b
+
+abbrev pub ask : Directory → Calls
+ask book (call f _ _) = Enough (book f.id f.generic_args)
+
+split : (x y : Option ℕ) (b : ℕ) → Enough (larger x y) b → Enough x b × Enough y b
+split (some _) (some _) _ h = (omega, omega)
+split _ _ _ h = absurd h
+
+open_fee : {A : Type 0} (o : Option A) (f : A → Option ℕ) (b : ℕ) →
+    Enough (bind o f) b → (v : A) × ((o ≡ some v) × Enough (f v) b)
+open_fee none _ _ h = absurd h
+open_fee (some x) _ _ h = (x, (refl, h))
+
+-- The payload witness from atom can only request operations admitted by supported.
+quiet : (q : Request) → supported q ≡ true → answered q ≡ same
+quiet (plain (allocate_stack _ _)) bad = absurd cc
+quiet (plain (free_stack _ _)) bad = absurd cc
+quiet _ _ = refl
+
+reserve_if : {A : Type 0} (r : Calls) (cap b : ℕ) (kind : RattleDenotation.Operations.Room)
+    (needed : Bool) (u : Code A) → Safe r cap u b b → Safe r cap (reserving needed kind u) b b
+reserve_if _ _ _ _ false _ h j = h j
+reserve_if _ _ _ _ true _ _ zero = tt
+reserve_if r cap b kind true u h (suc d) = subst (see r cap (suc d) b b)
+    (sym (root-node (op (inl (reserve kind)) λ _. u))) (h d)
+
+mod _ (book : Directory) (cap : ℕ) (c : Context) (ts : List Ty) where
+  abbrev r : Calls
+  r = ask book
+  abbrev Ok : ℕ → Code Flow → Type 0
+  Ok b u = Safe r cap u b b
+  abbrev lookup : ℕ → List GenericArg → Option ℕ
+  lookup id gs = bind (closed c gs) (book id)
+  abbrev flat : Statement → Option ℕ
+  flat s = bind (atom c ts s) λ _. some 0
+  abbrev part : Statement → Option ℕ
+  part = statement (width c ts book) lookup flat
+  abbrev cases : Arms → Option ℕ
+  cases = arms (width c ts book) lookup flat
+
+  mod _ (b : ℕ) (room : b ≤ cap) where
+    free : {u : Code Flow} {n : ℕ} → Cost u n → Ok b u
+    free (RattleMetered.Budget.Slice.done x) d = done r cap x b d
+    free (failed _) zero = tt
+    free (failed _) (suc d) = subst (see r cap (suc d) b b) (sym (root-node fault)) tt
+    free (stopped why k _) zero = tt
+    free (stopped why k _) (suc d) = subst (see r cap (suc d) b b) (sym (root-node (op (inl (abort why)) k))) tt
+    free (pick _ _ _ _) zero = tt
+    free (pick a k _ h) (suc d) = subst (see r cap (suc d) b b) (sym (root-node (choose a k))) λ i. free (h i) d
+    free (request _ _ _ _ _) zero = tt
+    free (request req k _ ok h) (suc d) = subst (see r cap (suc d) b b)
+        (sym (root-node (op (inl (on_world req)) k)))
+        (subst (λ a. Fits cap a b × ((x : RequestAnswer req) → see r cap d (left a b) b (root (k x))))
+          (sym (quiet req ok)) ((omega, room), λ x. free (h x) d))
+
+    small : (s : Statement) (ls : Locals) → Enough (flat s) b → Ok b (run_statement c ts s ls)
+    small s ls h = free ((open_fee (atom c ts s) (λ _. some 0) b h).0.payload ls)
+
+    direct : (dst id : ℕ) (gs : List GenericArg) (args : List Operand) (ls : Locals) →
+        Enough (lookup id gs) b → Ok b (run_statement c ts (Statement.call dst (function id gs) args) ls)
+    direct dst id gs args ls h =
+        let (ps, (eq, grant)) = open_fee (closed c gs) (book id) b h in
+        let name : Callee = record { id = id; generic_args = ps } in
+        let resolve : List Concrete → Option Callee = λ xs. some (record { id = id; generic_args = xs }) in
+        let next = finish_with c ts ls dst in
+        let vs = traverse (read c ls) args in
+        let ty = bind (get_elem? ts dst) (concrete c) in
+        let start : Callee → Code Flow = λ f. or_fault vs >>= λ a. or_fault ty >>= λ t. trigger (inr (call f a t)) >>= next in
+        subst (Ok b) (sym (ap (λ o. or_fault (bind o resolve) >>= start) eq ∙ pure-bind name start))
+          (sequence r cap _ b b _ b (optional r cap vs b) λ a.
+            sequence r cap _ b b _ b (optional r cap ty b) λ t.
+              sequence r cap _ b b _ b (send (call name a t) grant) λ v.
+                optional r cap (bind (write c ts ls dst v) λ u. some (normally u)) b)
+      where
+        send : (inv : Invocation) → r inv b → Safe r cap (trigger (inr inv)) b b
+        send _ _ zero = tt
+        send inv ok (suc d) = subst (see r cap (suc d) b b) (sym (root-node (op (inr inv) pure)))
+            (ok, λ x. done r cap x b d)
+
+    choice : (v : Bool) (u w : Code Flow) → Ok b u → Ok b w → Ok b (cond v u w)
+    choice true _ _ x _ = x
+    choice false _ _ _ y = y
+
+    then_do : (rest : Body) → ((ls : Locals) → Ok b (run_body c ts rest ls)) →
+        (f : Flow) → Ok b (and_then (run_body c ts rest) f)
+    then_do _ h (normally ls) = h ls
+    then_do _ _ (returning v) = done r cap (returning v) b
+    then_do _ _ (exiting i ls) = done r cap (exiting i ls) b
+
+  mutual
+    pub sound : (body : Body) (b : ℕ) → b ≤ cap → Enough (quote c ts book body) b →
+        (ls : Locals) → Ok b (run_body c ts body ls)
+    sound skip b _ _ ls = done r cap (normally ls) b
+    sound (s ⨾ rest) b room h ls =
+        let q = split (part s) (quote c ts book rest) b h in
+        sequence r cap _ b b _ b (reserve_if r cap b for_tables (is_some (late_method s)) _ (single s b room q.0 ls))
+          (then_do b room rest (sound rest b room q.1))
+
+    single : (s : Statement) (b : ℕ) → b ≤ cap → Enough (part s) b →
+        (ls : Locals) → Ok b (run_statement c ts s ls)
+    single (assign d v) b room h ls = small b room (assign d v) ls h
+    single (store p v) b room h ls = small b room (store p v) ls h
+    single (return v) b room h ls = small b room (return v) ls h
+    single (exit i) b _ _ ls = done r cap (exiting i ls) b
+    single (Statement.call dst (function id gs) args) b room h ls = direct b room dst id gs args ls h
+    single (block body) b room h ls = sequence r cap _ b b _ b (sound body b room h ls)
+        λ f. done r cap (after_block f) b
+    single (Statement.cond src a z) b room h ls =
+        let q = split (quote c ts book a) (quote c ts book z) b h in
+        sequence r cap _ b b _ b (optional r cap (bind (read c ls src) as_bool) b) λ v.
+          choice b room v _ _ (sound a b room q.0 ls) (sound z b room q.1 ls)
+    single (switch src xs) b room h ls =
+        sequence r cap _ b b _ b (optional r cap (bind (read c ls src) as_bits) b) λ i.
+          selected xs b room h i ls
+    single (loop body) b room h ls =
+        subst (Ok b) (erased-statement c ts (loop body) ls)
+          (looping r cap b c ts body ls λ x. subst (Ok b) (sym (erased-body c ts body x)) (sound body b room h x))
+    single (with_storage dst t body) b room h ls =
+        let (n, (e, inner)) = open_fee (width c ts book t)
+              (λ n. bind (quote c ts book body) λ i. some (n + i)) b h in
+        let (i, (is, ok)) = open_fee (quote c ts book body) (λ i. some (n + i)) b inner in
+        let (l, layout, size) = bind_found (type_layout c t) (λ v. some v.size) e in
+        let eq = some-injective l.size n size in
+        let inside = subst (λ o. Enough o (b - l.size)) (sym is) (omega (eq, ok)) in
+        subst (Ok b) (erased-statement c ts (with_storage dst t body) ls)
+          (scoped r cap c t l layout b (omega (eq, ok)) room ts dst body ls λ x.
+            subst (Ok (b - l.size)) (sym (erased-body c ts body x)) (sound body (b - l.size) omega inside x))
+    single _ _ _ bad _ = absurd bad
+
+    selected : (xs : Arms) (b : ℕ) → b ≤ cap → Enough (cases xs) b →
+        (i : ℕ) (ls : Locals) → Ok b (run_arms c ts xs i ls)
+    selected (otherwise body) b room h i ls = sound body b room h ls
+    selected (arm keys body rest) b room h i ls =
+        let q = split (quote c ts book body) (cases rest) b h in
+        choice b room (is_some (find (eqb i) keys)) _ _ (sound body b room q.0 ls) (selected rest b room q.1 i ls)
+
+mod _ (P : Program) (book : Directory) (cap : ℕ) where
+  abbrev pub Verified : Type 0
+  Verified = (id : ℕ) (ps : List Concrete) (b : ℕ) → Enough (book id ps) b →
+      (f : Function) × (c : Context) × ((P.functions id ≡ some f) ×
+        (context_of P.declarations f ps ≡ some c) × Enough (quote c (local_types f) book f.body) b)
+
+  check : (v : Bool) (u : Code Value) (b : ℕ) → Safe (ask book) cap u b b →
+      Safe (ask book) cap (cond v u (aborting type_overflow)) b b
+  check true _ _ h d = h d
+  check false _ _ _ zero = tt
+  check false _ b _ (suc d) = subst (see (ask book) cap (suc d) b b)
+      (sym (root-node (op (inl (abort type_overflow)) absurd))) tt
+
+  pub honest : Verified → Honest P (ask book) cap
+  honest verified (call who vs result) b grant room =
+      let (f, c, (found, ctx, cost)) = verified who.id who.generic_args b grant in
+      let rate = ask book in
+      let ts = local_types f in
+      let act : Context → Code Value = λ x.
+          or_fault (check_result x f result) >>= λ _. run_function x f vs in
+      let start : Context → Code Value = λ x.
+          cond (goes_on x f vs result) (act x) (aborting type_overflow) in
+      let arguments = only_if (have_types c vs f.parameters) (get_elem? vs) in
+      let body : Safe rate cap (act c) b b =
+          sequence rate cap _ b b _ b (optional rate cap (check_result c f result) b) λ _.
+          sequence rate cap _ b b _ b (optional rate cap arguments b) λ ls.
+          sequence rate cap _ b b _ b (sound book cap c ts f.body b room cost ls) λ flow.
+            optional rate cap (returned_value c f.result flow) b in
+      let valid = check (goes_on c f vs result) (act c) b body in
+      let entry = subst (λ u. Safe rate cap u b b)
+          (sym (ap (λ o. or_fault o >>= start) ctx ∙ pure-bind c start)) valid in
+      subst (λ o. Safe rate cap (tree_for P o (call who vs result)) b b) (sym found)
+        (reserve_if rate cap b for_frame true _ (reserve_if rate cap b for_tables (builds_tables f) _ entry))

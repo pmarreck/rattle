@@ -1,0 +1,136 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Explicit stack payload on a single monitored trace. This excludes
+-- padding, frames, tables, witness reservations, thread-local storage,
+-- heap and other threads.
+from Prim.Native.Nat use ℕ, max, ◌+◌, ◌-◌, ◌≤◌
+from RattleDenotation.Operations use Request, plain, on_world, remap_pages, find_thread_local,
+    atomic, fence, wait, wake, await_reply
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, load, store, free_thread_local,
+    map_pages, unmap_pages, expose, find_exposed, find_static
+from RattleMachine.Machine use State, StepBy, Step, Steps, performs, violates, exhausts,
+    schedules, no_steps, first_step
+from RattleMachine.Thread use Thread, at_node
+from RattleMachine.World use World
+from RattleMetered.Budget.Loop.Meter.Count use Supported, Audited, Covered
+from RattleTrees.Node use op
+from std.List use List
+from std.Logic use inl
+from std.Path use ◌≡◌, refl, subst, sym
+
+pub data Change : Type 0 where
+  same : Change
+  acquired : ℕ → Change
+  attempted : ℕ → Change
+  released : ℕ → Change
+
+abbrev pub answered : Request → Change
+answered (plain (allocate_stack n _)) = acquired n
+answered (plain (free_stack _ n)) = released n
+answered (plain (load _ _ _)) = same
+answered (plain (store _ _ _ _)) = same
+answered (plain (expose _)) = same
+answered (plain (find_exposed _)) = same
+answered (plain (find_static _)) = same
+-- Pages belong to heap accounting. A thread's own copy is not a scope.
+answered (plain (map_pages _)) = same
+answered (plain (unmap_pages _ _)) = same
+answered (remap_pages _ _ _) = same
+answered (plain (free_thread_local _ _)) = same
+answered (find_thread_local _ _ _) = same
+answered (atomic _ _ _ _) = same
+answered fence = same
+answered (wait _ _ _) = same
+answered (wake _ _) = same
+answered (await_reply _) = same
+
+abbrev refused : Change → Change
+refused (acquired n) = attempted n
+refused (attempted n) = attempted n
+refused (released _) = same
+refused same = same
+
+abbrev pub failed : Request → Change
+failed r = refused (answered r)
+
+abbrev pub exhausted : Thread → Change
+exhausted (at_node (op (inl (on_world r)) _) _) = failed r
+exhausted _ = same
+
+-- A failed allocation counts at the attempted peak but acquires no
+-- payload. A failed release does not return any credit.
+abbrev pub need : Change → ℕ
+need (acquired n) = n
+need (attempted n) = n
+need _ = 0
+
+abbrev pub live : Change → ℕ → ℕ
+live (acquired n) x = x + n
+live (released n) x = x - n
+live _ x = x
+
+abbrev pub left : Change → ℕ → ℕ
+left (acquired n) b = b - n
+left (released n) b = b + n
+left _ b = b
+
+abbrev pub Fits : ℕ → Change → ℕ → Type 0
+Fits cap d b = (need d ≤ b) × (left d b ≤ cap)
+
+pub conserve : (cap : ℕ) (d : Change) (x b : ℕ) → x + b ≡ cap → Fits cap d b →
+    live d x + left d b ≡ cap
+conserve _ same _ _ e _ = e
+conserve _ (attempted _) _ _ e _ = e
+conserve _ (acquired _) _ _ e h = let ok = h.0 in omega
+conserve _ (released _) _ _ e h = let ok = h.1 in omega
+
+mod _ (P : Program) where
+  abbrev pub change : {ts : List Thread} {w : World} {i : ℕ} {t : Thread} {a : State} →
+      StepBy P ts w i t a → Change
+  change (performs r _ _ _ _ _ _) = answered r
+  change (violates r _ _ _ _) = failed r
+  change (exhausts t _) = exhausted t
+  change _ = same
+
+  abbrev pub effect : {a b : State} → Step P a b → Change
+  effect (schedules _ _ _ _ _ _ s) = change s
+  effect _ = same
+
+  abbrev pub peak : {a b : State} → Steps P a b → ℕ → ℕ
+  peak (no_steps _) x = x
+  peak (first_step s rest) x = max (x + need (effect s)) (peak rest (live (effect s) x))
+
+  abbrev pub Paid : {a b : State} → Steps P a b → ℕ → ℕ → Type 0
+  Paid (no_steps _) cap b = b ≤ cap
+  Paid (first_step s rest) cap b = Fits cap (effect s) b × Paid rest cap (left (effect s) b)
+
+  pub bounded : {a b : State} (trace : Steps P a b) (cap x credit : ℕ) →
+      x + credit ≡ cap → Paid trace cap credit → peak trace x ≤ cap
+  bounded (no_steps _) _ _ _ e _ = omega
+  bounded (first_step s rest) cap x b e h =
+      let d = effect s in
+      let u = h.0.0 in
+      let v = bounded rest cap (live d x) (left d b) (conserve cap d x b e h.0) h.1 in
+      omega
+
+  quiet : {ts : List Thread} {w : World} {i : ℕ} {t : Thread} {a : State} →
+      (s : StepBy P ts w i t a) → Supported P s → change s ≡ same
+  quiet (performs (plain (allocate_stack _ _)) _ _ _ _ _ _) h = absurd h
+  quiet (performs (plain (free_stack _ _)) _ _ _ _ _ _) h = absurd h
+  quiet (violates (plain (allocate_stack _ _)) _ _ _ _) h = absurd h
+  quiet (exhausts (at_node (op (inl (on_world _)) _) _) _) h = absurd h
+  quiet _ _ = refl
+
+  zero_step : {a b : State} (s : Step P a b) → Audited P s → effect s ≡ same
+  zero_step (schedules _ _ _ _ _ _ s) h = quiet s h
+  zero_step _ _ = refl
+
+  -- No default field. The previous receipt excludes every operation
+  -- which could change this component, including a failed attempt.
+  pub previous : {a b : State} (trace : Steps P a b) → Covered P trace → peak trace 0 ≡ 0
+  previous (no_steps _) _ = refl
+  previous (first_step s rest) h =
+      let z = zero_step s h.0 in
+      let back = previous rest h.1 in
+      subst (λ d. max (0 + need d) (peak rest (live d 0)) ≡ 0)
+          (sym z) (subst (λ n. max 0 n ≡ 0) (sym back) refl)

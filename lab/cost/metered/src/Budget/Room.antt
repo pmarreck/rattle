@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Use the tree erased from the very same labeled term. A caller must
+-- supply the callee's space certificate at the credit still available.
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌
+from RattleDenotation.Operations use Invocation, RequestAnswer, on_world, abort, reserve, system_call, spawn
+from RattleLanguage.Value use Value
+from RattleMetered.Budget.Slice use Code, Head
+from RattleMetered.Budget.PayloadPeak use Fits, left, answered
+from RattleStatements.Budget.Labels.Meaning use Priced
+from RattleStatements.Budget.Labels.Labeled use erase
+from RattleTrees.Node use op, ret, fault, choose, Choice, graft
+from RattleTrees.Tree use root, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, root-bind
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, sym, subst
+
+abbrev pub Calls : Type 1
+Calls = Invocation → ℕ → Type 0
+
+mod _ (calls : Calls) (cap : ℕ) where
+  abbrev mutual
+    pub see : {A : Type 0} → ℕ → ℕ → ℕ → Head A → Type 0
+    see zero _ _ _ = Unit {0}
+    see (suc _) b e (ret _) = b ≡ e
+    see (suc _) _ _ fault = Unit {0}
+    see (suc _) _ _ (op (inl (abort _)) _) = Unit {0}
+    see (suc d) b e (choose a k) = (i : Choice a) → see d b e (root (k i))
+    see (suc d) b e (op (inl (reserve _)) k) = see d b e (root (k tt))
+    see (suc d) b e (op (inl (on_world r)) k) =
+        Fits cap (answered r) b × ((x : RequestAnswer r) → see d (left (answered r) b) e (root (k x)))
+    see (suc d) b e (op (inr inv) k) =
+        calls inv b × ((x : Value) → see d b e (root (k x)))
+    see (suc _) _ _ _ = ⊥
+
+  abbrev pub Safe : {A : Type 0} → Code A → ℕ → ℕ → Type 0
+  Safe t b e = (d : ℕ) → see d b e (root t)
+
+  abbrev pub Restores : {A : Type 0} → Priced A → ℕ → Type 0
+  Restores t b = Safe (erase t) b b
+
+  mod _ {A B : Type 0} (k : A → Code B) (m e : ℕ) where
+    one : (d b : ℕ) (v : Head A) → see (suc d) b m v →
+        ((x : A) → see (suc d) m e (root (k x))) →
+        ((u : Code A) (p : ℕ) → see d p m (root u) → see d p e (root (u >>= k))) →
+        see (suc d) b e (graft (λ x. root (k x)) (λ t. t >>= k) v)
+    one d b (ret x) h next _ = subst (λ n. see (suc d) n e (root (k x))) (sym h) (next x)
+    one _ _ fault _ _ _ = tt
+    one d b (choose a g) h _ rec = λ i. rec (g i) b (h i)
+    one d b (op (inl (on_world r)) g) h _ rec =
+        (h.0, λ x. rec (g x) (left (answered r) b) (h.1 x))
+    one d b (op (inr inv) g) h _ rec = (h.0, λ x. rec (g x) b (h.1 x))
+    one d b (op (inl (reserve _)) g) h _ rec = rec (g tt) b h
+    one _ _ (op (inl (abort _)) _) _ _ _ = tt
+    one _ _ (op (inl (system_call _ _)) _) h _ _ = absurd h
+    one _ _ (op (inl (spawn _ _)) _) h _ _ = absurd h
+
+    pub join : (d : ℕ) (t : Code A) (b : ℕ) → see d b m (root t) →
+        ((x : A) (j : ℕ) → j ≤ d → see j m e (root (k x))) → see d b e (root (t >>= k))
+    join zero _ _ _ _ = tt
+    join (suc d) t b h next =
+        subst (see (suc d) b e) (sym (root-bind t k)) (one d b (root t) h
+          (λ x. next x (suc d) omega) λ u p ok. join d u p ok λ x j le. next x j omega)
+
+    pub sequence : (t : Code A) (b : ℕ) → Safe t b m →
+        ((x : A) → Safe (k x) m e) → Safe (t >>= k) b e
+    sequence t b h next d = join d t b (h d) λ x j _. next x j
+
+  pub done : {A : Type 0} (x : A) (b : ℕ) → Safe (pure x) b b
+  done _ _ zero = tt
+  done x b (suc d) = subst (see (suc d) b b) (sym (root-node (ret x))) refl
