@@ -3,7 +3,7 @@
 -- For an index loop, i < width, unchanged width and a successful strict
 -- increment suffice to decrease width - i. No slice length bound is needed
 -- for that implication. An earlier fault is not a back edge.
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌≤◌, ◌+◌, ◌*◌, ◌-◌
 from RattleDenotation.Denotation use Flow, normally, exiting, returning, after_block, after_iteration, context_of
 from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use Op, Call
@@ -36,6 +36,7 @@ from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Types use Declarations, Concrete
 from native.List use get_elem?
 from std.Bool use false
+from RattleMetered.Budget.Guard use Found, find, last
 from native.Nat use mul-le-mul_right, suc-mul
 from std.Option use Option, some, none, some-injective
 from std.Logic use inl, inr, ◌⊎◌
@@ -138,45 +139,73 @@ mod _ (b : Body) (tail : Tail) where
       ∙ ap (λ v. v >>= attach tail) (also-done z.0 (es ++ []) y)
       ∙ pure-bind (z.0 ++ (es ++ []), y) (attach tail) ∙ ap (λ xs. attach tail (z.0 ++ xs, y)) (append-nil es) ∙ private_join z.0 y)
 
--- Include one final full turn, even when the initial width is zero.
-mod _ (r : Rate) (lookup : Directory r) (c : Context) (ts : List Ty) (b : Body) (i j p q e h : ℕ)
+-- Charge a full turn unless the guard proves a cheaper final exit.
+abbrev reserve : {A : Type 0} → Option A → ℕ → ℕ → ℕ × ℕ
+reserve none p q = (1 + p, q)
+reserve (some _) _ _ = (3, 0)
+mod _ (r : Rate) (lookup : Directory r) (c : Context) (ts : List Ty) (b : Body) (i j p q e h : ℕ) (tip : Option (Found i j b))
     (ok : scan i j b ≡ some tt) (price : quote_body r lookup c ts b ≡ some (p, q))
     (end : Flow → Priced Value) (later : (f : Flow) → Billing r (end f) e h) where
   abbrev gap : Locals → ℕ
   gap = rank c i j
-  abbrev cost : ℕ → ℕ → Locals → ℕ
-  cost a u x = gap x * a + (a + u)
+  abbrev steps : Locals → ℕ
+  steps x = gap x * (1 + p) + ((reserve tip p q).0 + e)
+  abbrev traffic : Locals → ℕ
+  traffic x = gap x * q + ((reserve tip p q).1 + h)
   abbrev edge : Locals → Outcome → Type 0
   edge x = Out (cycle c ts b x)
   lower : (x y : Locals) → edge x (inl y) → gap y < gap x
   lower x y l = let (_, _, _, _, _, _, _, g) = sound i j b ok c ts x y l in g
   mod _ (x : Locals) (t : Tail) (next : (y : Locals) → edge x (inl y) →
-      Billing r (t y >>> end) (cost (1 + p) e y) (cost q h y)) where
+      Billing r (t y >>> end) (steps y) (traffic y)) where
     abbrev m : ℕ
-    m = gap x * (1 + p) + e
+    m = steps x - (1 + p)
     abbrev d : ℕ
-    d = gap x * q + h
-    charge : (u : Outcome) → edge x u → Billing r (go b t u >>> end) (1 + m) d
-    charge (inl y) l =
+    d = traffic x - q
+    charge : 1 + p + e ≤ steps x → q + h ≤ traffic x → (u : Outcome) → edge x u → Billing r (go b t u >>> end) (1 + m) d
+    charge _ _ (inl y) l =
         let le : suc (gap y) ≤ gap x = lower x y l in
         let enough = λ (a : ℕ). mul-le-mul_right a le in
         let z = raise r {i = m} {u = d} (omega only (enough (1 + p), suc-mul (gap y) (1 + p)))
             (omega only (enough q, suc-mul (gap y) q)) (next y l) in
         subst (λ v. Billing r v (1 + m) d) (sym (node-bind _ (λ z. also z.0 (end z.1)))) (paid_pick b z)
-    charge (inr f) _ = subst (λ v. Billing r v (1 + m) d) (sym (done-then [] f end ∙ neutral (later f)))
+    charge en eb (inr f) _ = subst (λ v. Billing r v (1 + m) d) (sym (done-then [] f end ∙ neutral (later f)))
         (raise r omega omega (later f))
 
-    pay : Billing r (once (cycle c ts b) x t >>> end) (cost (1 + p) e x) (cost q h x)
-    pay =
+    full : 1 + p + e ≤ steps x → q + h ≤ traffic x → Billing r (once (cycle c ts b) x t >>> end) (steps x) (traffic x)
+    full en eb =
         let g = λ (f : Flow). go b t (after_iteration f) in
         let u = do_body c ts b x in
         let eq = ap (λ v. v >>> end) (collect b t u) ∙ group end u g in
         let need = λ (f : Flow). edge x (after_iteration f) in
-        let a = uniform r lookup c ts b p q (λ f. g f >>> end) need (1 + m) d price (λ f. charge (after_iteration f)) x
+        let a = uniform r lookup c ts b p q (λ f. g f >>> end) need (1 + m) d price (λ f. charge en eb (after_iteration f)) x
             (λ f l. join u (round b) (l.0, forget l.1) (tagged (turning b (after_iteration f)) _ (one _))) in
-        subst (λ v. Billing r v (cost (1 + p) e x) (cost q h x)) (sym eq) (raise r omega omega a)
-  pub bounded : (x : Locals) → Billing r (looping (cycle c ts b) x >>> end) (cost (1 + p) e x) (cost q h x)
-  bounded x = falls (cycle c ts b) r end (λ _. Unit {0}) gap (λ x y. edge x (inl y)) (cost (1 + p) e) (cost q h)
+        subst (λ v. Billing r v (steps x) (traffic x)) (sym eq) (raise r omega omega a)
+    pay : Billing r (once (cycle c ts b) x t >>> end) (steps x) (traffic x)
+    pay = cases tip refl (gap x) refl
+      where
+        cases : (o : Option (Found i j b)) → tip ≡ o → (w : ℕ) → gap x ≡ w →
+            Billing r (once (cycle c ts b) x t >>> end) (steps x) (traffic x)
+        cases none same _ _ =
+            let eq = ap (λ v. reserve v p q) same in
+            full (omega only (ap (λ v. v.0) eq)) (omega only (ap (λ v. v.1) eq))
+        cases (some _) _ (suc w) hit =
+            let enough = λ (a : ℕ). ap (λ z. z * a) hit ∙ suc-mul w a in
+            full (omega only (enough (1 + p))) (omega only (enough q))
+        cases (some (d, arm, found)) same zero hit =
+            let g = λ (f : Flow). go b t (after_iteration f) in
+            let u = do_body c ts b x in
+            let eq = ap (λ v. v >>> end) (collect b t u) ∙ group end u g in
+            let k = λ (f : Flow). g f >>> end in
+            let out = λ (y : Locals). subst (λ v. Billing r v e h)
+                (sym (done-then [] (exiting 0 y) end ∙ neutral (later (exiting 0 y)))) (later (exiting 0 y)) in
+            let cheap = last r (replies r lookup) c ts i j d arm k e h out x hit in
+            let ends = ap (λ v. reserve v p q) same in
+            subst (λ v. Billing r v (steps x) (traffic x)) (sym eq)
+              (raise r (omega only (ap (λ v. v.0) ends)) (omega only (ap (λ v. v.1) ends))
+                (subst (λ z. Billing r (do_body c ts z x >>> k) (1 + (1 + (1 + e))) h) (sym found) cheap))
+  pub bounded : (x : Locals) → Billing r (looping (cycle c ts b) x >>> end) (steps x) (traffic x)
+  bounded x = falls (cycle c ts b) r end (λ _. Unit {0}) gap (λ x y. edge x (inl y)) steps traffic
       (λ x y _ l. (tt, lower x y l)) (λ x _. pay x) x tt
 
 abbrev append : Body → Body → Body
@@ -237,13 +266,13 @@ mod _ (r : Rate) (table : Directory r) (c : Context) (ts : List Ty) (end : Next)
   after (normally x) = pass leave _ (pass (follow c ts end a) _ (suffix (normally x)))
   after (exiting j x) = pass leave _ (pass (follow c ts end a) _ (suffix _))
   after (returning v) = pass leave _ (pass (follow c ts end a) _ (suffix (returning v)))
-  mod _ (b : Body) (i j p q : ℕ) (eb : quote_body r table c ts b ≡ some (p, q)) (ok : scan i j b ≡ some tt) where
+  mod _ (b : Body) (i j p q : ℕ) (tip : Option (Found i j b)) (eb : quote_body r table c ts b ≡ some (p, q)) (ok : scan i j b ≡ some tt) where
     loop_bill : (x : Locals) → Billing r (do_body c ts (shell b a) x >>> end)
-        (rank c i j x * (1 + p) + (1 + p + e)) (rank c i j x * q + (q + h))
+        (rank c i j x * (1 + p) + ((reserve tip p q).0 + e)) (rank c i j x * q + ((reserve tip p q).1 + h))
     loop_bill x =
-        let z = bounded r table c ts b i j p q e h ok eb (follow c ts leave skip) after x in
+        let z = bounded r table c ts b i j p q e h tip ok eb (follow c ts leave skip) after x in
         let inside = at_head (replies r table) c ts leave skip (loop b) x 0 _ _ refl z in
-        let at_block = subst (λ v. Billing r v (0 + (rank c i j x * (1 + p) + (1 + p + e))) (rank c i j x * q + (q + h))) (sym (group (follow c ts end a) (do_body c ts (seq (loop b) skip) x)
+        let at_block = subst (λ v. Billing r v (0 + (rank c i j x * (1 + p) + ((reserve tip p q).0 + e))) (rank c i j x * q + ((reserve tip p q).1 + h))) (sym (group (follow c ts end a) (do_body c ts (seq (loop b) skip) x)
             λ f. quietly (pure (after_block f)))) inside in
         raise r omega omega (at_head (replies r table) c ts end a (block (seq (loop b) skip)) x 0 _ _ refl at_block)
     mod _ (prefix : Body) (s t : ℕ) (ep : quote_body r table c ts prefix ≡ some (s, t))
@@ -252,9 +281,9 @@ mod _ (r : Rate) (table : Directory r) (c : Context) (ts : List Ty) (end : Next)
       abbrev x : Locals
       x = get_elem? vs
       abbrev n : ℕ
-      n = amount c bound vs * (1 + p) + (1 + p + e)
+      n = amount c bound vs * (1 + p) + ((reserve tip p q).0 + e)
       abbrev u : ℕ
-      u = amount c bound vs * q + (q + h)
+      u = amount c bound vs * q + ((reserve tip p q).1 + h)
       due : (f : Flow) → Trace (permits (replies r table)) (do_body c ts prefix x) f → Billing r (follow c ts end (shell b a) f) n u
       due (returning v) _ = pass end _ (free n u _)
       due (exiting l y) _ = pass end _ (free n u _)
@@ -284,7 +313,8 @@ mod _ (r : Rate) (table : Directory r) (book : Callee → Option Expr) (c : Cont
   tariff = bind (split_at f.body) λ z. bind (scan i j z.1) λ _.
       bind (source c book z.0 j) λ bound.
       bind (tariff_for z.0) λ s. bind (tariff_for z.1) λ p. bind (tariff_for z.2) λ e.
-      some ((1 + p.0, p.1, s.0 + (1 + p.0 + e.0), s.1 + (p.1 + e.1)), bound)
+      let u = reserve (find i j z.1) p.0 p.1 in
+      some ((1 + p.0, p.1, s.0 + (u.0 + e.0), s.1 + (u.1 + e.1)), bound)
   pub priced : (D : Declarations) (ps : List Concrete) → context_of D f ps ≡ some c →
       Sound book (permits (replies r table)) → (bill : Coefficients) (bound : Expr) → tariff ≡ some (bill, bound) → (vs : List Value) (res : Concrete) →
       Billing r (do_call D f ps vs res) (amount c bound vs * bill.0 + bill.2) (amount c bound vs * bill.1 + bill.3)
@@ -296,9 +326,11 @@ mod _ (r : Rate) (table : Directory r) (book : Callee → Option Expr) (c : Cont
       let (p, eb, v) = bind_found (tariff_for z.1) _ u in
       let (e, ea, a) = bind_found (tariff_for z.2) _ v in
       let end = exit {rate = r} f ps c in
-      let paid = cover r table c (local_types f) end (leaves_now f ps c) z.2 e.0 e.1 ea z.1 i j p.0 p.1 eb test z.0 s.0 s.1 ep book checked lim safe vs in
+      let tip = find i j z.1 in
+      let u = reserve tip p.0 p.1 in
+      let paid = cover r table c (local_types f) end (leaves_now f ps c) z.2 e.0 e.1 ea z.1 i j p.0 p.1 tip eb test z.0 s.0 s.1 ep book checked lim safe vs in
       let entry = subst (λ b. Billing r (do_body c (local_types f) b (get_elem? vs) >>> end)
-          (s.0 + (amount c lim vs * (1 + p.0) + (1 + p.0 + e.0))) (s.1 + (amount c lim vs * p.1 + (p.1 + e.1)))) (sym z.3) paid in
+          (s.0 + (amount c lim vs * (1 + p.0) + (u.0 + e.0))) (s.1 + (amount c lim vs * p.1 + (u.1 + e.1)))) (sym z.3) paid in
       let pay = λ (z : Coefficients × Expr). Billing r (do_call D f ps vs res) (amount c z.1 vs * z.0.0 + z.0.2) (amount c z.1 vs * z.0.1 + z.0.3) in
       subst pay (some-injective _ (bill, bound) a) (initial f ps D vs res
-          (amount c lim vs * (1 + p.0) + (s.0 + (1 + p.0 + e.0))) (amount c lim vs * p.1 + (s.1 + (p.1 + e.1))) c ctx (raise r omega omega entry))
+          (amount c lim vs * (1 + p.0) + (s.0 + (u.0 + e.0))) (amount c lim vs * p.1 + (s.1 + (u.1 + e.1))) c ctx (raise r omega omega entry))

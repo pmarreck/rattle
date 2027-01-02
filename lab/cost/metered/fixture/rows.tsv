@@ -184,5 +184,5 @@
 183	6770719792871088654	[]	2	0	fixed
 184	4245553314124554101	(scalar (int u8) ∷ [])	72	0	fixed
 185	11197827612831440015	(scalar (int u8) ∷ [])	2	1	fixed
-186	2101095392650149447	[]	122	8	linear	6	1	93	8
-187	13315177521840737794	(scalar (int u8) ∷ [])	72	1	derived	2	3	16	1	32	field 0 1 (arg 0)	λ t p n vs. (aggregate t 0 (to_values (p ∷ n ∷ [])) ∷ vs, n)
+186	2101095392650149447	[]	32	0	linear	6	1	93	8
+187	13315177521840737794	(scalar (int u8) ∷ [])	59	0	derived	2	3	16	1	32	field 0 1 (arg 0)	λ t p n vs. (aggregate t 0 (to_values (p ∷ n ∷ [])) ∷ vs, n)

@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- If the two counters have no gap, reaching the expensive arm is impossible.
+-- An invalid comparison, write or test can still fault.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌
+from RattleLanguage.Syntax use Body, Ty, Statement, skip, assign, binary, lt, usize, copy, exit, ◌⨾◌
+from RattleLanguage.Value use Value, bool
+from RattleLanguage.Options use bind
+from RattleDenotation.Context use Context, as_bool
+from RattleDenotation.Expressions use Locals, evaluate, update
+from RattleDenotation.Denotation use Flow, exiting, run_action, finish_with, or_fault, run_statement
+from RattleMetered.Budget.Fits use Rate
+from RattleMetered.Budget.Within use Billing
+from RattleMetered.Budget.Labels.Meaning use do_body, quietly
+from RattleMetered.Budget.Labels.Labeled use ◌>>>◌
+from RattleMetered.Budget.Assignments {0} use cost
+from RattleMetered.Budget.Fork use first, at_head, Next, follow, pass, jump
+from RattleMetered.Budget.Leaves use Calls, Leaf, any
+from RattleMetered.Budget.Outcomes use split
+from RattleMetered.Budget.Progress use rank, gap
+from RattleMetered.Budget.Regroup use group
+from RattleMetered.Budget.Widths use maybe
+from RattleMetered.Budget.Words use got, finished, compared
+from std.List use List
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, some, none
+from std.Path use sym, subst, ap, refl, ◌≡◌, ◌∙◌
+from native.Bool use eqb
+
+abbrev test : ℕ → Body → Body
+test d a = Statement.cond (copy d) a (exit 1 ⨾ skip) ⨾ skip
+abbrev check : ℕ → ℕ → ℕ → Statement
+check i j d = assign d (binary lt usize (copy i) (copy j))
+abbrev pub guard : ℕ → ℕ → ℕ → Body → Body
+guard i j d a = check i j d ⨾ test d a
+abbrev pub Found : ℕ → ℕ → Body → Type 0
+Found i j b = (d : ℕ) × (a : Body) × (b ≡ guard i j d a)
+abbrev choose : (z : Bool) {A : Type 0} → (z ≡ true → A) → Option A
+choose true ok = some (ok refl)
+choose false _ = none
+abbrev pub find : (i j : ℕ) (b : Body) → Option (Found i j b)
+find i j (assign d (binary lt usize (copy x) (copy y)) ⨾ Statement.cond (copy t) a (exit (suc zero) ⨾ skip) ⨾ skip) =
+    choose (eqb i x && eqb j y && eqb d t) λ h. (d, a, grind_qf)
+find _ _ _ = none
+
+truth : (v : Value) → as_bool v ≡ some true → v ≡ bool true
+truth (bool b) h = cc
+truth _ h = absurd cc
+
+mod _ (r : Rate) (rel : Calls) (c : Context) (ts : List Ty) (i j d : ℕ) (a : Body)
+    (k : Next) (n b : ℕ) (out : (y : Locals) → Billing r (k (exiting 1 y)) n b)
+    (x : Locals) (empty : rank c i j x ≡ 0) where
+  branch : (v : Value) → Leaf (run_action (evaluate c x (binary lt usize (copy i) (copy j)))) v →
+      Billing r (do_body c ts (test d a) (update x d v) >>> k) (1 + (1 + n)) b
+  branch v l =
+      let y = update x d v in
+      let o = bind (y d) as_bool in
+      let pick = λ (t : Bool). cond t (do_body c ts a y) (do_body c ts (exit 1 ⨾ skip) y) in
+      let g = follow c ts k skip in
+      let take : (t : Bool) → Leaf (or_fault o) t → Billing r (pick t >>> g) (1 + n) b =
+            elim [ false ↦ λ _. jump rel c ts g (λ _. Unit {0}) 1 n b (λ z _. pass k _ (out z)) y (λ _ _. tt)
+            | true ↦ λ h.
+                let yes : y d ≡ some v = let e : eqb d d ≡ true = grind_qf in λ u. cond (e u) (some v) (x d) in
+                let e = truth v (sym (ap (λ u. bind u as_bool) yes) ∙ got o h) in
+                let (m, w, p, q, less) = compared c x i j (subst (Leaf (run_action (evaluate c x (binary lt usize (copy i) (copy j))))) e l) in
+                let diff : rank c i j x ≡ w - m = λ u. gap (p u) (q u) in
+                absurd omega ] in
+      at_head rel c ts k skip (Statement.cond (copy d) a (exit 1 ⨾ skip)) y 1 (1 + n) b refl
+        (subst (λ t. Billing r t (1 + n) b) (sym (group g (quietly (or_fault o)) pick))
+          (first (λ z. pick z >>> g) _ b (maybe o) take))
+
+  pub last : Billing r (do_body c ts (guard i j d a) x >>> k) (1 + (1 + (1 + n))) b
+  last =
+      let g = follow c ts k (test d a) in
+      let step : (f : Flow) → Leaf (run_statement c ts (check i j d) x) f → Billing r (g f) (1 + (1 + n)) b =
+            λ f h. let (v, (p, q)) = split {ok = any} f (run_action (evaluate c x (binary lt usize (copy i) (copy j)))) (finish_with c ts x d) h in
+              subst (λ z. Billing r (g z) (1 + (1 + n)) b) (finished c x ts d v q) (branch v p) in
+      at_head rel c ts k (test d a) (check i j d) x 1 (1 + (1 + n)) b refl
+        (first g _ b (cost c ts x d (binary lt usize (copy i) (copy j)) refl) step)

@@ -70,7 +70,7 @@ reject Reflect 's/let n = max x.0 y.0 in/let n = x.0 in/' check TacticRefused
 reject Progress 's/rank c i w y < rank c i w x/rank c i w y < rank c i w y/' sound TacticRefused
 
 # Omitting the last test of the condition undercharges even an empty loop.
-reject Turns 's/s.0 + (1 + p.0 + e.0), s.1/s.0 + e.0, s.1/' priced
+reject Turns 's/s.0 + (u.0 + e.0), s.1/s.0 + e.0, s.1/' priced
 
 # The closing theorem must retain the actual rank of each local use.
 (
@@ -107,3 +107,6 @@ reject Origins 's/book a = insert absent empty slot32.id/book a = insert absent 
 reject Accept 's/some (unique, (correct, prior))/some (unique, (correct, tt))/' certify
 # A successful status must refer to a nonempty list of checked entries.
 reject Receipt 's/result \[\] = none/result [] = some tt/;s/Option, some, none, none-ne-some/Option, some, none-ne-some/' check
+
+# The comparison, branch and exit still cost three steps at zero.
+reject Turns 's/reserve (some _) _ _ = (3, 0)/reserve (some _) _ _ = (2, 0)/' pay TacticRefused

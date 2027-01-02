@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+from RattleLanguage.Syntax use Body, Statement, skip, assign, binary, lt, le, usize, copy, exit, ◌⨾◌
+from RattleMetered.Budget.Guard use guard, find
+from std.Option use none
+from std.Path use ◌≡◌, refl
+mod _ (work : Body) where
+  abbrev quit : Body
+  quit = exit 1 ⨾ skip
+  pub weak : find 1 2 (assign 3 (binary le usize (copy 1) (copy 2)) ⨾ Statement.cond (copy 3) work quit ⨾ skip) ≡ none
+  weak = refl
+  pub swap : find 1 2 (assign 3 (binary lt usize (copy 1) (copy 2)) ⨾ Statement.cond (copy 3) quit skip ⨾ skip) ≡ none
+  swap = refl
+  pub before : find 1 2 (assign 4 (binary lt usize (copy 1) (copy 2)) ⨾ guard 1 2 3 work) ≡ none
+  before = refl
+  pub other : find 1 2 (guard 1 4 3 work) ≡ none
+  other = refl
